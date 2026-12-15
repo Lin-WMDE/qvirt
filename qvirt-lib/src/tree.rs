@@ -5,6 +5,7 @@
 //! nothing under it.
 
 use std::collections::{BTreeMap, HashSet};
+use std::hash::BuildHasher;
 
 use crate::{MachineInfo, group};
 
@@ -33,7 +34,8 @@ struct Node<'a> {
 
 /// The rows of `machines` (in the order the daemon lists them, by name) with the groups in
 /// `collapsed` closed.
-pub fn rows(machines: &[MachineInfo], collapsed: &HashSet<String>) -> Vec<Row> {
+#[must_use]
+pub fn rows<S: BuildHasher>(machines: &[MachineInfo], collapsed: &HashSet<String, S>) -> Vec<Row> {
     let mut root = Node::default();
     for machine in machines {
         let mut node = &mut root;
@@ -47,7 +49,13 @@ pub fn rows(machines: &[MachineInfo], collapsed: &HashSet<String>) -> Vec<Row> {
     rows
 }
 
-fn walk(node: &Node, path: &str, depth: u16, collapsed: &HashSet<String>, rows: &mut Vec<Row>) {
+fn walk<S: BuildHasher>(
+    node: &Node,
+    path: &str,
+    depth: u16,
+    collapsed: &HashSet<String, S>,
+    rows: &mut Vec<Row>,
+) {
     for (name, child) in &node.groups {
         let path = if path.is_empty() {
             (*name).to_owned()

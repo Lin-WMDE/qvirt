@@ -1,12 +1,20 @@
 app-title = QVirt
 no-machines = No virtual machines yet
 new-machine = New machine
+choose-machine = Choose a machine
+loading = Loading...
+unknown = Unknown
+
+## Sections
+
+section-overview = Overview
+section-screen = Screen
+section-log = Log
 
 ## A machine
 
 state-running = Running
 state-stopped = Stopped
-show-screen = Screen
 start = Start
 shutdown = Shut down
 power-off = Power off
@@ -14,22 +22,48 @@ delete = Delete
 delete-title = Delete { $name }?
 delete-body = The machine is deleted with its disk. This cannot be undone.
 
+## Overview
+
+field-group = Group
+no-group = No group
+apply = Apply
+field-cpus = Processors
+field-memory-size = Memory
+field-disk-size = Disk
+disk-usage = { $size } ({ $used } used)
+field-iso = ISO image
+no-iso = None
+field-machine-type = Machine type
+field-firmware = Firmware
+
+## Screen
+
+machine-stopped = The machine is stopped
+waiting-screen = Waiting for the screen...
+screen-detached = The screen is in a window of its own
+attach = Bring back
+detach = Detach
+ctrl-alt-del = Ctrl+Alt+Del
+screen-hint-click = Click the screen to control the machine
+screen-hint-captured = The keyboard is in the machine. Right Ctrl gives it back.
+
+## Log
+
+refresh = Refresh
+log-empty = No entries
+
 ## New machine
 
 create-title = New virtual machine
 field-name = Name
-field-iso = ISO image
-no-iso = None
 choose-iso = Choose...
 choose-iso-title = Choose an ISO image
 field-disk = Disk, GB
 field-memory = Memory, MB
-field-cpus = Processors
 create = Create
 cancel = Cancel
 
-## Screen and errors
+## Errors
 
-waiting-screen = Waiting for the screen...
 error-title = Something went wrong
 ok = OK

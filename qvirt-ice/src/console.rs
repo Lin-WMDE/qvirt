@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The screen window of a running machine: the guest's frame scaled to fit, keys and the
-//! pointer sent to the guest.
+//! A machine's screen, embedded in the main window or in a window of its own: the guest's
+//! frame scaled to fit, keys and the pointer sent to the guest.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cosmic::iced::keyboard::key;
@@ -10,6 +11,7 @@ use cosmic::iced::mouse;
 use cosmic::widget::image;
 
 use qvirt_lib::display::{Display, Input, button};
+use qvirt_lib::keymap::qnum;
 
 pub struct Console {
     pub uuid: String,
@@ -19,6 +21,8 @@ pub struct Console {
     pub image: Option<(image::Handle, u32, u32)>,
     /// The pointer is over the guest's frame: buttons go to the guest only then.
     pub pointer_inside: bool,
+    /// Keys the guest has seen pressed and not yet released.
+    held: HashSet<u32>,
 }
 
 impl Console {
@@ -29,6 +33,7 @@ impl Console {
             display,
             image: None,
             pointer_inside: false,
+            held: HashSet::new(),
         }
     }
 
@@ -43,20 +48,44 @@ impl Console {
         }
     }
 
-    pub fn key(&self, physical: key::Physical, pressed: bool) {
+    pub fn key(&mut self, physical: key::Physical, pressed: bool) {
         let key::Physical::Code(code) = physical else {
             return;
         };
         // iced names physical keys as winit does, by their W3C UI Events code.
-        let Some(qnum) = qvirt_lib::keymap::qnum(&format!("{code:?}")) else {
+        let Some(qnum) = qnum(&format!("{code:?}")) else {
             tracing::debug!("no QEMU key for {code:?}");
             return;
         };
-        self.display.send(if pressed {
-            Input::KeyPress(qnum)
+        if pressed {
+            self.held.insert(qnum);
+            self.display.send(Input::KeyPress(qnum));
         } else {
-            Input::KeyRelease(qnum)
-        });
+            self.held.remove(&qnum);
+            self.display.send(Input::KeyRelease(qnum));
+        }
+    }
+
+    /// Lets go of every key the guest holds: the keyboard is leaving it, and a key released
+    /// elsewhere would stay down in the guest.
+    pub fn release_keys(&mut self) {
+        for qnum in self.held.drain() {
+            self.display.send(Input::KeyRelease(qnum));
+        }
+    }
+
+    /// The three keys the host would take for itself.
+    pub fn ctrl_alt_del(&self) {
+        let keys: Vec<u32> = ["ControlLeft", "AltLeft", "Delete"]
+            .into_iter()
+            .filter_map(qnum)
+            .collect();
+        for key in &keys {
+            self.display.send(Input::KeyPress(*key));
+        }
+        for key in keys.iter().rev() {
+            self.display.send(Input::KeyRelease(*key));
+        }
     }
 
     /// `x` and `y` in guest pixels.

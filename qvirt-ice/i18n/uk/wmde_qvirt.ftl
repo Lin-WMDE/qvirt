@@ -1,12 +1,20 @@
 app-title = QVirt
 no-machines = Віртуальних машин ще немає
 new-machine = Нова машина
+choose-machine = Виберіть машину
+loading = Завантаження...
+unknown = Невідомо
+
+## Розділи
+
+section-overview = Огляд
+section-screen = Екран
+section-log = Журнал
 
 ## Машина
 
 state-running = Працює
 state-stopped = Вимкнена
-show-screen = Екран
 start = Запустити
 shutdown = Вимкнути
 power-off = Вимкнути живлення
@@ -14,22 +22,48 @@ delete = Видалити
 delete-title = Видалити { $name }?
 delete-body = Машину буде видалено разом із диском. Цю дію не можна скасувати.
 
+## Огляд
+
+field-group = Група
+no-group = Без групи
+apply = Застосувати
+field-cpus = Процесори
+field-memory-size = Памʼять
+field-disk-size = Диск
+disk-usage = { $size } (зайнято { $used })
+field-iso = Образ ISO
+no-iso = Не вибрано
+field-machine-type = Тип машини
+field-firmware = Прошивка
+
+## Екран
+
+machine-stopped = Машину вимкнено
+waiting-screen = Очікування екрана...
+screen-detached = Екран в окремому вікні
+attach = Повернути
+detach = Відкріпити
+ctrl-alt-del = Ctrl+Alt+Del
+screen-hint-click = Клацніть по екрану, щоб керувати машиною
+screen-hint-captured = Клавіатура в машині. Правий Ctrl - повернути.
+
+## Журнал
+
+refresh = Оновити
+log-empty = Записів немає
+
 ## Нова машина
 
 create-title = Нова віртуальна машина
 field-name = Назва
-field-iso = Образ ISO
-no-iso = Не вибрано
 choose-iso = Вибрати...
 choose-iso-title = Виберіть образ ISO
 field-disk = Диск, ГБ
 field-memory = Памʼять, МБ
-field-cpus = Процесори
 create = Створити
 cancel = Скасувати
 
-## Екран і помилки
+## Помилки
 
-waiting-screen = Очікування екрана...
 error-title = Щось пішло не так
 ok = Гаразд

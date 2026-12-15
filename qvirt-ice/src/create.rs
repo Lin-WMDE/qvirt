@@ -11,6 +11,8 @@ use qvirt_lib::{DEFAULT_CPUS, DEFAULT_DISK_GIB, DEFAULT_MEMORY_MIB};
 pub struct Form {
     pub window: window::Id,
     pub name: String,
+    /// A group path; the selected machine's group to begin with.
+    pub group: String,
     pub iso: Option<PathBuf>,
     pub disk_gib: String,
     pub memory_mib: String,
@@ -24,6 +26,7 @@ pub struct Form {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
     pub name: String,
+    pub group: String,
     pub iso: String,
     pub disk_gib: u32,
     pub memory_mib: u32,
@@ -31,10 +34,11 @@ pub struct Request {
 }
 
 impl Form {
-    pub fn new(window: window::Id) -> Self {
+    pub fn new(window: window::Id, group: String) -> Self {
         Self {
             window,
             name: String::new(),
+            group,
             iso: None,
             disk_gib: DEFAULT_DISK_GIB.to_string(),
             memory_mib: DEFAULT_MEMORY_MIB.to_string(),
@@ -53,6 +57,7 @@ impl Form {
         }
         Some(Request {
             name: name.to_owned(),
+            group: self.group.clone(),
             iso: self
                 .iso
                 .as_ref()

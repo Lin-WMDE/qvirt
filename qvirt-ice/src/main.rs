@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! wmde-qvirt, the QVirt window for WMDE. A client of the daemon like every front end: the
-//! machines on the left, the chosen one on the right with what can be done to it; "New" opens
-//! a dialog, "Screen" a window with the guest's screen.
+//! wmde-qvirt, the QVirt window for WMDE. A client of the daemon like every front end, laid out
+//! after VirtualBox and Proxmox: the machines by group on the left, the sections of the chosen
+//! machine in the middle, the section with the machine's controls on the right. The screen is
+//! a section of the main window and can be detached into a window of its own.
 
 mod console;
 mod create;
 mod localize;
+mod view;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -14,15 +16,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cosmic::ApplicationExt;
-use cosmic::app::{Chrome, Core, Settings, Task, WindowPreset};
+use cosmic::app::{Core, Settings, Task, WindowPreset};
 use cosmic::iced::futures::{SinkExt, StreamExt, stream};
 use cosmic::iced::keyboard::{self, key};
-use cosmic::iced::{Alignment, ContentFit, Length, Limits, Point, Size, Subscription, event, mouse, window};
+use cosmic::iced::{Limits, Point, Size, Subscription, event, mouse, window};
 use cosmic::prelude::*;
-use cosmic::widget::{self, nav_bar};
+use cosmic::widget::{self, nav_bar, segmented_button};
 
 use qvirt_lib::display::Display;
-use qvirt_lib::{MachineInfo, ManagerProxy, State, describe};
+use qvirt_lib::tree::{self, Row};
+use qvirt_lib::{MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
 use crate::console::Console;
 use crate::create::Form;
@@ -32,12 +35,14 @@ use crate::create::Form;
 /// icon. The dialog and the screen windows carry it too, so they group with the main window.
 const APP_ID: &str = "fun.wmde.QVirt";
 
-const CREATE_WINDOW: WindowPreset = WindowPreset::dialog(Size::new(480.0, 420.0));
+const CREATE_WINDOW: WindowPreset = WindowPreset::dialog(Size::new(480.0, 470.0));
 const CONSOLE_WINDOW: WindowPreset =
     WindowPreset::utility(Size::new(1024.0, 800.0), Size::new(320.0, 240.0));
 
-/// How often a screen window takes a new frame: at most about 30 times a second.
+/// How often a screen takes a new frame: at most about 30 times a second.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+/// How much of a machine's journal the Log section shows.
+const LOG_LINES: u32 = 200;
 
 /// A display in a message: messages must be `Debug`.
 #[derive(Clone)]
@@ -49,14 +54,47 @@ impl std::fmt::Debug for Opened {
     }
 }
 
+/// The sections of a machine, the middle column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Overview,
+    Screen,
+    Log,
+}
+
+/// What a row of the machine tree stands for.
+#[derive(Clone, Debug)]
+enum NavItem {
+    Group(String),
+    Machine(String),
+}
+
+/// The screen of the selected machine.
+enum Screen {
+    /// No display is open for it.
+    Closed,
+    /// `OpenDisplay` is under way for this machine.
+    Opening(String),
+    Embedded(Console),
+    /// It is in this window of its own.
+    Detached(window::Id),
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
     Connected(Result<ManagerProxy<'static>, String>),
     Listed(Result<Vec<MachineInfo>, String>),
-    /// The daemon says a machine started, stopped, appeared or went.
+    /// The daemon says a machine started, stopped, appeared, went or moved.
     Changed,
     Done(Result<(), String>),
     DismissError,
+
+    Section(segmented_button::Entity),
+    Details(String, Result<MachineDetails, String>),
+    GroupInput(String),
+    GroupApply,
+    Log(String, Result<Vec<String>, String>),
+    RefreshLog,
 
     Start,
     Shutdown,
@@ -64,11 +102,14 @@ pub enum Message {
     Delete,
     DeleteConfirmed,
     DeleteCancelled,
-    Show,
+    CtrlAltDel,
+    Detach,
+    Attach,
     DisplayOpened(String, Result<Opened, String>),
 
     New,
     FormName(String),
+    FormGroup(String),
     FormDisk(String),
     FormMemory(String),
     FormCpus(String),
@@ -79,9 +120,15 @@ pub enum Message {
 
     Tick,
     Key(window::Id, key::Physical, bool),
+    Button(window::Id, mouse::Button, bool),
+    Unfocused(window::Id),
+    /// A click on the embedded screen: the keyboard goes to the machine.
+    Capture,
+    ScreenPointer(Point),
+    ScreenInside(bool),
+    ScreenScroll(mouse::ScrollDelta),
     Pointer(window::Id, Point),
     PointerInside(window::Id, bool),
-    Button(window::Id, mouse::Button, bool),
     Scroll(window::Id, mouse::ScrollDelta),
 
     WindowClose(window::Id),
@@ -94,33 +141,56 @@ pub enum Message {
 struct App {
     core: Core,
     nav: nav_bar::Model,
+    sections: segmented_button::SingleSelectModel,
     machines: Vec<MachineInfo>,
+    collapsed: HashSet<String>,
+    /// The uuid of the selected machine.
+    selected: Option<String>,
+    section: Section,
     manager: Option<ManagerProxy<'static>>,
     /// An action is under way; the buttons wait for it.
     busy: bool,
     error: Option<String>,
     confirm_delete: Option<MachineInfo>,
     form: Option<Form>,
-    consoles: HashMap<window::Id, Console>,
+    details: Option<(String, MachineDetails)>,
+    group_input: String,
+    log: Option<(String, Vec<String>)>,
+    screen: Screen,
+    /// The keyboard goes to the embedded screen.
+    captured: bool,
+    /// Screens in windows of their own.
+    windows: HashMap<window::Id, Console>,
     /// The machine to select when the list comes back: the one just created.
-    select: Option<String>,
-    /// Machines whose screen is being opened.
-    opening: HashSet<String>,
+    select_after_list: Option<String>,
 }
 
 impl App {
-    fn selected(&self) -> Option<&MachineInfo> {
-        let uuid = self.nav.active_data::<String>()?;
+    fn selected_machine(&self) -> Option<&MachineInfo> {
+        let uuid = self.selected.as_ref()?;
         self.machines.iter().find(|machine| &machine.uuid == uuid)
     }
 
-    fn list(&self) -> Task<Message> {
+    fn running(&self, uuid: &str) -> bool {
+        self.machines
+            .iter()
+            .any(|machine| machine.uuid == uuid && machine.state() == Some(State::Running))
+    }
+
+    fn call<F, Fut, T>(&self, call: F, done: fn(Result<T, String>) -> Message) -> Task<Message>
+    where
+        F: FnOnce(ManagerProxy<'static>) -> Fut + Send + 'static,
+        Fut: Future<Output = zbus::Result<T>> + Send + 'static,
+        T: Send + 'static,
+    {
         let Some(manager) = self.manager.clone() else {
             return Task::none();
         };
-        cosmic::task::future(async move {
-            Message::Listed(manager.list_machines().await.map_err(|error| describe(&error)))
-        })
+        cosmic::task::future(async move { done(call(manager).await.map_err(|error| describe(&error))) })
+    }
+
+    fn list(&self) -> Task<Message> {
+        self.call(|manager| async move { manager.list_machines().await }, Message::Listed)
     }
 
     /// Runs a call on the selected machine and reports with `Done`.
@@ -129,272 +199,248 @@ impl App {
         F: FnOnce(ManagerProxy<'static>, String) -> Fut + Send + 'static,
         Fut: Future<Output = zbus::Result<()>> + Send + 'static,
     {
-        let (Some(manager), Some(machine)) = (self.manager.clone(), self.selected()) else {
+        let Some(uuid) = self.selected.clone() else {
             return Task::none();
         };
-        let uuid = machine.uuid.clone();
         self.busy = true;
+        self.call(move |manager| call(manager, uuid), Message::Done)
+    }
+
+    fn load_details(&self) -> Task<Message> {
+        let Some(uuid) = self.selected.clone() else {
+            return Task::none();
+        };
+        let Some(manager) = self.manager.clone() else {
+            return Task::none();
+        };
         cosmic::task::future(async move {
-            Message::Done(call(manager, uuid).await.map_err(|error| describe(&error)))
+            let details = manager.machine_details(&uuid).await.map_err(|error| describe(&error));
+            Message::Details(uuid, details)
         })
     }
 
-    /// Rebuilds the navigation from `machines`, keeping the selection by uuid.
-    fn set_machines(&mut self, machines: Vec<MachineInfo>, select: Option<String>) {
-        let keep = select.or_else(|| self.nav.active_data::<String>().cloned());
+    fn load_log(&self) -> Task<Message> {
+        let (Some(uuid), Some(manager)) = (self.selected.clone(), self.manager.clone()) else {
+            return Task::none();
+        };
+        cosmic::task::future(async move {
+            let log = manager.log(&uuid, LOG_LINES).await.map_err(|error| describe(&error));
+            Message::Log(uuid, log)
+        })
+    }
+
+    /// Rebuilds the machine tree from `machines` and `collapsed`, keeping the selection.
+    fn rebuild_nav(&mut self) {
         self.nav.clear();
-        let mut active = None;
-        for machine in &machines {
-            let id = self
-                .nav
-                .insert()
-                .text(machine.name.clone())
-                .data(machine.uuid.clone())
-                .id();
-            if keep.as_ref() == Some(&machine.uuid) || active.is_none() {
-                active = Some(id);
+        for row in tree::rows(&self.machines, &self.collapsed) {
+            match row {
+                Row::Group {
+                    path,
+                    name,
+                    depth,
+                    collapsed,
+                } => {
+                    let icon = if collapsed {
+                        "pan-end-symbolic"
+                    } else {
+                        "pan-down-symbolic"
+                    };
+                    self.nav
+                        .insert()
+                        .text(name)
+                        .icon(widget::icon::from_name(icon))
+                        .indent(depth)
+                        .data(NavItem::Group(path));
+                }
+                Row::Machine { uuid, name, depth } => {
+                    let icon = if self.running(&uuid) {
+                        "media-playback-start-symbolic"
+                    } else {
+                        "computer-symbolic"
+                    };
+                    let selected = self.selected.as_ref() == Some(&uuid);
+                    let id = self
+                        .nav
+                        .insert()
+                        .text(name)
+                        .icon(widget::icon::from_name(icon))
+                        .indent(depth)
+                        .data(NavItem::Machine(uuid))
+                        .id();
+                    if selected {
+                        self.nav.activate(id);
+                    }
+                }
             }
         }
-        if let Some(id) = active {
-            self.nav.activate(id);
-        }
-        self.machines = machines;
     }
 
-    fn view_form<'a>(&'a self, id: window::Id, form: &'a Form) -> Element<'a, Message> {
-        let spacing = cosmic::theme::spacing();
-        let field = |label: String, value: &'a str, on_input: fn(String) -> Message| {
-            widget::settings::item(label, widget::text_input("", value).on_input(on_input).width(Length::Fixed(160.0)))
-        };
-        let iso = form.iso.as_ref().map_or_else(
-            || fl!("no-iso"),
-            |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
-        );
-        let mut content = vec![
-            widget::settings::item(
-                fl!("field-name"),
-                widget::text_input("", &form.name)
-                    .on_input(Message::FormName)
-                    .width(Length::Fixed(240.0)),
-            )
-            .into(),
-            widget::settings::item(
-                fl!("field-iso"),
-                widget::row::with_children(vec![
-                    widget::text::body(iso).into(),
-                    widget::button::standard(fl!("choose-iso"))
-                        .on_press_maybe((!form.busy).then_some(Message::FormChooseIso))
-                        .into(),
-                ])
-                .spacing(spacing.space_xs)
-                .align_y(Alignment::Center),
-            )
-            .into(),
-            field(fl!("field-disk"), &form.disk_gib, Message::FormDisk).into(),
-            field(fl!("field-memory"), &form.memory_mib, Message::FormMemory).into(),
-            field(fl!("field-cpus"), &form.cpus, Message::FormCpus).into(),
-        ];
-        if let Some(error) = &form.error {
-            content.push(widget::text::body(error.as_str()).into());
+    /// Makes `uuid` the selected machine and loads what its sections show.
+    fn select(&mut self, uuid: Option<String>) -> Task<Message> {
+        if self.selected == uuid {
+            return Task::none();
         }
-        content.push(widget::space::vertical().into());
-        content.push(
-            widget::row::with_children(vec![
-                widget::space::horizontal().into(),
-                widget::button::standard(fl!("cancel"))
-                    .on_press(Message::WindowClose(id))
-                    .into(),
-                widget::button::suggested(fl!("create"))
-                    .on_press_maybe(
-                        (!form.busy && form.request().is_some()).then_some(Message::FormSubmit),
-                    )
-                    .into(),
-            ])
-            .spacing(spacing.space_xs)
-            .into(),
-        );
-        let body = widget::column::with_children(content)
-            .spacing(spacing.space_s)
-            .padding(spacing.space_m)
-            .height(Length::Fill);
-        CREATE_WINDOW.view(
-            &self.core,
-            id,
-            Chrome::dialog(fl!("create-title"), Message::WindowClose(id), Message::WindowDrag(id)),
-            body,
-        )
+        self.release_keyboard();
+        self.selected = uuid;
+        self.details = None;
+        self.log = None;
+        self.group_input = self
+            .selected_machine()
+            .map(|machine| machine.group.clone())
+            .unwrap_or_default();
+        self.rebuild_nav();
+        Task::batch([self.load_section(), self.sync_screen()])
     }
 
-    fn view_console<'a>(&'a self, id: window::Id, console: &'a Console) -> Element<'a, Message> {
-        let body: Element<'a, Message> = match &console.image {
-            None => widget::container(widget::text::body(fl!("waiting-screen")))
-                .center(Length::Fill)
-                .into(),
-            Some((handle, width, height)) => {
-                let (handle, width, height) = (handle.clone(), *width, *height);
-                widget::responsive(move |size| {
-                    // reason: frame sizes of a few thousand pixels are exact in f32.
-                    #[allow(clippy::cast_precision_loss)]
-                    let (width, height) = (width as f32, height as f32);
-                    let scale = (size.width / width).min(size.height / height);
-                    let image = widget::image(handle.clone())
-                        .width(width * scale)
-                        .height(height * scale)
-                        .content_fit(ContentFit::Fill);
-                    let area = widget::mouse_area(image)
-                        .on_move(move |point| {
-                            Message::Pointer(id, Point::new(point.x / scale, point.y / scale))
-                        })
-                        .on_enter(Message::PointerInside(id, true))
-                        .on_exit(Message::PointerInside(id, false))
-                        .on_scroll(move |delta| Message::Scroll(id, delta));
-                    widget::container(area).center(Length::Fill).into()
-                })
-                .into()
-            }
+    /// What the current section needs from the daemon.
+    fn load_section(&self) -> Task<Message> {
+        match self.section {
+            Section::Overview => self.load_details(),
+            Section::Log => self.load_log(),
+            Section::Screen => Task::none(),
+        }
+    }
+
+    /// Brings the screen in line with the selection, the section and the machine's state: opens
+    /// the display of a running machine when the Screen section shows it, closes a display that
+    /// belongs to another machine or to a stopped one.
+    fn sync_screen(&mut self) -> Task<Message> {
+        let selected = self
+            .selected_machine()
+            .map(|machine| (machine.uuid.clone(), machine.state() == Some(State::Running)));
+        let Some((uuid, running)) = selected else {
+            self.close_screen();
+            return Task::none();
         };
-        CONSOLE_WINDOW.view(
-            &self.core,
-            id,
-            Chrome::normal(
-                console.name.as_str(),
-                Message::WindowClose(id),
-                Message::WindowDrag(id),
-                Message::WindowMinimize(id),
-                Message::WindowMaximize(id),
-            ),
-            body,
-        )
+        if let Some(id) = self
+            .windows
+            .iter()
+            .find(|(_, console)| console.uuid == uuid)
+            .map(|(id, _)| *id)
+        {
+            self.close_screen();
+            self.screen = Screen::Detached(id);
+            return Task::none();
+        }
+        let current = match &self.screen {
+            Screen::Embedded(console) => Some(console.uuid.as_str()),
+            Screen::Opening(opening) => Some(opening.as_str()),
+            Screen::Closed | Screen::Detached(_) => None,
+        };
+        if running && current == Some(uuid.as_str()) {
+            return Task::none();
+        }
+        self.close_screen();
+        if !running || self.section != Section::Screen {
+            return Task::none();
+        }
+        let Some(manager) = self.manager.clone() else {
+            return Task::none();
+        };
+        self.screen = Screen::Opening(uuid.clone());
+        cosmic::task::future(async move {
+            let opened = async {
+                let socket = manager.open_display(&uuid).await?;
+                Display::connect(std::os::fd::OwnedFd::from(socket)).await
+            };
+            let opened = opened
+                .await
+                .map(|display| Opened(Arc::new(display)))
+                .map_err(|error| describe(&error));
+            Message::DisplayOpened(uuid, opened)
+        })
+    }
+
+    /// Drops the embedded display; a detached one stays with its window.
+    fn close_screen(&mut self) {
+        self.release_keyboard();
+        self.screen = Screen::Closed;
+    }
+
+    /// The keyboard back to the window, with every key the guest holds let go of.
+    fn release_keyboard(&mut self) {
+        if !self.captured {
+            return;
+        }
+        self.captured = false;
+        self.core.set_keyboard_nav(true);
+        if let Screen::Embedded(console) = &mut self.screen {
+            console.release_keys();
+        }
+    }
+
+    /// The screen a window event is for: a window of its own, or the embedded one for the main
+    /// window.
+    fn console_mut(&mut self, id: window::Id) -> Option<&mut Console> {
+        if self.windows.contains_key(&id) {
+            return self.windows.get_mut(&id);
+        }
+        if Some(id) != self.core.main_window_id() {
+            return None;
+        }
+        match &mut self.screen {
+            Screen::Embedded(console) => Some(console),
+            _ => None,
+        }
+    }
+
+    fn embedded(&mut self) -> Option<&mut Console> {
+        match &mut self.screen {
+            Screen::Embedded(console) => Some(console),
+            _ => None,
+        }
+    }
+
+    /// The selected machine's screen, wherever it is.
+    fn selected_console(&self) -> Option<&Console> {
+        match &self.screen {
+            Screen::Embedded(console) => Some(console),
+            Screen::Detached(id) => self.windows.get(id),
+            _ => None,
+        }
     }
 
     fn open_form(&mut self) -> Task<Message> {
         if self.form.is_some() {
             return Task::none();
         }
+        let group = self
+            .selected_machine()
+            .map(|machine| machine.group.clone())
+            .unwrap_or_default();
         let (id, open) = window::open(CREATE_WINDOW.settings(APP_ID));
-        self.form = Some(Form::new(id));
+        self.form = Some(Form::new(id, group));
         // The title the compositor shows is read once, when the window opens.
         let _ = self.set_window_title(fl!("create-title"), id);
         open.map(|_| cosmic::action::none())
     }
 
-    fn open_console(&mut self, uuid: String, display: Arc<Display>) -> Task<Message> {
-        let name = self
-            .machines
-            .iter()
-            .find(|machine| machine.uuid == uuid)
-            .map_or_else(|| uuid.clone(), |machine| machine.name.clone());
+    /// Moves the embedded screen into a window of its own.
+    fn detach(&mut self) -> Task<Message> {
+        self.release_keyboard();
+        let Screen::Embedded(console) = std::mem::replace(&mut self.screen, Screen::Closed) else {
+            return Task::none();
+        };
         let (id, open) = window::open(CONSOLE_WINDOW.settings(APP_ID));
-        let _ = self.set_window_title(name.clone(), id);
-        self.consoles.insert(id, Console::new(uuid, name, display));
+        let _ = self.set_window_title(console.name.clone(), id);
+        self.windows.insert(id, console);
+        self.screen = Screen::Detached(id);
         open.map(|_| cosmic::action::none())
     }
 
     /// Closes the screen windows of machines that no longer run.
-    fn close_stopped_consoles(&mut self) -> Task<Message> {
-        let running = |uuid: &str| {
-            self.machines
-                .iter()
-                .any(|machine| machine.uuid == uuid && machine.state() == Some(State::Running))
-        };
+    fn close_stopped_windows(&self) -> Task<Message> {
         let gone: Vec<window::Id> = self
-            .consoles
+            .windows
             .iter()
-            .filter(|(_, console)| !running(&console.uuid))
+            .filter(|(_, console)| !self.running(&console.uuid))
             .map(|(id, _)| *id)
             .collect();
         Task::batch(gone.into_iter().map(window::close))
     }
-}
-
-impl cosmic::Application for App {
-    type Executor = cosmic::executor::Default;
-    type Flags = ();
-    type Message = Message;
-
-    const APP_ID: &'static str = APP_ID;
-
-    fn core(&self) -> &Core {
-        &self.core
-    }
-
-    fn core_mut(&mut self) -> &mut Core {
-        &mut self.core
-    }
-
-    fn init(mut core: Core, (): Self::Flags) -> (Self, Task<Self::Message>) {
-        core.window.title_bar = cosmic::app::TitleBar::Normal;
-        let mut app = App {
-            core,
-            nav: nav_bar::Model::default(),
-            machines: Vec::new(),
-            manager: None,
-            busy: false,
-            error: None,
-            confirm_delete: None,
-            form: None,
-            consoles: HashMap::new(),
-            select: None,
-            opening: HashSet::new(),
-        };
-        let title = match app.core.main_window_id() {
-            Some(id) => app.set_window_title(fl!("app-title"), id),
-            None => Task::none(),
-        };
-        let connect = cosmic::task::future(async {
-            let connected = async {
-                let connection = zbus::Connection::session().await?;
-                ManagerProxy::new(&connection).await
-            };
-            Message::Connected(connected.await.map_err(|error| describe(&error)))
-        });
-        (app, Task::batch([title, connect]))
-    }
-
-    fn header_strip(&self) -> Vec<Element<'_, Self::Message>> {
-        vec![
-            widget::button::text(fl!("new-machine"))
-                .on_press_maybe(self.manager.as_ref().map(|_| Message::New))
-                .into(),
-        ]
-    }
-
-    fn nav_model(&self) -> Option<&nav_bar::Model> {
-        (!self.machines.is_empty()).then_some(&self.nav)
-    }
-
-    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Self::Message> {
-        self.nav.activate(id);
-        Task::none()
-    }
-
-    fn dialog(&self) -> Option<Element<'_, Self::Message>> {
-        if let Some(error) = &self.error {
-            return Some(
-                widget::dialog()
-                    .title(fl!("error-title"))
-                    .body(error.as_str())
-                    .primary_action(widget::button::standard(fl!("ok")).on_press(Message::DismissError))
-                    .into(),
-            );
-        }
-        let machine = self.confirm_delete.as_ref()?;
-        Some(
-            widget::dialog()
-                .title(fl!("delete-title", name = machine.name.as_str()))
-                .body(fl!("delete-body"))
-                .primary_action(
-                    widget::button::destructive(fl!("delete")).on_press(Message::DeleteConfirmed),
-                )
-                .secondary_action(
-                    widget::button::standard(fl!("cancel")).on_press(Message::DeleteCancelled),
-                )
-                .into(),
-        )
-    }
 
     #[allow(clippy::too_many_lines)] // one arm per message, each a few lines
-    fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Connected(Ok(manager)) => {
                 self.manager = Some(manager);
@@ -405,14 +451,65 @@ impl cosmic::Application for App {
                 self.error = Some(error);
             }
             Message::Listed(Ok(machines)) => {
-                let select = self.select.take();
-                self.set_machines(machines, select);
-                return self.close_stopped_consoles();
+                self.machines = machines;
+                let wanted = self.select_after_list.take().or_else(|| self.selected.clone());
+                let keep = wanted.filter(|uuid| self.machines.iter().any(|m| &m.uuid == uuid));
+                let first = || {
+                    tree::rows(&self.machines, &HashSet::new())
+                        .into_iter()
+                        .find_map(|row| match row {
+                            Row::Machine { uuid, .. } => Some(uuid),
+                            Row::Group { .. } => None,
+                        })
+                };
+                let next = keep.or_else(first);
+                let reselect = next != self.selected;
+                let task = if reselect {
+                    self.select(next)
+                } else {
+                    self.rebuild_nav();
+                    if let Some(machine) = self.selected_machine() {
+                        // Another front end may have moved it.
+                        if !self.group_input_dirty() {
+                            self.group_input = machine.group.clone();
+                        }
+                    }
+                    Task::batch([self.load_section(), self.sync_screen()])
+                };
+                return Task::batch([task, self.close_stopped_windows()]);
             }
-            Message::Listed(Err(error)) => self.error = Some(error),
+            Message::Listed(Err(error)) | Message::Details(_, Err(error)) | Message::Log(_, Err(error)) => {
+                self.error = Some(error);
+            }
             Message::Changed => return self.list(),
             Message::Done(Ok(())) => self.busy = false,
             Message::DismissError => self.error = None,
+
+            Message::Section(id) => {
+                let Some(section) = self.sections.data::<Section>(id).copied() else {
+                    return Task::none();
+                };
+                self.sections.activate(id);
+                self.release_keyboard();
+                self.section = section;
+                return Task::batch([self.load_section(), self.sync_screen()]);
+            }
+            Message::Details(uuid, Ok(details)) => {
+                if self.selected.as_ref() == Some(&uuid) {
+                    self.details = Some((uuid, details));
+                }
+            }
+            Message::GroupInput(text) => self.group_input = text,
+            Message::GroupApply => {
+                let group = self.group_input.clone();
+                return self.act(move |manager, uuid| async move { manager.set_group(&uuid, &group).await });
+            }
+            Message::Log(uuid, Ok(lines)) => {
+                if self.selected.as_ref() == Some(&uuid) {
+                    self.log = Some((uuid, lines));
+                }
+            }
+            Message::RefreshLog => return self.load_log(),
 
             Message::Start => return self.act(|manager, uuid| async move { manager.start(&uuid).await }),
             Message::Shutdown => {
@@ -421,49 +518,48 @@ impl cosmic::Application for App {
             Message::PowerOff => {
                 return self.act(|manager, uuid| async move { manager.power_off(&uuid).await });
             }
-            Message::Delete => self.confirm_delete = self.selected().cloned(),
+            Message::Delete => self.confirm_delete = self.selected_machine().cloned(),
             Message::DeleteCancelled => self.confirm_delete = None,
             Message::DeleteConfirmed => {
-                let (Some(manager), Some(machine)) = (self.manager.clone(), self.confirm_delete.take())
-                else {
+                let Some(machine) = self.confirm_delete.take() else {
                     return Task::none();
                 };
                 self.busy = true;
-                return cosmic::task::future(async move {
-                    Message::Done(
-                        manager
-                            .delete_machine(&machine.uuid)
-                            .await
-                            .map_err(|error| describe(&error)),
-                    )
-                });
+                return self.call(
+                    move |manager| async move { manager.delete_machine(&machine.uuid).await },
+                    Message::Done,
+                );
             }
-            Message::Show => {
-                let (Some(manager), Some(machine)) = (self.manager.clone(), self.selected()) else {
-                    return Task::none();
-                };
-                let uuid = machine.uuid.clone();
-                if self.opening.contains(&uuid) || self.consoles.values().any(|console| console.uuid == uuid) {
-                    return Task::none();
+            Message::CtrlAltDel => {
+                if let Some(console) = self.selected_console() {
+                    console.ctrl_alt_del();
                 }
-                self.opening.insert(uuid.clone());
-                return cosmic::task::future(async move {
-                    let opened = async {
-                        let socket = manager.open_display(&uuid).await?;
-                        Display::connect(std::os::fd::OwnedFd::from(socket)).await
-                    };
-                    let opened = opened
-                        .await
-                        .map(|display| Opened(Arc::new(display)))
-                        .map_err(|error| describe(&error));
-                    Message::DisplayOpened(uuid, opened)
-                });
+            }
+            Message::Detach => return self.detach(),
+            Message::Attach => {
+                if let Screen::Detached(id) = self.screen {
+                    return window::close(id);
+                }
             }
             Message::DisplayOpened(uuid, opened) => {
-                self.opening.remove(&uuid);
+                let wanted = matches!(&self.screen, Screen::Opening(opening) if *opening == uuid);
                 match opened {
-                    Ok(Opened(display)) => return self.open_console(uuid, display),
-                    Err(error) => self.error = Some(error),
+                    Ok(Opened(display)) if wanted => {
+                        let name = self
+                            .machines
+                            .iter()
+                            .find(|machine| machine.uuid == uuid)
+                            .map_or_else(|| uuid.clone(), |machine| machine.name.clone());
+                        self.screen = Screen::Embedded(Console::new(uuid, name, display));
+                    }
+                    // Opened for a machine no longer shown: dropping it closes the connection.
+                    Ok(_) => {}
+                    Err(error) => {
+                        if wanted {
+                            self.screen = Screen::Closed;
+                        }
+                        self.error = Some(error);
+                    }
                 }
             }
 
@@ -471,6 +567,11 @@ impl cosmic::Application for App {
             Message::FormName(text) => {
                 if let Some(form) = self.form.as_mut() {
                     form.name = text;
+                }
+            }
+            Message::FormGroup(text) => {
+                if let Some(form) = self.form.as_mut() {
+                    form.group = text;
                 }
             }
             Message::FormDisk(text) => {
@@ -507,7 +608,7 @@ impl cosmic::Application for App {
             }
             Message::FormIso(None) => {}
             Message::FormSubmit => {
-                let (Some(manager), Some(form)) = (self.manager.clone(), self.form.as_mut()) else {
+                let Some(form) = self.form.as_mut() else {
                     return Task::none();
                 };
                 let Some(request) = form.request() else {
@@ -515,27 +616,28 @@ impl cosmic::Application for App {
                 };
                 form.busy = true;
                 form.error = None;
-                return cosmic::task::future(async move {
-                    Message::Created(
+                return self.call(
+                    move |manager| async move {
                         manager
                             .create_machine(
                                 &request.name,
+                                &request.group,
                                 &request.iso,
                                 request.disk_gib,
                                 request.memory_mib,
                                 request.cpus,
                             )
                             .await
-                            .map_err(|error| describe(&error)),
-                    )
-                });
+                    },
+                    Message::Created,
+                );
             }
             Message::Created(Ok(uuid)) => {
                 let close = self
                     .form
                     .take()
                     .map_or_else(Task::none, |form| window::close(form.window));
-                self.select = Some(uuid);
+                self.select_after_list = Some(uuid);
                 return Task::batch([close, self.list()]);
             }
             Message::Created(Err(error)) => {
@@ -545,29 +647,71 @@ impl cosmic::Application for App {
                 }
             }
 
-            Message::Tick => self.consoles.values_mut().for_each(Console::refresh),
+            Message::Tick => {
+                self.windows.values_mut().for_each(Console::refresh);
+                if let Some(console) = self.embedded() {
+                    console.refresh();
+                }
+            }
             Message::Key(id, physical, pressed) => {
-                if let Some(console) = self.consoles.get(&id) {
-                    console.key(physical, pressed);
+                if self.windows.contains_key(&id) {
+                    if let Some(console) = self.windows.get_mut(&id) {
+                        console.key(physical, pressed);
+                    }
+                } else if self.captured && Some(id) == self.core.main_window_id() {
+                    // Right Ctrl is the window's own key while the keyboard is in the machine.
+                    if physical == key::Physical::Code(key::Code::ControlRight) {
+                        if pressed {
+                            self.release_keyboard();
+                        }
+                    } else if let Some(console) = self.embedded() {
+                        console.key(physical, pressed);
+                    }
+                }
+            }
+            Message::Button(id, button, pressed) => {
+                if let Some(console) = self.console_mut(id) {
+                    console.button(button, pressed);
+                }
+            }
+            Message::Unfocused(id) => {
+                if Some(id) == self.core.main_window_id() {
+                    self.release_keyboard();
+                }
+            }
+            Message::Capture => {
+                if self.embedded().is_some() && !self.captured {
+                    self.captured = true;
+                    self.core.set_keyboard_nav(false);
+                }
+            }
+            Message::ScreenPointer(point) => {
+                if let Some(console) = self.embedded() {
+                    console.pointer(point.x, point.y);
+                }
+            }
+            Message::ScreenInside(inside) => {
+                if let Some(console) = self.embedded() {
+                    console.pointer_inside = inside;
+                }
+            }
+            Message::ScreenScroll(delta) => {
+                if let Some(console) = self.embedded() {
+                    console.scroll(delta);
                 }
             }
             Message::Pointer(id, point) => {
-                if let Some(console) = self.consoles.get(&id) {
+                if let Some(console) = self.windows.get(&id) {
                     console.pointer(point.x, point.y);
                 }
             }
             Message::PointerInside(id, inside) => {
-                if let Some(console) = self.consoles.get_mut(&id) {
+                if let Some(console) = self.windows.get_mut(&id) {
                     console.pointer_inside = inside;
                 }
             }
-            Message::Button(id, button, pressed) => {
-                if let Some(console) = self.consoles.get(&id) {
-                    console.button(button, pressed);
-                }
-            }
             Message::Scroll(id, delta) => {
-                if let Some(console) = self.consoles.get(&id) {
+                if let Some(console) = self.windows.get(&id) {
                     console.scroll(delta);
                 }
             }
@@ -577,70 +721,150 @@ impl cosmic::Application for App {
             Message::WindowMinimize(id) => return self.core.minimize(Some(id)),
             Message::WindowMaximize(id) => return self.core.toggle_maximize(Some(id)),
             Message::WindowClosed(id) => {
-                self.consoles.remove(&id);
                 if self.form.as_ref().is_some_and(|form| form.window == id) {
                     self.form = None;
+                }
+                if let Some(mut console) = self.windows.remove(&id) {
+                    console.release_keys();
+                    if matches!(self.screen, Screen::Detached(detached) if detached == id) {
+                        // Back into the main window, on the same connection, if it still fits.
+                        let fits = self.selected.as_ref() == Some(&console.uuid)
+                            && self.running(&console.uuid)
+                            && self.section == Section::Screen;
+                        self.screen = if fits {
+                            console.pointer_inside = false;
+                            Screen::Embedded(console)
+                        } else {
+                            Screen::Closed
+                        };
+                        return self.sync_screen();
+                    }
                 }
             }
         }
         Task::none()
     }
 
+    /// The group field differs from the machine's group: someone is typing in it.
+    fn group_input_dirty(&self) -> bool {
+        self.details
+            .as_ref()
+            .is_some_and(|(_, details)| details.group != self.group_input)
+    }
+}
+
+impl cosmic::Application for App {
+    type Executor = cosmic::executor::Default;
+    type Flags = ();
+    type Message = Message;
+
+    const APP_ID: &'static str = APP_ID;
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn init(mut core: Core, (): Self::Flags) -> (Self, Task<Self::Message>) {
+        core.window.title_bar = cosmic::app::TitleBar::Normal;
+        let mut sections = segmented_button::SingleSelectModel::default();
+        let overview = sections
+            .insert()
+            .text(fl!("section-overview"))
+            .icon(widget::icon::from_name("view-list-symbolic"))
+            .data(Section::Overview)
+            .id();
+        sections
+            .insert()
+            .text(fl!("section-screen"))
+            .icon(widget::icon::from_name("video-display-symbolic"))
+            .data(Section::Screen);
+        sections
+            .insert()
+            .text(fl!("section-log"))
+            .icon(widget::icon::from_name("text-x-generic-symbolic"))
+            .data(Section::Log);
+        sections.activate(overview);
+        let mut app = App {
+            core,
+            nav: nav_bar::Model::default(),
+            sections,
+            machines: Vec::new(),
+            collapsed: HashSet::new(),
+            selected: None,
+            section: Section::Overview,
+            manager: None,
+            busy: false,
+            error: None,
+            confirm_delete: None,
+            form: None,
+            details: None,
+            group_input: String::new(),
+            log: None,
+            screen: Screen::Closed,
+            captured: false,
+            windows: HashMap::new(),
+            select_after_list: None,
+        };
+        let title = match app.core.main_window_id() {
+            Some(id) => app.set_window_title(fl!("app-title"), id),
+            None => Task::none(),
+        };
+        let connect = cosmic::task::future(async {
+            let connected = async {
+                let connection = zbus::Connection::session().await?;
+                ManagerProxy::new(&connection).await
+            };
+            Message::Connected(connected.await.map_err(|error| describe(&error)))
+        });
+        (app, Task::batch([title, connect]))
+    }
+
+    fn header_strip(&self) -> Vec<Element<'_, Self::Message>> {
+        vec![
+            widget::button::text(fl!("new-machine"))
+                .on_press_maybe(self.manager.as_ref().map(|_| Message::New))
+                .into(),
+        ]
+    }
+
+    fn nav_model(&self) -> Option<&nav_bar::Model> {
+        (!self.machines.is_empty()).then_some(&self.nav)
+    }
+
+    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Self::Message> {
+        match self.nav.data::<NavItem>(id).cloned() {
+            Some(NavItem::Group(path)) => {
+                // A group row folds and unfolds; the selection stays on its machine.
+                if !self.collapsed.remove(&path) {
+                    self.collapsed.insert(path);
+                }
+                self.rebuild_nav();
+                Task::none()
+            }
+            Some(NavItem::Machine(uuid)) => self.select(Some(uuid)),
+            None => Task::none(),
+        }
+    }
+
+    fn dialog(&self) -> Option<Element<'_, Self::Message>> {
+        self.view_dialog()
+    }
+
+    fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
+        self.handle(message)
+    }
+
     fn view(&self) -> Element<'_, Self::Message> {
-        let spacing = cosmic::theme::spacing();
-        let Some(machine) = self.selected() else {
-            return widget::container(
-                widget::column::with_children(vec![
-                    widget::text::body(fl!("no-machines")).into(),
-                    widget::button::standard(fl!("new-machine"))
-                        .on_press_maybe(self.manager.as_ref().map(|_| Message::New))
-                        .into(),
-                ])
-                .spacing(spacing.space_s)
-                .align_x(Alignment::Center),
-            )
-            .center(Length::Fill)
-            .into();
-        };
-        let running = machine.state() == Some(State::Running);
-        let idle = !self.busy;
-        let state = if running {
-            fl!("state-running")
-        } else {
-            fl!("state-stopped")
-        };
-        let actions = widget::row::with_children(vec![
-            widget::button::suggested(fl!("show-screen"))
-                .on_press_maybe((idle && running).then_some(Message::Show))
-                .into(),
-            widget::button::standard(fl!("start"))
-                .on_press_maybe((idle && !running).then_some(Message::Start))
-                .into(),
-            widget::button::standard(fl!("shutdown"))
-                .on_press_maybe((idle && running).then_some(Message::Shutdown))
-                .into(),
-            widget::button::standard(fl!("power-off"))
-                .on_press_maybe((idle && running).then_some(Message::PowerOff))
-                .into(),
-            widget::button::destructive(fl!("delete"))
-                .on_press_maybe((idle && !running).then_some(Message::Delete))
-                .into(),
-        ])
-        .spacing(spacing.space_xs);
-        widget::column::with_children(vec![
-            widget::text::title3(machine.name.as_str()).into(),
-            widget::text::body(state).into(),
-            actions.into(),
-        ])
-        .spacing(spacing.space_m)
-        .padding(spacing.space_l)
-        .width(Length::Fill)
-        .into()
+        self.view_main()
     }
 
     fn view_window(&self, id: window::Id) -> Element<'_, Self::Message> {
-        if let Some(console) = self.consoles.get(&id) {
-            return self.view_console(id, console);
+        if let Some(console) = self.windows.get(&id) {
+            return self.view_console_window(id, console);
         }
         if let Some(form) = self.form.as_ref().filter(|form| form.window == id) {
             return self.view_form(id, form);
@@ -669,10 +893,11 @@ impl cosmic::Application for App {
                 cosmic::iced::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
                     Some(Message::Button(id, button, false))
                 }
+                cosmic::iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
                 _ => None,
             }),
         ];
-        if !self.consoles.is_empty() {
+        if !self.windows.is_empty() || matches!(self.screen, Screen::Embedded(_)) {
             subscriptions.push(cosmic::iced::time::every(FRAME_INTERVAL).map(|_| Message::Tick));
         }
         Subscription::batch(subscriptions)
@@ -711,7 +936,7 @@ fn main() -> cosmic::iced::Result {
     localize::localize();
 
     let settings = Settings::default()
-        .size(Size::new(900.0, 600.0))
-        .size_limits(Limits::NONE.min_width(480.0).min_height(320.0));
+        .size(Size::new(1280.0, 800.0))
+        .size_limits(Limits::NONE.min_width(900.0).min_height(560.0));
     cosmic::app::run::<App>(settings, ())
 }

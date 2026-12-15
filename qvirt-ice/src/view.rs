@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What the windows draw: the main window's sections column and content, the dialogs, the
+//! New form and a screen in a window of its own.
+
+use std::path::Path;
+
+use cosmic::app::Chrome;
+use cosmic::iced::{Alignment, ContentFit, Length, Point, mouse, window};
+use cosmic::prelude::*;
+use cosmic::widget::{self, segmented_button};
+
+use qvirt_lib::{MachineInfo, State};
+
+use crate::console::Console;
+use crate::create::Form;
+use crate::fl;
+use crate::{App, CONSOLE_WINDOW, CREATE_WINDOW, Message, Screen, Section};
+
+/// The width of the sections column.
+const SECTIONS_WIDTH: f32 = 180.0;
+
+impl App {
+    pub(crate) fn view_main(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        if self.machines.is_empty() {
+            return centered(vec![
+                widget::text::body(fl!("no-machines")).into(),
+                widget::button::standard(fl!("new-machine"))
+                    .on_press_maybe(self.manager.as_ref().map(|_| Message::New))
+                    .into(),
+            ]);
+        }
+        let Some(machine) = self.selected_machine() else {
+            return centered(vec![widget::text::body(fl!("choose-machine")).into()]);
+        };
+        let sections = widget::container(
+            segmented_button::vertical(&self.sections)
+                .on_activate(Message::Section)
+                .button_height(32)
+                .button_spacing(spacing.space_xxs),
+        )
+        .padding(spacing.space_xxs)
+        .width(Length::Fixed(SECTIONS_WIDTH))
+        .height(Length::Fill);
+        let body = match self.section {
+            Section::Overview => self.view_overview(),
+            Section::Screen => self.view_screen(machine),
+            Section::Log => self.view_log(),
+        };
+        let content = widget::column::with_children(vec![self.view_header(machine), body])
+            .spacing(spacing.space_m)
+            .padding(spacing.space_m)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        widget::row::with_children(vec![
+            sections.into(),
+            widget::divider::vertical::default().into(),
+            content.into(),
+        ])
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// The machine's name and state, and the buttons that act on it.
+    fn view_header<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let running = machine.state() == Some(State::Running);
+        let idle = !self.busy;
+        let state = if running {
+            fl!("state-running")
+        } else {
+            fl!("state-stopped")
+        };
+        let mut buttons: Vec<Element<'a, Message>> = vec![
+            widget::button::standard(fl!("start"))
+                .on_press_maybe((idle && !running).then_some(Message::Start))
+                .into(),
+            widget::button::standard(fl!("shutdown"))
+                .on_press_maybe((idle && running).then_some(Message::Shutdown))
+                .into(),
+            widget::button::standard(fl!("power-off"))
+                .on_press_maybe((idle && running).then_some(Message::PowerOff))
+                .into(),
+            widget::button::destructive(fl!("delete"))
+                .on_press_maybe((idle && !running).then_some(Message::Delete))
+                .into(),
+        ];
+        if self.section == Section::Screen {
+            buttons.push(
+                widget::button::standard(fl!("ctrl-alt-del"))
+                    .on_press_maybe(self.selected_console().map(|_| Message::CtrlAltDel))
+                    .into(),
+            );
+            buttons.push(
+                widget::button::standard(fl!("detach"))
+                    .on_press_maybe(matches!(self.screen, Screen::Embedded(_)).then_some(Message::Detach))
+                    .into(),
+            );
+        }
+        widget::row::with_children(vec![
+            widget::column::with_children(vec![
+                widget::text::title3(machine.name.as_str()).into(),
+                widget::text::body(state).into(),
+            ])
+            .width(Length::Fill)
+            .into(),
+            widget::row::with_children(buttons)
+                .spacing(spacing.space_xs)
+                .into(),
+        ])
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn view_overview(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let Some((_, details)) = &self.details else {
+            return widget::text::body(fl!("loading")).into();
+        };
+        let mib = u64::from(details.memory_mib) * 1024 * 1024;
+        let disk = if details.disk_bytes == 0 {
+            fl!("unknown")
+        } else {
+            fl!(
+                "disk-usage",
+                size = cosmic::units::size(details.disk_bytes),
+                used = cosmic::units::size(details.disk_used_bytes)
+            )
+        };
+        let iso = if details.iso.is_empty() {
+            fl!("no-iso")
+        } else {
+            file_name(&details.iso)
+        };
+        let group = widget::row::with_children(vec![
+            widget::text_input(fl!("no-group"), &self.group_input)
+                .on_input(Message::GroupInput)
+                .on_submit(|_| Message::GroupApply)
+                .width(Length::Fixed(240.0))
+                .into(),
+            widget::button::standard(fl!("apply"))
+                .on_press_maybe(
+                    (!self.busy && self.group_input.trim() != details.group).then_some(Message::GroupApply),
+                )
+                .into(),
+        ])
+        .spacing(spacing.space_xs)
+        .align_y(Alignment::Center);
+        let section = widget::settings::section()
+            .add(widget::settings::item(fl!("field-group"), group))
+            .add(widget::settings::item(
+                fl!("field-cpus"),
+                widget::text::body(details.cpus.to_string()),
+            ))
+            .add(widget::settings::item(
+                fl!("field-memory-size"),
+                widget::text::body(cosmic::units::size(mib)),
+            ))
+            .add(widget::settings::item(fl!("field-disk-size"), widget::text::body(disk)))
+            .add(widget::settings::item(fl!("field-iso"), widget::text::body(iso)))
+            .add(widget::settings::item(
+                fl!("field-machine-type"),
+                widget::text::body(format!("{} {}", details.arch, details.machine_type)),
+            ))
+            .add(widget::settings::item(
+                fl!("field-firmware"),
+                widget::text::body(file_name(&details.firmware)),
+            ));
+        widget::scrollable(section).height(Length::Fill).into()
+    }
+
+    fn view_screen<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        if machine.state() != Some(State::Running) {
+            return centered(vec![
+                widget::text::body(fl!("machine-stopped")).into(),
+                widget::button::suggested(fl!("start"))
+                    .on_press_maybe((!self.busy).then_some(Message::Start))
+                    .into(),
+            ]);
+        }
+        match &self.screen {
+            Screen::Detached(_) => centered(vec![
+                widget::text::body(fl!("screen-detached")).into(),
+                widget::button::standard(fl!("attach"))
+                    .on_press(Message::Attach)
+                    .into(),
+            ]),
+            Screen::Embedded(console) => {
+                let hint = if self.captured {
+                    fl!("screen-hint-captured")
+                } else {
+                    fl!("screen-hint-click")
+                };
+                widget::column::with_children(vec![
+                    frame(console, Target::Embedded),
+                    widget::text::caption(hint).into(),
+                ])
+                .spacing(spacing.space_xs)
+                .height(Length::Fill)
+                .into()
+            }
+            Screen::Closed | Screen::Opening(_) => {
+                centered(vec![widget::text::body(fl!("waiting-screen")).into()])
+            }
+        }
+    }
+
+    fn view_log(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let text = match &self.log {
+            None => fl!("loading"),
+            Some((_, lines)) if lines.is_empty() => fl!("log-empty"),
+            Some((_, lines)) => lines.join("\n"),
+        };
+        widget::column::with_children(vec![
+            widget::row::with_children(vec![
+                widget::space::horizontal().into(),
+                widget::button::standard(fl!("refresh"))
+                    .on_press(Message::RefreshLog)
+                    .into(),
+            ])
+            .into(),
+            widget::scrollable(widget::text::monotext(text).width(Length::Fill))
+                .height(Length::Fill)
+                .into(),
+        ])
+        .spacing(spacing.space_xs)
+        .height(Length::Fill)
+        .into()
+    }
+
+    pub(crate) fn view_dialog(&self) -> Option<Element<'_, Message>> {
+        if let Some(error) = &self.error {
+            return Some(
+                widget::dialog()
+                    .title(fl!("error-title"))
+                    .body(error.as_str())
+                    .primary_action(widget::button::standard(fl!("ok")).on_press(Message::DismissError))
+                    .into(),
+            );
+        }
+        let machine = self.confirm_delete.as_ref()?;
+        Some(
+            widget::dialog()
+                .title(fl!("delete-title", name = machine.name.as_str()))
+                .body(fl!("delete-body"))
+                .primary_action(
+                    widget::button::destructive(fl!("delete")).on_press(Message::DeleteConfirmed),
+                )
+                .secondary_action(
+                    widget::button::standard(fl!("cancel")).on_press(Message::DeleteCancelled),
+                )
+                .into(),
+        )
+    }
+
+    pub(crate) fn view_form<'a>(&'a self, id: window::Id, form: &'a Form) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let field = |label: String, value: &'a str, on_input: fn(String) -> Message| {
+            widget::settings::item(
+                label,
+                widget::text_input("", value)
+                    .on_input(on_input)
+                    .width(Length::Fixed(160.0)),
+            )
+        };
+        let iso = form.iso.as_ref().map_or_else(
+            || fl!("no-iso"),
+            |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
+        );
+        let mut content = vec![
+            widget::settings::item(
+                fl!("field-name"),
+                widget::text_input("", &form.name)
+                    .on_input(Message::FormName)
+                    .width(Length::Fixed(240.0)),
+            )
+            .into(),
+            widget::settings::item(
+                fl!("field-group"),
+                widget::text_input(fl!("no-group"), &form.group)
+                    .on_input(Message::FormGroup)
+                    .width(Length::Fixed(240.0)),
+            )
+            .into(),
+            widget::settings::item(
+                fl!("field-iso"),
+                widget::row::with_children(vec![
+                    widget::text::body(iso).into(),
+                    widget::button::standard(fl!("choose-iso"))
+                        .on_press_maybe((!form.busy).then_some(Message::FormChooseIso))
+                        .into(),
+                ])
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center),
+            )
+            .into(),
+            field(fl!("field-disk"), &form.disk_gib, Message::FormDisk).into(),
+            field(fl!("field-memory"), &form.memory_mib, Message::FormMemory).into(),
+            field(fl!("field-cpus"), &form.cpus, Message::FormCpus).into(),
+        ];
+        if let Some(error) = &form.error {
+            content.push(widget::text::body(error.as_str()).into());
+        }
+        content.push(widget::space::vertical().into());
+        content.push(
+            widget::row::with_children(vec![
+                widget::space::horizontal().into(),
+                widget::button::standard(fl!("cancel"))
+                    .on_press(Message::WindowClose(id))
+                    .into(),
+                widget::button::suggested(fl!("create"))
+                    .on_press_maybe(
+                        (!form.busy && form.request().is_some()).then_some(Message::FormSubmit),
+                    )
+                    .into(),
+            ])
+            .spacing(spacing.space_xs)
+            .into(),
+        );
+        let body = widget::column::with_children(content)
+            .spacing(spacing.space_s)
+            .padding(spacing.space_m)
+            .height(Length::Fill);
+        CREATE_WINDOW.view(
+            &self.core,
+            id,
+            Chrome::dialog(fl!("create-title"), Message::WindowClose(id), Message::WindowDrag(id)),
+            body,
+        )
+    }
+
+    pub(crate) fn view_console_window<'a>(
+        &'a self,
+        id: window::Id,
+        console: &'a Console,
+    ) -> Element<'a, Message> {
+        CONSOLE_WINDOW.view(
+            &self.core,
+            id,
+            Chrome::normal(
+                console.name.as_str(),
+                Message::WindowClose(id),
+                Message::WindowDrag(id),
+                Message::WindowMinimize(id),
+                Message::WindowMaximize(id),
+            ),
+            frame(console, Target::Window(id)),
+        )
+    }
+}
+
+/// Where a screen is drawn, which decides the messages its pointer sends.
+#[derive(Clone, Copy)]
+enum Target {
+    Embedded,
+    Window(window::Id),
+}
+
+impl Target {
+    fn pointer(self, point: Point) -> Message {
+        match self {
+            Self::Embedded => Message::ScreenPointer(point),
+            Self::Window(id) => Message::Pointer(id, point),
+        }
+    }
+
+    fn inside(self, inside: bool) -> Message {
+        match self {
+            Self::Embedded => Message::ScreenInside(inside),
+            Self::Window(id) => Message::PointerInside(id, inside),
+        }
+    }
+
+    fn scroll(self, delta: mouse::ScrollDelta) -> Message {
+        match self {
+            Self::Embedded => Message::ScreenScroll(delta),
+            Self::Window(id) => Message::Scroll(id, delta),
+        }
+    }
+}
+
+/// The guest's frame scaled to fit with its proportions kept, and the pointer over it.
+fn frame(console: &Console, target: Target) -> Element<'_, Message> {
+    let Some((handle, width, height)) = &console.image else {
+        return centered(vec![widget::text::body(fl!("waiting-screen")).into()]);
+    };
+    let (handle, width, height) = (handle.clone(), *width, *height);
+    widget::responsive(move |size| {
+        // reason: frame sizes of a few thousand pixels are exact in f32.
+        #[allow(clippy::cast_precision_loss)]
+        let (width, height) = (width as f32, height as f32);
+        let scale = (size.width / width).min(size.height / height);
+        let image = widget::image(handle.clone())
+            .width(width * scale)
+            .height(height * scale)
+            .content_fit(ContentFit::Fill);
+        let mut area = widget::mouse_area(image)
+            .on_move(move |point| target.pointer(Point::new(point.x / scale, point.y / scale)))
+            .on_enter(target.inside(true))
+            .on_exit(target.inside(false))
+            .on_scroll(move |delta| target.scroll(delta));
+        if matches!(target, Target::Embedded) {
+            area = area.on_press(Message::Capture);
+        }
+        widget::container(area).center(Length::Fill).into()
+    })
+    .into()
+}
+
+fn centered(children: Vec<Element<'_, Message>>) -> Element<'_, Message> {
+    let spacing = cosmic::theme::spacing();
+    widget::container(
+        widget::column::with_children(children)
+            .spacing(spacing.space_s)
+            .align_x(Alignment::Center),
+    )
+    .center(Length::Fill)
+    .into()
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
+}
