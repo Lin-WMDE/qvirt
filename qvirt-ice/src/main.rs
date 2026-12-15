@@ -825,11 +825,7 @@ impl cosmic::Application for App {
     }
 
     fn header_strip(&self) -> Vec<Element<'_, Self::Message>> {
-        vec![
-            widget::button::text(fl!("new-machine"))
-                .on_press_maybe(self.manager.as_ref().map(|_| Message::New))
-                .into(),
-        ]
+        self.view_strip()
     }
 
     fn dialog(&self) -> Option<Element<'_, Self::Message>> {

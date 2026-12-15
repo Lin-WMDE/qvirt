@@ -78,7 +78,7 @@ impl App {
             Section::Screen => self.view_screen(machine),
             Section::Log => self.view_log(),
         };
-        let content = widget::column::with_children(vec![self.view_header(machine), body])
+        let content = widget::column::with_children(vec![machine_header(machine), body])
             .spacing(spacing.space_m)
             .padding(spacing.space_m)
             .width(Length::Fill)
@@ -125,43 +125,38 @@ impl App {
             .into()
     }
 
-    /// The machine's name and state, and the buttons that act on it.
-    fn view_header<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
+    /// The strip under the title: a new machine, then what can be done to the selected one,
+    /// as icons with their names in tooltips; deleting stands apart at the right end.
+    pub(crate) fn view_strip(&self) -> Vec<Element<'_, Message>> {
         let spacing = cosmic::theme::spacing();
-        let running = machine.state() == Some(State::Running);
-        let idle = !self.busy;
-        let state = if running {
-            fl!("state-running")
-        } else {
-            fl!("state-stopped")
-        };
-        let buttons: Vec<Element<'a, Message>> = vec![
-            widget::button::standard(fl!("start"))
-                .on_press_maybe((idle && !running).then_some(Message::Start))
-                .into(),
-            widget::button::standard(fl!("shutdown"))
-                .on_press_maybe((idle && running).then_some(Message::Shutdown))
-                .into(),
-            widget::button::standard(fl!("power-off"))
-                .on_press_maybe((idle && running).then_some(Message::PowerOff))
-                .into(),
-            widget::button::destructive(fl!("delete"))
-                .on_press_maybe((idle && !running).then_some(Message::Delete))
-                .into(),
-        ];
-        widget::row::with_children(vec![
-            widget::column::with_children(vec![
-                widget::text::title3(machine.name.as_str()).into(),
-                widget::text::body(state).into(),
-            ])
-            .width(Length::Fill)
-            .into(),
-            widget::row::with_children(buttons)
-                .spacing(spacing.space_xs)
-                .into(),
-        ])
-        .align_y(Alignment::Center)
-        .into()
+        let machine = self.selected_machine();
+        let running = machine.is_some_and(|machine| machine.state() == Some(State::Running));
+        let idle = machine.is_some() && !self.busy;
+        vec![
+            tool("list-add-symbolic", fl!("new-machine"), self.manager.as_ref().map(|_| Message::New)),
+            widget::Space::new().width(spacing.space_s).into(),
+            tool(
+                "media-playback-start-symbolic",
+                fl!("start"),
+                (idle && !running).then_some(Message::Start),
+            ),
+            tool(
+                "system-shutdown-symbolic",
+                fl!("shutdown"),
+                (idle && running).then_some(Message::Shutdown),
+            ),
+            tool(
+                "process-stop-symbolic",
+                fl!("power-off"),
+                (idle && running).then_some(Message::PowerOff),
+            ),
+            widget::space::horizontal().width(Length::Fill).into(),
+            tool(
+                "edit-delete-symbolic",
+                fl!("delete"),
+                (idle && !running).then_some(Message::Delete),
+            ),
+        ]
     }
 
     fn view_overview(&self) -> Element<'_, Message> {
@@ -586,4 +581,30 @@ fn file_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
+}
+
+/// An icon button of the strip under the title, its name in a tooltip; `None` greys it out.
+fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
+    widget::tooltip(
+        widget::button::icon(widget::icon::from_name(icon))
+            .on_press_maybe(on_press)
+            .padding(8),
+        widget::text::body(name),
+        widget::tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+/// The machine's name and state above its section.
+fn machine_header(machine: &MachineInfo) -> Element<'_, Message> {
+    let state = if machine.state() == Some(State::Running) {
+        fl!("state-running")
+    } else {
+        fl!("state-stopped")
+    };
+    widget::column::with_children(vec![
+        widget::text::title3(machine.name.as_str()).into(),
+        widget::text::body(state).into(),
+    ])
+    .into()
 }
