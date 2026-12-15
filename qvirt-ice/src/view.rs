@@ -165,7 +165,7 @@ impl App {
                 .into(),
             widget::button::standard(fl!("apply"))
                 .on_press_maybe(
-                    (!self.busy && self.group_input.trim() != details.group).then_some(Message::GroupApply),
+                    self.group_to_apply().map(|_| Message::GroupApply),
                 )
                 .into(),
         ])

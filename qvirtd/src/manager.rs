@@ -201,7 +201,11 @@ impl Manager {
 
     async fn set_group(&self, uuid: String, group: String) -> fdo::Result<()> {
         let mut machine = self.load(&uuid)?;
-        machine.group = normalize_group(&group)?;
+        let group = normalize_group(&group)?;
+        if group == machine.group {
+            return Ok(());
+        }
+        machine.group = group;
         self.shared.dirs.save(&machine).map_err(failed)?;
         tracing::info!("machine {} moved to group '{}'", machine.name, machine.group);
         self.shared.emit_machines().await;
@@ -222,6 +226,8 @@ impl Manager {
             OsStr::new("--output"),
             OsStr::new("short-iso"),
             OsStr::new("--no-pager"),
+            // No "-- No entries --" line: an empty log is an empty list.
+            OsStr::new("--quiet"),
         ])
         .await?;
         Ok(output.lines().map(str::to_owned).collect())
@@ -239,7 +245,7 @@ impl Manager {
         let _creating = self.shared.creating.lock().await;
         let name = name.trim().to_owned();
         if !machine::valid_name(&name) {
-            return Err(failed("the name is empty or too long"));
+            return Err(failed("the name is empty, too long or has a control character"));
         }
         let group = normalize_group(&group)?;
         if self.shared.dirs.load_all().iter().any(|machine| machine.name == name) {

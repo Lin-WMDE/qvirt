@@ -427,7 +427,11 @@ impl App {
             }
             Message::Changed => return self.list(),
             Message::Done(Ok(())) => self.busy = false,
-            Message::DismissError => self.error = None,
+            Message::DismissError => {
+                self.error = None;
+                // A screen that failed to open gets another try once the error is read.
+                return self.sync_screen();
+            }
 
             Message::Select(uuid) => return self.select(Some(uuid)),
             Message::Section(id) => {
@@ -446,7 +450,11 @@ impl App {
             }
             Message::GroupInput(text) => self.group_input = text,
             Message::GroupApply => {
-                let group = self.group_input.clone();
+                // Enter in the field comes here as well as the button: the same checks for both.
+                let Some(group) = self.group_to_apply() else {
+                    return Task::none();
+                };
+                self.group_input.clone_from(&group);
                 return self.act(move |manager, uuid| async move { manager.set_group(&uuid, &group).await });
             }
             Message::Log(uuid, Ok(lines)) => {
@@ -622,6 +630,9 @@ impl App {
             Message::Unfocused(id) => {
                 if Some(id) == self.core.main_window_id() {
                     self.release_keyboard();
+                } else if let Some(console) = self.windows.get_mut(&id) {
+                    // A window of its own gives every key to the guest while it has the focus.
+                    console.release_keys();
                 }
             }
             Message::Capture => {
@@ -688,6 +699,14 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// The group the field asks for, in its one form, if it differs from the machine's and no
+    /// call is under way.
+    fn group_to_apply(&self) -> Option<String> {
+        let (_, details) = self.details.as_ref()?;
+        let group = qvirt_lib::group::normalize(&self.group_input).ok()?;
+        (!self.busy && group != details.group).then_some(group)
     }
 
     /// The group field differs from the machine's group: someone is typing in it.

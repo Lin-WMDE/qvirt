@@ -11,17 +11,19 @@ from the daemon and talks to the display directly.
 
     directory    what it is                                        package
     qvirt-lib/   what the daemon and the Rust front ends share:    (built in)
-                 bus name, interface and proxy, the display
-                 client, the frame buffer and the key table
+                 bus name, interface and proxy, groups, the
+                 display client, the frame buffer, the key table
     qvirtd/      the daemon, started on demand by the session bus  qvirt
     qvirt-cli/   the command line, binary qvirt                    qvirt
     qvirt-ice/   the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
 
 A machine is `~/.qvirt/machines/<uuid>/`: `machine.toml`, the disk and the UEFI variables.
+It may belong to a group, one level, a name.
 Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.service`.
 
     qvirt list
-    qvirt create NAME [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N]
+    qvirt create NAME [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N]
+    qvirt move NAME GROUP
     qvirt start NAME | stop NAME | kill NAME | delete NAME
 
 `qvirt-lib/src/keymap_table.rs` is generated: see `qvirt-lib/keymap.py`.
