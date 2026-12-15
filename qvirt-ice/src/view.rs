@@ -218,31 +218,34 @@ impl App {
         } else {
             file_name(&details.firmware)
         };
+        let mut system_lines = vec![(fl!("field-os"), os_name(&details.os))];
+        // The guest's addresses, from its agent; a guest without one has no line.
+        if let Some((_, guest)) = self.guest.info.as_ref().filter(|(of, guest)| *of == machine.uuid && !guest.addresses.is_empty()) {
+            system_lines.push((fl!("field-addresses"), guest.addresses.join(", ")));
+        }
+        system_lines.extend([
+            (fl!("field-cpus"), details.cpus.to_string()),
+            (fl!("field-memory-size"), cosmic::units::size(mib)),
+            (
+                fl!("field-firmware"),
+                format!("{}, {firmware_file}", names::firmware(hardware.firmware)),
+            ),
+            (
+                fl!("field-machine-type"),
+                format!("{} {}", details.arch, details.machine_type),
+            ),
+            ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
+        ]);
+        let mut storage_lines = vec![
+            (fl!("field-disk-size"), format!("{disk}, {}", names::disk_bus(hardware.disk_bus))),
+            (fl!("field-iso"), iso),
+        ];
+        if details.drivers {
+            storage_lines.push((fl!("field-drivers-image"), drivers_text(self.drivers.as_ref())));
+        }
         let groups = widget::column::with_children(vec![
-            facts(
-                fl!("group-system"),
-                vec![
-                    (fl!("field-os"), os_name(&details.os)),
-                    (fl!("field-cpus"), details.cpus.to_string()),
-                    (fl!("field-memory-size"), cosmic::units::size(mib)),
-                    (
-                        fl!("field-firmware"),
-                        format!("{}, {firmware_file}", names::firmware(hardware.firmware)),
-                    ),
-                    (
-                        fl!("field-machine-type"),
-                        format!("{} {}", details.arch, details.machine_type),
-                    ),
-                    ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
-                ],
-            ),
-            facts(
-                fl!("group-storage"),
-                vec![
-                    (fl!("field-disk-size"), format!("{disk}, {}", names::disk_bus(hardware.disk_bus))),
-                    (fl!("field-iso"), iso),
-                ],
-            ),
+            facts(fl!("group-system"), system_lines),
+            facts(fl!("group-storage"), storage_lines),
             facts(
                 fl!("group-devices"),
                 vec![
@@ -518,7 +521,8 @@ impl App {
                 ])
                 .spacing(spacing.space_xxs)
                 .align_x(Alignment::End),
-            ));
+            ))
+            .add(hardware(fields::Part::Drivers));
         let system = widget::settings::section()
             .title(fl!("group-system"))
             .add(widget::settings::item(
@@ -973,6 +977,26 @@ fn header(machine: &MachineInfo) -> Element<'_, Message> {
     .spacing(spacing.space_s)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// Where the virtio-win image stands, in words.
+fn drivers_text(status: Option<&qvirt_lib::DriversStatus>) -> String {
+    use qvirt_lib::DriversState;
+    let Some(status) = status else {
+        return fl!("drivers-absent");
+    };
+    match status.state() {
+        Some(DriversState::Ready) if !status.label.is_empty() => status.label.clone(),
+        Some(DriversState::Ready) => "virtio-win".to_owned(),
+        Some(DriversState::Downloading) if status.total > 0 => fl!(
+            "drivers-downloading",
+            done = cosmic::units::size(status.done),
+            total = cosmic::units::size(status.total)
+        ),
+        Some(DriversState::Downloading) => fl!("drivers-downloading-unknown", done = cosmic::units::size(status.done)),
+        Some(DriversState::Failed) => fl!("drivers-failed"),
+        Some(DriversState::Absent) | None => fl!("drivers-absent"),
+    }
 }
 
 /// A titled list of what the machine is: a name and its value a line, the names in a column of

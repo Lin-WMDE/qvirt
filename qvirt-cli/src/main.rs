@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use qvirt_lib::template::{self, Family, TEMPLATES};
-use qvirt_lib::{CreateOptions, MachineChanges, ManagerProxy, describe};
+use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, describe};
 
 const USAGE: &str = "\
 Usage: qvirt COMMAND [ARGUMENTS]
@@ -19,12 +19,13 @@ Commands:
               [--cpus N] [--firmware uefi|uefi-secure-boot|bios]
               [--disk-bus virtio|sata|ide] [--nic virtio|e1000e|e1000|rtl8139]
               [--video virtio|vga|cirrus] [--usb xhci|uhci] [--tpm|--no-tpm]
+              [--drivers|--no-drivers]
                   a new machine from a template (see templates); without --os the
                   template the ISO's label names, or linux. The rest overrides the template
   templates       the templates of guest systems and what they give a machine
   set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--disk GIB]
            [--iso PATH | --eject] [--firmware ..] [--disk-bus ..] [--nic ..]
-           [--video ..] [--usb ..] [--tpm|--no-tpm]
+           [--video ..] [--usb ..] [--tpm|--no-tpm] [--drivers|--no-drivers]
                   change a machine; a running one takes --name, --group, --icon and the image
                   only
   icons           the icons a machine may wear (see set --icon)
@@ -38,6 +39,10 @@ Commands:
   save NAME       save a machine's state to disk and end it
   discard NAME    throw away a saved state; the next start boots afresh
   stats NAME      one reading of a running machine's load: processor time, memory, disk
+  guest NAME      what the guest agent of a running machine says: its host name and addresses
+  drivers [--download]
+                  where the virtio-win image (drivers and agent for Windows) stands;
+                  --download fetches it if it is not there
   ping            ask the daemon for its version; starts it if it is not running
 
 Options:
@@ -78,6 +83,10 @@ enum Command {
     Save(String),
     Discard(String),
     Stats(String),
+    Guest(String),
+    Drivers {
+        download: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -140,6 +149,10 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                         options.tpm = Some(false);
                         continue;
                     }
+                    "--drivers" | "--no-drivers" => {
+                        options.drivers = Some(option == "--drivers");
+                        continue;
+                    }
                     _ => {}
                 }
                 let value = args.next().ok_or_else(|| format!("{option} needs a value"))?;
@@ -164,12 +177,17 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             let name = args.next().ok_or("set needs a machine name")?;
             return parse_set(name, args);
         }
+        "drivers" => match args.next().as_deref() {
+            None => Command::Drivers { download: false },
+            Some("--download") => Command::Drivers { download: true },
+            Some(other) => return Err(format!("unknown option '{other}'")),
+        },
         "move" => {
             let name = args.next().ok_or("move needs a machine name")?;
             let group = args.next().ok_or("move needs a group")?;
             Command::Move(name, group)
         }
-        "delete" | "start" | "stop" | "kill" | "pause" | "resume" | "save" | "discard" | "stats" => {
+        "delete" | "start" | "stop" | "kill" | "pause" | "resume" | "save" | "discard" | "stats" | "guest" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
             match word.as_str() {
                 "delete" => Command::Delete(name),
@@ -180,6 +198,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 "save" => Command::Save(name),
                 "discard" => Command::Discard(name),
                 "stats" => Command::Stats(name),
+                "guest" => Command::Guest(name),
                 _ => Command::Kill(name),
             }
         }
@@ -198,6 +217,10 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
         match option.as_str() {
             "--tpm" | "--no-tpm" => {
                 changes.tpm = Some(option == "--tpm");
+                continue;
+            }
+            "--drivers" | "--no-drivers" => {
+                changes.drivers = Some(option == "--drivers");
                 continue;
             }
             "--eject" => {
@@ -288,7 +311,7 @@ async fn execute(command: Command) -> Result<(), String> {
             for template in TEMPLATES {
                 let hardware = template.hardware;
                 println!(
-                    "{:15}  {:28}  {} {} {} {} {}{}",
+                    "{:15}  {:28}  {} {} {} {} {}{}{}",
                     template.id,
                     template_name(template),
                     hardware.firmware.as_str(),
@@ -297,6 +320,7 @@ async fn execute(command: Command) -> Result<(), String> {
                     hardware.video.as_str(),
                     hardware.usb.as_str(),
                     if hardware.tpm { " tpm" } else { "" },
+                    if hardware.drivers { " drivers" } else { "" },
                 );
             }
         }
@@ -354,6 +378,30 @@ async fn execute(command: Command) -> Result<(), String> {
             println!("disk_read_bytes     {}", stats.disk_read_bytes);
             println!("disk_written_bytes  {}", stats.disk_written_bytes);
         }
+        Command::Guest(name) => {
+            let guest = manager.guest_info(&uuid(&manager, &name).await?).await.map_err(call)?;
+            if !guest.agent {
+                println!("agent      no answer");
+                return Ok(());
+            }
+            println!("agent      answers");
+            println!("hostname   {}", guest.hostname);
+            println!("addresses  {}", guest.addresses.join(" "));
+        }
+        Command::Drivers { download } => {
+            if download {
+                manager.download_drivers().await.map_err(call)?;
+            }
+            let status = manager.drivers_status().await.map_err(call)?;
+            match status.state() {
+                Some(DriversState::Ready) => println!("ready        {}", status.label),
+                Some(DriversState::Downloading) => {
+                    println!("downloading  {} of {} bytes", status.done, status.total);
+                }
+                Some(DriversState::Failed) => println!("failed       {}", status.error),
+                Some(DriversState::Absent) | None => println!("{}", status.state),
+            }
+        }
     }
     Ok(())
 }
@@ -394,6 +442,26 @@ mod tests {
                 }),
             })
         );
+    }
+
+    #[test]
+    fn the_guest_agent_and_the_drivers_image() {
+        assert_eq!(parse(words("guest alpine")), Ok(Command::Guest("alpine".into())));
+        assert_eq!(parse(words("drivers")), Ok(Command::Drivers { download: false }));
+        assert_eq!(parse(words("drivers --download")), Ok(Command::Drivers { download: true }));
+        assert!(parse(words("drivers --now")).is_err());
+        assert_eq!(
+            parse(words("set win --drivers")),
+            Ok(Command::Set {
+                name: "win".into(),
+                iso: None,
+                changes: Box::new(MachineChanges { drivers: Some(true), ..MachineChanges::default() }),
+            })
+        );
+        let Ok(Command::Create { options, .. }) = parse(words("create win --os windows10 --no-drivers")) else {
+            panic!("create did not parse");
+        };
+        assert_eq!(options.drivers, Some(false));
     }
 
     #[test]

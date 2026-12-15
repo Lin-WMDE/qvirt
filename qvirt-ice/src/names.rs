@@ -151,6 +151,7 @@ pub fn details_hardware(details: &MachineDetails) -> Hardware {
         video: Video::parse(&details.video).unwrap_or_default(),
         usb: Usb::parse(&details.usb).unwrap_or_default(),
         tpm: details.tpm,
+        drivers: details.drivers,
         ..Hardware::default()
     }
 }

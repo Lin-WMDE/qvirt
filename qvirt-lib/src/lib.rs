@@ -113,6 +113,8 @@ pub struct CreateOptions {
     /// [`hardware::Usb`]
     pub usb: Option<String>,
     pub tpm: Option<bool>,
+    /// The virtio-win drivers drive, see [`hardware::Hardware::drivers`].
+    pub drivers: Option<bool>,
 }
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
@@ -144,6 +146,8 @@ pub struct MachineChanges {
     /// [`hardware::Usb`]
     pub usb: Option<String>,
     pub tpm: Option<bool>,
+    /// The virtio-win drivers drive, see [`hardware::Hardware::drivers`].
+    pub drivers: Option<bool>,
 }
 
 impl MachineChanges {
@@ -160,10 +164,11 @@ impl MachineChanges {
             || self.video.is_some()
             || self.usb.is_some()
             || self.tpm.is_some()
+            || self.drivers.is_some()
     }
 }
 
-/// What `MachineDetails` returns: `(suuttssssssssssb)`.
+/// What `MachineDetails` returns: `(suuttssssssssssbb)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineDetails {
     pub group: String,
@@ -189,6 +194,75 @@ pub struct MachineDetails {
     pub video: String,
     pub usb: String,
     pub tpm: bool,
+    /// The machine has the virtio-win drivers drive.
+    pub drivers: bool,
+}
+
+/// What the guest agent of a running machine said: `(bsas)`. A guest without an agent, or with
+/// one that does not answer, has `agent` false and nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GuestInfo {
+    pub agent: bool,
+    /// The guest's host name.
+    pub hostname: String,
+    /// The guest's addresses, IPv4 before IPv6, without loopback and link-local ones.
+    pub addresses: Vec<String>,
+}
+
+/// Where the virtio-win image stands. On the bus it is the string of [`DriversState::as_str`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriversState {
+    /// Not downloaded, and no download under way.
+    Absent,
+    Downloading,
+    Ready,
+    /// The last download failed; [`DriversStatus::error`] says why.
+    Failed,
+}
+
+impl DriversState {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Downloading => "downloading",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "absent" => Some(Self::Absent),
+            "downloading" => Some(Self::Downloading),
+            "ready" => Some(Self::Ready),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// What `DriversStatus` returns: `(sttss)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DriversStatus {
+    /// [`DriversState::as_str`]
+    pub state: String,
+    /// Bytes downloaded so far, while downloading.
+    pub done: u64,
+    /// The image's size, once the server said it; 0 before.
+    pub total: u64,
+    /// The image's volume label once it is there, `virtio-win-0.1.285`.
+    pub label: String,
+    /// Why the last download failed.
+    pub error: String,
+}
+
+impl DriversStatus {
+    #[must_use]
+    pub fn state(&self) -> Option<DriversState> {
+        DriversState::parse(&self.state)
+    }
 }
 
 impl MachineInfo {
@@ -271,6 +345,15 @@ pub trait Manager {
     /// A socket for QEMU's D-Bus display of a running or paused machine, see [`display`].
     fn open_display(&self, uuid: &str) -> zbus::Result<zbus::OwnedFd>;
 
+    /// What the guest agent of a running or paused machine says, see [`GuestInfo`].
+    fn guest_info(&self, uuid: &str) -> zbus::Result<GuestInfo>;
+
+    /// Where the virtio-win image stands, see [`DriversStatus`].
+    fn drivers_status(&self) -> zbus::Result<DriversStatus>;
+
+    /// Starts downloading the virtio-win image, unless it is there or on its way.
+    fn download_drivers(&self) -> zbus::Result<()>;
+
     /// A machine started, paused, went on, was saved or stopped; `state` is a
     /// [`State::as_str`].
     #[zbus(signal)]
@@ -279,11 +362,15 @@ pub trait Manager {
     /// A machine was created, deleted or moved to another group.
     #[zbus(signal)]
     fn machines_changed(&self) -> zbus::Result<()>;
+
+    /// The virtio-win image's state or download progress changed; at most once a second.
+    #[zbus(signal)]
+    fn drivers_changed(&self) -> zbus::Result<()>;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BUS_NAME, INTERFACE, ManagerProxy, OBJECT_PATH, State};
+    use super::{BUS_NAME, DriversState, INTERFACE, ManagerProxy, OBJECT_PATH, State};
     use zbus::proxy::Defaults;
 
     #[test]
@@ -299,6 +386,14 @@ mod tests {
             assert_eq!(State::parse(state.as_str()), Some(state));
         }
         assert_eq!(State::parse("suspended"), None);
+    }
+
+    #[test]
+    fn drivers_states_cross_the_bus_as_their_names() {
+        for state in [DriversState::Absent, DriversState::Downloading, DriversState::Ready, DriversState::Failed] {
+            assert_eq!(DriversState::parse(state.as_str()), Some(state));
+        }
+        assert_eq!(DriversState::parse("paused"), None);
     }
 
     #[test]

@@ -28,6 +28,10 @@ pub struct Host<'a> {
     pub incoming: bool,
     /// The control socket of the machine's swtpm, for a machine with a TPM.
     pub swtpm: &'a Path,
+    /// The socket of the guest agent's channel.
+    pub qga: &'a Path,
+    /// The virtio-win image, for a machine with the drivers drive, once it is downloaded.
+    pub drivers: Option<&'a Path>,
 }
 
 /// The arguments after the binary.
@@ -36,7 +40,9 @@ pub struct Host<'a> {
 /// `[hardware]` says. The firmware, the disk and the ISO are `-blockdev` nodes; the disk boots
 /// first, the ISO second, so an installed system starts from its disk while the ISO is still
 /// attached. The CD drive `cdrom` is there with no ISO too, empty, so that an image can go in
-/// while the machine runs.
+/// while the machine runs; so is the drivers drive of a machine that has one, until the image is
+/// downloaded. Every machine has the guest agent's channel: a guest with an agent finds it, a
+/// guest without one never opens it.
 #[allow(clippy::too_many_lines)] // one device after another, in the order QEMU gets them
 pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     let hardware = machine.hardware;
@@ -97,10 +103,15 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     push(&["-blockdev", "driver=qcow2,node-name=disk,file=disk-file"]);
     // On q35 the ide buses are the AHCI ports, on i440FX the PIIX channels: the disk takes the
     // first, the CD drive the second. A virtio disk leaves the drive to the first free port.
-    let (disk_device, cd_place) = match hardware.disk_bus {
-        DiskBus::Virtio => ("virtio-blk-pci,drive=disk,bootindex=1", ""),
-        DiskBus::Sata => ("ide-hd,drive=disk,bus=ide.0,bootindex=1", ",bus=ide.1"),
-        DiskBus::Ide => ("ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1", ",bus=ide.1,unit=0"),
+    // The drivers drive takes the place after the CD drive.
+    let (disk_device, cd_place, drivers_place) = match hardware.disk_bus {
+        DiskBus::Virtio => ("virtio-blk-pci,drive=disk,bootindex=1", "", ""),
+        DiskBus::Sata => ("ide-hd,drive=disk,bus=ide.0,bootindex=1", ",bus=ide.1", ",bus=ide.2"),
+        DiskBus::Ide => (
+            "ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1",
+            ",bus=ide.1,unit=0",
+            ",bus=ide.1,unit=1",
+        ),
     };
     push(&["-device", disk_device]);
     let mut cd_medium = "";
@@ -114,6 +125,20 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         cd_medium = ",drive=cd";
     }
     push(&["-device", &format!("ide-cd,id={CDROM}{cd_medium}{cd_place},bootindex=2")]);
+    if hardware.drivers {
+        // Never booted from: it is for the installed system to take its drivers from.
+        let mut drivers_medium = "";
+        if let Some(image) = host.drivers {
+            let image = escape(&image.to_string_lossy());
+            push(&[
+                "-blockdev",
+                &format!("driver=file,node-name=drivers-file,filename={image},read-only=on"),
+            ]);
+            push(&["-blockdev", "driver=raw,node-name=drivers-medium,file=drivers-file,read-only=on"]);
+            drivers_medium = ",drive=drivers-medium";
+        }
+        push(&["-device", &format!("ide-cd,id={DRIVERS}{drivers_medium}{drivers_place}")]);
+    }
 
     // NAT through QEMU itself; no boot ROM, so the firmware does not try the network.
     push(&["-netdev", "user,id=net0"]);
@@ -147,6 +172,10 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         push(&["-tpmdev", "emulator,id=tpm,chardev=tpm-chr"]);
         push(&["-device", "tpm-crb,tpmdev=tpm"]);
     }
+    let qga = escape(&host.qga.to_string_lossy());
+    push(&["-device", "virtio-serial-pci,id=serial"]);
+    push(&["-chardev", &format!("socket,id=qga,path={qga},server=on,wait=off")]);
+    push(&["-device", &format!("virtserialport,bus=serial.0,chardev=qga,name={AGENT_CHANNEL}")]);
     push(&["-display", "dbus,p2p=yes"]);
     push(&[
         "-qmp",
@@ -161,6 +190,10 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
 
 /// The CD drive's id, which QMP's medium commands name.
 pub const CDROM: &str = "cdrom";
+/// The drivers drive's id.
+pub const DRIVERS: &str = "drivers";
+/// The name the guest agent looks for its channel by.
+const AGENT_CHANNEL: &str = "org.qemu.guest_agent.0";
 
 /// The Hyper-V enlightenments a Windows guest gets under KVM: what QEMU's documentation
 /// recommends for Windows, without the ones that need a host feature to be present.
@@ -243,6 +276,8 @@ mod tests {
             kvm,
             incoming: false,
             swtpm: Path::new("/run/user/1000/qvirt/0f4c/swtpm.sock"),
+            qga: Path::new("/run/user/1000/qvirt/0f4c/qga.sock"),
+            drivers: None,
         }
     }
 
@@ -286,7 +321,13 @@ mod tests {
                 "virtio-vga",
                 "qemu-xhci,id=usb",
                 "usb-tablet,bus=usb.0",
+                "virtio-serial-pci,id=serial",
+                "virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0",
             ]
+        );
+        assert_eq!(
+            values(&args, "-chardev"),
+            ["socket,id=qga,path=/run/user/1000/qvirt/0f4c/qga.sock,server=on,wait=off"]
         );
         assert_eq!(values(&args, "-display"), ["dbus,p2p=yes"]);
         assert_eq!(
@@ -318,15 +359,47 @@ mod tests {
             [
                 "ide-hd,drive=disk,bus=ide.0,bootindex=1",
                 "ide-cd,id=cdrom,drive=cd,bus=ide.1,bootindex=2",
+                "ide-cd,id=drivers,bus=ide.2",
                 "e1000e,netdev=net0,romfile=",
                 "VGA",
                 "qemu-xhci,id=usb",
                 "usb-tablet,bus=usb.0",
                 "tpm-crb,tpmdev=tpm",
+                "virtio-serial-pci,id=serial",
+                "virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0",
             ]
         );
-        assert_eq!(values(&args, "-chardev"), ["socket,id=tpm-chr,path=/run/user/1000/qvirt/0f4c/swtpm.sock"]);
+        assert_eq!(
+            values(&args, "-chardev"),
+            [
+                "socket,id=tpm-chr,path=/run/user/1000/qvirt/0f4c/swtpm.sock",
+                "socket,id=qga,path=/run/user/1000/qvirt/0f4c/qga.sock,server=on,wait=off",
+            ]
+        );
         assert_eq!(values(&args, "-tpmdev"), ["emulator,id=tpm,chardev=tpm-chr"]);
+    }
+
+    #[test]
+    fn the_drivers_drive_takes_the_place_after_the_cd_drive() {
+        let image = Path::new("/home/u/.qvirt/drivers/virtio-win.iso");
+        let with_image = Host { drivers: Some(image), ..host(true) };
+        let args = args(&from_template("windows10", "pc-q35-11.1", Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd")), &with_image);
+        assert!(values(&args, "-device").contains(&"ide-cd,id=drivers,drive=drivers-medium,bus=ide.2"));
+        assert!(values(&args, "-blockdev").contains(
+            &"driver=file,node-name=drivers-file,filename=/home/u/.qvirt/drivers/virtio-win.iso,read-only=on"
+        ));
+
+        let mut ide = from_template("windowsxp", "pc-i440fx-11.1", None);
+        ide.hardware.drivers = true;
+        assert!(values(&super::args(&ide, &host(true)), "-device").contains(&"ide-cd,id=drivers,bus=ide.1,unit=1"));
+
+        let mut virtio = machine(None);
+        virtio.hardware.drivers = true;
+        assert!(values(&super::args(&virtio, &host(true)), "-device").contains(&"ide-cd,id=drivers"));
+
+        // Without the drive the image is not attached even when it is there.
+        let args = super::args(&machine(None), &with_image);
+        assert!(!args.iter().any(|arg| arg.contains("drivers")));
     }
 
     #[test]
@@ -353,6 +426,8 @@ mod tests {
                 "cirrus-vga",
                 "piix3-usb-uhci,id=usb",
                 "usb-tablet,bus=usb.0",
+                "virtio-serial-pci,id=serial",
+                "virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0",
             ]
         );
     }

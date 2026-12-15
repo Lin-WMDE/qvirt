@@ -43,6 +43,7 @@ const LINUX: Hardware = Hardware {
     video: Video::Virtio,
     usb: Usb::Xhci,
     tpm: false,
+    drivers: false,
     clock: Clock::Utc,
     hyperv: false,
 };
@@ -55,15 +56,23 @@ const WINDOWS: Hardware = Hardware {
     video: Video::Vga,
     usb: Usb::Xhci,
     tpm: false,
+    drivers: false,
     clock: Clock::Localtime,
     hyperv: true,
+};
+
+/// Windows 10 and the servers from 2016: the virtio-win image has drivers for them signed by
+/// Microsoft, so they get it in a second drive.
+const WINDOWS_10: Hardware = Hardware {
+    drivers: true,
+    ..WINDOWS
 };
 
 /// Windows 11 checks for TPM 2.0 and a firmware that can do Secure Boot.
 const WINDOWS_11: Hardware = Hardware {
     firmware: Firmware::UefiSecureBoot,
     tpm: true,
-    ..WINDOWS
+    ..WINDOWS_10
 };
 
 /// 32-bit Windows boots no 64-bit UEFI.
@@ -80,6 +89,7 @@ const WINDOWS_7: Hardware = Hardware {
     video: Video::Vga,
     usb: Usb::Uhci,
     tpm: false,
+    drivers: false,
     clock: Clock::Localtime,
     hyperv: true,
 };
@@ -93,6 +103,7 @@ const WINDOWS_XP: Hardware = Hardware {
     video: Video::Cirrus,
     usb: Usb::Uhci,
     tpm: false,
+    drivers: false,
     clock: Clock::Localtime,
     hyperv: false,
 };
@@ -105,6 +116,7 @@ const OTHER: Hardware = Hardware {
     video: Video::Vga,
     usb: Usb::Xhci,
     tpm: false,
+    drivers: false,
     clock: Clock::Utc,
     hyperv: false,
 };
@@ -128,7 +140,7 @@ pub const TEMPLATES: &[Template] = &[
     linux("alpine", Some("Alpine Linux"), "distributor-logo", 1024, 1, 8),
     linux(FALLBACK, None, "distributor-logo", 2048, 2, 20),
     windows("windows11", "Windows 11", false, 4096, 2, 80, WINDOWS_11),
-    windows("windows10", "Windows 10", false, 4096, 2, 64, WINDOWS),
+    windows("windows10", "Windows 10", false, 4096, 2, 64, WINDOWS_10),
     windows("windows10-32", "Windows 10", true, 2048, 2, 32, WINDOWS_32),
     windows("windows81", "Windows 8.1", false, 2048, 2, 40, WINDOWS),
     windows("windows81-32", "Windows 8.1", true, 2048, 2, 32, WINDOWS_32),
@@ -138,10 +150,10 @@ pub const TEMPLATES: &[Template] = &[
     windows("windowsvista-32", "Windows Vista", true, 2048, 2, 32, WINDOWS_7),
     windows("windowsxp", "Windows XP", true, 1024, 1, 16, WINDOWS_XP),
     windows("windows2000", "Windows 2000", true, 512, 1, 8, WINDOWS_XP),
-    windows("server2025", "Windows Server 2025", false, 4096, 2, 60, WINDOWS),
-    windows("server2022", "Windows Server 2022", false, 4096, 2, 60, WINDOWS),
-    windows("server2019", "Windows Server 2019", false, 4096, 2, 60, WINDOWS),
-    windows("server2016", "Windows Server 2016", false, 4096, 2, 60, WINDOWS),
+    windows("server2025", "Windows Server 2025", false, 4096, 2, 60, WINDOWS_10),
+    windows("server2022", "Windows Server 2022", false, 4096, 2, 60, WINDOWS_10),
+    windows("server2019", "Windows Server 2019", false, 4096, 2, 60, WINDOWS_10),
+    windows("server2016", "Windows Server 2016", false, 4096, 2, 60, WINDOWS_10),
     windows("server2012r2", "Windows Server 2012 R2", false, 2048, 2, 40, WINDOWS),
     windows("server2008r2", "Windows Server 2008 R2", false, 2048, 2, 32, WINDOWS_7),
     windows("server2008", "Windows Server 2008", false, 2048, 2, 32, WINDOWS_7),
@@ -242,6 +254,17 @@ mod tests {
         assert_eq!(id("openSUSE-Tumbleweed-DVD-x86_64"), Some("opensuse"));
         assert_eq!(id("alpine-virt 3.25.0 x86_64"), Some("alpine"));
         assert_eq!(id("MY_BACKUP"), None);
+    }
+
+    #[test]
+    fn windows_10_and_later_get_the_drivers_disk() {
+        let drivers = |id: &str| find(id).unwrap().hardware.drivers;
+        for id in ["windows11", "windows10", "server2025", "server2022", "server2019", "server2016"] {
+            assert!(drivers(id), "{id}");
+        }
+        for id in ["windows10-32", "windows81", "server2012r2", "windows7", "windowsxp", "alpine", "other"] {
+            assert!(!drivers(id), "{id}");
+        }
     }
 
     #[test]

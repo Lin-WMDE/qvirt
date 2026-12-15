@@ -7,11 +7,13 @@
 //! It is started on demand: the bus activates `qvirtd.service` (a systemd user unit) when a
 //! front end first calls `fun.wmde.QVirtd`.
 
+mod drivers;
 mod firmware;
 mod machine;
 mod manager;
 mod proc;
 mod qemu;
+mod qga;
 mod qmp;
 mod unit;
 

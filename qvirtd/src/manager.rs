@@ -3,7 +3,9 @@
 //! `fun.wmde.QVirt.Manager1`: the machines of the user, what runs, and the way to a running
 //! machine's screen. A machine is alive (running or paused) while the daemon holds a QMP
 //! connection to it; the end of that connection is the machine stopping, or being saved when
-//! its saved state is on disk. Paused or running is what QEMU's `STOP` and `RESUME` say.
+//! its saved state is on disk. Paused or running is what QEMU's `STOP` and `RESUME` say. The
+//! guest agent in a guest, if there is one, answers over a channel of its own; the virtio-win
+//! image is downloaded once for every machine with the drivers drive.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -12,21 +14,25 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qvirt_lib::hardware::{Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::stats::MachineStats;
 use qvirt_lib::{icons, template};
-use qvirt_lib::{CreateOptions, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State};
+use qvirt_lib::{
+    CreateOptions, DriversState, DriversStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH,
+    State,
+};
 use serde_json::json;
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use zbus::fdo;
 use zbus::object_server::SignalEmitter;
 
 use crate::machine::{self, Dirs, Firmware, Machine};
+use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
-use crate::{firmware, proc, qemu, unit};
+use crate::{drivers, firmware, proc, qemu, unit};
 
 /// The only guest architecture so far.
 const ARCH: &str = "x86_64";
@@ -43,6 +49,18 @@ pub struct Manager {
 struct Live {
     qmp: Arc<Qmp>,
     paused: bool,
+    /// Held for the length of a request to the guest agent: its channel takes one client.
+    agent: Arc<Mutex<()>>,
+}
+
+/// The virtio-win download, as `DriversStatus` reports it.
+#[derive(Default)]
+struct DriversProgress {
+    downloading: bool,
+    done: u64,
+    total: u64,
+    /// Why the last download failed; empty after a good one.
+    error: String,
 }
 
 struct Shared {
@@ -53,6 +71,7 @@ struct Shared {
     creating: Mutex<()>,
     /// Numbers the descriptors handed to QEMU, so two displays opened at once do not mix.
     next_fd: AtomicU64,
+    drivers: Mutex<DriversProgress>,
 }
 
 impl Manager {
@@ -64,6 +83,7 @@ impl Manager {
                 running: Mutex::new(HashMap::new()),
                 creating: Mutex::new(()),
                 next_fd: AtomicU64::new(1),
+                drivers: Mutex::new(DriversProgress::default()),
             }),
         }
     }
@@ -97,7 +117,7 @@ impl Shared {
             }
         };
         let events = qmp.events();
-        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused });
+        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default() });
         if let Some(events) = events {
             tokio::spawn(self.clone().follow(uuid.clone(), qmp.clone(), events));
         }
@@ -224,6 +244,133 @@ impl Shared {
         };
         if let Err(error) = sent {
             tracing::warn!("StateChanged not sent: {error}");
+        }
+    }
+
+    /// Connects to the guest agent of a machine with a QEMU. The guard keeps every other request
+    /// to the same agent out until it is dropped. The inner error is an agent that does not
+    /// answer, which is no failure of the call.
+    async fn agent(&self, uuid: &str) -> fdo::Result<(OwnedMutexGuard<()>, Result<Agent, String>)> {
+        let lock = self
+            .running
+            .lock()
+            .await
+            .get(uuid)
+            .map(|live| live.agent.clone())
+            .ok_or_else(|| failed("the machine is not running"))?;
+        let guard = lock.lock_owned().await;
+        let agent = Agent::connect(&self.dirs.qga(uuid)).await;
+        Ok((guard, agent))
+    }
+
+    /// Sets the guest's clock to the host's, by its agent, in the background: after a saved
+    /// state or a pause the guest's clock is behind. A guest without an agent stays as it is.
+    fn set_guest_time(self: &Arc<Self>, uuid: String) {
+        let shared = self.clone();
+        tokio::spawn(async move {
+            let Ok((_guard, Ok(mut agent))) = shared.agent(&uuid).await else {
+                return;
+            };
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+            let time = i64::try_from(nanos).unwrap_or(i64::MAX);
+            match agent.execute("guest-set-time", Some(json!({ "time": time }))).await {
+                Ok(_) => tracing::info!("guest clock of {uuid} set"),
+                Err(error) => tracing::warn!("guest clock of {uuid} not set: {error}"),
+            }
+        });
+    }
+
+    /// Starts downloading the virtio-win image, unless it is there or on its way. Once whole, it
+    /// goes into the drivers drive of every machine that runs with one.
+    async fn fetch_drivers(self: &Arc<Self>) {
+        {
+            let mut progress = self.drivers.lock().await;
+            if progress.downloading || self.dirs.drivers_image().is_file() {
+                return;
+            }
+            *progress = DriversProgress { downloading: true, ..DriversProgress::default() };
+        }
+        self.emit_drivers().await;
+        let shared = self.clone();
+        tokio::spawn(async move {
+            let result = shared.download_drivers().await;
+            {
+                let mut progress = shared.drivers.lock().await;
+                progress.downloading = false;
+                progress.error = result.as_ref().err().cloned().unwrap_or_default();
+            }
+            match result {
+                Ok(()) => {
+                    tracing::info!("virtio-win image downloaded");
+                    shared.insert_drivers().await;
+                }
+                Err(error) => tracing::error!("virtio-win image not downloaded: {error}"),
+            }
+            shared.emit_drivers().await;
+        });
+    }
+
+    async fn download_drivers(&self) -> Result<(), String> {
+        let curl = which("curl").map_err(|_| "curl is not installed".to_owned())?;
+        let total = drivers::size(&curl).await.unwrap_or(0);
+        self.drivers.lock().await.total = total;
+        tracing::info!("downloading the virtio-win image, {total} bytes, from {}", drivers::URL);
+        let mut download = drivers::Download::start(&curl, &self.dirs.drivers)?;
+        loop {
+            if let Some(result) = download.poll(drivers::PROGRESS_INTERVAL).await {
+                return result;
+            }
+            let done = download.done();
+            let changed = {
+                let mut progress = self.drivers.lock().await;
+                let changed = progress.done != done;
+                progress.done = done;
+                changed
+            };
+            if changed {
+                self.emit_drivers().await;
+            }
+        }
+    }
+
+    /// Puts the virtio-win image into the drivers drive of every running machine that has one.
+    async fn insert_drivers(&self) {
+        let image = self.dirs.drivers_image();
+        let running: Vec<(String, Arc<Qmp>)> = self
+            .running
+            .lock()
+            .await
+            .iter()
+            .map(|(uuid, live)| (uuid.clone(), live.qmp.clone()))
+            .collect();
+        for (uuid, qmp) in running {
+            if !self.dirs.load(&uuid).is_ok_and(|machine| machine.hardware.drivers) {
+                continue;
+            }
+            let inserted = qmp
+                .execute(
+                    "blockdev-change-medium",
+                    Some(json!({
+                        "id": qemu::DRIVERS,
+                        "filename": image.to_string_lossy(),
+                        "format": "raw",
+                        "read-only-mode": "read-only",
+                    })),
+                )
+                .await;
+            if let Err(error) = inserted {
+                tracing::warn!("virtio-win image not inserted into {uuid}: {error}");
+            }
+        }
+    }
+
+    async fn emit_drivers(&self) {
+        let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
+            Ok(emitter) => Manager::drivers_changed(&emitter).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = sent {
+            tracing::warn!("DriversChanged not sent: {error}");
         }
     }
 
@@ -371,6 +518,7 @@ impl Manager {
             video: machine.hardware.video.as_str().to_owned(),
             usb: machine.hardware.usb.as_str().to_owned(),
             tpm: machine.hardware.tpm,
+            drivers: machine.hardware.drivers,
         })
     }
 
@@ -548,6 +696,9 @@ impl Manager {
             tracing::info!("machine {} moved to group '{}'", machine.name, machine.group);
         }
         tracing::info!("machine {} changed", machine.name);
+        if machine.hardware.drivers {
+            self.shared.fetch_drivers().await;
+        }
         self.shared.emit_machines().await;
         Ok(())
     }
@@ -647,6 +798,10 @@ impl Manager {
             return Err(error);
         }
         tracing::info!("machine {} created as {} from template {}", machine.name, machine.uuid, machine.os);
+        // The image is wanted only once the system is installed, so it is fetched now.
+        if machine.hardware.drivers {
+            self.shared.fetch_drivers().await;
+        }
         self.shared.emit_machines().await;
         Ok(machine.uuid)
     }
@@ -677,6 +832,15 @@ impl Manager {
             .map_err(|error| failed(format!("cannot create the runtime directory: {error}")))?;
         // A socket left by a QEMU that died would be taken for the new one.
         let _ = std::fs::remove_file(&qmp_path);
+        let qga_path = dirs.qga(&uuid);
+        let _ = std::fs::remove_file(&qga_path);
+        // The machine does not wait for the image: its drivers drive stays empty until the
+        // download puts the image in.
+        let image = dirs.drivers_image();
+        let drivers_image = machine.hardware.drivers.then_some(image.as_path()).filter(|image| image.is_file());
+        if machine.hardware.drivers && drivers_image.is_none() {
+            self.shared.fetch_drivers().await;
+        }
 
         let dir = dirs.machine(&uuid);
         let pidfile = dirs.pidfile(&uuid);
@@ -689,6 +853,8 @@ impl Manager {
             kvm: qemu::kvm_usable(),
             incoming: saved.is_file(),
             swtpm: &swtpm,
+            qga: &qga_path,
+            drivers: drivers_image,
         };
         let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
         argv.extend(qemu::args(&machine, &host));
@@ -732,7 +898,10 @@ impl Manager {
         } else {
             tracing::info!("machine {} started, kvm {}", machine.name, host.kvm);
         }
-        self.shared.attach(uuid, qmp).await;
+        self.shared.attach(uuid.clone(), qmp).await;
+        if host.incoming {
+            self.shared.set_guest_time(uuid);
+        }
         Ok(())
     }
 
@@ -752,6 +921,7 @@ impl Manager {
             return Err(failed("the machine is not paused"));
         }
         qmp.execute("cont", None).await.map_err(failed)?;
+        self.shared.set_guest_time(uuid);
         Ok(())
     }
 
@@ -808,6 +978,18 @@ impl Manager {
         if paused {
             return Err(failed("the machine is paused"));
         }
+        // The guest agent powers off a guest that does not listen to ACPI; without one the
+        // power button is all there is.
+        let (_guard, agent) = self.shared.agent(&uuid).await?;
+        if let Ok(mut agent) = agent {
+            match agent.send_only("guest-shutdown", Some(json!({ "mode": "powerdown" }))).await {
+                Ok(()) => {
+                    tracing::info!("guest agent of {uuid} asked to power off");
+                    return Ok(());
+                }
+                Err(error) => tracing::warn!("guest agent of {uuid} did not take the shutdown: {error}"),
+            }
+        }
         qmp.execute("system_powerdown", None).await.map_err(failed)?;
         Ok(())
     }
@@ -838,11 +1020,69 @@ impl Manager {
         Ok(std::os::fd::OwnedFd::from(theirs).into())
     }
 
+    async fn guest_info(&self, uuid: String) -> fdo::Result<GuestInfo> {
+        let (_guard, agent) = self.shared.agent(&uuid).await?;
+        let mut agent = match agent {
+            Ok(agent) => agent,
+            Err(error) => {
+                tracing::debug!("{uuid}: {error}");
+                return Ok(GuestInfo::default());
+            }
+        };
+        let hostname = match agent.execute("guest-get-host-name", None).await {
+            Ok(answer) => answer.get("host-name").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+            Err(error) => {
+                tracing::debug!("{uuid}: {error}");
+                String::new()
+            }
+        };
+        let addresses = match agent.execute("guest-network-get-interfaces", None).await {
+            Ok(interfaces) => qga::addresses(&interfaces),
+            Err(error) => {
+                tracing::debug!("{uuid}: {error}");
+                Vec::new()
+            }
+        };
+        Ok(GuestInfo { agent: true, hostname, addresses })
+    }
+
+    async fn drivers_status(&self) -> DriversStatus {
+        let image = self.shared.dirs.drivers_image();
+        let progress = self.shared.drivers.lock().await;
+        let state = if progress.downloading {
+            DriversState::Downloading
+        } else if image.is_file() {
+            DriversState::Ready
+        } else if !progress.error.is_empty() {
+            DriversState::Failed
+        } else {
+            DriversState::Absent
+        };
+        DriversStatus {
+            state: state.as_str().to_owned(),
+            done: progress.done,
+            total: progress.total,
+            label: if state == DriversState::Ready {
+                qvirt_lib::iso::volume_label(&image).unwrap_or_default()
+            } else {
+                String::new()
+            },
+            error: progress.error.clone(),
+        }
+    }
+
+    async fn download_drivers(&self) {
+        self.shared.fetch_drivers().await;
+    }
+
     #[zbus(signal)]
     async fn state_changed(emitter: &SignalEmitter<'_>, uuid: &str, state: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn machines_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn drivers_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
 impl Manager {
@@ -863,6 +1103,7 @@ struct HardwareFields<'a> {
     video: Option<&'a String>,
     usb: Option<&'a String>,
     tpm: Option<bool>,
+    drivers: Option<bool>,
 }
 
 impl<'a> From<&'a CreateOptions> for HardwareFields<'a> {
@@ -874,6 +1115,7 @@ impl<'a> From<&'a CreateOptions> for HardwareFields<'a> {
             video: options.video.as_ref(),
             usb: options.usb.as_ref(),
             tpm: options.tpm,
+            drivers: options.drivers,
         }
     }
 }
@@ -887,6 +1129,7 @@ impl<'a> From<&'a MachineChanges> for HardwareFields<'a> {
             video: changes.video.as_ref(),
             usb: changes.usb.as_ref(),
             tpm: changes.tpm,
+            drivers: changes.drivers,
         }
     }
 }
@@ -907,6 +1150,7 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
         video: pick(fields.video, Video::parse, "video", base.video)?,
         usb: pick(fields.usb, Usb::parse, "USB controller", base.usb)?,
         tpm: fields.tpm.unwrap_or(base.tpm),
+        drivers: fields.drivers.unwrap_or(base.drivers),
         ..base
     };
     match hardware.conflict() {

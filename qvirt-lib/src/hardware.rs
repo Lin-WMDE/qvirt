@@ -147,6 +147,8 @@ pub struct Hardware {
     pub usb: Usb,
     /// A TPM 2.0, emulated by swtpm.
     pub tpm: bool,
+    /// A second CD drive with the virtio-win image: drivers and the guest agent for Windows.
+    pub drivers: bool,
     pub clock: Clock,
     /// Hyper-V enlightenments for a Windows guest; QEMU offers them under KVM only.
     pub hyperv: bool,

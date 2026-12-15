@@ -81,6 +81,8 @@ pub struct Dirs {
     pub machines: PathBuf,
     /// `$XDG_RUNTIME_DIR/qvirt`
     pub runtime: PathBuf,
+    /// `~/.qvirt/drivers`: the virtio-win image, one for every machine.
+    pub drivers: PathBuf,
 }
 
 impl Dirs {
@@ -93,6 +95,7 @@ impl Dirs {
         Ok(Self {
             machines: Path::new(&home).join(".qvirt").join("machines"),
             runtime: Path::new(&runtime).join("qvirt"),
+            drivers: Path::new(&home).join(".qvirt").join("drivers"),
         })
     }
 
@@ -106,6 +109,16 @@ impl Dirs {
 
     pub fn qmp(&self, uuid: &str) -> PathBuf {
         self.runtime(uuid).join("qmp.sock")
+    }
+
+    /// The socket of the guest agent's channel, which QEMU listens on.
+    pub fn qga(&self, uuid: &str) -> PathBuf {
+        self.runtime(uuid).join("qga.sock")
+    }
+
+    /// The virtio-win image, once downloaded.
+    pub fn drivers_image(&self) -> PathBuf {
+        self.drivers.join(crate::drivers::IMAGE)
     }
 
     /// Where QEMU writes its process id.

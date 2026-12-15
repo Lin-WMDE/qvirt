@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The hardware rows the New dialog's expert mode and the Settings section share: a dropdown per
-//! choice and the TPM switch, or the same values as text where they cannot change now. The New
+//! choice and the TPM and drivers switches, or the same values as text where they cannot change now. The New
 //! dialog shows them in one card, Settings by group.
 
 use cosmic::prelude::*;
@@ -20,6 +20,7 @@ pub enum HardwareField {
     Video(usize),
     Usb(usize),
     Tpm(bool),
+    Drivers(bool),
 }
 
 impl HardwareField {
@@ -32,6 +33,7 @@ impl HardwareField {
             Self::Video(index) => set(&mut hardware.video, Video::ALL, index),
             Self::Usb(index) => set(&mut hardware.usb, Usb::ALL, index),
             Self::Tpm(on) => hardware.tpm = on,
+            Self::Drivers(on) => hardware.drivers = on,
         }
     }
 }
@@ -51,11 +53,12 @@ pub enum Part {
     Video,
     Usb,
     Tpm,
+    Drivers,
 }
 
 impl Part {
     /// In the order the New dialog shows them.
-    pub const ALL: [Part; 6] = [Part::Firmware, Part::DiskBus, Part::Nic, Part::Video, Part::Usb, Part::Tpm];
+    pub const ALL: [Part; 7] = [Part::Firmware, Part::DiskBus, Part::Nic, Part::Video, Part::Usb, Part::Tpm, Part::Drivers];
 }
 
 /// The row of `part`; with `on_change` it can be changed, without it it is text.
@@ -98,16 +101,23 @@ pub fn item<'a>(part: Part, hardware: Hardware, on_change: Option<fn(HardwareFie
             position(Usb::ALL, hardware.usb),
             HardwareField::Usb,
         ),
-        Part::Tpm => {
-            let tpm: Element<'a, Message> = match on_change {
-                Some(on_change) => widget::toggler(hardware.tpm)
-                    .on_toggle(move |on| on_change(HardwareField::Tpm(on)))
-                    .into(),
-                None => widget::text::body(if hardware.tpm { fl!("on") } else { fl!("off") }).into(),
-            };
-            widget::settings::item("TPM 2.0", tpm).into()
-        }
+        Part::Tpm => switch("TPM 2.0".to_owned(), hardware.tpm, on_change, HardwareField::Tpm),
+        Part::Drivers => switch(fl!("field-drivers"), hardware.drivers, on_change, HardwareField::Drivers),
     }
+}
+
+/// A switch row, or its value as text where it cannot change now.
+fn switch<'a>(
+    label: String,
+    on: bool,
+    on_change: Option<fn(HardwareField) -> Message>,
+    field: fn(bool) -> HardwareField,
+) -> Element<'a, Message> {
+    let control: Element<'a, Message> = match on_change {
+        Some(on_change) => widget::toggler(on).on_toggle(move |on| on_change(field(on))).into(),
+        None => widget::text::body(if on { fl!("on") } else { fl!("off") }).into(),
+    };
+    widget::settings::item(label, control).into()
 }
 
 /// Every row of `hardware` in one card, as the New dialog's expert mode shows them.

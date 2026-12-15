@@ -32,7 +32,7 @@ use cosmic::widget::segmented_button;
 use qvirt_lib::display::Display;
 use qvirt_lib::template::{self, TEMPLATES};
 use qvirt_lib::stats::MachineStats;
-use qvirt_lib::{MachineDetails, MachineInfo, ManagerProxy, State, describe};
+use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
 use crate::console::Console;
 use crate::create::Form;
@@ -49,6 +49,9 @@ const CREATE_SIZE: Size = Size::new(520.0, 500.0);
 const CREATE_EXPERT_SIZE: Size = Size::new(560.0, 760.0);
 const CREATE_WINDOW: WindowPreset = WindowPreset::dialog(CREATE_SIZE);
 const CREATE_EXPERT_WINDOW: WindowPreset = WindowPreset::dialog(CREATE_EXPERT_SIZE);
+/// How many load ticks pass between two questions to the guest agent: its addresses change
+/// seldom, and a guest without an agent costs the daemon a second's wait each time.
+const GUEST_TICKS: u32 = 5;
 const CONSOLE_WINDOW: WindowPreset =
     WindowPreset::utility(Size::new(1024.0, 800.0), Size::new(320.0, 240.0));
 
@@ -122,6 +125,11 @@ pub enum Message {
     /// Time for the next reading of the load the Overview shows.
     LoadTick,
     Stats(String, Result<MachineStats, String>),
+    /// What the guest agent of the machine whose load is read said.
+    Guest(String, Result<GuestInfo, String>),
+    /// The daemon says the virtio-win image changed: time to ask again.
+    DriversChanged,
+    Drivers(Result<DriversStatus, String>),
 
     Start,
     Pause,
@@ -189,6 +197,16 @@ pub enum Message {
     WindowClosed(window::Id),
 }
 
+/// What the guest agent of the machine whose load is read said, and when to ask it again.
+#[derive(Default)]
+struct Guest {
+    info: Option<(String, GuestInfo)>,
+    /// A question is on its way.
+    pending: bool,
+    /// Load ticks since the last question.
+    ticks: u32,
+}
+
 struct App {
     core: Core,
     machines: Vec<MachineInfo>,
@@ -209,6 +227,10 @@ struct App {
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
+    /// The guest agent of the machine whose load is read.
+    guest: Guest,
+    /// Where the virtio-win image stands.
+    drivers: Option<DriversStatus>,
     /// The Settings section's fields, for the selected machine once its details came.
     settings: Option<SettingsForm>,
     screen: Screen,
@@ -352,7 +374,33 @@ impl App {
             return Task::none();
         }
         self.monitor.reset(wanted);
-        self.read_load()
+        self.guest = Guest::default();
+        Task::batch([self.read_load(), self.read_guest()])
+    }
+
+    /// Asks the guest agent of the machine whose load is read: at once, then every
+    /// `GUEST_TICKS` load ticks; one question at a time.
+    fn read_guest(&mut self) -> Task<Message> {
+        let (Some(uuid), Some(manager)) = (self.monitor.uuid.clone(), self.manager.clone()) else {
+            return Task::none();
+        };
+        if self.guest.pending {
+            return Task::none();
+        }
+        self.guest.pending = true;
+        cosmic::task::future(async move {
+            let guest = manager.guest_info(&uuid).await.map_err(|error| describe(&error));
+            Message::Guest(uuid, guest)
+        })
+    }
+
+    fn read_drivers(&self) -> Task<Message> {
+        let Some(manager) = self.manager.clone() else {
+            return Task::none();
+        };
+        cosmic::task::future(async move {
+            Message::Drivers(manager.drivers_status().await.map_err(|error| describe(&error)))
+        })
     }
 
     fn read_load(&mut self) -> Task<Message> {
@@ -514,7 +562,7 @@ impl App {
         match message {
             Message::Connected(Ok(manager)) => {
                 self.manager = Some(manager);
-                return self.list();
+                return Task::batch([self.list(), self.read_drivers()]);
             }
             Message::Connected(Err(error)) | Message::Done(Err(error)) => {
                 self.busy = false;
@@ -589,7 +637,29 @@ impl App {
                 }
             }
             Message::RefreshLog => return self.load_log(),
-            Message::LoadTick => return self.read_load(),
+            Message::LoadTick => {
+                self.guest.ticks += 1;
+                if self.guest.ticks >= GUEST_TICKS {
+                    self.guest.ticks = 0;
+                    return Task::batch([self.read_load(), self.read_guest()]);
+                }
+                return self.read_load();
+            }
+            Message::Guest(uuid, guest) => {
+                self.guest.pending = false;
+                if self.monitor.uuid.as_ref() == Some(&uuid) {
+                    self.guest.info = match guest {
+                        Ok(guest) => Some((uuid, guest)),
+                        Err(error) => {
+                            tracing::debug!("no guest information: {error}");
+                            None
+                        }
+                    };
+                }
+            }
+            Message::DriversChanged => return self.read_drivers(),
+            Message::Drivers(Ok(status)) => self.drivers = Some(status),
+            Message::Drivers(Err(error)) => tracing::warn!("no state of the drivers image: {error}"),
             Message::Stats(uuid, stats) => {
                 if self.monitor.uuid.as_ref() == Some(&uuid) {
                     match stats {
@@ -992,6 +1062,8 @@ impl cosmic::Application for App {
             details: None,
             log: None,
             monitor: Monitor::default(),
+            guest: Guest::default(),
+            drivers: None,
             settings: None,
             screen: Screen::Closed,
             captured: false,
@@ -1098,7 +1170,8 @@ pub(crate) fn state_name(state: Option<State>) -> String {
     }
 }
 
-/// `Changed` on every `StateChanged` and `MachinesChanged` of the daemon.
+/// `Changed` on every `StateChanged` and `MachinesChanged` of the daemon, `DriversChanged` on its
+/// `DriversChanged`.
 fn daemon_signals() -> impl stream::Stream<Item = Message> {
     cosmic::iced::stream::channel(8, async |mut output| {
         let subscribed = async {
@@ -1106,7 +1179,9 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let manager = ManagerProxy::new(&connection).await?;
             let states = manager.receive_state_changed().await?;
             let sets = manager.receive_machines_changed().await?;
-            Ok::<_, zbus::Error>((connection, stream::select(states.map(|_| ()), sets.map(|_| ()))))
+            let drivers = manager.receive_drivers_changed().await?;
+            let machines = stream::select(states.map(|_| Message::Changed), sets.map(|_| Message::Changed));
+            Ok::<_, zbus::Error>((connection, stream::select(machines, drivers.map(|_| Message::DriversChanged))))
         };
         let (_connection, mut changes) = match subscribed.await {
             Ok(subscribed) => subscribed,
@@ -1115,8 +1190,8 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
                 return;
             }
         };
-        while changes.next().await.is_some() {
-            if output.send(Message::Changed).await.is_err() {
+        while let Some(message) = changes.next().await {
+            if output.send(message).await.is_err() {
                 break;
             }
         }

@@ -140,6 +140,7 @@ impl SettingsForm {
         changes.video = (new.video != old.video).then(|| new.video.as_str().to_owned());
         changes.usb = (new.usb != old.usb).then(|| new.usb.as_str().to_owned());
         changes.tpm = (new.tpm != old.tpm).then_some(new.tpm);
+        changes.drivers = (new.drivers != old.drivers).then_some(new.drivers);
         Ok(changes)
     }
 
@@ -174,6 +175,7 @@ mod tests {
             video: "virtio".into(),
             usb: "xhci".into(),
             tpm: false,
+            drivers: false,
         }
     }
 

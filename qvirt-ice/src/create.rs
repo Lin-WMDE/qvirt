@@ -112,6 +112,7 @@ impl Form {
             options.video = Some(hardware.video.as_str().to_owned());
             options.usb = Some(hardware.usb.as_str().to_owned());
             options.tpm = Some(hardware.tpm);
+            options.drivers = Some(hardware.drivers);
         }
         Some(Request {
             name: name.to_owned(),
