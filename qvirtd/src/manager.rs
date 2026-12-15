@@ -645,14 +645,17 @@ async fn wait_migration(qmp: &Qmp) -> fdo::Result<()> {
     }
 }
 
-/// Loads a saved state into a QEMU started with `-incoming defer`. QEMU lets the guest go on
-/// when the load completes.
+/// Loads a saved state into a QEMU started with `-incoming defer` and lets the guest go on.
+/// The state carries the stop `SaveState` began with, so the loaded guest stands until `cont`:
+/// starting a machine means it runs, whether or not it was paused when saved.
 async fn restore(qmp: &Qmp, saved: &Path) -> fdo::Result<()> {
     set_mapped_ram(qmp).await?;
     qmp.execute("migrate-incoming", Some(json!({ "channels": [file_channel(saved)] })))
         .await
         .map_err(failed)?;
-    wait_migration(qmp).await
+    wait_migration(qmp).await?;
+    qmp.execute("cont", None).await.map_err(failed)?;
+    Ok(())
 }
 
 fn failed(message: impl Into<String>) -> fdo::Error {
