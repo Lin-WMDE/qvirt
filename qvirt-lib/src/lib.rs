@@ -77,6 +77,9 @@ impl MachineInfo {
 pub fn describe(error: &zbus::Error) -> String {
     match error {
         zbus::Error::MethodError(_, Some(detail), _) => detail.clone(),
+        // zbus turns the standard org.freedesktop.DBus.Error.* replies into this.
+        zbus::Error::FDO(error) => zbus::DBusError::description(error.as_ref())
+            .map_or_else(|| error.to_string(), str::to_owned),
         other => other.to_string(),
     }
 }
