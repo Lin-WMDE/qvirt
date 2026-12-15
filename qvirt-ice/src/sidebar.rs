@@ -3,9 +3,10 @@
 //! The machine list, drawn like the sidebar of Files: bold group headers instead of divider
 //! lines, full-colour icons, one row per machine.
 //!
-//! `header`, `label`, `entry` and the selected style are a copy of
-//! `forks/wmde-files/src/sidebar.rs`, where the same rows serve the Files window and the file
-//! chooser. Change them there and here together, so the two lists keep one look.
+//! `header`, `label`, `entry` and the selected style are a copy of the stack's shared rows,
+//! `cosmic::wmde_sidebar` (`forks/libcosmic/src/wmde_sidebar.rs`), which Files and the file
+//! chooser use. The copy stays until that module has a mark at the end of a row (the running
+//! machine's) and the 1 px rule; then this module goes and the window takes the shared one.
 
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, icon};
