@@ -78,7 +78,7 @@ impl App {
             Section::Screen => self.view_screen(machine),
             Section::Log => self.view_log(),
         };
-        let content = widget::column::with_children(vec![machine_header(machine), body])
+        let content = widget::column::with_children(vec![body])
             .spacing(spacing.space_m)
             .padding(spacing.space_m)
             .width(Length::Fill)
@@ -106,16 +106,16 @@ impl App {
                 column = column.push(sidebar::header(group.to_owned()));
             }
             for machine in members {
-                // A running machine carries the play mark at the end of its row.
-                let running = (machine.state() == Some(State::Running))
-                    .then(|| widget::icon::from_name("media-playback-start-symbolic").handle());
+                // The state at the end of the row, for every state there is.
+                let state = state_icon(machine.state())
+                    .map(|name| widget::icon::from_name(name).handle());
                 column = column.push(sidebar::entry_with_end(
                     sidebar::named("computer"),
                     machine.name.clone(),
                     self.selected.as_ref() == Some(&machine.uuid),
                     Message::Select(machine.uuid.clone()),
                     None,
-                    running,
+                    state,
                 ));
             }
         }
@@ -595,16 +595,11 @@ fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<
     .into()
 }
 
-/// The machine's name and state above its section.
-fn machine_header(machine: &MachineInfo) -> Element<'_, Message> {
-    let state = if machine.state() == Some(State::Running) {
-        fl!("state-running")
-    } else {
-        fl!("state-stopped")
-    };
-    widget::column::with_children(vec![
-        widget::text::title3(machine.name.as_str()).into(),
-        widget::text::body(state).into(),
-    ])
-    .into()
+/// The mark of a state at the end of a machine's row: play for running, stop for stopped. A
+/// state the window does not know yet has none.
+fn state_icon(state: Option<State>) -> Option<&'static str> {
+    match state? {
+        State::Running => Some("media-playback-start-symbolic"),
+        State::Stopped => Some("media-playback-stop-symbolic"),
+    }
 }

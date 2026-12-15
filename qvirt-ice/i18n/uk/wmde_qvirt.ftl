@@ -1,4 +1,6 @@
 app-title = QVirt
+# The main window's title with a machine selected.
+window-title = { $name } [{ $state }] - QVirt
 no-machines = Віртуальних машин ще немає
 new-machine = Нова машина
 choose-machine = Виберіть машину

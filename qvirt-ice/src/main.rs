@@ -168,6 +168,8 @@ struct App {
     windows: HashMap<window::Id, Console>,
     /// The machine to select when the list comes back: the one just created.
     select_after_list: Option<String>,
+    /// What the main window's title says now.
+    title: String,
 }
 
 impl App {
@@ -247,7 +249,28 @@ impl App {
             .selected_machine()
             .map(|machine| machine.group.clone())
             .unwrap_or_default();
-        Task::batch([self.load_section(), self.sync_screen()])
+        Task::batch([self.load_section(), self.sync_screen(), self.sync_title()])
+    }
+
+    /// The main window's title: the selected machine and its state, then the application, as
+    /// `test [Running] - QVirt`; the application alone without a machine.
+    fn sync_title(&mut self) -> Task<Message> {
+        let title = match self.selected_machine() {
+            Some(machine) => fl!(
+                "window-title",
+                name = machine.name.clone(),
+                state = state_name(machine.state())
+            ),
+            None => fl!("app-title"),
+        };
+        if title == self.title {
+            return Task::none();
+        }
+        self.title.clone_from(&title);
+        match self.core.main_window_id() {
+            Some(id) => self.set_window_title(title, id),
+            None => Task::none(),
+        }
     }
 
     /// What the current section needs from the daemon.
@@ -465,7 +488,8 @@ impl App {
                     }
                     Task::batch([self.load_section(), self.sync_screen()])
                 };
-                return Task::batch([task, self.close_stopped_windows()]);
+                // The state in the title may have changed with the list.
+                return Task::batch([task, self.close_stopped_windows(), self.sync_title()]);
             }
             Message::Listed(Err(error)) | Message::Details(_, Err(error)) | Message::Log(_, Err(error)) => {
                 self.error = Some(error);
@@ -809,11 +833,9 @@ impl cosmic::Application for App {
             captured: false,
             windows: HashMap::new(),
             select_after_list: None,
+            title: String::new(),
         };
-        let title = match app.core.main_window_id() {
-            Some(id) => app.set_window_title(fl!("app-title"), id),
-            None => Task::none(),
-        };
+        let title = app.sync_title();
         let connect = cosmic::task::future(async {
             let connected = async {
                 let connection = zbus::Connection::session().await?;
@@ -882,6 +904,16 @@ impl cosmic::Application for App {
             subscriptions.push(cosmic::iced::time::every(monitor::INTERVAL).map(|_| Message::LoadTick));
         }
         Subscription::batch(subscriptions)
+    }
+}
+
+/// The name of a state as the window shows it; a state this window does not know yet is
+/// `unknown`.
+fn state_name(state: Option<State>) -> String {
+    match state {
+        Some(State::Running) => fl!("state-running"),
+        Some(State::Stopped) => fl!("state-stopped"),
+        None => fl!("unknown"),
     }
 }
 
