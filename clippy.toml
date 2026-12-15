@@ -1,0 +1,3 @@
+# The product name is a word in prose, not an identifier to put in backticks. ".." keeps
+# clippy's own list.
+doc-valid-idents = ["QVirt", ".."]
