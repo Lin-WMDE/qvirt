@@ -31,10 +31,14 @@ clean:
 check *args:
     cargo clippy --workspace --all-features {{args}} -- -W clippy::pedantic
 
-# Runs the test suite. The window has no tests yet, and leaving it out spares a debug build
-# of the whole toolkit.
+# Runs the test suite of the daemon, the command line and the library. The window's tests
+# (the Settings form) need a debug build of the whole toolkit: `just test-window`.
 test *args:
     cargo test -p qvirt-lib -p qvirtd -p qvirt {{args}}
+
+# The window's tests.
+test-window *args:
+    cargo test -p wmde-qvirt {{args}}
 
 # Installs the daemon, the command line, D-Bus activation and the user unit: package qvirt
 install-qvirt:

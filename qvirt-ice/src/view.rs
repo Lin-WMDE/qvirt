@@ -392,11 +392,18 @@ impl App {
                     fl!("field-name"),
                     input(&settings.name, idle, Message::SettingsName, 240.0),
                 ))
-                .add(widget::settings::item(
-                    fl!("field-os"),
-                    widget::dropdown(&settings.os_labels, settings.template_index(), Message::SettingsOs)
-                        .icons(Cow::Borrowed(&settings.os_icons)),
-                ))
+                .add(widget::settings::item(fl!("field-os"), {
+                    let os: Element<'a, Message> = if idle {
+                        widget::dropdown(&settings.os_labels, settings.template_index(), Message::SettingsOs)
+                            .icons(Cow::Borrowed(&settings.os_icons))
+                            .into()
+                    } else {
+                        // While the change goes out, the system is read-only like the rest.
+                        let name = settings.template_index().and_then(|index| settings.os_labels.get(index));
+                        widget::text::body(name.cloned().unwrap_or_default()).into()
+                    };
+                    os
+                }))
                 .add(widget::settings::item(
                     fl!("field-iso"),
                     widget::row::with_children(vec![
