@@ -144,6 +144,11 @@ async fn read(
         match reader.read_line(&mut line).await {
             Ok(0) => break,
             Ok(_) => {}
+            // How QEMU leaves on `quit`: the end of the connection, not a failure.
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {
+                tracing::debug!("QMP closed by a reset");
+                break;
+            }
             Err(error) => {
                 tracing::warn!("QMP read failed: {error}");
                 break;
