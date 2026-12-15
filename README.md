@@ -5,18 +5,25 @@ QVirt: virtual machines on QEMU, without libvirt, managed the way VirtualBox doe
 Written here rather than forked, so it has no upstream and is never merged from anywhere.
 
 One daemon owns every machine of the user; front ends are its clients over the session bus.
-QMP accepts one connection per machine, so the daemon is the only thing that talks to QEMU.
+QMP accepts one connection per machine, so the daemon is the only thing that talks to QEMU's
+monitor. A front end that shows a machine's screen gets a socket for QEMU's D-Bus display
+from the daemon and talks to the display directly.
 
     directory    what it is                                        package
     qvirt-lib/   what the daemon and the Rust front ends share:    (built in)
-                 bus name, object path, interface and its proxy
+                 bus name, interface and proxy, the display
+                 client, the frame buffer and the key table
     qvirtd/      the daemon, started on demand by the session bus  qvirt
     qvirt-cli/   the command line, binary qvirt                    qvirt
     qvirt-ice/   the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
 
-Front ends on GTK, Qt and the web will come as qvirt-gtk, qvirt-qt and qvirt-web.
+A machine is `~/.qvirt/machines/<uuid>/`: `machine.toml`, the disk and the UEFI variables.
+Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.service`.
 
-So far every part is a shell that builds and runs: `qvirt ping` reaches the daemon, the
-window opens empty.
+    qvirt list
+    qvirt create NAME [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N]
+    qvirt start NAME | stop NAME | kill NAME | delete NAME
+
+`qvirt-lib/src/keymap_table.rs` is generated: see `qvirt-lib/keymap.py`.
 
 Handbook: `doc/` (in Russian).

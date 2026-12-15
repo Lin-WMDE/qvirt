@@ -2,8 +2,8 @@
 
 //! What the QVirt daemon and its front ends written in Rust share: where the daemon sits on
 //! the session bus, the proxy of its interface and the types that cross it. Taking them from
-//! one place makes a change to the interface that one side misses fail to compile. The Qt
-//! front end reads the same interface from the daemon's introspection data instead.
+//! one place makes a change to the interface that one side misses fail to compile. A front end
+//! in another language reads the same interface from the daemon's introspection data.
 //!
 //! Also here, for every front end that draws a machine's screen: the key table
 //! ([`keymap`]), the screen buffer ([`framebuffer`]) and, with the `display` feature, the

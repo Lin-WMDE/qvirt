@@ -18,6 +18,8 @@ trait Systemd {
         properties: &[(&str, Variant<'_>)],
         aux: &[(&str, &[(&str, Variant<'_>)])],
     ) -> zbus::Result<OwnedObjectPath>;
+
+    fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
 }
 
 pub fn name(uuid: &str) -> String {
@@ -45,6 +47,19 @@ pub async fn start(
     SystemdProxy::new(conn)
         .await?
         .start_transient_unit(&name(uuid), "fail", &properties, &[])
+        .await?;
+    Ok(())
+}
+
+/// Stops the machine's unit, and with it QEMU.
+///
+/// # Errors
+///
+/// systemd refused, or the unit is not loaded.
+pub async fn stop(conn: &zbus::Connection, uuid: &str) -> zbus::Result<()> {
+    SystemdProxy::new(conn)
+        .await?
+        .stop_unit(&name(uuid), "replace")
         .await?;
     Ok(())
 }

@@ -8,7 +8,7 @@ mod console;
 mod create;
 mod localize;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,6 +104,8 @@ struct App {
     consoles: HashMap<window::Id, Console>,
     /// The machine to select when the list comes back: the one just created.
     select: Option<String>,
+    /// Machines whose screen is being opened.
+    opening: HashSet<String>,
 }
 
 impl App {
@@ -333,6 +335,7 @@ impl cosmic::Application for App {
             form: None,
             consoles: HashMap::new(),
             select: None,
+            opening: HashSet::new(),
         };
         let title = match app.core.main_window_id() {
             Some(id) => app.set_window_title(fl!("app-title"), id),
@@ -406,9 +409,7 @@ impl cosmic::Application for App {
                 self.set_machines(machines, select);
                 return self.close_stopped_consoles();
             }
-            Message::Listed(Err(error)) | Message::DisplayOpened(_, Err(error)) => {
-                self.error = Some(error);
-            }
+            Message::Listed(Err(error)) => self.error = Some(error),
             Message::Changed => return self.list(),
             Message::Done(Ok(())) => self.busy = false,
             Message::DismissError => self.error = None,
@@ -442,9 +443,10 @@ impl cosmic::Application for App {
                     return Task::none();
                 };
                 let uuid = machine.uuid.clone();
-                if self.consoles.values().any(|console| console.uuid == uuid) {
+                if self.opening.contains(&uuid) || self.consoles.values().any(|console| console.uuid == uuid) {
                     return Task::none();
                 }
+                self.opening.insert(uuid.clone());
                 return cosmic::task::future(async move {
                     let opened = async {
                         let socket = manager.open_display(&uuid).await?;
@@ -457,7 +459,13 @@ impl cosmic::Application for App {
                     Message::DisplayOpened(uuid, opened)
                 });
             }
-            Message::DisplayOpened(uuid, Ok(Opened(display))) => return self.open_console(uuid, display),
+            Message::DisplayOpened(uuid, opened) => {
+                self.opening.remove(&uuid);
+                match opened {
+                    Ok(Opened(display)) => return self.open_console(uuid, display),
+                    Err(error) => self.error = Some(error),
+                }
+            }
 
             Message::New => return self.open_form(),
             Message::FormName(text) => {

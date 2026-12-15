@@ -3,7 +3,7 @@ resolver = "3"
 members = ["qvirt-lib", "qvirtd", "qvirt-cli", "qvirt-ice"]
 
 # One version for every crate here, the stack's: build-packages.sh checks it against the
-# pkgver prefix, and the window and `qvirt --version` show it.
+# pkgver prefix, and `qvirt --version` and the daemon's Version report it.
 [workspace.package]
 version = "1.12.0"
 edition = "2024"

@@ -36,6 +36,8 @@ struct Shared {
     conn: zbus::Connection,
     dirs: Dirs,
     running: Mutex<HashMap<String, Arc<Qmp>>>,
+    /// Held while a machine is created: two at once could both find the name free.
+    creating: Mutex<()>,
     /// Numbers the descriptors handed to QEMU, so two displays opened at once do not mix.
     next_fd: AtomicU64,
 }
@@ -47,6 +49,7 @@ impl Manager {
                 conn,
                 dirs,
                 running: Mutex::new(HashMap::new()),
+                creating: Mutex::new(()),
                 next_fd: AtomicU64::new(1),
             }),
         }
@@ -186,6 +189,7 @@ impl Manager {
         memory_mib: u32,
         cpus: u32,
     ) -> fdo::Result<String> {
+        let _creating = self.shared.creating.lock().await;
         let name = name.trim().to_owned();
         if !machine::valid_name(&name) {
             return Err(failed("the name is empty or too long"));
@@ -246,6 +250,8 @@ impl Manager {
         let dir = self.shared.dirs.machine(&uuid);
         std::fs::remove_dir_all(&dir)
             .map_err(|error| failed(format!("cannot delete {}: {error}", dir.display())))?;
+        // What a stopped machine left at runtime, if anything: a stale monitor socket.
+        let _ = std::fs::remove_dir_all(self.shared.dirs.runtime(&uuid));
         tracing::info!("machine {} deleted", machine.name);
         self.shared.emit_machines().await;
         Ok(())
@@ -280,6 +286,9 @@ impl Manager {
             match Qmp::connect(&qmp_path).await {
                 Ok(qmp) => break qmp,
                 Err(error) if tokio::time::Instant::now() >= deadline => {
+                    // A QEMU that is still starting would hold the unit and refuse the next
+                    // Start; a dead one has left it already.
+                    let _ = unit::stop(&self.shared.conn, &uuid).await;
                     return Err(failed(format!(
                         "QEMU did not open its monitor ({error}); see journalctl --user -u {}",
                         unit::name(&uuid)
