@@ -187,10 +187,11 @@ pub enum Message {
     /// A click on the embedded screen: the keyboard goes to the machine.
     Capture,
     ScreenPointer(Point),
-    ScreenInside(bool),
+    /// The pointer left the embedded screen; a move over it brings it back.
+    ScreenOutside,
     ScreenScroll(mouse::ScrollDelta),
     Pointer(window::Id, Point),
-    PointerInside(window::Id, bool),
+    PointerOutside(window::Id),
     Scroll(window::Id, mouse::ScrollDelta),
 
     WindowClose(window::Id),
@@ -1011,12 +1012,13 @@ impl App {
             }
             Message::ScreenPointer(point) => {
                 if let Some(console) = self.embedded() {
+                    console.pointer_inside = true;
                     console.pointer(point.x, point.y);
                 }
             }
-            Message::ScreenInside(inside) => {
+            Message::ScreenOutside => {
                 if let Some(console) = self.embedded() {
-                    console.pointer_inside = inside;
+                    console.pointer_inside = false;
                 }
             }
             Message::ScreenScroll(delta) => {
@@ -1025,13 +1027,14 @@ impl App {
                 }
             }
             Message::Pointer(id, point) => {
-                if let Some(console) = self.windows.get(&id) {
+                if let Some(console) = self.windows.get_mut(&id) {
+                    console.pointer_inside = true;
                     console.pointer(point.x, point.y);
                 }
             }
-            Message::PointerInside(id, inside) => {
+            Message::PointerOutside(id) => {
                 if let Some(console) = self.windows.get_mut(&id) {
-                    console.pointer_inside = inside;
+                    console.pointer_inside = false;
                 }
             }
             Message::Scroll(id, delta) => {

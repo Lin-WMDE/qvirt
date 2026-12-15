@@ -867,10 +867,10 @@ impl Target {
         }
     }
 
-    fn inside(self, inside: bool) -> Message {
+    fn outside(self) -> Message {
         match self {
-            Self::Embedded => Message::ScreenInside(inside),
-            Self::Window(id) => Message::PointerInside(id, inside),
+            Self::Embedded => Message::ScreenOutside,
+            Self::Window(id) => Message::PointerOutside(id),
         }
     }
 
@@ -897,10 +897,12 @@ fn frame(console: &Console, target: Target) -> Element<'_, Message> {
             .width(width * scale)
             .height(height * scale)
             .content_fit(ContentFit::Fill);
+        // No `on_enter`: the move that brings the pointer in would publish only it and not the
+        // position, and a click right after would land where the guest's pointer was before.
+        // A move over the picture says the pointer is inside.
         let mut area = widget::mouse_area(image)
             .on_move(move |point| target.pointer(Point::new(point.x / scale, point.y / scale)))
-            .on_enter(target.inside(true))
-            .on_exit(target.inside(false))
+            .on_exit(target.outside())
             .on_scroll(move |delta| target.scroll(delta));
         if matches!(target, Target::Embedded) {
             area = area.on_press(Message::Capture);
