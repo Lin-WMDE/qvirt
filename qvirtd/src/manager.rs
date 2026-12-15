@@ -421,6 +421,15 @@ impl Manager {
             }
             machine.name = name;
         }
+        let group_changed = match &changes.group {
+            Some(group) => {
+                let group = normalize_group(group)?;
+                let moved = group != machine.group;
+                machine.group = group;
+                moved
+            }
+            None => false,
+        };
         if let Some(icon) = &changes.icon {
             if !icons::known(icon) {
                 return Err(failed(format!("there is no machine icon {icon}")));
@@ -534,6 +543,9 @@ impl Manager {
             if let Err(error) = std::fs::remove_file(&vars) {
                 tracing::error!("cannot remove {}: {error}", vars.display());
             }
+        }
+        if group_changed {
+            tracing::info!("machine {} moved to group '{}'", machine.name, machine.group);
         }
         tracing::info!("machine {} changed", machine.name);
         self.shared.emit_machines().await;
@@ -906,8 +918,8 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
 }
 
 /// Whether a machine in `state` takes `changes`: a stopped one takes everything, one with a QEMU
-/// its name, icon and image, a saved one its name and icon - its state belongs to its hardware
-/// and to the image in its drive.
+/// its name, group, icon and image, a saved one its name, group and icon - its state belongs to
+/// its hardware and to the image in its drive.
 fn allowed(state: State, changes: &MachineChanges) -> Result<(), &'static str> {
     match state {
         State::Running | State::Paused if changes.needs_stopped() => {

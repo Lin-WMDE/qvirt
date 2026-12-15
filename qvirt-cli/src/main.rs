@@ -22,10 +22,11 @@ Commands:
                   a new machine from a template (see templates); without --os the
                   template the ISO's label names, or linux. The rest overrides the template
   templates       the templates of guest systems and what they give a machine
-  set NAME [--name NEW] [--icon ICON] [--memory MIB] [--cpus N] [--disk GIB]
+  set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--disk GIB]
            [--iso PATH | --eject] [--firmware ..] [--disk-bus ..] [--nic ..]
            [--video ..] [--usb ..] [--tpm|--no-tpm]
-                  change a machine; a running one takes --name, --icon and the image only
+                  change a machine; a running one takes --name, --group, --icon and the image
+                  only
   icons           the icons a machine may wear (see set --icon)
   move NAME GROUP put a machine in a group; \"\" takes it out of any
   delete NAME     delete a stopped or saved machine with its disk
@@ -209,6 +210,7 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
         match option.as_str() {
             "--name" => changes.name = Some(value),
             "--icon" => changes.icon = Some(value),
+        "--group" => changes.group = Some(value),
             "--iso" => iso = Some(PathBuf::from(value)),
             "--disk" => changes.disk_gib = Some(number(&option, &value)?),
             "--memory" => changes.memory_mib = Some(number(&option, &value)?),

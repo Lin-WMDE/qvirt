@@ -105,8 +105,6 @@ pub enum Message {
     Section(Section),
     /// Boxed: the details are four times the size of any other message.
     Details(String, Result<Box<MachineDetails>, String>),
-    GroupInput(String),
-    GroupApply,
     Log(String, Result<Vec<String>, String>),
     RefreshLog,
     /// Time for the next reading of the load the Overview shows.
@@ -139,6 +137,7 @@ pub enum Message {
     FormExpert,
     FormHardware(fields::HardwareField),
     SettingsName(String),
+    SettingsGroup(String),
     /// One of `qvirt_lib::icons::ICONS`.
     SettingsIcon(&'static str),
     SettingsMemory(String),
@@ -191,7 +190,6 @@ struct App {
     /// The New dialog opens in the expert mode: the mode it was last left in, while QVirt runs.
     expert_mode: bool,
     details: Option<(String, MachineDetails)>,
-    group_input: String,
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
@@ -287,10 +285,6 @@ impl App {
         self.details = None;
         self.settings = None;
         self.log = None;
-        self.group_input = self
-            .selected_machine()
-            .map(|machine| machine.group.clone())
-            .unwrap_or_default();
         Task::batch([self.load_section(), self.sync_screen(), self.sync_title()])
     }
 
@@ -524,12 +518,6 @@ impl App {
                 let task = if reselect {
                     self.select(next)
                 } else {
-                    if let Some(machine) = self.selected_machine() {
-                        // Another front end may have moved it.
-                        if !self.group_input_dirty() {
-                            self.group_input = machine.group.clone();
-                        }
-                    }
                     Task::batch([self.load_section(), self.sync_screen()])
                 };
                 // The state in the title may have changed with the list.
@@ -568,15 +556,6 @@ impl App {
                     }
                     self.details = Some((uuid, *details));
                 }
-            }
-            Message::GroupInput(text) => self.group_input = text,
-            Message::GroupApply => {
-                // Enter in the field comes here as well as the button: the same checks for both.
-                let Some(group) = self.group_to_apply() else {
-                    return Task::none();
-                };
-                self.group_input.clone_from(&group);
-                return self.act(move |manager, uuid| async move { manager.set_group(&uuid, &group).await });
             }
             Message::Log(uuid, Ok(lines)) => {
                 if self.selected.as_ref() == Some(&uuid) {
@@ -716,6 +695,11 @@ impl App {
             Message::SettingsName(text) => {
                 if let Some(settings) = self.settings.as_mut() {
                     settings.name = text;
+                }
+            }
+            Message::SettingsGroup(text) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.group = text;
                 }
             }
             Message::SettingsIcon(icon) => {
@@ -934,21 +918,6 @@ impl App {
         }
         Task::none()
     }
-
-    /// The group the field asks for, in its one form, if it differs from the machine's and no
-    /// call is under way.
-    fn group_to_apply(&self) -> Option<String> {
-        let (_, details) = self.details.as_ref()?;
-        let group = qvirt_lib::group::normalize(&self.group_input).ok()?;
-        (!self.busy && group != details.group).then_some(group)
-    }
-
-    /// The group field differs from the machine's group: someone is typing in it.
-    fn group_input_dirty(&self) -> bool {
-        self.details
-            .as_ref()
-            .is_some_and(|(_, details)| details.group != self.group_input)
-    }
 }
 
 impl cosmic::Application for App {
@@ -980,7 +949,6 @@ impl cosmic::Application for App {
             form: None,
             expert_mode: false,
             details: None,
-            group_input: String::new(),
             log: None,
             monitor: Monitor::default(),
             settings: None,

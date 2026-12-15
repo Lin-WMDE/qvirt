@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The Settings section: the selected machine's name, icon, image, memory, processors, disk and
-//! hardware as fields, and what of them changed, for `UpdateMachine`.
+//! The Settings section: the selected machine's name, group, icon, image, memory, processors,
+//! disk and hardware as fields, and what of them changed, for `UpdateMachine`.
 
 use std::path::PathBuf;
 
@@ -16,6 +16,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Machine {
     name: String,
+    group: String,
     icon: String,
     iso: Option<PathBuf>,
     memory_mib: u32,
@@ -28,6 +29,8 @@ pub struct SettingsForm {
     /// The machine the fields are of.
     pub uuid: String,
     pub name: String,
+    /// As typed; `qvirt_lib::group::normalize` decides what it means.
+    pub group: String,
     /// One of `qvirt_lib::icons::ICONS`.
     pub icon: String,
     pub iso: Option<PathBuf>,
@@ -47,6 +50,8 @@ pub enum Invalid {
     Number,
     /// The disk would shrink.
     Shrink,
+    /// The group has a control character or is too long.
+    Group,
     Conflict(Conflict),
 }
 
@@ -55,6 +60,7 @@ impl SettingsForm {
     pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails) -> Self {
         let machine = Machine {
             name,
+            group: details.group.clone(),
             icon,
             iso: (!details.iso.is_empty()).then(|| PathBuf::from(&details.iso)),
             memory_mib: details.memory_mib,
@@ -65,6 +71,7 @@ impl SettingsForm {
         let mut settings = Self {
             uuid,
             name: String::new(),
+            group: String::new(),
             icon: String::new(),
             iso: None,
             memory_mib: String::new(),
@@ -82,6 +89,7 @@ impl SettingsForm {
     pub fn reset(&mut self) {
         let machine = &self.machine;
         self.name.clone_from(&machine.name);
+        self.group.clone_from(&machine.group);
         self.icon.clone_from(&machine.icon);
         self.iso.clone_from(&machine.iso);
         self.memory_mib = machine.memory_mib.to_string();
@@ -104,10 +112,14 @@ impl SettingsForm {
         if let Some(conflict) = self.hardware.conflict() {
             return Err(Invalid::Conflict(conflict));
         }
+        let group = qvirt_lib::group::normalize(&self.group).map_err(|_| Invalid::Group)?;
         let mut changes = MachineChanges::default();
         let name = self.name.trim();
         if name != machine.name {
             changes.name = Some(name.to_owned());
+        }
+        if group != machine.group {
+            changes.group = Some(group);
         }
         if self.icon != machine.icon {
             changes.icon = Some(self.icon.clone());
@@ -171,10 +183,12 @@ mod tests {
         settings.iso = None;
         settings.name = " beta ".into();
         settings.icon = "windows".into();
+        settings.group = " Servers ".into();
         assert_eq!(
             settings.changes(),
             Ok(MachineChanges {
                 name: Some("beta".into()),
+                group: Some("Servers".into()),
                 icon: Some("windows".into()),
                 memory_mib: Some(4096),
                 iso: Some(String::new()),

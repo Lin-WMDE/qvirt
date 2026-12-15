@@ -87,9 +87,16 @@ impl App {
             Section::Log => self.view_log(),
             Section::Settings => self.view_settings(machine),
         };
+        // The Overview's table stands right against the sections column and the strip above; the
+        // other sections keep a margin all round.
+        let padding = if self.section == Section::Overview {
+            [0, spacing.space_m, spacing.space_m, 0]
+        } else {
+            [spacing.space_m; 4]
+        };
         let content = widget::column::with_children(vec![body])
             .spacing(spacing.space_m)
-            .padding(spacing.space_m)
+            .padding(padding)
             .width(Length::Fill)
             .height(Length::Fill);
         widget::row::with_children(vec![
@@ -212,22 +219,7 @@ impl App {
         } else {
             file_name(&details.iso)
         };
-        let group = widget::row::with_children(vec![
-            widget::text_input(fl!("no-group"), &self.group_input)
-                .on_input(Message::GroupInput)
-                .on_submit(|_| Message::GroupApply)
-                .width(Length::Fixed(240.0))
-                .into(),
-            widget::button::standard(fl!("apply"))
-                .on_press_maybe(
-                    self.group_to_apply().map(|_| Message::GroupApply),
-                )
-                .into(),
-        ])
-        .spacing(spacing.space_xs)
-        .align_y(Alignment::Center);
         let section = widget::settings::section()
-            .add(widget::settings::item(fl!("field-group"), group))
             .add(widget::settings::item(
                 fl!("field-os"),
                 widget::text::body(template::find(&details.os).map_or_else(|| fl!("unknown"), names::template)),
@@ -402,6 +394,17 @@ impl App {
                 fl!("field-name"),
                 input(&settings.name, idle, Message::SettingsName, 200.0),
             ))
+            .add(widget::settings::item(fl!("field-group"), {
+                let group: Element<'a, Message> = if idle {
+                    widget::text_input(fl!("no-group"), &settings.group)
+                        .on_input(Message::SettingsGroup)
+                        .width(Length::Fixed(200.0))
+                        .into()
+                } else {
+                    widget::text::body(settings.group.as_str()).into()
+                };
+                group
+            }))
             .add(widget::settings::item(
                 fl!("field-iso"),
                 widget::row::with_children(vec![
@@ -462,6 +465,7 @@ impl App {
         let changes = settings.changes();
         match changes {
             Err(Invalid::Shrink) => content.push(widget::text::body(fl!("settings-disk-shrink")).into()),
+            Err(Invalid::Group) => content.push(widget::text::body(fl!("settings-group-bad")).into()),
             Err(Invalid::Conflict(_)) => content.push(widget::text::body(fl!("conflict-uefi-ide")).into()),
             Err(Invalid::Number) | Ok(_) => {}
         }

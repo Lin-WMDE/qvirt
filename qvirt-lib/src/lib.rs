@@ -117,12 +117,14 @@ pub struct CreateOptions {
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
 /// daemon does not know is refused. What may change depends on the machine's state: a stopped
-/// machine takes everything, a running or paused one `name`, `icon` and `iso`, a saved one
-/// `name` and `icon`. The system stays what the machine was made as.
+/// machine takes everything, a running or paused one `name`, `group`, `icon` and `iso`, a saved
+/// one `name`, `group` and `icon`. The system stays what the machine was made as.
 #[derive(Clone, Debug, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}", deny_unknown_fields)]
 pub struct MachineChanges {
     pub name: Option<String>,
+    /// A group name as [`group::normalize`] takes it; empty takes the machine out of any group.
+    pub group: Option<String>,
     /// One of [`icons::ICONS`].
     pub icon: Option<String>,
     pub memory_mib: Option<u32>,

@@ -31,6 +31,7 @@ off = Off
 settings-hint-running = The machine is running: only its name, icon and ISO image change. Stop it to change the rest.
 settings-hint-saved = The machine's state is saved: only its name and icon change. Start it or discard the saved state to change the rest.
 settings-disk-shrink = A disk can only grow.
+settings-group-bad = The group name has a control character or is longer than 64 characters.
 
 ## A machine
 
