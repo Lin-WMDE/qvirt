@@ -40,6 +40,8 @@ pub struct SettingsForm {
     pub hardware: Hardware,
     /// `UpdateMachine` is under way.
     pub busy: bool,
+    /// The icon popup is open.
+    pub icon_picker: bool,
     machine: Machine,
 }
 
@@ -79,6 +81,7 @@ impl SettingsForm {
             disk_gib: String::new(),
             hardware: Hardware::default(),
             busy: false,
+            icon_picker: false,
             machine,
         };
         settings.reset();

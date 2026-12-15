@@ -301,8 +301,8 @@ async fn execute(command: Command) -> Result<(), String> {
             }
         }
         Command::Icons => {
-            for (icon, name) in qvirt_lib::icons::ICONS {
-                println!("{icon:30}  {}", name.unwrap_or(""));
+            for icon in qvirt_lib::icons::ICONS {
+                println!("{:30}  {:9}  {}", icon.name, format!("{:?}", icon.group).to_lowercase(), icon.title.unwrap_or(""));
             }
         }
         Command::Create { name, os, iso, mut options } => {

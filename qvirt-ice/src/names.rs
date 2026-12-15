@@ -27,11 +27,18 @@ pub fn template(template: &Template) -> String {
 
 /// The name of a machine icon for its tooltip: the system's own, or what a generic one shows.
 pub fn icon_name(name: &str) -> String {
-    if let Some((_, Some(proper))) = qvirt_lib::icons::ICONS.iter().find(|(icon, _)| *icon == name) {
-        return (*proper).to_owned();
+    if let Some(title) = qvirt_lib::icons::ICONS.iter().find(|icon| icon.name == name).and_then(|icon| icon.title) {
+        return title.to_owned();
     }
     match name {
         "network-server" => fl!("icon-server"),
+        "applications-internet" => fl!("icon-web"),
+        "mail-client" => fl!("icon-mail"),
+        "folder-remote" => fl!("icon-files"),
+        "drive-harddisk" => fl!("icon-storage"),
+        "printer" => fl!("icon-printing"),
+        "network-workgroup" => fl!("icon-network"),
+        "security-medium" => fl!("icon-security"),
         "applications-games" => fl!("icon-games"),
         "applications-development" => fl!("icon-development"),
         "utilities-terminal" => fl!("icon-terminal"),
@@ -39,9 +46,20 @@ pub fn icon_name(name: &str) -> String {
         "applications-office" => fl!("icon-office"),
         "applications-graphics" => fl!("icon-graphics"),
         "applications-science" => fl!("icon-science"),
-        "applications-internet" => fl!("icon-internet"),
-        "drive-harddisk" => fl!("icon-disk"),
+        "utilities-system-monitor" => fl!("icon-monitoring"),
+        "applications-utilities" => fl!("icon-utilities"),
         _ => fl!("icon-computer"),
+    }
+}
+
+/// The heading of a group of machine icons.
+pub fn icon_group(group: qvirt_lib::icons::Group) -> String {
+    use qvirt_lib::icons::Group;
+    match group {
+        Group::System => fl!("icons-systems"),
+        Group::Service => fl!("icons-services"),
+        Group::Software => fl!("icons-software"),
+        Group::Other => fl!("icons-other"),
     }
 }
 

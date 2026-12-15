@@ -138,8 +138,10 @@ pub enum Message {
     FormHardware(fields::HardwareField),
     SettingsName(String),
     SettingsGroup(String),
-    /// One of `qvirt_lib::icons::ICONS`.
+    /// One of `qvirt_lib::icons::ICONS`; it closes the icon popup.
     SettingsIcon(&'static str),
+    /// Opens or closes the icon popup.
+    SettingsIconPicker(bool),
     SettingsMemory(String),
     SettingsCpus(String),
     SettingsDisk(String),
@@ -705,6 +707,12 @@ impl App {
             Message::SettingsIcon(icon) => {
                 if let Some(settings) = self.settings.as_mut() {
                     icon.clone_into(&mut settings.icon);
+                    settings.icon_picker = false;
+                }
+            }
+            Message::SettingsIconPicker(open) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.icon_picker = open;
                 }
             }
             Message::SettingsMemory(text) => {

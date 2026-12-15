@@ -34,6 +34,8 @@ const GRID_COLS: u16 = 6;
 const GRID_ROWS: u16 = 4;
 /// The narrowest a Settings column gets before the two stand one under the other.
 const SETTINGS_COLUMN: f32 = 380.0;
+/// The width of the icon popup in Settings: seven icons a row.
+const ICON_POPUP_WIDTH: f32 = 300.0;
 /// The width of the sections column.
 const SECTIONS_WIDTH: f32 = 180.0;
 
@@ -87,12 +89,12 @@ impl App {
             Section::Log => self.view_log(),
             Section::Settings => self.view_settings(machine),
         };
-        // The Overview's table stands right against the sections column and the strip above; the
-        // other sections keep a margin all round.
-        let padding = if self.section == Section::Overview {
-            [0, spacing.space_m, spacing.space_m, 0]
-        } else {
-            [spacing.space_m; 4]
+        // The Overview's table stands right against the sections column and the strip above, and
+        // Settings have no margin at all; the other sections keep one all round.
+        let padding = match self.section {
+            Section::Overview => [0, spacing.space_m, spacing.space_m, 0],
+            Section::Settings => [0; 4],
+            Section::Screen | Section::Log => [spacing.space_m; 4],
         };
         let content = widget::column::with_children(vec![body])
             .spacing(spacing.space_m)
@@ -259,7 +261,9 @@ impl App {
                 .width(Length::FillPortion(2))
                 .height(Length::Fill)
                 .into(),
+            // The graphs keep their margin above, the table beside them does not.
             widget::container(self.view_load(details))
+                .padding([spacing.space_m, 0, 0, 0])
                 .width(Length::FillPortion(1))
                 .into(),
         ])
@@ -374,25 +378,66 @@ impl App {
             || fl!("no-iso"),
             |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
         );
-        // Every icon a machine may wear; the one it wears is marked as a selected row is.
-        let icons: Vec<Element<'a, Message>> = qvirt_lib::icons::ICONS
-            .iter()
-            .map(|(icon, _)| {
-                let button = widget::button::custom(widget::icon(names::icon_handle(icon)).size(24))
+        // The machine's icon before its name; a click opens every icon it may wear, by group,
+        // the one it wears marked as a selected row is.
+        let mut icon_button = widget::popover(
+            widget::tooltip(
+                widget::button::custom(widget::icon(names::icon_handle(&settings.icon)).size(24))
                     .padding(spacing.space_xxs)
-                    .on_press_maybe(idle.then_some(Message::SettingsIcon(icon)))
-                    .class(if settings.icon == *icon {
-                        sidebar::selected_style()
-                    } else {
-                        cosmic::theme::Button::ListItem([2.0; 4])
-                    });
-                widget::tooltip(button, widget::text::body(names::icon_name(icon)), widget::tooltip::Position::Bottom).into()
-            })
-            .collect();
+                    .on_press_maybe(idle.then_some(Message::SettingsIconPicker(!settings.icon_picker)))
+                    .class(cosmic::theme::Button::ListItem([2.0; 4])),
+                widget::text::body(fl!("field-icon")),
+                widget::tooltip::Position::Bottom,
+            ),
+        )
+        .position(widget::popover::Position::Bottom);
+        if settings.icon_picker {
+            let groups = qvirt_lib::icons::Group::ALL.iter().map(|group| {
+                let icons: Vec<Element<'a, Message>> = qvirt_lib::icons::ICONS
+                    .iter()
+                    .filter(|icon| icon.group == *group)
+                    .map(|icon| {
+                        let button = widget::button::custom(widget::icon(names::icon_handle(icon.name)).size(24))
+                            .padding(spacing.space_xxs)
+                            .on_press(Message::SettingsIcon(icon.name))
+                            .class(if settings.icon == icon.name {
+                                sidebar::selected_style()
+                            } else {
+                                cosmic::theme::Button::ListItem([2.0; 4])
+                            });
+                        widget::tooltip(button, widget::text::body(names::icon_name(icon.name)), widget::tooltip::Position::Bottom)
+                            .into()
+                    })
+                    .collect();
+                widget::column::with_children(vec![
+                    widget::text::heading(names::icon_group(*group)).into(),
+                    widget::flex_row(icons)
+                        .column_spacing(spacing.space_xxxs)
+                        .row_spacing(spacing.space_xxxs)
+                        .into(),
+                ])
+                .spacing(spacing.space_xxs)
+                .into()
+            });
+            icon_button = icon_button
+                .popup(
+                    widget::container(widget::column::with_children(groups.collect::<Vec<_>>()).spacing(spacing.space_s))
+                        .padding(spacing.space_s)
+                        .width(Length::Fixed(ICON_POPUP_WIDTH))
+                        .class(cosmic::theme::Container::Dropdown),
+                )
+                .on_close(Message::SettingsIconPicker(false));
+        }
+        // What the machine is and has, in one card: the margins are gone but between columns.
         let general = widget::settings::section()
             .add(widget::settings::item(
                 fl!("field-name"),
-                input(&settings.name, idle, Message::SettingsName, 200.0),
+                widget::row::with_children(vec![
+                    icon_button.into(),
+                    input(&settings.name, idle, Message::SettingsName, 200.0),
+                ])
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center),
             ))
             .add(widget::settings::item(fl!("field-group"), {
                 let group: Element<'a, Message> = if idle {
@@ -424,15 +469,6 @@ impl App {
                 .spacing(spacing.space_xxs)
                 .align_x(Alignment::End),
             ))
-            .add(
-                widget::column::with_children(vec![
-                    widget::text::body(fl!("field-icon")).into(),
-                    widget::flex_row(icons).column_spacing(spacing.space_xxxs).row_spacing(spacing.space_xxxs).into(),
-                ])
-                .spacing(spacing.space_xs)
-                .padding([spacing.space_xs, spacing.space_s]),
-            );
-        let resources = widget::settings::section()
             .add(widget::settings::item(
                 fl!("field-memory"),
                 input(&settings.memory_mib, hardware_free, Message::SettingsMemory, 120.0),
@@ -445,19 +481,21 @@ impl App {
                 fl!("field-disk"),
                 input(&settings.disk_gib, hardware_free, Message::SettingsDisk, 120.0),
             ));
-        let left = widget::column::with_children(vec![general.into(), resources.into()])
-            .spacing(spacing.space_s)
-            .width(Length::Fill);
+        let left = widget::column::with_children(vec![general.into()]).width(Length::Fill);
         let right = widget::column::with_children(vec![
             fields::rows(settings.hardware, hardware_free.then_some(Message::SettingsHardware as fn(_) -> _)).into(),
         ])
         .width(Length::Fill);
 
+        // A line of text gets the room a row of the cards has, the cards none.
+        let note = |text: String| -> Element<'a, Message> {
+            widget::container(widget::text::body(text)).padding([spacing.space_xs, spacing.space_s]).into()
+        };
         let mut content: Vec<Element<'a, Message>> = Vec::new();
         if alive {
-            content.push(widget::text::body(fl!("settings-hint-running")).into());
+            content.push(note(fl!("settings-hint-running")));
         } else if saved {
-            content.push(widget::text::body(fl!("settings-hint-saved")).into());
+            content.push(note(fl!("settings-hint-saved")));
         }
         content.push(
             widget::flex_row(vec![left.into(), right.into()])
@@ -469,9 +507,9 @@ impl App {
         );
         let changes = settings.changes();
         match changes {
-            Err(Invalid::Shrink) => content.push(widget::text::body(fl!("settings-disk-shrink")).into()),
-            Err(Invalid::Group) => content.push(widget::text::body(fl!("settings-group-bad")).into()),
-            Err(Invalid::Conflict(_)) => content.push(widget::text::body(fl!("conflict-uefi-ide")).into()),
+            Err(Invalid::Shrink) => content.push(note(fl!("settings-disk-shrink"))),
+            Err(Invalid::Group) => content.push(note(fl!("settings-group-bad"))),
+            Err(Invalid::Conflict(_)) => content.push(note(fl!("conflict-uefi-ide"))),
             Err(Invalid::Number) | Ok(_) => {}
         }
         let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());
@@ -484,14 +522,14 @@ impl App {
                 .on_press_maybe(can_apply.then_some(Message::SettingsApply))
                 .into(),
         ])
-        .spacing(spacing.space_xs);
+        .spacing(spacing.space_xs)
+        .padding(spacing.space_s);
         widget::column::with_children(vec![
-            widget::scrollable(widget::column::with_children(content).spacing(spacing.space_s))
+            widget::scrollable(widget::column::with_children(content))
                 .height(Length::Fill)
                 .into(),
             buttons.into(),
         ])
-        .spacing(spacing.space_s)
         .into()
     }
 
