@@ -407,17 +407,22 @@ impl App {
             }))
             .add(widget::settings::item(
                 fl!("field-iso"),
-                widget::row::with_children(vec![
+                // The file's name above its two buttons: in one row they do not fit a column.
+                widget::column::with_children(vec![
                     widget::text::body(iso).into(),
-                    widget::button::standard(fl!("choose-iso"))
-                        .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso))
-                        .into(),
-                    widget::button::standard(fl!("eject"))
-                        .on_press_maybe((iso_free && settings.iso.is_some()).then_some(Message::SettingsEject))
-                        .into(),
+                    widget::row::with_children(vec![
+                        widget::button::standard(fl!("choose-iso"))
+                            .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso))
+                            .into(),
+                        widget::button::standard(fl!("eject"))
+                            .on_press_maybe((iso_free && settings.iso.is_some()).then_some(Message::SettingsEject))
+                            .into(),
+                    ])
+                    .spacing(spacing.space_xs)
+                    .into(),
                 ])
-                .spacing(spacing.space_xs)
-                .align_y(Alignment::Center),
+                .spacing(spacing.space_xxs)
+                .align_x(Alignment::End),
             ))
             .add(
                 widget::column::with_children(vec![
