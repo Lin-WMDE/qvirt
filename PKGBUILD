@@ -40,7 +40,9 @@ build() {
 
 check() {
   cd "$srcdir/$pkgbase"
-  # The daemon and its clients agree on the bus name, the object path and the interface.
+  # Everything but the window: the QEMU command line, the firmware choice, the machine file,
+  # the frame buffer, the key table, the command line's arguments, and that the daemon and its
+  # clients agree on the bus name, the object path and the interface.
   just test
 }
 

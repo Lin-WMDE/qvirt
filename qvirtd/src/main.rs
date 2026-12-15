@@ -20,8 +20,15 @@ use qvirt_lib::{BUS_NAME, OBJECT_PATH};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    // The journal is the daemon's log: info by default (RUST_LOG overrides), no colours, and no
+    // timestamps of its own next to the journal's.
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_ansi(false)
+        .without_time()
         .init();
 
     match serve().await {
