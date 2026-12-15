@@ -8,7 +8,7 @@ use std::path::Path;
 use cosmic::app::Chrome;
 use cosmic::iced::{Alignment, ContentFit, Length, Point, mouse, window};
 use cosmic::prelude::*;
-use cosmic::widget::{self, segmented_button};
+use cosmic::widget;
 // The stack's grouped sidebar rows, the same as in Files.
 use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
@@ -50,15 +50,27 @@ impl App {
             ])
             .into();
         };
-        let sections = widget::container(
-            segmented_button::vertical(&self.sections)
-                .on_activate(Message::Section)
-                .button_height(32)
-                .button_spacing(spacing.space_xxs),
-        )
-        .padding(spacing.space_xxs)
-        .width(Length::Fixed(SECTIONS_WIDTH))
-        .height(Length::Fill);
+        // The sections are rows of the same sidebar as the machine list.
+        let mut sections = widget::column::with_capacity(Section::ALL.len())
+            .spacing(spacing.space_xxxs)
+            .padding([spacing.space_xxxs, spacing.space_xxs]);
+        for section in Section::ALL {
+            let (icon, name) = match section {
+                Section::Overview => ("utilities-system-monitor", fl!("section-overview")),
+                Section::Screen => ("preferences-desktop-display", fl!("section-screen")),
+                Section::Log => ("utilities-log-viewer", fl!("section-log")),
+            };
+            sections = sections.push(sidebar::entry(
+                sidebar::named(icon),
+                name,
+                self.section == section,
+                Message::Section(section),
+                None,
+            ));
+        }
+        let sections = widget::container(sections)
+            .width(Length::Fixed(SECTIONS_WIDTH))
+            .height(Length::Fill);
         let body = match self.section {
             Section::Overview => self.view_overview(),
             Section::Screen => self.view_screen(machine),

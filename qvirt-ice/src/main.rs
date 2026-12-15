@@ -23,7 +23,7 @@ use cosmic::iced::futures::{SinkExt, StreamExt, stream};
 use cosmic::iced::keyboard::{self, key};
 use cosmic::iced::{Limits, Point, Size, Subscription, event, mouse, window};
 use cosmic::prelude::*;
-use cosmic::widget::{self, segmented_button};
+use cosmic::widget;
 
 use qvirt_lib::display::Display;
 use qvirt_lib::stats::MachineStats;
@@ -65,6 +65,11 @@ pub enum Section {
     Log,
 }
 
+impl Section {
+    /// Top to bottom.
+    pub const ALL: [Section; 3] = [Section::Overview, Section::Screen, Section::Log];
+}
+
 /// The screen of the selected machine.
 enum Screen {
     /// No display is open for it.
@@ -87,7 +92,7 @@ pub enum Message {
 
     /// A row of the machine list.
     Select(String),
-    Section(segmented_button::Entity),
+    Section(Section),
     Details(String, Result<MachineDetails, String>),
     GroupInput(String),
     GroupApply,
@@ -141,7 +146,6 @@ pub enum Message {
 
 struct App {
     core: Core,
-    sections: segmented_button::SingleSelectModel,
     machines: Vec<MachineInfo>,
     /// The uuid of the selected machine.
     selected: Option<String>,
@@ -475,11 +479,7 @@ impl App {
             }
 
             Message::Select(uuid) => return self.select(Some(uuid)),
-            Message::Section(id) => {
-                let Some(section) = self.sections.data::<Section>(id).copied() else {
-                    return Task::none();
-                };
-                self.sections.activate(id);
+            Message::Section(section) => {
                 self.release_keyboard();
                 self.section = section;
                 return Task::batch([self.load_section(), self.sync_screen()]);
@@ -791,27 +791,8 @@ impl cosmic::Application for App {
 
     fn init(mut core: Core, (): Self::Flags) -> (Self, Task<Self::Message>) {
         core.window.title_bar = cosmic::app::TitleBar::Normal;
-        let mut sections = segmented_button::SingleSelectModel::default();
-        let overview = sections
-            .insert()
-            .text(fl!("section-overview"))
-            .icon(widget::icon::from_name("view-list-symbolic"))
-            .data(Section::Overview)
-            .id();
-        sections
-            .insert()
-            .text(fl!("section-screen"))
-            .icon(widget::icon::from_name("video-display-symbolic"))
-            .data(Section::Screen);
-        sections
-            .insert()
-            .text(fl!("section-log"))
-            .icon(widget::icon::from_name("text-x-generic-symbolic"))
-            .data(Section::Log);
-        sections.activate(overview);
         let mut app = App {
             core,
-            sections,
             machines: Vec::new(),
             selected: None,
             section: Section::Overview,
