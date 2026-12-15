@@ -31,10 +31,6 @@ pub const OBJECT_PATH: &str = "/fun/wmde/QVirtd";
 /// The manager interface. The number is its version: an incompatible change gets a new one.
 pub const INTERFACE: &str = "fun.wmde.QVirt.Manager1";
 
-/// What a new machine gets when the front end does not say.
-pub const DEFAULT_DISK_GIB: u32 = 20;
-pub const DEFAULT_MEMORY_MIB: u32 = 2048;
-pub const DEFAULT_CPUS: u32 = 2;
 
 /// What a machine is doing. On the bus it is the string of [`State::as_str`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +112,7 @@ pub struct CreateOptions {
     pub tpm: Option<bool>,
 }
 
-/// What `MachineDetails` returns: `(suuttsssssssssssb)`.
+/// What `MachineDetails` returns: `(suuttssssssssssb)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineDetails {
     pub group: String,

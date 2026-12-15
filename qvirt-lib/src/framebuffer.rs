@@ -141,6 +141,23 @@ impl Framebuffer {
         Ok(())
     }
 
+    /// Gives the frame a new size and keeps what the two sizes share; the rest is black.
+    ///
+    /// For a mode change QEMU announces with the console's size alone: in VGA text mode it
+    /// sends the new screen row by row and never as one `Scanout`.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let row = width as usize * 4;
+        let mut rgba = [0, 0, 0, 0xff].repeat(width as usize * height as usize);
+        let old_row = self.width as usize * 4;
+        let shared = row.min(old_row);
+        for line in 0..height.min(self.height) as usize {
+            rgba[line * row..line * row + shared].copy_from_slice(&self.rgba[line * old_row..line * old_row + shared]);
+        }
+        self.width = width;
+        self.height = height;
+        self.rgba = rgba;
+    }
+
     /// Draws one rectangle of the frame; `data` holds that rectangle only.
     ///
     /// # Errors
@@ -294,5 +311,17 @@ mod tests {
         };
         frame.scanout(1, 1, 4, PIXMAN_R8G8B8, &bytes).unwrap();
         assert_eq!(frame.rgba(), &[0x12, 0x34, 0x56, 255]);
+    }
+
+    #[test]
+    fn a_resized_frame_keeps_what_both_sizes_share() {
+        let mut frame = Framebuffer::default();
+        let data: Vec<u8> = (1..=4).flat_map(|n| pixel(n, n, n)).collect();
+        frame.scanout(2, 2, 8, PIXMAN_X8R8G8B8, &data).unwrap();
+        frame.resize(3, 1);
+        assert_eq!((frame.width(), frame.height()), (3, 1));
+        assert_eq!(frame.rgba(), &[1, 1, 1, 255, 2, 2, 2, 255, 0, 0, 0, 255]);
+        // A row that did not fit before fits now.
+        assert_eq!(frame.update(0, 0, 3, 1, 12, PIXMAN_X8R8G8B8, &[0; 12]), Ok(()));
     }
 }

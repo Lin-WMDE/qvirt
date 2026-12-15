@@ -50,6 +50,13 @@ trait Console {
 
     #[zbus(property, name = "Type")]
     fn kind(&self) -> zbus::Result<String>;
+
+    /// The size of the screen QEMU draws now.
+    #[zbus(property)]
+    fn width(&self) -> zbus::Result<u32>;
+
+    #[zbus(property)]
+    fn height(&self) -> zbus::Result<u32>;
 }
 
 #[zbus::proxy(interface = "org.qemu.Display1.Keyboard", default_service = "org.qemu")]
@@ -149,6 +156,7 @@ impl Display {
         let listener = Listener {
             frame: frame.clone(),
             changed: changed.clone(),
+            console: console.clone(),
         };
         let (ours, theirs) = UnixStream::pair()?;
         // QEMU answers RegisterListener first and only then starts its side of the handshake
@@ -242,6 +250,8 @@ async fn forward(
 struct Listener {
     frame: Arc<Mutex<Framebuffer>>,
     changed: Arc<AtomicBool>,
+    /// The console, asked for its size when an update does not fit the frame.
+    console: ConsoleProxy<'static>,
 }
 
 impl Listener {
@@ -262,8 +272,11 @@ impl Listener {
         self.draw(|frame| frame.scanout(width, height, stride, pixman_format, &data));
     }
 
+    /// One rectangle. QEMU switches the screen to a new size without a `Scanout` when the new
+    /// screen comes row by row, as VGA text mode does: a rectangle outside the frame means the
+    /// size changed, and the console says to what.
     #[allow(clippy::too_many_arguments)] // QEMU's signature
-    fn update(
+    async fn update(
         &self,
         x: i32,
         y: i32,
@@ -273,7 +286,26 @@ impl Listener {
         pixman_format: u32,
         data: ByteBuf,
     ) {
-        self.draw(|frame| frame.update(x, y, width, height, stride, pixman_format, &data));
+        let first = {
+            let mut frame = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
+            frame.update(x, y, width, height, stride, pixman_format, &data)
+        };
+        match first {
+            Ok(()) => self.changed.store(true, Ordering::Release),
+            Err(crate::framebuffer::Error::OutOfFrame) => {
+                let size = async { Ok::<_, zbus::Error>((self.console.width().await?, self.console.height().await?)) };
+                match size.await {
+                    Ok((console_width, console_height)) => self.draw(|frame| {
+                        if (frame.width(), frame.height()) != (console_width, console_height) {
+                            frame.resize(console_width, console_height);
+                        }
+                        frame.update(x, y, width, height, stride, pixman_format, &data)
+                    }),
+                    Err(error) => tracing::warn!("no console size: {error}"),
+                }
+            }
+            Err(error) => tracing::warn!("frame from QEMU not drawn: {error:?}"),
+        }
     }
 
     // Not called while `Interfaces` stays empty and QEMU renders without OpenGL; served so
