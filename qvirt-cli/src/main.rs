@@ -17,8 +17,7 @@ Commands:
   create NAME [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N]
                   a new machine; 20 GiB of disk, 2048 MiB of memory and 2 processors
                   unless given
-  move NAME GROUP put a machine in a group, a path such as Work/Servers; \"\" or / is
-                  the top level
+  move NAME GROUP put a machine in a group; \"\" takes it out of any
   delete NAME     delete a stopped machine with its disk
   start NAME      start a machine
   stop NAME       ask the guest to power off, as the power button does
@@ -234,10 +233,10 @@ mod tests {
     #[test]
     fn create_takes_its_options_in_any_order() {
         assert_eq!(
-            parse(words("create alpine --memory 512 --iso a.iso --group Work/Servers --disk 2")),
+            parse(words("create alpine --memory 512 --iso a.iso --group Servers --disk 2")),
             Ok(Command::Create {
                 name: "alpine".into(),
-                group: "Work/Servers".into(),
+                group: "Servers".into(),
                 iso: Some("a.iso".into()),
                 disk_gib: 2,
                 memory_mib: 512,

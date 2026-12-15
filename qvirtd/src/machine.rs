@@ -14,7 +14,7 @@ pub const EFIVARS: &str = "efivars.qcow2";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     pub name: String,
-    /// The group path, see `qvirt_lib::group`; empty at the top level, and then not written.
+    /// The group's name, see `qvirt_lib::group`; empty for no group, and then not written.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
     pub uuid: String,
@@ -173,9 +173,9 @@ mod tests {
     fn a_group_is_written_only_when_there_is_one() {
         let mut machine = machine(None);
         assert!(!machine.to_toml().unwrap().contains("group"));
-        machine.group = "Робота/Сервери".into();
+        machine.group = "Сервери".into();
         let text = machine.to_toml().unwrap();
-        assert!(text.contains("group = \"Робота/Сервери\""));
+        assert!(text.contains("group = \"Сервери\""));
         assert_eq!(Machine::from_toml(&text).unwrap(), machine);
     }
 

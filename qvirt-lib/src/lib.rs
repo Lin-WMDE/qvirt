@@ -5,15 +5,14 @@
 //! one place makes a change to the interface that one side misses fail to compile. A front end
 //! in another language reads the same interface from the daemon's introspection data.
 //!
-//! Also here, for every front end: machine groups ([`group`]) and the tree drawn from them
-//! ([`tree`]); for every front end that draws a machine's screen: the key table ([`keymap`]),
+//! Also here, for every front end: machine groups and the order a list shows them in
+//! ([`group`]); for every front end that draws a machine's screen: the key table ([`keymap`]),
 //! the screen buffer ([`framebuffer`]) and, with the `display` feature, the client of QEMU's
 //! D-Bus display ([`display`]).
 
 pub mod framebuffer;
 pub mod group;
 pub mod keymap;
-pub mod tree;
 
 #[cfg(feature = "display")]
 pub mod display;
@@ -66,7 +65,7 @@ pub struct MachineInfo {
     pub name: String,
     /// [`State::as_str`]
     pub state: String,
-    /// The group path, see [`group`]; empty at the top level.
+    /// The group's name, see [`group`]; empty for no group.
     pub group: String,
 }
 
@@ -125,8 +124,8 @@ pub trait Manager {
     /// What the overview of a machine shows.
     fn machine_details(&self, uuid: &str) -> zbus::Result<MachineDetails>;
 
-    /// Creates a machine and returns its uuid. `group` is a path as [`group::normalize`] takes
-    /// it, `iso` an absolute path or empty.
+    /// Creates a machine and returns its uuid. `group` is a name as [`group::normalize`] takes
+    /// it, empty for no group; `iso` an absolute path or empty.
     fn create_machine(
         &self,
         name: &str,
@@ -137,7 +136,7 @@ pub trait Manager {
         cpus: u32,
     ) -> zbus::Result<String>;
 
-    /// Moves a machine to another group; the empty path is the top level.
+    /// Moves a machine to another group; the empty name takes it out of any.
     fn set_group(&self, uuid: &str, group: &str) -> zbus::Result<()>;
 
     /// The last `lines` lines of the journal of the machine's QEMU unit.

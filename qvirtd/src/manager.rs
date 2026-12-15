@@ -402,8 +402,8 @@ fn normalize_group(group: &str) -> fdo::Result<String> {
     qvirt_lib::group::normalize(group).map_err(|error| match error {
         qvirt_lib::group::Error::Control => failed("the group has a control character"),
         qvirt_lib::group::Error::TooLong => failed(format!(
-            "a level of the group is longer than {} characters",
-            qvirt_lib::group::MAX_SEGMENT
+            "the group name is longer than {} characters",
+            qvirt_lib::group::MAX_LENGTH
         )),
     })
 }

@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! wmde-qvirt, the QVirt window for WMDE. A client of the daemon like every front end, laid out
-//! after VirtualBox and Proxmox: the machines by group on the left, the sections of the chosen
+//! after VirtualBox and Proxmox: the machines by group on the left, listed like the sidebar of
+//! Files, the sections of the chosen
 //! machine in the middle, the section with the machine's controls on the right. The screen is
 //! a section of the main window and can be detached into a window of its own.
 
 mod console;
 mod create;
 mod localize;
+mod sidebar;
 mod view;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,10 +23,9 @@ use cosmic::iced::futures::{SinkExt, StreamExt, stream};
 use cosmic::iced::keyboard::{self, key};
 use cosmic::iced::{Limits, Point, Size, Subscription, event, mouse, window};
 use cosmic::prelude::*;
-use cosmic::widget::{self, nav_bar, segmented_button};
+use cosmic::widget::{self, segmented_button};
 
 use qvirt_lib::display::Display;
-use qvirt_lib::tree::{self, Row};
 use qvirt_lib::{MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
 use crate::console::Console;
@@ -62,13 +63,6 @@ pub enum Section {
     Log,
 }
 
-/// What a row of the machine tree stands for.
-#[derive(Clone, Debug)]
-enum NavItem {
-    Group(String),
-    Machine(String),
-}
-
 /// The screen of the selected machine.
 enum Screen {
     /// No display is open for it.
@@ -89,6 +83,8 @@ pub enum Message {
     Done(Result<(), String>),
     DismissError,
 
+    /// A row of the machine list.
+    Select(String),
     Section(segmented_button::Entity),
     Details(String, Result<MachineDetails, String>),
     GroupInput(String),
@@ -140,10 +136,8 @@ pub enum Message {
 
 struct App {
     core: Core,
-    nav: nav_bar::Model,
     sections: segmented_button::SingleSelectModel,
     machines: Vec<MachineInfo>,
-    collapsed: HashSet<String>,
     /// The uuid of the selected machine.
     selected: Option<String>,
     section: Section,
@@ -229,56 +223,6 @@ impl App {
         })
     }
 
-    /// Rebuilds the machine tree from `machines` and `collapsed`, keeping the selection.
-    fn rebuild_nav(&mut self) {
-        self.nav.clear();
-        // `clear` keeps the old active key, and a new row reusing its slot would show as
-        // selected: a machine hidden in a folded group must leave no row selected.
-        self.nav.deactivate();
-        for row in tree::rows(&self.machines, &self.collapsed) {
-            match row {
-                Row::Group {
-                    path,
-                    name,
-                    depth,
-                    collapsed,
-                } => {
-                    // Folders, not arrows: the arrow is the running machine's icon.
-                    let icon = if collapsed {
-                        "folder-symbolic"
-                    } else {
-                        "folder-open-symbolic"
-                    };
-                    self.nav
-                        .insert()
-                        .text(name)
-                        .icon(widget::icon::from_name(icon))
-                        .indent(depth)
-                        .data(NavItem::Group(path));
-                }
-                Row::Machine { uuid, name, depth } => {
-                    let icon = if self.running(&uuid) {
-                        "media-playback-start-symbolic"
-                    } else {
-                        "computer-symbolic"
-                    };
-                    let selected = self.selected.as_ref() == Some(&uuid);
-                    let id = self
-                        .nav
-                        .insert()
-                        .text(name)
-                        .icon(widget::icon::from_name(icon))
-                        .indent(depth)
-                        .data(NavItem::Machine(uuid))
-                        .id();
-                    if selected {
-                        self.nav.activate(id);
-                    }
-                }
-            }
-        }
-    }
-
     /// Makes `uuid` the selected machine and loads what its sections show.
     fn select(&mut self, uuid: Option<String>) -> Task<Message> {
         if self.selected == uuid {
@@ -292,7 +236,6 @@ impl App {
             .selected_machine()
             .map(|machine| machine.group.clone())
             .unwrap_or_default();
-        self.rebuild_nav();
         Task::batch([self.load_section(), self.sync_screen()])
     }
 
@@ -459,19 +402,16 @@ impl App {
                 let wanted = self.select_after_list.take().or_else(|| self.selected.clone());
                 let keep = wanted.filter(|uuid| self.machines.iter().any(|m| &m.uuid == uuid));
                 let first = || {
-                    tree::rows(&self.machines, &HashSet::new())
-                        .into_iter()
-                        .find_map(|row| match row {
-                            Row::Machine { uuid, .. } => Some(uuid),
-                            Row::Group { .. } => None,
-                        })
+                    qvirt_lib::group::arrange(&self.machines)
+                        .first()
+                        .and_then(|(_, members)| members.first())
+                        .map(|machine| machine.uuid.clone())
                 };
                 let next = keep.or_else(first);
                 let reselect = next != self.selected;
                 let task = if reselect {
                     self.select(next)
                 } else {
-                    self.rebuild_nav();
                     if let Some(machine) = self.selected_machine() {
                         // Another front end may have moved it.
                         if !self.group_input_dirty() {
@@ -489,6 +429,7 @@ impl App {
             Message::Done(Ok(())) => self.busy = false,
             Message::DismissError => self.error = None,
 
+            Message::Select(uuid) => return self.select(Some(uuid)),
             Message::Section(id) => {
                 let Some(section) = self.sections.data::<Section>(id).copied() else {
                     return Task::none();
@@ -794,10 +735,8 @@ impl cosmic::Application for App {
         sections.activate(overview);
         let mut app = App {
             core,
-            nav: nav_bar::Model::default(),
             sections,
             machines: Vec::new(),
-            collapsed: HashSet::new(),
             selected: None,
             section: Section::Overview,
             manager: None,
@@ -833,25 +772,6 @@ impl cosmic::Application for App {
                 .on_press_maybe(self.manager.as_ref().map(|_| Message::New))
                 .into(),
         ]
-    }
-
-    fn nav_model(&self) -> Option<&nav_bar::Model> {
-        (!self.machines.is_empty()).then_some(&self.nav)
-    }
-
-    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Self::Message> {
-        match self.nav.data::<NavItem>(id).cloned() {
-            Some(NavItem::Group(path)) => {
-                // A group row folds and unfolds; the selection stays on its machine.
-                if !self.collapsed.remove(&path) {
-                    self.collapsed.insert(path);
-                }
-                self.rebuild_nav();
-                Task::none()
-            }
-            Some(NavItem::Machine(uuid)) => self.select(Some(uuid)),
-            None => Task::none(),
-        }
     }
 
     fn dialog(&self) -> Option<Element<'_, Self::Message>> {

@@ -15,6 +15,7 @@ use qvirt_lib::{MachineInfo, State};
 use crate::console::Console;
 use crate::create::Form;
 use crate::fl;
+use crate::sidebar;
 use crate::{App, CONSOLE_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
 /// The width of the sections column.
@@ -31,8 +32,14 @@ impl App {
                     .into(),
             ]);
         }
+        let list = self.view_list();
         let Some(machine) = self.selected_machine() else {
-            return centered(vec![widget::text::body(fl!("choose-machine")).into()]);
+            return widget::row::with_children(vec![
+                list,
+                sidebar::rule(),
+                centered(vec![widget::text::body(fl!("choose-machine")).into()]),
+            ])
+            .into();
         };
         let sections = widget::container(
             segmented_button::vertical(&self.sections)
@@ -54,12 +61,41 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill);
         widget::row::with_children(vec![
+            list,
+            sidebar::rule(),
             sections.into(),
-            widget::divider::vertical::default().into(),
+            sidebar::rule(),
             content.into(),
         ])
         .height(Length::Fill)
         .into()
+    }
+
+    /// The machines like the sidebar of Files: those without a group on top, then each group
+    /// under its bold header.
+    fn view_list(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let mut column = widget::column::with_capacity(self.machines.len() * 2)
+            .spacing(spacing.space_xxxs)
+            .padding([spacing.space_xxxs, spacing.space_xxs]);
+        for (group, members) in qvirt_lib::group::arrange(&self.machines) {
+            if !group.is_empty() {
+                column = column.push(sidebar::header(group.to_owned()));
+            }
+            for machine in members {
+                column = column.push(sidebar::entry(
+                    sidebar::named("computer"),
+                    machine.name.clone(),
+                    machine.state() == Some(State::Running),
+                    self.selected.as_ref() == Some(&machine.uuid),
+                    Message::Select(machine.uuid.clone()),
+                ));
+            }
+        }
+        widget::scrollable(column)
+            .height(Length::Fill)
+            .width(Length::Fixed(sidebar::WIDTH))
+            .into()
     }
 
     /// The machine's name and state, and the buttons that act on it.
