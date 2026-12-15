@@ -57,7 +57,9 @@ impl App {
         for section in Section::ALL {
             let (icon, name) = match section {
                 Section::Overview => ("utilities-system-monitor", fl!("section-overview")),
-                Section::Screen => ("desktop", fl!("section-screen")),
+                // The plain blue screen of the theme; `desktop` itself is also a folder icon,
+                // and the folder wins the lookup.
+                Section::Screen => ("preferences-desktop-wallpaper", fl!("section-screen")),
                 Section::Log => ("utilities-log-viewer", fl!("section-log")),
             };
             sections = sections.push(sidebar::entry(
