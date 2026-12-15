@@ -72,7 +72,7 @@ impl App {
         } else {
             fl!("state-stopped")
         };
-        let mut buttons: Vec<Element<'a, Message>> = vec![
+        let buttons: Vec<Element<'a, Message>> = vec![
             widget::button::standard(fl!("start"))
                 .on_press_maybe((idle && !running).then_some(Message::Start))
                 .into(),
@@ -86,18 +86,6 @@ impl App {
                 .on_press_maybe((idle && !running).then_some(Message::Delete))
                 .into(),
         ];
-        if self.section == Section::Screen {
-            buttons.push(
-                widget::button::standard(fl!("ctrl-alt-del"))
-                    .on_press_maybe(self.selected_console().map(|_| Message::CtrlAltDel))
-                    .into(),
-            );
-            buttons.push(
-                widget::button::standard(fl!("detach"))
-                    .on_press_maybe(matches!(self.screen, Screen::Embedded(_)).then_some(Message::Detach))
-                    .into(),
-            );
-        }
         widget::row::with_children(vec![
             widget::column::with_children(vec![
                 widget::text::title3(machine.name.as_str()).into(),
@@ -183,9 +171,16 @@ impl App {
         match &self.screen {
             Screen::Detached(_) => centered(vec![
                 widget::text::body(fl!("screen-detached")).into(),
-                widget::button::standard(fl!("attach"))
-                    .on_press(Message::Attach)
-                    .into(),
+                widget::row::with_children(vec![
+                    widget::button::standard(fl!("attach"))
+                        .on_press(Message::Attach)
+                        .into(),
+                    widget::button::standard(fl!("ctrl-alt-del"))
+                        .on_press(Message::CtrlAltDel)
+                        .into(),
+                ])
+                .spacing(spacing.space_xs)
+                .into(),
             ]),
             Screen::Embedded(console) => {
                 let hint = if self.captured {
@@ -193,10 +188,19 @@ impl App {
                 } else {
                     fl!("screen-hint-click")
                 };
-                widget::column::with_children(vec![
-                    frame(console, Target::Embedded),
-                    widget::text::caption(hint).into(),
+                // The screen's own tools sit under it, apart from the machine's buttons.
+                let tools = widget::row::with_children(vec![
+                    widget::text::caption(hint).width(Length::Fill).into(),
+                    widget::button::standard(fl!("ctrl-alt-del"))
+                        .on_press(Message::CtrlAltDel)
+                        .into(),
+                    widget::button::standard(fl!("detach"))
+                        .on_press(Message::Detach)
+                        .into(),
                 ])
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center);
+                widget::column::with_children(vec![frame(console, Target::Embedded), tools.into()])
                 .spacing(spacing.space_xs)
                 .height(Length::Fill)
                 .into()

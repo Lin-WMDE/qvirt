@@ -232,6 +232,9 @@ impl App {
     /// Rebuilds the machine tree from `machines` and `collapsed`, keeping the selection.
     fn rebuild_nav(&mut self) {
         self.nav.clear();
+        // `clear` keeps the old active key, and a new row reusing its slot would show as
+        // selected: a machine hidden in a folded group must leave no row selected.
+        self.nav.deactivate();
         for row in tree::rows(&self.machines, &self.collapsed) {
             match row {
                 Row::Group {
@@ -240,10 +243,11 @@ impl App {
                     depth,
                     collapsed,
                 } => {
+                    // Folders, not arrows: the arrow is the running machine's icon.
                     let icon = if collapsed {
-                        "pan-end-symbolic"
+                        "folder-symbolic"
                     } else {
-                        "pan-down-symbolic"
+                        "folder-open-symbolic"
                     };
                     self.nav
                         .insert()
