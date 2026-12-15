@@ -198,7 +198,56 @@ impl App {
                 fl!("field-firmware"),
                 widget::text::body(file_name(&details.firmware)),
             ));
-        widget::scrollable(section).height(Length::Fill).into()
+        // Two thirds for what the machine is, one for how busy it is.
+        widget::row::with_children(vec![
+            widget::scrollable(section)
+                .width(Length::FillPortion(2))
+                .height(Length::Fill)
+                .into(),
+            widget::scrollable(self.view_load(details))
+                .width(Length::FillPortion(1))
+                .height(Length::Fill)
+                .into(),
+        ])
+        .spacing(spacing.space_m)
+        .into()
+    }
+
+    /// The load column of the Overview: the last second of a running machine, nothing at all
+    /// for a stopped one.
+    // reason: a share of 0..=1 as a whole percent.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn view_load(&self, details: &qvirt_lib::MachineDetails) -> Element<'_, Message> {
+        let load = self.monitor.current();
+        let value = |text: Option<String>| widget::text::body(text.unwrap_or_default());
+        let given = u64::from(details.memory_mib) * 1024 * 1024;
+        widget::settings::section()
+            .add(widget::settings::item(
+                fl!("load-cpu"),
+                value(load.map(|load| {
+                    let percent = (load.cpu * 100.0).round() as u32;
+                    fl!("percent", value = percent)
+                })),
+            ))
+            .add(widget::settings::item(
+                fl!("load-memory"),
+                value(load.map(|load| {
+                    fl!(
+                        "memory-of",
+                        used = cosmic::units::size(load.memory_bytes),
+                        total = cosmic::units::size(given)
+                    )
+                })),
+            ))
+            .add(widget::settings::item(
+                fl!("load-disk-read"),
+                value(load.map(|load| cosmic::units::rate(load.disk_read_per_second))),
+            ))
+            .add(widget::settings::item(
+                fl!("load-disk-write"),
+                value(load.map(|load| cosmic::units::rate(load.disk_write_per_second))),
+            ))
+            .into()
     }
 
     fn view_screen<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {

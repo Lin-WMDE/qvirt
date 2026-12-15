@@ -22,6 +22,7 @@ Commands:
   start NAME      start a machine
   stop NAME       ask the guest to power off, as the power button does
   kill NAME       stop a machine at once
+  stats NAME      one reading of a running machine's load: processor time, memory, disk
   ping            ask the daemon for its version; starts it if it is not running
 
 Options:
@@ -47,6 +48,7 @@ enum Command {
     Start(String),
     Stop(String),
     Kill(String),
+    Stats(String),
 }
 
 fn main() -> ExitCode {
@@ -123,12 +125,13 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             let group = args.next().ok_or("move needs a group")?;
             Command::Move(name, group)
         }
-        "delete" | "start" | "stop" | "kill" => {
+        "delete" | "start" | "stop" | "kill" | "stats" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
             match word.as_str() {
                 "delete" => Command::Delete(name),
                 "start" => Command::Start(name),
                 "stop" => Command::Stop(name),
+                "stats" => Command::Stats(name),
                 _ => Command::Kill(name),
             }
         }
@@ -207,6 +210,17 @@ async fn execute(command: Command) -> Result<(), String> {
         Command::Start(name) => manager.start(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Stop(name) => manager.shutdown(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Kill(name) => manager.power_off(&uuid(&manager, &name).await?).await.map_err(call)?,
+        Command::Stats(name) => {
+            let stats = manager
+                .machine_stats(&uuid(&manager, &name).await?)
+                .await
+                .map_err(call)?;
+            println!("time_usec           {}", stats.time_usec);
+            println!("cpu_usec            {}", stats.cpu_usec);
+            println!("memory_bytes        {}", stats.memory_bytes);
+            println!("disk_read_bytes     {}", stats.disk_read_bytes);
+            println!("disk_written_bytes  {}", stats.disk_written_bytes);
+        }
     }
     Ok(())
 }
@@ -248,6 +262,7 @@ mod tests {
     #[test]
     fn commands_on_a_machine_need_its_name() {
         assert_eq!(parse(words("start alpine")), Ok(Command::Start("alpine".into())));
+        assert_eq!(parse(words("stats alpine")), Ok(Command::Stats("alpine".into())));
         assert!(parse(words("start")).is_err());
         assert!(parse(words("start a b")).is_err());
     }

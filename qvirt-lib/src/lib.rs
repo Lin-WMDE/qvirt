@@ -13,6 +13,7 @@
 pub mod framebuffer;
 pub mod group;
 pub mod keymap;
+pub mod stats;
 
 #[cfg(feature = "display")]
 pub mod display;
@@ -124,6 +125,9 @@ pub trait Manager {
     /// What the overview of a machine shows.
     fn machine_details(&self, uuid: &str) -> zbus::Result<MachineDetails>;
 
+    /// A reading of a running machine's load, see [`stats`].
+    fn machine_stats(&self, uuid: &str) -> zbus::Result<stats::MachineStats>;
+
     /// Creates a machine and returns its uuid. `group` is a name as [`group::normalize`] takes
     /// it, empty for no group; `iso` an absolute path or empty.
     fn create_machine(
@@ -172,9 +176,9 @@ mod tests {
 
     #[test]
     fn the_proxy_addresses_the_daemon() {
-        assert_eq!(ManagerProxy::INTERFACE.as_ref().map(|n| n.as_str()), Some(INTERFACE));
-        assert_eq!(ManagerProxy::DESTINATION.as_ref().map(|n| n.as_str()), Some(BUS_NAME));
-        assert_eq!(ManagerProxy::PATH.as_ref().map(|p| p.as_str()), Some(OBJECT_PATH));
+        assert_eq!(ManagerProxy::INTERFACE.as_ref().map(zbus::names::InterfaceName::as_str), Some(INTERFACE));
+        assert_eq!(ManagerProxy::DESTINATION.as_ref().map(zbus::names::BusName::as_str), Some(BUS_NAME));
+        assert_eq!(ManagerProxy::PATH.as_ref().map(zbus::ObjectPath::as_str), Some(OBJECT_PATH));
     }
 
     #[test]

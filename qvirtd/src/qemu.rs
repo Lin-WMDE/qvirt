@@ -18,6 +18,8 @@ pub struct Host<'a> {
     pub dir: &'a Path,
     /// The QMP socket QEMU listens on.
     pub qmp: &'a Path,
+    /// Where QEMU writes its process id, for its load.
+    pub pidfile: &'a Path,
     /// `/dev/kvm` is usable.
     pub kvm: bool,
 }
@@ -84,6 +86,7 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         "-qmp",
         &format!("unix:{},server=on,wait=off", escape(&host.qmp.to_string_lossy())),
     ]);
+    push(&["-pidfile", &host.pidfile.to_string_lossy()]);
     args
 }
 
@@ -143,6 +146,7 @@ mod tests {
         Host {
             dir: Path::new("/home/u/.qvirt/machines/0f4c"),
             qmp: Path::new("/run/user/1000/qvirt/0f4c/qmp.sock"),
+            pidfile: Path::new("/run/user/1000/qvirt/0f4c/qemu.pid"),
             kvm,
         }
     }
@@ -194,6 +198,7 @@ mod tests {
             values(&args, "-qmp"),
             ["unix:/run/user/1000/qvirt/0f4c/qmp.sock,server=on,wait=off"]
         );
+        assert_eq!(values(&args, "-pidfile"), ["/run/user/1000/qvirt/0f4c/qemu.pid"]);
     }
 
     #[test]

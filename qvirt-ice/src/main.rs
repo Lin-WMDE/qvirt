@@ -9,6 +9,7 @@
 mod console;
 mod create;
 mod localize;
+mod monitor;
 mod view;
 
 use std::collections::HashMap;
@@ -25,10 +26,12 @@ use cosmic::prelude::*;
 use cosmic::widget::{self, segmented_button};
 
 use qvirt_lib::display::Display;
+use qvirt_lib::stats::MachineStats;
 use qvirt_lib::{MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
 use crate::console::Console;
 use crate::create::Form;
+use crate::monitor::Monitor;
 
 /// Matches the basename of `res/fun.wmde.QVirt.desktop` and its `Icon=`: the toolkit hands
 /// this out as the Wayland app id, and that is the only thing tying a window to its entry and
@@ -90,6 +93,9 @@ pub enum Message {
     GroupApply,
     Log(String, Result<Vec<String>, String>),
     RefreshLog,
+    /// Time for the next reading of the load the Overview shows.
+    LoadTick,
+    Stats(String, Result<MachineStats, String>),
 
     Start,
     Shutdown,
@@ -149,6 +155,8 @@ struct App {
     details: Option<(String, MachineDetails)>,
     group_input: String,
     log: Option<(String, Vec<String>)>,
+    /// The load the Overview draws.
+    monitor: Monitor,
     screen: Screen,
     /// The keyboard goes to the embedded screen.
     captured: bool,
@@ -239,12 +247,46 @@ impl App {
     }
 
     /// What the current section needs from the daemon.
-    fn load_section(&self) -> Task<Message> {
-        match self.section {
+    fn load_section(&mut self) -> Task<Message> {
+        let section = match self.section {
             Section::Overview => self.load_details(),
             Section::Log => self.load_log(),
             Section::Screen => Task::none(),
+        };
+        Task::batch([section, self.sync_load()])
+    }
+
+    /// The machine whose load is read: the selected one, while the Overview shows it running.
+    fn load_wanted(&self) -> Option<String> {
+        let machine = self.selected_machine()?;
+        let wanted = self.section == Section::Overview
+            && machine.state() == Some(State::Running)
+            && self.manager.is_some();
+        wanted.then(|| machine.uuid.clone())
+    }
+
+    /// Starts the load over when what is wanted changed, with a first reading at once.
+    fn sync_load(&mut self) -> Task<Message> {
+        let wanted = self.load_wanted();
+        if self.monitor.uuid == wanted {
+            return Task::none();
         }
+        self.monitor.reset(wanted);
+        self.read_load()
+    }
+
+    fn read_load(&mut self) -> Task<Message> {
+        let (Some(uuid), Some(manager)) = (self.monitor.uuid.clone(), self.manager.clone()) else {
+            return Task::none();
+        };
+        if self.monitor.pending {
+            return Task::none();
+        }
+        self.monitor.pending = true;
+        cosmic::task::future(async move {
+            let stats = manager.machine_stats(&uuid).await.map_err(|error| describe(&error));
+            Message::Stats(uuid, stats)
+        })
     }
 
     /// Brings the screen in line with the selection, the section and the machine's state: opens
@@ -462,6 +504,22 @@ impl App {
                 }
             }
             Message::RefreshLog => return self.load_log(),
+            Message::LoadTick => return self.read_load(),
+            Message::Stats(uuid, stats) => {
+                if self.monitor.uuid.as_ref() == Some(&uuid) {
+                    match stats {
+                        Ok(reading) => {
+                            let details = self
+                                .details
+                                .as_ref()
+                                .filter(|(of, _)| *of == uuid)
+                                .map(|(_, details)| details);
+                            self.monitor.push(reading, details);
+                        }
+                        Err(error) => self.monitor.failed(error),
+                    }
+                }
+            }
 
             Message::Start => return self.act(|manager, uuid| async move { manager.start(&uuid).await }),
             Message::Shutdown => {
@@ -765,6 +823,7 @@ impl cosmic::Application for App {
             details: None,
             group_input: String::new(),
             log: None,
+            monitor: Monitor::default(),
             screen: Screen::Closed,
             captured: false,
             windows: HashMap::new(),
@@ -841,6 +900,9 @@ impl cosmic::Application for App {
         ];
         if !self.windows.is_empty() || matches!(self.screen, Screen::Embedded(_)) {
             subscriptions.push(cosmic::iced::time::every(FRAME_INTERVAL).map(|_| Message::Tick));
+        }
+        if self.monitor.uuid.is_some() {
+            subscriptions.push(cosmic::iced::time::every(monitor::INTERVAL).map(|_| Message::LoadTick));
         }
         Subscription::batch(subscriptions)
     }

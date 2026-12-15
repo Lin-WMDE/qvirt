@@ -90,6 +90,11 @@ impl Dirs {
         self.runtime(uuid).join("qmp.sock")
     }
 
+    /// Where QEMU writes its process id.
+    pub fn pidfile(&self, uuid: &str) -> PathBuf {
+        self.runtime(uuid).join("qemu.pid")
+    }
+
     /// # Errors
     ///
     /// The file cannot be read or is not a machine.

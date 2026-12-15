@@ -35,6 +35,12 @@ field-iso = ISO image
 no-iso = None
 field-machine-type = Machine type
 field-firmware = Firmware
+load-cpu = Processor
+load-memory = Memory
+load-disk-read = Disk read
+load-disk-write = Disk write
+percent = { $value }%
+memory-of = { $used } of { $total }
 
 ## Screen
 

@@ -10,6 +10,7 @@
 mod firmware;
 mod machine;
 mod manager;
+mod proc;
 mod qemu;
 mod qmp;
 mod unit;

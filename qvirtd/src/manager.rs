@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use qvirt_lib::stats::MachineStats;
 use qvirt_lib::{MachineDetails, MachineInfo, OBJECT_PATH, State};
 use serde_json::json;
 use tokio::process::Command;
@@ -21,7 +22,7 @@ use zbus::object_server::SignalEmitter;
 
 use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qmp::Qmp;
-use crate::{firmware, qemu, unit};
+use crate::{firmware, proc, qemu, unit};
 
 /// The only guest architecture so far.
 const ARCH: &str = "x86_64";
@@ -199,6 +200,32 @@ impl Manager {
         })
     }
 
+    async fn machine_stats(&self, uuid: String) -> fdo::Result<MachineStats> {
+        let qmp = self.shared.qmp(&uuid).await?;
+        let time_usec = proc::monotonic_usec();
+        let pidfile = self.shared.dirs.pidfile(&uuid);
+        let pid = std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .ok_or_else(|| failed(format!("no process id in {}", pidfile.display())))?;
+        let read = |name: &str| {
+            std::fs::read_to_string(format!("/proc/{pid}/{name}"))
+                .map_err(|error| failed(format!("cannot read /proc/{pid}/{name}: {error}")))
+        };
+        let cpu_ticks = proc::cpu_ticks(&read("stat")?)
+            .ok_or_else(|| failed(format!("/proc/{pid}/stat has no processor times")))?;
+        let memory_bytes = proc::resident_bytes(&read("status")?).unwrap_or(0);
+        let blockstats = qmp.execute("query-blockstats", None).await.map_err(failed)?;
+        let (disk_read_bytes, disk_written_bytes) = proc::disk_totals(&blockstats);
+        Ok(MachineStats {
+            time_usec,
+            cpu_usec: proc::ticks_to_usec(cpu_ticks),
+            memory_bytes,
+            disk_read_bytes,
+            disk_written_bytes,
+        })
+    }
+
     async fn set_group(&self, uuid: String, group: String) -> fdo::Result<()> {
         let mut machine = self.load(&uuid)?;
         let group = normalize_group(&group)?;
@@ -325,9 +352,11 @@ impl Manager {
         let _ = std::fs::remove_file(&qmp_path);
 
         let dir = dirs.machine(&uuid);
+        let pidfile = dirs.pidfile(&uuid);
         let host = qemu::Host {
             dir: &dir,
             qmp: &qmp_path,
+            pidfile: &pidfile,
             kvm: qemu::kvm_usable(),
         };
         let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
