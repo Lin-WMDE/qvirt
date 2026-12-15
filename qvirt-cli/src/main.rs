@@ -18,10 +18,14 @@ Commands:
                   a new machine; 20 GiB of disk, 2048 MiB of memory and 2 processors
                   unless given
   move NAME GROUP put a machine in a group; \"\" takes it out of any
-  delete NAME     delete a stopped machine with its disk
-  start NAME      start a machine
+  delete NAME     delete a stopped or saved machine with its disk
+  start NAME      start a machine, or bring a saved one back where it was
   stop NAME       ask the guest to power off, as the power button does
   kill NAME       stop a machine at once
+  pause NAME      freeze a running machine
+  resume NAME     let a paused machine go on
+  save NAME       save a machine's state to disk and end it
+  discard NAME    throw away a saved state; the next start boots afresh
   stats NAME      one reading of a running machine's load: processor time, memory, disk
   ping            ask the daemon for its version; starts it if it is not running
 
@@ -48,6 +52,10 @@ enum Command {
     Start(String),
     Stop(String),
     Kill(String),
+    Pause(String),
+    Resume(String),
+    Save(String),
+    Discard(String),
     Stats(String),
 }
 
@@ -125,12 +133,16 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             let group = args.next().ok_or("move needs a group")?;
             Command::Move(name, group)
         }
-        "delete" | "start" | "stop" | "kill" | "stats" => {
+        "delete" | "start" | "stop" | "kill" | "pause" | "resume" | "save" | "discard" | "stats" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
             match word.as_str() {
                 "delete" => Command::Delete(name),
                 "start" => Command::Start(name),
                 "stop" => Command::Stop(name),
+                "pause" => Command::Pause(name),
+                "resume" => Command::Resume(name),
+                "save" => Command::Save(name),
+                "discard" => Command::Discard(name),
                 "stats" => Command::Stats(name),
                 _ => Command::Kill(name),
             }
@@ -210,6 +222,10 @@ async fn execute(command: Command) -> Result<(), String> {
         Command::Start(name) => manager.start(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Stop(name) => manager.shutdown(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Kill(name) => manager.power_off(&uuid(&manager, &name).await?).await.map_err(call)?,
+        Command::Pause(name) => manager.pause(&uuid(&manager, &name).await?).await.map_err(call)?,
+        Command::Resume(name) => manager.resume(&uuid(&manager, &name).await?).await.map_err(call)?,
+        Command::Save(name) => manager.save_state(&uuid(&manager, &name).await?).await.map_err(call)?,
+        Command::Discard(name) => manager.discard_state(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Stats(name) => {
             let stats = manager
                 .machine_stats(&uuid(&manager, &name).await?)
@@ -263,6 +279,10 @@ mod tests {
     fn commands_on_a_machine_need_its_name() {
         assert_eq!(parse(words("start alpine")), Ok(Command::Start("alpine".into())));
         assert_eq!(parse(words("stats alpine")), Ok(Command::Stats("alpine".into())));
+        assert_eq!(parse(words("pause alpine")), Ok(Command::Pause("alpine".into())));
+        assert_eq!(parse(words("resume alpine")), Ok(Command::Resume("alpine".into())));
+        assert_eq!(parse(words("save alpine")), Ok(Command::Save("alpine".into())));
+        assert_eq!(parse(words("discard alpine")), Ok(Command::Discard("alpine".into())));
         assert!(parse(words("start")).is_err());
         assert!(parse(words("start a b")).is_err());
     }

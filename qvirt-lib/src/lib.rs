@@ -33,11 +33,16 @@ pub const DEFAULT_DISK_GIB: u32 = 20;
 pub const DEFAULT_MEMORY_MIB: u32 = 2048;
 pub const DEFAULT_CPUS: u32 = 2;
 
-/// Whether a machine runs. On the bus it is the string of [`State::as_str`].
+/// What a machine is doing. On the bus it is the string of [`State::as_str`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
+    /// No QEMU and nothing saved: the next start boots the guest.
     Stopped,
     Running,
+    /// QEMU holds the guest and its memory, but the guest does not run.
+    Paused,
+    /// No QEMU; the guest's memory is in a file, and the next start goes on from it.
+    Saved,
 }
 
 impl State {
@@ -46,6 +51,8 @@ impl State {
         match self {
             Self::Stopped => "stopped",
             Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Saved => "saved",
         }
     }
 
@@ -54,8 +61,16 @@ impl State {
         match text {
             "stopped" => Some(Self::Stopped),
             "running" => Some(Self::Running),
+            "paused" => Some(Self::Paused),
+            "saved" => Some(Self::Saved),
             _ => None,
         }
+    }
+
+    /// A QEMU process holds the machine: it has a screen, a load and a monitor.
+    #[must_use]
+    pub fn alive(self) -> bool {
+        matches!(self, Self::Running | Self::Paused)
     }
 }
 
@@ -146,21 +161,36 @@ pub trait Manager {
     /// The last `lines` lines of the journal of the machine's QEMU unit.
     fn log(&self, uuid: &str, lines: u32) -> zbus::Result<Vec<String>>;
 
-    /// Deletes a stopped machine with its disk.
+    /// Deletes a stopped or saved machine with its disk.
     fn delete_machine(&self, uuid: &str) -> zbus::Result<()>;
 
+    /// Boots a stopped machine, or brings a saved one back where it was.
     fn start(&self, uuid: &str) -> zbus::Result<()>;
+
+    /// Freezes a running guest; QEMU keeps it in memory.
+    fn pause(&self, uuid: &str) -> zbus::Result<()>;
+
+    /// Lets a paused guest go on.
+    fn resume(&self, uuid: &str) -> zbus::Result<()>;
+
+    /// Writes a running or paused guest's memory to a file and ends QEMU; the machine is
+    /// then saved.
+    fn save_state(&self, uuid: &str) -> zbus::Result<()>;
+
+    /// Throws away a saved machine's memory: the next start boots the guest.
+    fn discard_state(&self, uuid: &str) -> zbus::Result<()>;
 
     /// Asks the guest to power off, as the power button does.
     fn shutdown(&self, uuid: &str) -> zbus::Result<()>;
 
-    /// Stops the machine at once, as pulling the plug does.
+    /// Stops a running or paused machine at once, as pulling the plug does.
     fn power_off(&self, uuid: &str) -> zbus::Result<()>;
 
-    /// A socket for QEMU's D-Bus display of a running machine, see [`display`].
+    /// A socket for QEMU's D-Bus display of a running or paused machine, see [`display`].
     fn open_display(&self, uuid: &str) -> zbus::Result<zbus::OwnedFd>;
 
-    /// A machine started or stopped; `state` is a [`State::as_str`].
+    /// A machine started, paused, went on, was saved or stopped; `state` is a
+    /// [`State::as_str`].
     #[zbus(signal)]
     fn state_changed(&self, uuid: &str, state: &str) -> zbus::Result<()>;
 
@@ -183,9 +213,15 @@ mod tests {
 
     #[test]
     fn states_cross_the_bus_as_their_names() {
-        for state in [State::Stopped, State::Running] {
+        for state in [State::Stopped, State::Running, State::Paused, State::Saved] {
             assert_eq!(State::parse(state.as_str()), Some(state));
         }
-        assert_eq!(State::parse("paused"), None);
+        assert_eq!(State::parse("suspended"), None);
+    }
+
+    #[test]
+    fn only_running_and_paused_machines_have_a_qemu() {
+        assert!(State::Running.alive() && State::Paused.alive());
+        assert!(!State::Stopped.alive() && !State::Saved.alive());
     }
 }

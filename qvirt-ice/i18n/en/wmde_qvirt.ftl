@@ -17,7 +17,13 @@ section-log = Log
 
 state-running = Running
 state-stopped = Stopped
+state-paused = Paused
+state-saved = Saved
 start = Start
+resume = Resume
+pause = Pause
+save-state = Save state
+discard-state = Discard saved state
 shutdown = Shut down
 power-off = Power off
 delete = Delete
@@ -47,6 +53,7 @@ memory-of = { $used } of { $total }
 ## Screen
 
 machine-stopped = The machine is stopped
+machine-saved = The machine's state is saved
 waiting-screen = Waiting for the screen...
 screen-detached = The screen is in a window of its own
 attach = Bring back

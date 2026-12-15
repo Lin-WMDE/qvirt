@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 pub const CONFIG: &str = "machine.toml";
 pub const DISK: &str = "disk.qcow2";
 pub const EFIVARS: &str = "efivars.qcow2";
+/// The guest's memory of a saved machine, written by QEMU's migration to a file.
+pub const SAVED_STATE: &str = "state.sav";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
@@ -93,6 +95,11 @@ impl Dirs {
     /// Where QEMU writes its process id.
     pub fn pidfile(&self, uuid: &str) -> PathBuf {
         self.runtime(uuid).join("qemu.pid")
+    }
+
+    /// The saved state of a machine; it exists only while the machine is saved.
+    pub fn saved_state(&self, uuid: &str) -> PathBuf {
+        self.machine(uuid).join(SAVED_STATE)
     }
 
     /// # Errors

@@ -129,32 +129,54 @@ impl App {
     /// as icons with their names in tooltips; deleting stands apart at the right end.
     pub(crate) fn view_strip(&self) -> Vec<Element<'_, Message>> {
         let spacing = cosmic::theme::spacing();
-        let machine = self.selected_machine();
-        let running = machine.is_some_and(|machine| machine.state() == Some(State::Running));
-        let idle = machine.is_some() && !self.busy;
+        // No machine, a call under way or a state this window does not know: nothing to do.
+        let state = self
+            .selected_machine()
+            .and_then(MachineInfo::state)
+            .filter(|_| !self.busy);
+        let when = |states: &[State], message: Message| {
+            state.filter(|state| states.contains(state)).map(|_| message)
+        };
+        // One play button: it starts a stopped or saved machine and lets a paused one go on.
+        let (play, play_name) = if state == Some(State::Paused) {
+            (Some(Message::Resume), fl!("resume"))
+        } else {
+            (when(&[State::Stopped, State::Saved], Message::Start), fl!("start"))
+        };
         vec![
             tool("list-add-symbolic", fl!("new-machine"), self.manager.as_ref().map(|_| Message::New)),
             widget::Space::new().width(spacing.space_s).into(),
+            tool("media-playback-start-symbolic", play_name, play),
             tool(
-                "media-playback-start-symbolic",
-                fl!("start"),
-                (idle && !running).then_some(Message::Start),
+                "media-playback-pause-symbolic",
+                fl!("pause"),
+                when(&[State::Running], Message::Pause),
+            ),
+            tool(
+                "document-save-symbolic",
+                fl!("save-state"),
+                when(&[State::Running, State::Paused], Message::SaveState),
             ),
             tool(
                 "system-shutdown-symbolic",
                 fl!("shutdown"),
-                (idle && running).then_some(Message::Shutdown),
+                when(&[State::Running], Message::Shutdown),
             ),
             tool(
                 "process-stop-symbolic",
                 fl!("power-off"),
-                (idle && running).then_some(Message::PowerOff),
+                when(&[State::Running, State::Paused], Message::PowerOff),
+            ),
+            tool(
+                "edit-clear-symbolic",
+                fl!("discard-state"),
+                when(&[State::Saved], Message::DiscardState),
             ),
             widget::space::horizontal().width(Length::Fill).into(),
             tool(
                 "edit-delete-symbolic",
                 fl!("delete"),
-                (idle && !running).then_some(Message::Delete),
+                when(&[State::Stopped, State::Saved], Message::Delete),
             ),
         ]
     }
@@ -312,9 +334,14 @@ impl App {
 
     fn view_screen<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
-        if machine.state() != Some(State::Running) {
+        if !machine.state().is_some_and(State::alive) {
+            let text = if machine.state() == Some(State::Saved) {
+                fl!("machine-saved")
+            } else {
+                fl!("machine-stopped")
+            };
             return centered(vec![
-                widget::text::body(fl!("machine-stopped")).into(),
+                widget::text::body(text).into(),
                 widget::button::suggested(fl!("start"))
                     .on_press_maybe((!self.busy).then_some(Message::Start))
                     .into(),
@@ -595,11 +622,13 @@ fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<
     .into()
 }
 
-/// The mark of a state at the end of a machine's row: play for running, stop for stopped. A
-/// state the window does not know yet has none.
+/// The mark of a state at the end of a machine's row, the icon of the button that leads to it.
+/// A state the window does not know yet has none.
 fn state_icon(state: Option<State>) -> Option<&'static str> {
     match state? {
         State::Running => Some("media-playback-start-symbolic"),
+        State::Paused => Some("media-playback-pause-symbolic"),
+        State::Saved => Some("document-save-symbolic"),
         State::Stopped => Some("media-playback-stop-symbolic"),
     }
 }

@@ -22,6 +22,8 @@ pub struct Host<'a> {
     pub pidfile: &'a Path,
     /// `/dev/kvm` is usable.
     pub kvm: bool,
+    /// QEMU waits for a saved state to be loaded (`migrate-incoming`) instead of booting.
+    pub incoming: bool,
 }
 
 /// The arguments after the binary.
@@ -87,6 +89,9 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         &format!("unix:{},server=on,wait=off", escape(&host.qmp.to_string_lossy())),
     ]);
     push(&["-pidfile", &host.pidfile.to_string_lossy()]);
+    if host.incoming {
+        push(&["-incoming", "defer"]);
+    }
     args
 }
 
@@ -148,6 +153,7 @@ mod tests {
             qmp: Path::new("/run/user/1000/qvirt/0f4c/qmp.sock"),
             pidfile: Path::new("/run/user/1000/qvirt/0f4c/qemu.pid"),
             kvm,
+            incoming: false,
         }
     }
 
@@ -199,6 +205,13 @@ mod tests {
             ["unix:/run/user/1000/qvirt/0f4c/qmp.sock,server=on,wait=off"]
         );
         assert_eq!(values(&args, "-pidfile"), ["/run/user/1000/qvirt/0f4c/qemu.pid"]);
+        assert_eq!(values(&args, "-incoming"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_saved_machine_waits_for_its_state() {
+        let args = args(&machine(None), &Host { incoming: true, ..host(true) });
+        assert_eq!(values(&args, "-incoming"), ["defer"]);
     }
 
     #[test]

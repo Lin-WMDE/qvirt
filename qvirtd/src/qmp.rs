@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! A QMP client: one JSON object per line over QEMU's monitor socket. Commands carry an `id`
-//! and their answers are matched by it; events are logged. QMP takes one client at a time, and
-//! the daemon is that client for every machine.
+//! and their answers are matched by it; events go to a channel by name. QMP takes one client at
+//! a time, and the daemon is that client for every machine.
 
 use std::collections::HashMap;
 use std::io::IoSlice;
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 type Answer = Result<Value, String>;
 
@@ -26,6 +26,8 @@ pub struct Qmp {
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Answer>>>>,
     next_id: AtomicU64,
     closed: watch::Receiver<bool>,
+    /// The names of QEMU's events, from the connection on, until someone takes them.
+    events: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
 }
 
 impl Qmp {
@@ -50,12 +52,14 @@ impl Qmp {
         }
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let (closing, closed) = watch::channel(false);
-        tokio::spawn(read(reader, pending.clone(), closing));
+        let (events, received) = mpsc::unbounded_channel();
+        tokio::spawn(read(reader, pending.clone(), events, closing));
         let qmp = Arc::new(Self {
             writer: tokio::sync::Mutex::new(writer),
             pending,
             next_id: AtomicU64::new(1),
             closed,
+            events: Mutex::new(Some(received)),
         });
         qmp.execute("qmp_capabilities", None).await?;
         Ok(qmp)
@@ -89,6 +93,12 @@ impl Qmp {
         let written = send_with_fd(stream, line.as_bytes(), fd).await;
         drop(writer);
         self.finish(id, written, answer).await
+    }
+
+    /// The names of QEMU's events (`STOP`, `RESUME`, ...), every one since the connection was
+    /// made; the channel ends with the connection. There is one taker: later calls get `None`.
+    pub fn events(&self) -> Option<mpsc::UnboundedReceiver<String>> {
+        lock(&self.events).take()
     }
 
     /// Resolves when QEMU closes the connection: the machine is gone.
@@ -136,6 +146,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 async fn read(
     mut reader: BufReader<OwnedReadHalf>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Answer>>>>,
+    events: mpsc::UnboundedSender<String>,
     closing: watch::Sender<bool>,
 ) {
     let mut line = String::new();
@@ -158,8 +169,10 @@ async fn read(
             tracing::warn!("not JSON from QMP: {}", line.trim());
             continue;
         };
-        if let Some(event) = message.get("event") {
+        if let Some(event) = message.get("event").and_then(Value::as_str) {
             tracing::debug!("QMP event {event}");
+            // Nobody listening is fine: the events then only go to the debug log.
+            let _ = events.send(event.to_owned());
             continue;
         }
         let Some(id) = message.get("id").and_then(Value::as_u64) else {
@@ -181,6 +194,35 @@ async fn read(
     // Dropping the senders fails every command still waiting.
     lock(&pending).clear();
     let _ = closing.send(true);
+}
+
+/// The answer to `query-status` says the guest does not run: paused, or not started yet.
+pub fn paused(status: &Value) -> bool {
+    !status.get("running").and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// How a migration stands, from the answer to `query-migrate`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Migration {
+    /// Not over yet, whatever the step.
+    Active,
+    Completed,
+    /// Failed or cancelled, with QEMU's reason.
+    Failed(String),
+}
+
+pub fn migration(answer: &Value) -> Migration {
+    match answer.get("status").and_then(Value::as_str) {
+        Some("completed") => Migration::Completed,
+        Some("failed" | "cancelled") => Migration::Failed(
+            answer
+                .get("error-desc")
+                .and_then(Value::as_str)
+                .unwrap_or("the migration failed")
+                .to_owned(),
+        ),
+        _ => Migration::Active,
+    }
 }
 
 /// Writes `bytes` with `fd` attached as `SCM_RIGHTS` to the first chunk.
@@ -215,4 +257,35 @@ async fn send_with_fd(stream: &UnixStream, bytes: &[u8], fd: BorrowedFd<'_>) -> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{Migration, migration, paused};
+
+    #[test]
+    fn the_status_says_whether_the_guest_runs() {
+        assert!(!paused(&json!({"running": true, "status": "running"})));
+        assert!(paused(&json!({"running": false, "status": "paused"})));
+        assert!(paused(&json!({"running": false, "status": "inmigrate"})));
+        // An answer without the flag is no reason to call the guest paused.
+        assert!(!paused(&json!({})));
+    }
+
+    #[test]
+    fn a_migration_is_over_when_completed_or_failed() {
+        assert_eq!(migration(&json!({"status": "completed"})), Migration::Completed);
+        assert_eq!(migration(&json!({"status": "active"})), Migration::Active);
+        assert_eq!(migration(&json!({})), Migration::Active);
+        assert_eq!(
+            migration(&json!({"status": "failed", "error-desc": "No space left on device"})),
+            Migration::Failed("No space left on device".to_owned())
+        );
+        assert_eq!(
+            migration(&json!({"status": "cancelled"})),
+            Migration::Failed("the migration failed".to_owned())
+        );
+    }
 }

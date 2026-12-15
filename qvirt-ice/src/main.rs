@@ -103,6 +103,10 @@ pub enum Message {
     Stats(String, Result<MachineStats, String>),
 
     Start,
+    Pause,
+    Resume,
+    SaveState,
+    DiscardState,
     Shutdown,
     PowerOff,
     Delete,
@@ -178,10 +182,11 @@ impl App {
         self.machines.iter().find(|machine| &machine.uuid == uuid)
     }
 
-    fn running(&self, uuid: &str) -> bool {
+    /// The machine has a QEMU: running or paused.
+    fn alive(&self, uuid: &str) -> bool {
         self.machines
             .iter()
-            .any(|machine| machine.uuid == uuid && machine.state() == Some(State::Running))
+            .any(|machine| machine.uuid == uuid && machine.state().is_some_and(State::alive))
     }
 
     fn call<F, Fut, T>(&self, call: F, done: fn(Result<T, String>) -> Message) -> Task<Message>
@@ -283,11 +288,12 @@ impl App {
         Task::batch([section, self.sync_load()])
     }
 
-    /// The machine whose load is read: the selected one, while the Overview shows it running.
+    /// The machine whose load is read: the selected one, while the Overview shows it with a
+    /// QEMU, running or paused.
     fn load_wanted(&self) -> Option<String> {
         let machine = self.selected_machine()?;
         let wanted = self.section == Section::Overview
-            && machine.state() == Some(State::Running)
+            && machine.state().is_some_and(State::alive)
             && self.manager.is_some();
         wanted.then(|| machine.uuid.clone())
     }
@@ -322,7 +328,7 @@ impl App {
     fn sync_screen(&mut self) -> Task<Message> {
         let selected = self
             .selected_machine()
-            .map(|machine| (machine.uuid.clone(), machine.state() == Some(State::Running)));
+            .map(|machine| (machine.uuid.clone(), machine.state().is_some_and(State::alive)));
         let Some((uuid, running)) = selected else {
             self.close_screen();
             return Task::none();
@@ -448,7 +454,7 @@ impl App {
         let gone: Vec<window::Id> = self
             .windows
             .iter()
-            .filter(|(_, console)| !self.running(&console.uuid))
+            .filter(|(_, console)| !self.alive(&console.uuid))
             .map(|(id, _)| *id)
             .collect();
         Task::batch(gone.into_iter().map(window::close))
@@ -546,6 +552,14 @@ impl App {
             }
 
             Message::Start => return self.act(|manager, uuid| async move { manager.start(&uuid).await }),
+            Message::Pause => return self.act(|manager, uuid| async move { manager.pause(&uuid).await }),
+            Message::Resume => return self.act(|manager, uuid| async move { manager.resume(&uuid).await }),
+            Message::SaveState => {
+                return self.act(|manager, uuid| async move { manager.save_state(&uuid).await });
+            }
+            Message::DiscardState => {
+                return self.act(|manager, uuid| async move { manager.discard_state(&uuid).await });
+            }
             Message::Shutdown => {
                 return self.act(|manager, uuid| async move { manager.shutdown(&uuid).await });
             }
@@ -766,7 +780,7 @@ impl App {
                     if matches!(self.screen, Screen::Detached(detached) if detached == id) {
                         // Back into the main window, on the same connection, if it still fits.
                         let fits = self.selected.as_ref() == Some(&console.uuid)
-                            && self.running(&console.uuid)
+                            && self.alive(&console.uuid)
                             && self.section == Section::Screen;
                         self.screen = if fits {
                             console.pointer_inside = false;
@@ -912,6 +926,8 @@ impl cosmic::Application for App {
 fn state_name(state: Option<State>) -> String {
     match state {
         Some(State::Running) => fl!("state-running"),
+        Some(State::Paused) => fl!("state-paused"),
+        Some(State::Saved) => fl!("state-saved"),
         Some(State::Stopped) => fl!("state-stopped"),
         None => fl!("unknown"),
     }

@@ -17,7 +17,13 @@ section-log = Журнал
 
 state-running = Працює
 state-stopped = Вимкнена
+state-paused = На паузі
+state-saved = Стан збережено
 start = Запустити
+resume = Продовжити
+pause = Пауза
+save-state = Зберегти стан
+discard-state = Скинути збережений стан
 shutdown = Вимкнути
 power-off = Вимкнути живлення
 delete = Видалити
@@ -47,6 +53,7 @@ memory-of = { $used } з { $total }
 ## Екран
 
 machine-stopped = Машину вимкнено
+machine-saved = Стан машини збережено
 waiting-screen = Очікування екрана...
 screen-detached = Екран в окремому вікні
 attach = Повернути

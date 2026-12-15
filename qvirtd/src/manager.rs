@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! `fun.wmde.QVirt.Manager1`: the machines of the user, what runs, and the way to a running
-//! machine's screen. A machine runs while the daemon holds a QMP connection to it; the end of
-//! that connection is the machine stopping.
+//! machine's screen. A machine is alive (running or paused) while the daemon holds a QMP
+//! connection to it; the end of that connection is the machine stopping, or being saved when
+//! its saved state is on disk. Paused or running is what QEMU's `STOP` and `RESUME` say.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -21,22 +22,30 @@ use zbus::fdo;
 use zbus::object_server::SignalEmitter;
 
 use crate::machine::{self, Dirs, Firmware, Machine};
-use crate::qmp::Qmp;
+use crate::qmp::{self, Migration, Qmp};
 use crate::{firmware, proc, qemu, unit};
 
 /// The only guest architecture so far.
 const ARCH: &str = "x86_64";
 /// How long a starting QEMU gets to open its monitor.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a migration to or from the saved state is asked how it stands.
+const MIGRATION_POLL: Duration = Duration::from_millis(200);
 
 pub struct Manager {
     shared: Arc<Shared>,
 }
 
+/// A machine with a QEMU.
+struct Live {
+    qmp: Arc<Qmp>,
+    paused: bool,
+}
+
 struct Shared {
     conn: zbus::Connection,
     dirs: Dirs,
-    running: Mutex<HashMap<String, Arc<Qmp>>>,
+    running: Mutex<HashMap<String, Live>>,
     /// Held while a machine is created: two at once could both find the name free.
     creating: Mutex<()>,
     /// Numbers the descriptors handed to QEMU, so two displays opened at once do not mix.
@@ -77,27 +86,79 @@ impl Manager {
 
 impl Shared {
     async fn attach(self: &Arc<Self>, uuid: String, qmp: Arc<Qmp>) {
-        self.running.lock().await.insert(uuid.clone(), qmp.clone());
+        let paused = match qmp.execute("query-status", None).await {
+            Ok(status) => qmp::paused(&status),
+            Err(error) => {
+                tracing::warn!("no status of {uuid}: {error}");
+                false
+            }
+        };
+        let events = qmp.events();
+        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused });
+        if let Some(events) = events {
+            tokio::spawn(self.clone().follow(uuid.clone(), qmp.clone(), events));
+        }
         let shared = self.clone();
         let watched = uuid.clone();
         tokio::spawn(async move {
             qmp.closed().await;
             let mut running = shared.running.lock().await;
-            if running.get(&watched).is_some_and(|held| Arc::ptr_eq(held, &qmp)) {
+            if running.get(&watched).is_some_and(|held| Arc::ptr_eq(&held.qmp, &qmp)) {
                 running.remove(&watched);
             }
             drop(running);
-            shared.emit_state(&watched, State::Stopped).await;
+            shared.emit_state(&watched, shared.at_rest(&watched)).await;
         });
-        self.emit_state(&uuid, State::Running).await;
+        self.emit_state(&uuid, if paused { State::Paused } else { State::Running }).await;
+    }
+
+    /// Keeps a machine's paused flag in step with QEMU's `STOP` and `RESUME`; ends with the
+    /// connection.
+    async fn follow(
+        self: Arc<Self>,
+        uuid: String,
+        qmp: Arc<Qmp>,
+        mut events: tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        while let Some(event) = events.recv().await {
+            let paused = match event.as_str() {
+                "STOP" => true,
+                "RESUME" => false,
+                _ => continue,
+            };
+            let changed = match self.running.lock().await.get_mut(&uuid) {
+                Some(live) if Arc::ptr_eq(&live.qmp, &qmp) && live.paused != paused => {
+                    live.paused = paused;
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                self.emit_state(&uuid, if paused { State::Paused } else { State::Running }).await;
+            }
+        }
+    }
+
+    /// The state of a machine without a QEMU.
+    fn at_rest(&self, uuid: &str) -> State {
+        if self.dirs.saved_state(uuid).is_file() {
+            State::Saved
+        } else {
+            State::Stopped
+        }
     }
 
     async fn qmp(&self, uuid: &str) -> fdo::Result<Arc<Qmp>> {
+        Ok(self.live(uuid).await?.0)
+    }
+
+    /// The monitor of a machine with a QEMU, and whether it is paused.
+    async fn live(&self, uuid: &str) -> fdo::Result<(Arc<Qmp>, bool)> {
         self.running
             .lock()
             .await
             .get(uuid)
-            .cloned()
+            .map(|live| (live.qmp.clone(), live.paused))
             .ok_or_else(|| failed("the machine is not running"))
     }
 
@@ -167,10 +228,10 @@ impl Manager {
             .load_all()
             .into_iter()
             .map(|machine| MachineInfo {
-                state: if running.contains_key(&machine.uuid) {
-                    State::Running
-                } else {
-                    State::Stopped
+                state: match running.get(&machine.uuid) {
+                    Some(live) if live.paused => State::Paused,
+                    Some(_) => State::Running,
+                    None => self.shared.at_rest(&machine.uuid),
                 }
                 .as_str()
                 .to_owned(),
@@ -353,11 +414,13 @@ impl Manager {
 
         let dir = dirs.machine(&uuid);
         let pidfile = dirs.pidfile(&uuid);
+        let saved = dirs.saved_state(&uuid);
         let host = qemu::Host {
             dir: &dir,
             qmp: &qmp_path,
             pidfile: &pidfile,
             kvm: qemu::kvm_usable(),
+            incoming: saved.is_file(),
         };
         let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
         argv.extend(qemu::args(&machine, &host));
@@ -381,13 +444,98 @@ impl Manager {
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }
         };
-        tracing::info!("machine {} started, kvm {}", machine.name, host.kvm);
+        if host.incoming {
+            if let Err(error) = restore(&qmp, &saved).await {
+                let _ = unit::stop(&self.shared.conn, &uuid).await;
+                return Err(failed(format!(
+                    "the saved state did not load ({error}); discard it to boot the machine afresh"
+                )));
+            }
+            // The guest went on from the state, so the state is history: loading it again
+            // would set the guest back against a disk that has moved on.
+            if let Err(error) = std::fs::remove_file(&saved) {
+                tracing::error!("cannot remove {}: {error}", saved.display());
+            }
+            tracing::info!("machine {} restored, kvm {}", machine.name, host.kvm);
+        } else {
+            tracing::info!("machine {} started, kvm {}", machine.name, host.kvm);
+        }
         self.shared.attach(uuid, qmp).await;
         Ok(())
     }
 
+    async fn pause(&self, uuid: String) -> fdo::Result<()> {
+        let (qmp, paused) = self.shared.live(&uuid).await?;
+        if paused {
+            return Err(failed("the machine is paused"));
+        }
+        // The state follows from QEMU's STOP event.
+        qmp.execute("stop", None).await.map_err(failed)?;
+        Ok(())
+    }
+
+    async fn resume(&self, uuid: String) -> fdo::Result<()> {
+        let (qmp, paused) = self.shared.live(&uuid).await?;
+        if !paused {
+            return Err(failed("the machine is not paused"));
+        }
+        qmp.execute("cont", None).await.map_err(failed)?;
+        Ok(())
+    }
+
+    async fn save_state(&self, uuid: String) -> fdo::Result<()> {
+        let machine = self.load(&uuid)?;
+        let (qmp, paused) = self.shared.live(&uuid).await?;
+        let saved = self.shared.dirs.saved_state(&uuid);
+        // Written under another name and renamed when complete: a half-written state must
+        // never be taken for a saved machine.
+        let part = saved.with_extension("sav.part");
+        qmp.execute("stop", None).await.map_err(failed)?;
+        let written = async {
+            set_mapped_ram(&qmp).await?;
+            qmp.execute("migrate", Some(json!({ "channels": [file_channel(&part)] })))
+                .await
+                .map_err(failed)?;
+            wait_migration(&qmp).await?;
+            std::fs::rename(&part, &saved)
+                .map_err(|error| failed(format!("cannot rename {}: {error}", part.display())))
+        };
+        if let Err(error) = written.await {
+            let _ = std::fs::remove_file(&part);
+            if !paused {
+                let _ = qmp.execute("cont", None).await;
+            }
+            return Err(error);
+        }
+        tracing::info!("machine {} saved", machine.name);
+        // QEMU may close the monitor before it answers; the end of the connection reports the
+        // machine saved.
+        let _ = qmp.execute("quit", None).await;
+        Ok(())
+    }
+
+    async fn discard_state(&self, uuid: String) -> fdo::Result<()> {
+        let machine = self.load(&uuid)?;
+        if self.shared.running.lock().await.contains_key(&uuid) {
+            return Err(failed("the machine is running"));
+        }
+        let saved = self.shared.dirs.saved_state(&uuid);
+        if !saved.is_file() {
+            return Err(failed("the machine has no saved state"));
+        }
+        std::fs::remove_file(&saved)
+            .map_err(|error| failed(format!("cannot remove {}: {error}", saved.display())))?;
+        tracing::info!("machine {} discarded its saved state", machine.name);
+        self.shared.emit_state(&uuid, State::Stopped).await;
+        Ok(())
+    }
+
     async fn shutdown(&self, uuid: String) -> fdo::Result<()> {
-        let qmp = self.shared.qmp(&uuid).await?;
+        let (qmp, paused) = self.shared.live(&uuid).await?;
+        // A paused guest would only see the button when it goes on.
+        if paused {
+            return Err(failed("the machine is paused"));
+        }
         qmp.execute("system_powerdown", None).await.map_err(failed)?;
         Ok(())
     }
@@ -461,6 +609,50 @@ async fn disk_sizes(disk: &Path) -> (u64, u64) {
     };
     let size = |key: &str| info.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
     (size("virtual-size"), size("actual-size"))
+}
+
+/// Turns on QEMU's fixed-offset layout of a migration file: every page has its place, so the
+/// file is as large as the guest's memory at most and pages written twice are not repeated.
+/// Both ends must have it.
+async fn set_mapped_ram(qmp: &Qmp) -> fdo::Result<()> {
+    qmp.execute(
+        "migrate-set-capabilities",
+        Some(json!({ "capabilities": [{ "capability": "mapped-ram", "state": true }] })),
+    )
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+/// A migration channel to or from a file, by path: no URI, so a comma or a space in the path
+/// means nothing.
+fn file_channel(path: &Path) -> serde_json::Value {
+    json!({
+        "channel-type": "main",
+        "addr": { "transport": "file", "filename": path.to_string_lossy(), "offset": 0 },
+    })
+}
+
+/// Waits for the migration under way to end.
+async fn wait_migration(qmp: &Qmp) -> fdo::Result<()> {
+    loop {
+        let answer = qmp.execute("query-migrate", None).await.map_err(failed)?;
+        match qmp::migration(&answer) {
+            Migration::Completed => return Ok(()),
+            Migration::Failed(reason) => return Err(failed(reason)),
+            Migration::Active => tokio::time::sleep(MIGRATION_POLL).await,
+        }
+    }
+}
+
+/// Loads a saved state into a QEMU started with `-incoming defer`. QEMU lets the guest go on
+/// when the load completes.
+async fn restore(qmp: &Qmp, saved: &Path) -> fdo::Result<()> {
+    set_mapped_ram(qmp).await?;
+    qmp.execute("migrate-incoming", Some(json!({ "channels": [file_channel(saved)] })))
+        .await
+        .map_err(failed)?;
+    wait_migration(qmp).await
 }
 
 fn failed(message: impl Into<String>) -> fdo::Error {
