@@ -7,16 +7,21 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use qvirt_lib::{DEFAULT_CPUS, DEFAULT_DISK_GIB, DEFAULT_MEMORY_MIB, ManagerProxy, describe};
+use qvirt_lib::template::{self, Family, TEMPLATES};
+use qvirt_lib::{CreateOptions, ManagerProxy, describe};
 
 const USAGE: &str = "\
 Usage: qvirt COMMAND [ARGUMENTS]
 
 Commands:
   list            the machines, their groups and whether they run
-  create NAME [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N]
-                  a new machine; 20 GiB of disk, 2048 MiB of memory and 2 processors
-                  unless given
+  create NAME [--os ID] [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB]
+              [--cpus N] [--firmware uefi|uefi-secure-boot|bios]
+              [--disk-bus virtio|sata|ide] [--nic virtio|e1000e|e1000|rtl8139]
+              [--video virtio|vga|cirrus] [--usb xhci|uhci] [--tpm|--no-tpm]
+                  a new machine from a template (see templates); without --os the
+                  template the ISO's label names, or linux. The rest overrides the template
+  templates       the templates of guest systems and what they give a machine
   move NAME GROUP put a machine in a group; \"\" takes it out of any
   delete NAME     delete a stopped or saved machine with its disk
   start NAME      start a machine, or bring a saved one back where it was
@@ -39,13 +44,15 @@ enum Command {
     Version,
     Ping,
     List,
+    Templates,
     Create {
         name: String,
-        group: String,
+        /// The template; `None` lets the ISO's label decide.
+        os: Option<String>,
         iso: Option<PathBuf>,
-        disk_gib: u32,
-        memory_mib: u32,
-        cpus: u32,
+        /// Everything else; the ISO goes in once it is an absolute path. Boxed: the dictionary
+        /// is ten times the size of any other command.
+        options: Box<CreateOptions>,
     },
     Move(String, String),
     Delete(String),
@@ -104,29 +111,39 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
         "-V" | "--version" => Command::Version,
         "ping" => Command::Ping,
         "list" => Command::List,
+        "templates" => Command::Templates,
         "create" => {
             let name = args.next().ok_or("create needs a name")?;
-            let (mut group, mut iso, mut disk_gib, mut memory_mib, mut cpus) =
-                (String::new(), None, DEFAULT_DISK_GIB, DEFAULT_MEMORY_MIB, DEFAULT_CPUS);
+            let (mut os, mut iso, mut options) = (None, None, CreateOptions::default());
             while let Some(option) = args.next() {
+                match option.as_str() {
+                    "--tpm" => {
+                        options.tpm = Some(true);
+                        continue;
+                    }
+                    "--no-tpm" => {
+                        options.tpm = Some(false);
+                        continue;
+                    }
+                    _ => {}
+                }
                 let value = args.next().ok_or_else(|| format!("{option} needs a value"))?;
                 match option.as_str() {
-                    "--group" => group = value,
+                    "--os" => os = Some(value),
+                    "--group" => options.group = Some(value),
                     "--iso" => iso = Some(PathBuf::from(value)),
-                    "--disk" => disk_gib = number(&option, &value)?,
-                    "--memory" => memory_mib = number(&option, &value)?,
-                    "--cpus" => cpus = number(&option, &value)?,
+                    "--disk" => options.disk_gib = Some(number(&option, &value)?),
+                    "--memory" => options.memory_mib = Some(number(&option, &value)?),
+                    "--cpus" => options.cpus = Some(number(&option, &value)?),
+                    "--firmware" => options.firmware = Some(value),
+                    "--disk-bus" => options.disk_bus = Some(value),
+                    "--nic" => options.nic = Some(value),
+                    "--video" => options.video = Some(value),
+                    "--usb" => options.usb = Some(value),
                     other => return Err(format!("unknown option '{other}'")),
                 }
             }
-            return Ok(Command::Create {
-                name,
-                group,
-                iso,
-                disk_gib,
-                memory_mib,
-                cpus,
-            });
+            return Ok(Command::Create { name, os, iso, options: Box::new(options) });
         }
         "move" => {
             let name = args.next().ok_or("move needs a machine name")?;
@@ -152,6 +169,19 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
     match args.next() {
         Some(extra) => Err(format!("unexpected '{extra}'")),
         None => Ok(command),
+    }
+}
+
+/// A template's name in English: its own, or what the generic ones stand for.
+fn template_name(template: &template::Template) -> String {
+    let name = template.name.unwrap_or(match template.family {
+        Family::Linux => "Other Linux",
+        Family::Windows | Family::Other => "Other system",
+    });
+    if template.bits32 {
+        format!("{name} (32-bit)")
+    } else {
+        name.to_owned()
     }
 }
 
@@ -192,27 +222,37 @@ async fn execute(command: Command) -> Result<(), String> {
                 );
             }
         }
-        Command::Create {
-            name,
-            group,
-            iso,
-            disk_gib,
-            memory_mib,
-            cpus,
-        } => {
+        Command::Templates => {
+            println!("{:15}  {:28}  HARDWARE", "ID", "NAME");
+            for template in TEMPLATES {
+                let hardware = template.hardware;
+                println!(
+                    "{:15}  {:28}  {} {} {} {} {}{}",
+                    template.id,
+                    template_name(template),
+                    hardware.firmware.as_str(),
+                    hardware.disk_bus.as_str(),
+                    hardware.nic.as_str(),
+                    hardware.video.as_str(),
+                    hardware.usb.as_str(),
+                    if hardware.tpm { " tpm" } else { "" },
+                );
+            }
+        }
+        Command::Create { name, os, iso, mut options } => {
             // The daemon has a working directory of its own: it gets an absolute path.
-            let iso = match iso {
-                Some(iso) => std::fs::canonicalize(&iso)
-                    .map_err(|error| format!("{}: {error}", iso.display()))?
-                    .to_string_lossy()
-                    .into_owned(),
-                None => String::new(),
-            };
-            let uuid = manager
-                .create_machine(&name, &group, &iso, disk_gib, memory_mib, cpus)
-                .await
-                .map_err(call)?;
-            println!("created {name} ({uuid})");
+            let iso = iso
+                .map(|iso| std::fs::canonicalize(&iso).map_err(|error| format!("{}: {error}", iso.display())))
+                .transpose()?;
+            let os = os
+                .or_else(|| {
+                    let label = qvirt_lib::iso::volume_label(iso.as_deref()?)?;
+                    Some(template::detect(&label)?.id.to_owned())
+                })
+                .unwrap_or_else(|| template::FALLBACK.to_owned());
+            options.iso = iso.map(|iso| iso.to_string_lossy().into_owned());
+            let uuid = manager.create_machine(&name, &os, *options).await.map_err(call)?;
+            println!("created {name} ({uuid}) from template {os}");
         }
         Command::Move(name, group) => manager
             .set_group(&uuid(&manager, &name).await?, &group)
@@ -255,6 +295,7 @@ async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::{Command, parse};
+    use qvirt_lib::CreateOptions;
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -266,13 +307,35 @@ mod tests {
             parse(words("create alpine --memory 512 --iso a.iso --group Servers --disk 2")),
             Ok(Command::Create {
                 name: "alpine".into(),
-                group: "Servers".into(),
+                os: None,
                 iso: Some("a.iso".into()),
-                disk_gib: 2,
-                memory_mib: 512,
-                cpus: 2,
+                options: Box::new(CreateOptions {
+                    group: Some("Servers".into()),
+                    disk_gib: Some(2),
+                    memory_mib: Some(512),
+                    ..CreateOptions::default()
+                }),
             })
         );
+    }
+
+    #[test]
+    fn create_takes_a_template_and_hardware() {
+        assert_eq!(
+            parse(words("create xp --os windowsxp --tpm --nic e1000 --disk-bus sata --no-tpm")),
+            Ok(Command::Create {
+                name: "xp".into(),
+                os: Some("windowsxp".into()),
+                iso: None,
+                options: Box::new(CreateOptions {
+                    nic: Some("e1000".into()),
+                    disk_bus: Some("sata".into()),
+                    tpm: Some(false),
+                    ..CreateOptions::default()
+                }),
+            })
+        );
+        assert_eq!(parse(words("templates")), Ok(Command::Templates));
     }
 
     #[test]

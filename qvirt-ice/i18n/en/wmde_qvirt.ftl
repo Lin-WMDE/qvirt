@@ -43,6 +43,8 @@ field-iso = ISO image
 no-iso = None
 field-machine-type = Machine type
 field-firmware = Firmware
+field-os = Operating system
+field-hardware = Hardware
 load-cpu = Processor
 load-memory = Memory
 load-disk = Disk
@@ -77,6 +79,20 @@ field-disk = Disk, GB
 field-memory = Memory, MB
 create = Create
 cancel = Cancel
+field-disk-bus = Disk bus
+field-nic = Network card
+field-video = Video card
+field-usb = USB
+expert-mode = Expert mode
+basic-mode = Basic mode
+os-other-linux = Other Linux
+os-other = Other system
+os-32-bit = { $name } (32-bit)
+template-summary = { $memory } of memory, { $cpus ->
+    [one] { $cpus } processor
+   *[other] { $cpus } processors
+}, { $disk } disk
+conflict-uefi-ide = UEFI does not work with an IDE disk: such a disk makes an old i440FX chipset, which boots BIOS only here.
 
 ## Errors
 

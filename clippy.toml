@@ -1,3 +1,3 @@
 # Product names are words in prose, not identifiers to put in backticks. ".." keeps
 # clippy's own list.
-doc-valid-idents = ["QVirt", "VirtualBox", ".."]
+doc-valid-idents = ["QVirt", "VirtualBox", "SeaBIOS", ".."]

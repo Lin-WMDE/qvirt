@@ -8,13 +8,16 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use qvirt_lib::hardware::{Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::stats::MachineStats;
-use qvirt_lib::{MachineDetails, MachineInfo, OBJECT_PATH, State};
+use qvirt_lib::template::{self, Template};
+use qvirt_lib::{CreateOptions, MachineDetails, MachineInfo, OBJECT_PATH, State};
 use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -148,6 +151,58 @@ impl Shared {
         }
     }
 
+    /// Starts the machine's swtpm and waits for its socket. swtpm leaves with QEMU
+    /// (`--terminate`: when its control connection closes).
+    async fn start_tpm(&self, machine: &Machine) -> fdo::Result<()> {
+        let socket = self.dirs.swtpm_socket(&machine.uuid);
+        let state = self.dirs.tpm_state(&machine.uuid);
+        let (socket_text, state_text) = (socket.to_string_lossy(), state.to_string_lossy());
+        // swtpm reads its options as comma lists and has no way to write a comma in a value.
+        if socket_text.contains(',') || state_text.contains(',') {
+            return Err(failed(format!("swtpm cannot take a path with a comma: {state_text}")));
+        }
+        // A socket left by a swtpm that died would be taken for the new one.
+        let _ = std::fs::remove_file(&socket);
+        let argv = vec![
+            which("swtpm")?.to_string_lossy().into_owned(),
+            "socket".to_owned(),
+            "--tpm2".to_owned(),
+            "--tpmstate".to_owned(),
+            format!("dir={state_text}"),
+            "--ctrl".to_owned(),
+            format!("type=unixio,path={socket_text}"),
+            "--terminate".to_owned(),
+        ];
+        let unit = unit::tpm_name(&machine.uuid);
+        let description = format!("QVirt TPM of {}", machine.name);
+        if unit::start(&self.conn, &unit, &description, &argv).await.is_err() {
+            // A swtpm whose QEMU never connected is still there: stop it and try once more.
+            let _ = unit::stop(&self.conn, &unit).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            unit::start(&self.conn, &unit, &description, &argv)
+                .await
+                .map_err(|error| failed(format!("systemd did not start {unit}: {error}")))?;
+        }
+        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+        while !socket.exists() {
+            if tokio::time::Instant::now() >= deadline {
+                let _ = unit::stop(&self.conn, &unit).await;
+                return Err(failed(format!(
+                    "swtpm did not open its socket; see journalctl --user -u {unit}"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
+    /// Stops what a failed start left: QEMU's unit and the swtpm's. A unit that is not there
+    /// is what is wanted, so errors are of no interest.
+    async fn stop_units(&self, uuid: &str) {
+        let _ = unit::stop(&self.conn, &unit::name(uuid)).await;
+        let _ = unit::stop(&self.conn, &unit::tpm_name(uuid)).await;
+    }
+
     async fn qmp(&self, uuid: &str) -> fdo::Result<Arc<Qmp>> {
         Ok(self.live(uuid).await?.0)
     }
@@ -183,7 +238,13 @@ impl Shared {
     }
 
     /// Creates the machine's files; the caller removes the directory on failure.
-    async fn build(&self, machine: &Machine, dir: &Path, disk_gib: u32, uefi: &firmware::Uefi) -> fdo::Result<()> {
+    async fn build(
+        &self,
+        machine: &Machine,
+        dir: &Path,
+        disk_gib: u32,
+        uefi: Option<&firmware::Uefi>,
+    ) -> fdo::Result<()> {
         let qemu_img = which("qemu-img")?;
         let disk = dir.join(machine::DISK);
         let size = format!("{disk_gib}G");
@@ -196,6 +257,16 @@ impl Shared {
             OsStr::new(&size),
         ])
         .await?;
+        if machine.hardware.tpm {
+            // The TPM's keys are the machine's secrets: nobody else reads the directory.
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dir.join(machine::TPM_STATE))
+                .map_err(|error| failed(format!("cannot create the TPM directory: {error}")))?;
+        }
+        let Some(uefi) = uefi else {
+            return self.dirs.save(machine).map_err(failed);
+        };
         // The variables are the machine's own copy of the template, in qcow2 from the start:
         // savevm refuses a machine with any writable block device that is not qcow2.
         let vars = dir.join(machine::EFIVARS);
@@ -238,6 +309,7 @@ impl Manager {
                 uuid: machine.uuid,
                 name: machine.name,
                 group: machine.group,
+                os: machine.os,
             })
             .collect()
     }
@@ -256,8 +328,18 @@ impl Manager {
                 .map(|iso| iso.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             machine_type: machine.machine_type,
-            firmware: machine.firmware.code.to_string_lossy().into_owned(),
+            firmware: machine
+                .firmware
+                .map(|firmware| firmware.code.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             arch: machine.arch,
+            os: machine.os,
+            boot: machine.hardware.firmware.as_str().to_owned(),
+            disk_bus: machine.hardware.disk_bus.as_str().to_owned(),
+            nic: machine.hardware.nic.as_str().to_owned(),
+            video: machine.hardware.video.as_str().to_owned(),
+            usb: machine.hardware.usb.as_str().to_owned(),
+            tpm: machine.hardware.tpm,
         })
     }
 
@@ -321,43 +403,55 @@ impl Manager {
         Ok(output.lines().map(str::to_owned).collect())
     }
 
-    async fn create_machine(
-        &self,
-        name: String,
-        group: String,
-        iso: String,
-        disk_gib: u32,
-        memory_mib: u32,
-        cpus: u32,
-    ) -> fdo::Result<String> {
+    async fn create_machine(&self, name: String, os: String, options: CreateOptions) -> fdo::Result<String> {
         let _creating = self.shared.creating.lock().await;
         let name = name.trim().to_owned();
         if !machine::valid_name(&name) {
             return Err(failed("the name is empty, too long or has a control character"));
         }
-        let group = normalize_group(&group)?;
+        let template = template::find(&os).ok_or_else(|| failed(format!("there is no template {os}")))?;
+        let group = normalize_group(options.group.as_deref().unwrap_or_default())?;
         if self.shared.dirs.load_all().iter().any(|machine| machine.name == name) {
             return Err(failed(format!("a machine named {name} exists")));
         }
+        let disk_gib = options.disk_gib.unwrap_or(template.disk_gib);
+        let memory_mib = options.memory_mib.unwrap_or(template.memory_mib);
+        let cpus = options.cpus.unwrap_or(template.cpus);
         if !(1..=65536).contains(&disk_gib) || !(64..=1_048_576).contains(&memory_mib) || !(1..=256).contains(&cpus) {
             return Err(failed("disk, memory or processors out of range"));
         }
-        let iso = if iso.is_empty() {
-            None
-        } else {
-            let iso = PathBuf::from(iso);
-            if !iso.is_absolute() || !iso.is_file() {
-                return Err(failed(format!("{} is not a file", iso.display())));
+        let hardware = hardware_of(template, &options)?;
+        let iso = match options.iso.filter(|iso| !iso.is_empty()) {
+            None => None,
+            Some(iso) => {
+                let iso = PathBuf::from(iso);
+                if !iso.is_absolute() || !iso.is_file() {
+                    return Err(failed(format!("{} is not a file", iso.display())));
+                }
+                Some(iso)
             }
-            Some(iso)
         };
+        if hardware.tpm {
+            // Found now rather than at the first start.
+            which("swtpm")?;
+        }
 
         let emulator = which(&qemu::binary(ARCH))?;
         let help = run(&emulator, &[OsStr::new("-machine"), OsStr::new("help")]).await?;
-        let machine_type = qemu::resolve_alias(&help, "q35")
-            .ok_or_else(|| failed("this QEMU has no q35 machine"))?;
-        let uefi = firmware::find_uefi(&firmware::search_dirs(), ARCH, &machine_type)
-            .ok_or_else(|| failed(format!("no UEFI firmware for {ARCH} {machine_type}; install edk2-ovmf")))?;
+        let alias = hardware.chipset().alias();
+        let machine_type = qemu::resolve_alias(&help, alias)
+            .ok_or_else(|| failed(format!("this QEMU has no {alias} machine")))?;
+        let uefi = match hardware.firmware {
+            Boot::Bios => None,
+            boot => {
+                let secure_boot = boot == Boot::UefiSecureBoot;
+                let uefi = firmware::find_uefi(&firmware::search_dirs(), ARCH, &machine_type, secure_boot);
+                Some(uefi.ok_or_else(|| {
+                    let kind = if secure_boot { "Secure Boot UEFI" } else { "UEFI" };
+                    failed(format!("no {kind} firmware for {ARCH} {machine_type}; install edk2-ovmf"))
+                })?)
+            }
+        };
 
         let machine = Machine {
             name,
@@ -368,19 +462,21 @@ impl Manager {
             cpus,
             memory_mib,
             iso,
-            firmware: Firmware {
+            os: template.id.to_owned(),
+            hardware,
+            firmware: uefi.as_ref().map(|uefi| Firmware {
                 code: uefi.code.clone(),
                 code_format: uefi.code_format.clone(),
-            },
+            }),
         };
         let dir = self.shared.dirs.machine(&machine.uuid);
         std::fs::create_dir_all(&dir)
             .map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
-        if let Err(error) = self.shared.build(&machine, &dir, disk_gib, &uefi).await {
+        if let Err(error) = self.shared.build(&machine, &dir, disk_gib, uefi.as_ref()).await {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
         }
-        tracing::info!("machine {} created as {}", machine.name, machine.uuid);
+        tracing::info!("machine {} created as {} from template {}", machine.name, machine.uuid, machine.os);
         self.shared.emit_machines().await;
         Ok(machine.uuid)
     }
@@ -415,18 +511,24 @@ impl Manager {
         let dir = dirs.machine(&uuid);
         let pidfile = dirs.pidfile(&uuid);
         let saved = dirs.saved_state(&uuid);
+        let swtpm = dirs.swtpm_socket(&uuid);
         let host = qemu::Host {
             dir: &dir,
             qmp: &qmp_path,
             pidfile: &pidfile,
             kvm: qemu::kvm_usable(),
             incoming: saved.is_file(),
+            swtpm: &swtpm,
         };
         let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
         argv.extend(qemu::args(&machine, &host));
-        unit::start(&self.shared.conn, &uuid, &format!("QVirt machine {}", machine.name), &argv)
-            .await
-            .map_err(|error| failed(format!("systemd did not start {}: {error}", unit::name(&uuid))))?;
+        if machine.hardware.tpm {
+            self.shared.start_tpm(&machine).await?;
+        }
+        if let Err(error) = unit::start(&self.shared.conn, &unit::name(&uuid), &format!("QVirt machine {}", machine.name), &argv).await {
+            self.shared.stop_units(&uuid).await;
+            return Err(failed(format!("systemd did not start {}: {error}", unit::name(&uuid))));
+        }
 
         let deadline = tokio::time::Instant::now() + START_TIMEOUT;
         let qmp = loop {
@@ -435,7 +537,7 @@ impl Manager {
                 Err(error) if tokio::time::Instant::now() >= deadline => {
                     // A QEMU that is still starting would hold the unit and refuse the next
                     // Start; a dead one has left it already.
-                    let _ = unit::stop(&self.shared.conn, &uuid).await;
+                    self.shared.stop_units(&uuid).await;
                     return Err(failed(format!(
                         "QEMU did not open its monitor ({error}); see journalctl --user -u {}",
                         unit::name(&uuid)
@@ -446,7 +548,7 @@ impl Manager {
         };
         if host.incoming {
             if let Err(error) = restore(&qmp, &saved).await {
-                let _ = unit::stop(&self.shared.conn, &uuid).await;
+                self.shared.stop_units(&uuid).await;
                 return Err(failed(format!(
                     "the saved state did not load ({error}); discard it to boot the machine afresh"
                 )));
@@ -578,6 +680,32 @@ impl Manager {
         // A uuid and nothing else, so it cannot point outside the machines directory.
         uuid::Uuid::parse_str(uuid).map_err(|_| failed("not a machine uuid"))?;
         self.shared.dirs.load(uuid).map_err(failed)
+    }
+}
+
+/// A template's hardware with the options laid over it.
+fn hardware_of(template: &Template, options: &CreateOptions) -> fdo::Result<Hardware> {
+    fn pick<T>(text: Option<&String>, parse: fn(&str) -> Option<T>, what: &str, default: T) -> fdo::Result<T> {
+        match text {
+            None => Ok(default),
+            Some(text) => parse(text).ok_or_else(|| failed(format!("unknown {what} '{text}'"))),
+        }
+    }
+    let base = template.hardware;
+    let hardware = Hardware {
+        firmware: pick(options.firmware.as_ref(), Boot::parse, "firmware", base.firmware)?,
+        disk_bus: pick(options.disk_bus.as_ref(), DiskBus::parse, "disk bus", base.disk_bus)?,
+        nic: pick(options.nic.as_ref(), Nic::parse, "network card", base.nic)?,
+        video: pick(options.video.as_ref(), Video::parse, "video", base.video)?,
+        usb: pick(options.usb.as_ref(), Usb::parse, "USB controller", base.usb)?,
+        tpm: options.tpm.unwrap_or(base.tpm),
+        ..base
+    };
+    match hardware.conflict() {
+        Some(Conflict::UefiWithIde) => Err(failed(
+            "UEFI needs a SATA or VirtIO disk: an IDE disk makes an i440FX machine, which boots BIOS",
+        )),
+        None => Ok(hardware),
     }
 }
 

@@ -3,6 +3,7 @@
 //! What the windows draw: the main window's sections column and content, the dialogs, the
 //! New form and a screen in a window of its own.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use cosmic::app::Chrome;
@@ -13,13 +14,16 @@ use cosmic::widget;
 use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
+use qvirt_lib::hardware::{DiskBus, Firmware, Nic, Usb, Video};
+use qvirt_lib::template;
 use qvirt_lib::{MachineInfo, State};
 
 use crate::console::Console;
 use crate::create::Form;
 use crate::fl;
 use crate::monitor;
-use crate::{App, CONSOLE_WINDOW, CREATE_WINDOW, Message, Screen, Section};
+use crate::names;
+use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
 /// The height of a load graph in the Overview.
 const GRAPH_HEIGHT: f32 = 64.0;
@@ -109,8 +113,11 @@ impl App {
                 // The state at the end of the row, for every state there is.
                 let state = state_icon(machine.state())
                     .map(|name| widget::icon::from_name(name).handle());
+                // The system's logo, as VirtualBox shows its guests; a machine made before
+                // templates is a computer.
+                let icon = template::find(&machine.os).map_or("computer", |template| template.icon);
                 column = column.push(sidebar::entry_with_end(
-                    sidebar::named("computer"),
+                    sidebar::named(icon),
                     machine.name.clone(),
                     self.selected.as_ref() == Some(&machine.uuid),
                     Message::Select(machine.uuid.clone()),
@@ -218,6 +225,10 @@ impl App {
         let section = widget::settings::section()
             .add(widget::settings::item(fl!("field-group"), group))
             .add(widget::settings::item(
+                fl!("field-os"),
+                widget::text::body(template::find(&details.os).map_or_else(|| fl!("unknown"), names::template)),
+            ))
+            .add(widget::settings::item(
                 fl!("field-cpus"),
                 widget::text::body(details.cpus.to_string()),
             ))
@@ -233,7 +244,16 @@ impl App {
             ))
             .add(widget::settings::item(
                 fl!("field-firmware"),
-                widget::text::body(file_name(&details.firmware)),
+                // A BIOS machine has no UEFI code: it boots QEMU's SeaBIOS.
+                widget::text::body(if details.firmware.is_empty() {
+                    "SeaBIOS".to_owned()
+                } else {
+                    file_name(&details.firmware)
+                }),
+            ))
+            .add(widget::settings::item(
+                fl!("field-hardware"),
+                widget::text::body(names::hardware(names::details_hardware(details))),
             ));
         // Two thirds for what the machine is, one for how busy it is. The load column is not
         // scrolled: its graphs take their width from `responsive`, and a `responsive` inside a
@@ -439,6 +459,7 @@ impl App {
         )
     }
 
+    #[allow(clippy::too_many_lines)] // one dialog, field after field
     pub(crate) fn view_form<'a>(&'a self, id: window::Id, form: &'a Form) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         let field = |label: String, value: &'a str, on_input: fn(String) -> Message| {
@@ -446,29 +467,24 @@ impl App {
                 label,
                 widget::text_input("", value)
                     .on_input(on_input)
-                    .width(Length::Fixed(160.0)),
+                    .width(Length::Fixed(120.0)),
             )
+        };
+        let choice = |label: String, names: Vec<&'static str>, selected: Option<usize>, on_select: fn(usize) -> Message| {
+            widget::settings::item(label, widget::dropdown(names, selected, on_select))
         };
         let iso = form.iso.as_ref().map_or_else(
             || fl!("no-iso"),
             |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
         );
-        let mut content = vec![
-            widget::settings::item(
+        let system = widget::settings::section()
+            .add(widget::settings::item(
                 fl!("field-name"),
                 widget::text_input("", &form.name)
                     .on_input(Message::FormName)
                     .width(Length::Fixed(240.0)),
-            )
-            .into(),
-            widget::settings::item(
-                fl!("field-group"),
-                widget::text_input(fl!("no-group"), &form.group)
-                    .on_input(Message::FormGroup)
-                    .width(Length::Fixed(240.0)),
-            )
-            .into(),
-            widget::settings::item(
+            ))
+            .add(widget::settings::item(
                 fl!("field-iso"),
                 widget::row::with_children(vec![
                     widget::text::body(iso).into(),
@@ -478,36 +494,115 @@ impl App {
                 ])
                 .spacing(spacing.space_xs)
                 .align_y(Alignment::Center),
-            )
-            .into(),
-            field(fl!("field-disk"), &form.disk_gib, Message::FormDisk).into(),
-            field(fl!("field-memory"), &form.memory_mib, Message::FormMemory).into(),
-            field(fl!("field-cpus"), &form.cpus, Message::FormCpus).into(),
-        ];
+            ))
+            .add(widget::settings::item(
+                fl!("field-os"),
+                widget::dropdown(&form.os_labels, form.template_index(), Message::FormOs)
+                    .icons(Cow::Borrowed(&form.os_icons)),
+            ))
+            .add(widget::settings::item(
+                fl!("field-group"),
+                widget::text_input(fl!("no-group"), &form.group)
+                    .on_input(Message::FormGroup)
+                    .width(Length::Fixed(240.0)),
+            ));
+        let mut content: Vec<Element<'a, Message>> = vec![system.into()];
+        if form.expert {
+            let hardware = form.hardware;
+            content.push(
+                widget::settings::section()
+                    .add(field(fl!("field-memory"), &form.memory_mib, Message::FormMemory))
+                    .add(field(fl!("field-cpus"), &form.cpus, Message::FormCpus))
+                    .add(field(fl!("field-disk"), &form.disk_gib, Message::FormDisk))
+                    .into(),
+            );
+            content.push(
+                widget::settings::section()
+                    .add(choice(
+                        fl!("field-firmware"),
+                        names::list(Firmware::ALL, names::firmware),
+                        position(Firmware::ALL, hardware.firmware),
+                        Message::FormFirmware,
+                    ))
+                    .add(choice(
+                        fl!("field-disk-bus"),
+                        names::list(DiskBus::ALL, names::disk_bus),
+                        position(DiskBus::ALL, hardware.disk_bus),
+                        Message::FormDiskBus,
+                    ))
+                    .add(choice(
+                        fl!("field-nic"),
+                        names::list(Nic::ALL, names::nic),
+                        position(Nic::ALL, hardware.nic),
+                        Message::FormNic,
+                    ))
+                    .add(choice(
+                        fl!("field-video"),
+                        names::list(Video::ALL, names::video),
+                        position(Video::ALL, hardware.video),
+                        Message::FormVideo,
+                    ))
+                    .add(choice(
+                        fl!("field-usb"),
+                        names::list(Usb::ALL, names::usb),
+                        position(Usb::ALL, hardware.usb),
+                        Message::FormUsb,
+                    ))
+                    .add(widget::settings::item(
+                        "TPM 2.0",
+                        widget::toggler(hardware.tpm).on_toggle(Message::FormTpm),
+                    ))
+                    .into(),
+            );
+            if form.conflict().is_some() {
+                content.push(widget::text::body(fl!("conflict-uefi-ide")).into());
+            }
+        } else {
+            // What the template gives, so the basic mode hides nothing it decides.
+            let template = form.template;
+            content.push(
+                widget::column::with_children(vec![
+                    widget::text::caption(fl!(
+                        "template-summary",
+                        memory = cosmic::units::size(u64::from(template.memory_mib) * 1024 * 1024),
+                        cpus = template.cpus,
+                        disk = cosmic::units::size(u64::from(template.disk_gib) * 1024 * 1024 * 1024)
+                    ))
+                    .into(),
+                    widget::text::caption(names::hardware(template.hardware)).into(),
+                ])
+                .spacing(spacing.space_xxxs)
+                .into(),
+            );
+        }
         if let Some(error) = &form.error {
             content.push(widget::text::body(error.as_str()).into());
         }
-        content.push(widget::space::vertical().into());
-        content.push(
-            widget::row::with_children(vec![
-                widget::space::horizontal().into(),
-                widget::button::standard(fl!("cancel"))
-                    .on_press(Message::WindowClose(id))
-                    .into(),
-                widget::button::suggested(fl!("create"))
-                    .on_press_maybe(
-                        (!form.busy && form.request().is_some()).then_some(Message::FormSubmit),
-                    )
-                    .into(),
-            ])
-            .spacing(spacing.space_xs)
-            .into(),
-        );
-        let body = widget::column::with_children(content)
-            .spacing(spacing.space_s)
-            .padding(spacing.space_m)
-            .height(Length::Fill);
-        CREATE_WINDOW.view(
+        let buttons = widget::row::with_children(vec![
+            widget::button::text(if form.expert { fl!("basic-mode") } else { fl!("expert-mode") })
+                .on_press_maybe((!form.busy).then_some(Message::FormExpert))
+                .into(),
+            widget::space::horizontal().into(),
+            widget::button::standard(fl!("cancel"))
+                .on_press(Message::WindowClose(id))
+                .into(),
+            widget::button::suggested(fl!("create"))
+                .on_press_maybe((!form.busy && form.request().is_some()).then_some(Message::FormSubmit))
+                .into(),
+        ])
+        .spacing(spacing.space_xs)
+        .align_y(Alignment::Center);
+        let body = widget::column::with_children(vec![
+            widget::scrollable(widget::column::with_children(content).spacing(spacing.space_s))
+                .height(Length::Fill)
+                .into(),
+            buttons.into(),
+        ])
+        .spacing(spacing.space_s)
+        .padding(spacing.space_m)
+        .height(Length::Fill);
+        let preset = if form.expert { CREATE_EXPERT_WINDOW } else { CREATE_WINDOW };
+        preset.view(
             &self.core,
             id,
             Chrome::dialog(fl!("create-title"), Message::WindowClose(id), Message::WindowDrag(id)),
@@ -631,4 +726,9 @@ fn state_icon(state: Option<State>) -> Option<&'static str> {
         State::Saved => Some("document-save-symbolic"),
         State::Stopped => Some("media-playback-stop-symbolic"),
     }
+}
+
+/// Where `value` stands in `all`, for a dropdown's selection.
+fn position<T: PartialEq + Copy>(all: &[T], value: T) -> Option<usize> {
+    all.iter().position(|item| *item == value)
 }

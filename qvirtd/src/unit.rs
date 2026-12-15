@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.service`: a
-//! machine outlives the window and the daemon, and QEMU's output goes to the unit's journal.
+//! machine outlives the window and the daemon, and QEMU's output goes to the unit's journal. A
+//! machine with a TPM has its swtpm in a unit of its own, `qvirt-<uuid>-tpm.service`.
 
 use zbus::{OwnedObjectPath, Variant};
 
@@ -22,18 +23,24 @@ trait Systemd {
     fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
 }
 
+/// The unit of the machine's QEMU.
 pub fn name(uuid: &str) -> String {
     format!("qvirt-{uuid}.service")
 }
 
-/// Starts `argv` (an absolute path first) as the machine's unit. Fails if the unit already runs.
+/// The unit of the machine's swtpm.
+pub fn tpm_name(uuid: &str) -> String {
+    format!("qvirt-{uuid}-tpm.service")
+}
+
+/// Starts `argv` (an absolute path first) as the unit `unit`. Fails if the unit already runs.
 ///
 /// # Errors
 ///
 /// systemd refused the unit.
 pub async fn start(
     conn: &zbus::Connection,
-    uuid: &str,
+    unit: &str,
     description: &str,
     argv: &[String],
 ) -> zbus::Result<()> {
@@ -46,20 +53,17 @@ pub async fn start(
     ];
     SystemdProxy::new(conn)
         .await?
-        .start_transient_unit(&name(uuid), "fail", &properties, &[])
+        .start_transient_unit(unit, "fail", &properties, &[])
         .await?;
     Ok(())
 }
 
-/// Stops the machine's unit, and with it QEMU.
+/// Stops the unit `unit`, and with it its program.
 ///
 /// # Errors
 ///
 /// systemd refused, or the unit is not loaded.
-pub async fn stop(conn: &zbus::Connection, uuid: &str) -> zbus::Result<()> {
-    SystemdProxy::new(conn)
-        .await?
-        .stop_unit(&name(uuid), "replace")
-        .await?;
+pub async fn stop(conn: &zbus::Connection, unit: &str) -> zbus::Result<()> {
+    SystemdProxy::new(conn).await?.stop_unit(unit, "replace").await?;
     Ok(())
 }

@@ -10,6 +10,7 @@ mod console;
 mod create;
 mod localize;
 mod monitor;
+mod names;
 mod view;
 
 use std::collections::HashMap;
@@ -26,6 +27,8 @@ use cosmic::prelude::*;
 use cosmic::widget;
 
 use qvirt_lib::display::Display;
+use qvirt_lib::hardware::{DiskBus, Firmware, Nic, Usb, Video};
+use qvirt_lib::template::{self, TEMPLATES};
 use qvirt_lib::stats::MachineStats;
 use qvirt_lib::{MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
@@ -38,7 +41,11 @@ use crate::monitor::Monitor;
 /// icon. The dialog and the screen windows carry it too, so they group with the main window.
 const APP_ID: &str = "fun.wmde.QVirt";
 
-const CREATE_WINDOW: WindowPreset = WindowPreset::dialog(Size::new(480.0, 470.0));
+/// The New dialog in the basic mode and in the expert mode, which has nine fields more.
+const CREATE_SIZE: Size = Size::new(520.0, 500.0);
+const CREATE_EXPERT_SIZE: Size = Size::new(560.0, 760.0);
+const CREATE_WINDOW: WindowPreset = WindowPreset::dialog(CREATE_SIZE);
+const CREATE_EXPERT_WINDOW: WindowPreset = WindowPreset::dialog(CREATE_EXPERT_SIZE);
 const CONSOLE_WINDOW: WindowPreset =
     WindowPreset::utility(Size::new(1024.0, 800.0), Size::new(320.0, 240.0));
 
@@ -93,7 +100,8 @@ pub enum Message {
     /// A row of the machine list.
     Select(String),
     Section(Section),
-    Details(String, Result<MachineDetails, String>),
+    /// Boxed: the details are four times the size of any other message.
+    Details(String, Result<Box<MachineDetails>, String>),
     GroupInput(String),
     GroupApply,
     Log(String, Result<Vec<String>, String>),
@@ -123,6 +131,16 @@ pub enum Message {
     FormDisk(String),
     FormMemory(String),
     FormCpus(String),
+    /// A position in `TEMPLATES`.
+    FormOs(usize),
+    FormExpert,
+    /// Positions in the `ALL` of each hardware choice.
+    FormFirmware(usize),
+    FormDiskBus(usize),
+    FormNic(usize),
+    FormVideo(usize),
+    FormUsb(usize),
+    FormTpm(bool),
     FormChooseIso,
     FormIso(Option<PathBuf>),
     FormSubmit,
@@ -160,6 +178,8 @@ struct App {
     error: Option<String>,
     confirm_delete: Option<MachineInfo>,
     form: Option<Form>,
+    /// The New dialog opens in the expert mode: the mode it was last left in, while QVirt runs.
+    expert_mode: bool,
     details: Option<(String, MachineDetails)>,
     group_input: String,
     log: Option<(String, Vec<String>)>,
@@ -226,7 +246,11 @@ impl App {
             return Task::none();
         };
         cosmic::task::future(async move {
-            let details = manager.machine_details(&uuid).await.map_err(|error| describe(&error));
+            let details = manager
+                .machine_details(&uuid)
+                .await
+                .map(Box::new)
+                .map_err(|error| describe(&error));
             Message::Details(uuid, details)
         })
     }
@@ -429,8 +453,9 @@ impl App {
             .selected_machine()
             .map(|machine| machine.group.clone())
             .unwrap_or_default();
-        let (id, open) = window::open(CREATE_WINDOW.settings(APP_ID));
-        self.form = Some(Form::new(id, group));
+        let preset = if self.expert_mode { CREATE_EXPERT_WINDOW } else { CREATE_WINDOW };
+        let (id, open) = window::open(preset.settings(APP_ID));
+        self.form = Some(Form::new(id, group, self.expert_mode));
         // The title the compositor shows is read once, when the window opens.
         let _ = self.set_window_title(fl!("create-title"), id);
         open.map(|_| cosmic::action::none())
@@ -516,7 +541,7 @@ impl App {
             }
             Message::Details(uuid, Ok(details)) => {
                 if self.selected.as_ref() == Some(&uuid) {
-                    self.details = Some((uuid, details));
+                    self.details = Some((uuid, *details));
                 }
             }
             Message::GroupInput(text) => self.group_input = text,
@@ -637,6 +662,57 @@ impl App {
                     form.cpus = text;
                 }
             }
+            Message::FormOs(index) => {
+                if let (Some(form), Some(template)) = (self.form.as_mut(), TEMPLATES.get(index)) {
+                    form.set_template(template);
+                }
+            }
+            Message::FormExpert => {
+                let Some(form) = self.form.as_mut() else {
+                    return Task::none();
+                };
+                form.expert = !form.expert;
+                self.expert_mode = form.expert;
+                let size = if form.expert { CREATE_EXPERT_SIZE } else { CREATE_SIZE };
+                // A dialog's minimum and maximum are its size: both let go, the size changes,
+                // both are set to the new one.
+                let id = form.window;
+                return window::set_max_size(id, None)
+                    .chain(window::set_min_size(id, None))
+                    .chain(window::resize(id, size))
+                    .chain(window::set_min_size(id, Some(size)))
+                    .chain(window::set_max_size(id, Some(size)));
+            }
+            Message::FormFirmware(index) => {
+                if let (Some(form), Some(choice)) = (self.form.as_mut(), Firmware::ALL.get(index)) {
+                    form.hardware.firmware = *choice;
+                }
+            }
+            Message::FormDiskBus(index) => {
+                if let (Some(form), Some(choice)) = (self.form.as_mut(), DiskBus::ALL.get(index)) {
+                    form.hardware.disk_bus = *choice;
+                }
+            }
+            Message::FormNic(index) => {
+                if let (Some(form), Some(choice)) = (self.form.as_mut(), Nic::ALL.get(index)) {
+                    form.hardware.nic = *choice;
+                }
+            }
+            Message::FormVideo(index) => {
+                if let (Some(form), Some(choice)) = (self.form.as_mut(), Video::ALL.get(index)) {
+                    form.hardware.video = *choice;
+                }
+            }
+            Message::FormUsb(index) => {
+                if let (Some(form), Some(choice)) = (self.form.as_mut(), Usb::ALL.get(index)) {
+                    form.hardware.usb = *choice;
+                }
+            }
+            Message::FormTpm(on) => {
+                if let Some(form) = self.form.as_mut() {
+                    form.hardware.tpm = on;
+                }
+            }
             Message::FormChooseIso => {
                 return cosmic::task::future(async {
                     let chosen = cosmic::dialog::file_chooser::open::Dialog::new()
@@ -651,6 +727,11 @@ impl App {
             }
             Message::FormIso(Some(iso)) => {
                 if let Some(form) = self.form.as_mut() {
+                    // The image's label names the system, as VirtualBox reads it; an unknown
+                    // label leaves the choice as it was.
+                    if let Some(template) = qvirt_lib::iso::volume_label(&iso).and_then(|label| template::detect(&label)) {
+                        form.set_template(template);
+                    }
                     form.iso = Some(iso);
                 }
             }
@@ -667,14 +748,7 @@ impl App {
                 return self.call(
                     move |manager| async move {
                         manager
-                            .create_machine(
-                                &request.name,
-                                &request.group,
-                                &request.iso,
-                                request.disk_gib,
-                                request.memory_mib,
-                                request.cpus,
-                            )
+                            .create_machine(&request.name, &request.os, request.options)
                             .await
                     },
                     Message::Created,
@@ -839,6 +913,7 @@ impl cosmic::Application for App {
             error: None,
             confirm_delete: None,
             form: None,
+            expert_mode: false,
             details: None,
             group_input: String::new(),
             log: None,

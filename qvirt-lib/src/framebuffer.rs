@@ -9,10 +9,82 @@
 pub const PIXMAN_X8R8G8B8: u32 = 0x2002_0888;
 /// pixman `a8r8g8b8`: the same layout with alpha, which a screen has no use for.
 pub const PIXMAN_A8R8G8B8: u32 = 0x2002_8888;
+/// pixman `r8g8b8`: three bytes per pixel, a native 24-bit 0xRRGGBB.
+pub const PIXMAN_R8G8B8: u32 = 0x1802_0888;
+/// pixman `r5g6b5`: a native 16-bit word RRRRRGGGGGGBBBBB.
+pub const PIXMAN_R5G6B5: u32 = 0x1002_0565;
+/// pixman `x1r5g5b5`: a native 16-bit word XRRRRRGGGGGBBBBB.
+pub const PIXMAN_X1R5G5B5: u32 = 0x1002_0555;
+
+/// The formats a frame comes in: QEMU sends the guest's own when it shares the guest's video
+/// memory, which an old system in 16 or 24 bits makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Xrgb8888,
+    Rgb888,
+    Rgb565,
+    Xrgb1555,
+}
+
+impl Format {
+    fn from_pixman(code: u32) -> Result<Self, Error> {
+        match code {
+            PIXMAN_X8R8G8B8 | PIXMAN_A8R8G8B8 => Ok(Self::Xrgb8888),
+            PIXMAN_R8G8B8 => Ok(Self::Rgb888),
+            PIXMAN_R5G6B5 => Ok(Self::Rgb565),
+            PIXMAN_X1R5G5B5 => Ok(Self::Xrgb1555),
+            other => Err(Error::Format(other)),
+        }
+    }
+
+    fn bytes(self) -> usize {
+        match self {
+            Self::Xrgb8888 => 4,
+            Self::Rgb888 => 3,
+            Self::Rgb565 | Self::Xrgb1555 => 2,
+        }
+    }
+
+    /// One pixel as it lies in memory, to RGBA.
+    fn rgba(self, pixel: &[u8]) -> [u8; 4] {
+        match self {
+            Self::Xrgb8888 => {
+                // A native-endian 0xXXRRGGBB word; big-endian bytes give X, R, G, B in order.
+                let [_, red, green, blue] = u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]).to_be_bytes();
+                [red, green, blue, 0xff]
+            }
+            Self::Rgb888 => {
+                let value = if cfg!(target_endian = "little") {
+                    u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0])
+                } else {
+                    u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]])
+                };
+                let [_, red, green, blue] = value.to_be_bytes();
+                [red, green, blue, 0xff]
+            }
+            Self::Rgb565 => {
+                let value = u16::from_ne_bytes([pixel[0], pixel[1]]);
+                [widen(value >> 11, 5), widen(value >> 5, 6), widen(value, 5), 0xff]
+            }
+            Self::Xrgb1555 => {
+                let value = u16::from_ne_bytes([pixel[0], pixel[1]]);
+                [widen(value >> 10, 5), widen(value >> 5, 5), widen(value, 5), 0xff]
+            }
+        }
+    }
+}
+
+/// The low `bits` of `value` as eight bits, the high bits repeated into the low ones so that
+/// full scale stays full scale.
+fn widen(value: u16, bits: u32) -> u8 {
+    let field = value & ((1 << bits) - 1);
+    let wide = (field << (8 - bits)) | (field >> (2 * bits - 8));
+    u8::try_from(wide).unwrap_or(u8::MAX)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// A pixman format other than the two 32-bit ones.
+    /// A pixman format none of the known ones.
     Format(u32),
     /// Fewer bytes than the size and stride call for.
     Short,
@@ -57,14 +129,15 @@ impl Framebuffer {
         format: u32,
         data: &[u8],
     ) -> Result<(), Error> {
-        check_format(format)?;
+        let format = Format::from_pixman(format)?;
         let row = width as usize * 4;
-        check_length(data, row, height as usize, stride as usize)?;
+        let source_row = width as usize * format.bytes();
+        check_length(data, source_row, height as usize, stride as usize)?;
         self.width = width;
         self.height = height;
         self.rgba.clear();
         self.rgba.resize(row * height as usize, 0);
-        copy_rows(data, stride as usize, &mut self.rgba, row, 0, row, height as usize);
+        copy_rows(format, data, stride as usize, &mut self.rgba, row, 0, width as usize, height as usize);
         Ok(())
     }
 
@@ -84,7 +157,7 @@ impl Framebuffer {
         format: u32,
         data: &[u8],
     ) -> Result<(), Error> {
-        check_format(format)?;
+        let format = Format::from_pixman(format)?;
         let (Ok(x), Ok(y), Ok(width), Ok(height)) = (
             usize::try_from(x),
             usize::try_from(y),
@@ -96,19 +169,11 @@ impl Framebuffer {
         if x + width > self.width as usize || y + height > self.height as usize {
             return Err(Error::OutOfFrame);
         }
-        let row = width * 4;
-        check_length(data, row, height, stride as usize)?;
+        check_length(data, width * format.bytes(), height, stride as usize)?;
         let frame_row = self.width as usize * 4;
         let start = y * frame_row + x * 4;
-        copy_rows(data, stride as usize, &mut self.rgba, frame_row, start, row, height);
+        copy_rows(format, data, stride as usize, &mut self.rgba, frame_row, start, width, height);
         Ok(())
-    }
-}
-
-fn check_format(format: u32) -> Result<(), Error> {
-    match format {
-        PIXMAN_X8R8G8B8 | PIXMAN_A8R8G8B8 => Ok(()),
-        other => Err(Error::Format(other)),
     }
 }
 
@@ -122,33 +187,33 @@ fn check_length(data: &[u8], row: usize, height: usize, stride: usize) -> Result
     Ok(())
 }
 
-/// Copies `height` rows of `row` bytes from `src` (rows `stride` apart) into `dst` (rows
-/// `dst_stride` apart, the first at `dst_start`), turning each pixel into RGBA.
+/// Copies `height` rows of `width` pixels in `format` from `src` (rows `stride` apart) into
+/// `dst` (rows `dst_stride` apart, the first at `dst_start`), turning each pixel into RGBA.
+#[allow(clippy::too_many_arguments)] // a rectangle in two buffers
 fn copy_rows(
+    format: Format,
     src: &[u8],
     stride: usize,
     dst: &mut [u8],
     dst_stride: usize,
     dst_start: usize,
-    row: usize,
+    width: usize,
     height: usize,
 ) {
+    let bytes = format.bytes();
     for line in 0..height {
-        let from = &src[line * stride..line * stride + row];
+        let from = &src[line * stride..line * stride + width * bytes];
         let at = dst_start + line * dst_stride;
-        let (pixels, _) = from.as_chunks::<4>();
-        let (outs, _) = dst[at..at + row].as_chunks_mut::<4>();
-        for (pixel, out) in pixels.iter().zip(outs) {
-            // A native-endian 0xXXRRGGBB word; big-endian bytes give X, R, G, B in order.
-            let [_, red, green, blue] = u32::from_ne_bytes(*pixel).to_be_bytes();
-            *out = [red, green, blue, 0xff];
+        let (outs, _) = dst[at..at + width * 4].as_chunks_mut::<4>();
+        for (pixel, out) in from.chunks_exact(bytes).zip(outs) {
+            *out = format.rgba(pixel);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Framebuffer, PIXMAN_X8R8G8B8};
+    use super::{Error, Framebuffer, PIXMAN_R5G6B5, PIXMAN_R8G8B8, PIXMAN_X1R5G5B5, PIXMAN_X8R8G8B8};
 
     /// One pixel of `x8r8g8b8` as it lies in memory on this machine.
     fn pixel(red: u8, green: u8, blue: u8) -> [u8; 4] {
@@ -205,5 +270,29 @@ mod tests {
         assert_eq!(frame.scanout(1, 1, 2, 0x1006_0565, &[0; 2]), Err(Error::Format(0x1006_0565)));
         assert_eq!(frame.scanout(2, 2, 8, PIXMAN_X8R8G8B8, &[0; 12]), Err(Error::Short));
         assert_eq!(frame.width(), 0);
+    }
+
+    #[test]
+    fn sixteen_and_twenty_four_bit_frames_become_rgba() {
+        let mut frame = Framebuffer::default();
+        // White and pure red in r5g6b5: full scale stays full scale.
+        let data: Vec<u8> = [0xffff_u16, 0xf800].iter().flat_map(|word| word.to_ne_bytes()).collect();
+        frame.scanout(2, 1, 4, PIXMAN_R5G6B5, &data).unwrap();
+        assert_eq!(frame.rgba(), &[255, 255, 255, 255, 255, 0, 0, 255]);
+        // Pure green in x1r5g5b5, the unused top bit set.
+        let data = (0x8000_u16 | 0x03e0).to_ne_bytes();
+        frame.scanout(1, 1, 2, PIXMAN_X1R5G5B5, &data).unwrap();
+        assert_eq!(frame.rgba(), &[0, 255, 0, 255]);
+        // 0x123456 in r8g8b8, rows padded to four bytes.
+        let pixel = 0x0012_3456_u32;
+        let bytes = if cfg!(target_endian = "little") {
+            let [a, b, c, _] = pixel.to_le_bytes();
+            [a, b, c, 0]
+        } else {
+            let [_, a, b, c] = pixel.to_be_bytes();
+            [a, b, c, 0]
+        };
+        frame.scanout(1, 1, 4, PIXMAN_R8G8B8, &bytes).unwrap();
+        assert_eq!(frame.rgba(), &[0x12, 0x34, 0x56, 255]);
     }
 }

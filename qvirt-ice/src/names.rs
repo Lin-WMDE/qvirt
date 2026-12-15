@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What a person reads for a template and for hardware. Hardware goes by its product names,
+//! which no language translates.
+
+use qvirt_lib::MachineDetails;
+use qvirt_lib::hardware::{DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::template::{Family, Template};
+
+use crate::fl;
+
+/// A template's name: the system's own, or what the generic ones stand for, and the edition's
+/// bits when it is a 32-bit one.
+pub fn template(template: &Template) -> String {
+    let name = match (template.name, template.family) {
+        (Some(name), _) => name.to_owned(),
+        (None, Family::Linux) => fl!("os-other-linux"),
+        (None, Family::Windows | Family::Other) => fl!("os-other"),
+    };
+    if template.bits32 {
+        fl!("os-32-bit", name = name)
+    } else {
+        name
+    }
+}
+
+pub fn firmware(firmware: Firmware) -> &'static str {
+    match firmware {
+        Firmware::Uefi => "UEFI",
+        Firmware::UefiSecureBoot => "UEFI + Secure Boot",
+        Firmware::Bios => "BIOS",
+    }
+}
+
+pub fn disk_bus(bus: DiskBus) -> &'static str {
+    match bus {
+        DiskBus::Virtio => "VirtIO",
+        DiskBus::Sata => "SATA",
+        DiskBus::Ide => "IDE",
+    }
+}
+
+pub fn nic(nic: Nic) -> &'static str {
+    match nic {
+        Nic::Virtio => "VirtIO",
+        Nic::E1000e => "Intel e1000e",
+        Nic::E1000 => "Intel e1000",
+        Nic::Rtl8139 => "Realtek 8139",
+    }
+}
+
+pub fn video(video: Video) -> &'static str {
+    match video {
+        Video::Virtio => "VirtIO",
+        Video::Vga => "VGA",
+        Video::Cirrus => "Cirrus",
+    }
+}
+
+pub fn usb(usb: Usb) -> &'static str {
+    match usb {
+        Usb::Xhci => "USB 3",
+        Usb::Uhci => "USB 1.1",
+    }
+}
+
+/// The names of every choice, in the order of its `ALL`, for a dropdown.
+pub fn list<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> Vec<&'static str> {
+    all.iter().map(|choice| name(*choice)).collect()
+}
+
+/// The hardware in one line: "UEFI + Secure Boot, SATA, Intel e1000e, VGA, USB 3, TPM 2.0".
+pub fn hardware(hardware: Hardware) -> String {
+    let mut parts = vec![
+        firmware(hardware.firmware),
+        disk_bus(hardware.disk_bus),
+        nic(hardware.nic),
+        video(hardware.video),
+        usb(hardware.usb),
+    ];
+    if hardware.tpm {
+        parts.push("TPM 2.0");
+    }
+    parts.join(", ")
+}
+
+/// The hardware `MachineDetails` describes; a value this window does not know reads as the
+/// default.
+pub fn details_hardware(details: &MachineDetails) -> Hardware {
+    Hardware {
+        firmware: Firmware::parse(&details.boot).unwrap_or_default(),
+        disk_bus: DiskBus::parse(&details.disk_bus).unwrap_or_default(),
+        nic: Nic::parse(&details.nic).unwrap_or_default(),
+        video: Video::parse(&details.video).unwrap_or_default(),
+        usb: Usb::parse(&details.usb).unwrap_or_default(),
+        tpm: details.tpm,
+        ..Hardware::default()
+    }
+}

@@ -76,6 +76,7 @@ mod tests {
             name: name.to_owned(),
             state: "stopped".to_owned(),
             group: group.to_owned(),
+            os: String::new(),
         }
     }
 

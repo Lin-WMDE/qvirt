@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Templates of guest systems: what a new machine gets for a system when nobody says otherwise.
+//! The numbers start from VirtualBox's table of guest OS types (`Global::sOSTypes` in
+//! `src/VBox/Main/src-all/Global.cpp`) and are raised for today's installers; the hardware is
+//! what the system has drivers for out of the box.
+
+use crate::hardware::{Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+
+/// How a front end groups the templates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Linux,
+    Windows,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Template {
+    /// What `machine.toml` and the bus carry.
+    pub id: &'static str,
+    /// The system's own name; `None` for the generic templates, which a front end names in its
+    /// own language by id.
+    pub name: Option<&'static str>,
+    /// A 32-bit edition: a front end says so after the name.
+    pub bits32: bool,
+    pub family: Family,
+    /// An icon of the icon theme.
+    pub icon: &'static str,
+    pub memory_mib: u32,
+    pub cpus: u32,
+    pub disk_gib: u32,
+    pub hardware: Hardware,
+}
+
+/// The template of a machine whose system nobody named.
+pub const FALLBACK: &str = "linux";
+
+const LINUX: Hardware = Hardware {
+    firmware: Firmware::Uefi,
+    disk_bus: DiskBus::Virtio,
+    nic: Nic::Virtio,
+    video: Video::Virtio,
+    usb: Usb::Xhci,
+    tpm: false,
+    clock: Clock::Utc,
+    hyperv: false,
+};
+
+/// Windows 8 and later: AHCI and the 82574L have drivers in the installer, virtio does not.
+const WINDOWS: Hardware = Hardware {
+    firmware: Firmware::Uefi,
+    disk_bus: DiskBus::Sata,
+    nic: Nic::E1000e,
+    video: Video::Vga,
+    usb: Usb::Xhci,
+    tpm: false,
+    clock: Clock::Localtime,
+    hyperv: true,
+};
+
+/// Windows 11 checks for TPM 2.0 and a firmware that can do Secure Boot.
+const WINDOWS_11: Hardware = Hardware {
+    firmware: Firmware::UefiSecureBoot,
+    tpm: true,
+    ..WINDOWS
+};
+
+/// 32-bit Windows boots no 64-bit UEFI.
+const WINDOWS_32: Hardware = Hardware {
+    firmware: Firmware::Bios,
+    ..WINDOWS
+};
+
+/// Vista and 7: no xHCI driver, and 7 hangs on OVMF without a legacy video BIOS.
+const WINDOWS_7: Hardware = Hardware {
+    firmware: Firmware::Bios,
+    disk_bus: DiskBus::Sata,
+    nic: Nic::E1000,
+    video: Video::Vga,
+    usb: Usb::Uhci,
+    tpm: false,
+    clock: Clock::Localtime,
+    hyperv: true,
+};
+
+/// XP, 2000 and Server 2003: no AHCI driver in the installer, so an IDE disk and an i440FX
+/// machine.
+const WINDOWS_XP: Hardware = Hardware {
+    firmware: Firmware::Bios,
+    disk_bus: DiskBus::Ide,
+    nic: Nic::Rtl8139,
+    video: Video::Cirrus,
+    usb: Usb::Uhci,
+    tpm: false,
+    clock: Clock::Localtime,
+    hyperv: false,
+};
+
+/// Devices most systems have drivers for.
+const OTHER: Hardware = Hardware {
+    firmware: Firmware::Uefi,
+    disk_bus: DiskBus::Sata,
+    nic: Nic::E1000e,
+    video: Video::Vga,
+    usb: Usb::Xhci,
+    tpm: false,
+    clock: Clock::Utc,
+    hyperv: false,
+};
+
+const fn linux(id: &'static str, name: Option<&'static str>, icon: &'static str, memory_mib: u32, cpus: u32, disk_gib: u32) -> Template {
+    Template { id, name, bits32: false, family: Family::Linux, icon, memory_mib, cpus, disk_gib, hardware: LINUX }
+}
+
+const fn windows(id: &'static str, name: &'static str, bits32: bool, memory_mib: u32, cpus: u32, disk_gib: u32, hardware: Hardware) -> Template {
+    Template { id, name: Some(name), bits32, family: Family::Windows, icon: "windows", memory_mib, cpus, disk_gib, hardware }
+}
+
+/// Every template, in the order a front end lists them.
+pub const TEMPLATES: &[Template] = &[
+    linux("arch", Some("Arch Linux"), "distributor-logo-archlinux", 2048, 2, 20),
+    linux("debian", Some("Debian"), "distributor-logo-debian", 2048, 2, 20),
+    linux("ubuntu", Some("Ubuntu"), "distributor-logo-ubuntu", 4096, 2, 25),
+    linux("mint", Some("Linux Mint"), "distributor-logo-linux-mint", 4096, 2, 25),
+    linux("fedora", Some("Fedora"), "distributor-logo-fedora", 4096, 2, 20),
+    linux("opensuse", Some("openSUSE"), "distributor-logo-opensuse", 2048, 2, 20),
+    linux("alpine", Some("Alpine Linux"), "distributor-logo", 1024, 1, 8),
+    linux(FALLBACK, None, "distributor-logo", 2048, 2, 20),
+    windows("windows11", "Windows 11", false, 4096, 2, 80, WINDOWS_11),
+    windows("windows10", "Windows 10", false, 4096, 2, 64, WINDOWS),
+    windows("windows10-32", "Windows 10", true, 2048, 2, 32, WINDOWS_32),
+    windows("windows81", "Windows 8.1", false, 2048, 2, 40, WINDOWS),
+    windows("windows81-32", "Windows 8.1", true, 2048, 2, 32, WINDOWS_32),
+    windows("windows7", "Windows 7", false, 2048, 2, 32, WINDOWS_7),
+    windows("windows7-32", "Windows 7", true, 2048, 2, 32, WINDOWS_7),
+    windows("windowsvista", "Windows Vista", false, 2048, 2, 32, WINDOWS_7),
+    windows("windowsvista-32", "Windows Vista", true, 2048, 2, 32, WINDOWS_7),
+    windows("windowsxp", "Windows XP", true, 1024, 1, 16, WINDOWS_XP),
+    windows("windows2000", "Windows 2000", true, 512, 1, 8, WINDOWS_XP),
+    windows("server2025", "Windows Server 2025", false, 4096, 2, 60, WINDOWS),
+    windows("server2022", "Windows Server 2022", false, 4096, 2, 60, WINDOWS),
+    windows("server2019", "Windows Server 2019", false, 4096, 2, 60, WINDOWS),
+    windows("server2016", "Windows Server 2016", false, 4096, 2, 60, WINDOWS),
+    windows("server2012r2", "Windows Server 2012 R2", false, 2048, 2, 40, WINDOWS),
+    windows("server2008r2", "Windows Server 2008 R2", false, 2048, 2, 32, WINDOWS_7),
+    windows("server2008", "Windows Server 2008", false, 2048, 2, 32, WINDOWS_7),
+    windows("server2003", "Windows Server 2003", true, 1024, 1, 16, WINDOWS_XP),
+    Template {
+        id: "other",
+        name: None,
+        bits32: false,
+        family: Family::Other,
+        icon: "computer",
+        memory_mib: 2048,
+        cpus: 2,
+        disk_gib: 20,
+        hardware: OTHER,
+    },
+];
+
+#[must_use]
+pub fn find(id: &str) -> Option<&'static Template> {
+    TEMPLATES.iter().find(|template| template.id == id)
+}
+
+/// The template an installation image is for, from its ISO 9660 volume label (see
+/// [`crate::iso::volume_label`]); `None` when the label says nothing known.
+///
+/// Microsoft's labels name the build, not the version: Windows 10 and 11 media both read
+/// `CCCOMA_X64FRE_...`, and that goes to Windows 11.
+#[must_use]
+pub fn detect(label: &str) -> Option<&'static Template> {
+    let label = label.trim().to_uppercase();
+    let starts = |prefix: &str| label.starts_with(prefix);
+    let id = if starts("ARCH_") {
+        "arch"
+    } else if label.contains("UBUNTU") {
+        "ubuntu"
+    } else if label.contains("LINUX MINT") || starts("LMDE") {
+        "mint"
+    } else if label.contains("DEBIAN") {
+        "debian"
+    } else if label.contains("FEDORA") {
+        "fedora"
+    } else if label.contains("OPENSUSE") {
+        "opensuse"
+    } else if starts("ALPINE") {
+        "alpine"
+    } else if starts("CCCOMA_X64") {
+        "windows11"
+    } else if starts("CCCOMA_X86") {
+        "windows10-32"
+    } else if starts("IR3_SSS") {
+        "server2012r2"
+    } else if label.contains("SSS_X64") {
+        "server2022"
+    } else if starts("IR5_") || starts("IR3_") {
+        if label.contains("X86") { "windows81-32" } else { "windows81" }
+    } else if let Some(rest) = label.strip_prefix("GSP1RMC").or_else(|| label.strip_prefix("GRMC")) {
+        // The edition's two letters, then an X on 64-bit media: GRMCULXFRER is 7 Ultimate x64.
+        if rest.chars().nth(2) == Some('X') { "windows7" } else { "windows7-32" }
+    } else if let Some(rest) = label.strip_prefix("LRMC") {
+        if rest.starts_with('X') { "windowsvista" } else { "windowsvista-32" }
+    } else if starts("WXP") || starts("WXH") || starts("GRTMP") || starts("VRMP") {
+        "windowsxp"
+    } else {
+        return None;
+    };
+    find(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{FALLBACK, TEMPLATES, detect, find};
+
+    #[test]
+    fn every_template_is_one_a_daemon_can_build() {
+        let mut ids = HashSet::new();
+        for template in TEMPLATES {
+            assert!(ids.insert(template.id), "{} twice", template.id);
+            assert_eq!(template.hardware.conflict(), None, "{}", template.id);
+            assert!((64..=1_048_576).contains(&template.memory_mib), "{}", template.id);
+            assert!((1..=256).contains(&template.cpus), "{}", template.id);
+            assert!((1..=65536).contains(&template.disk_gib), "{}", template.id);
+        }
+        assert!(find(FALLBACK).is_some());
+        assert!(find("other").is_some());
+    }
+
+    #[test]
+    fn labels_of_linux_media() {
+        let id = |label| detect(label).map(|template| template.id);
+        assert_eq!(id("ARCH_202512"), Some("arch"));
+        assert_eq!(id("Ubuntu 24.04.1 LTS amd64"), Some("ubuntu"));
+        assert_eq!(id("Kubuntu 24.04 LTS amd64"), Some("ubuntu"));
+        assert_eq!(id("Linux Mint 22 Cinnamon 64-bit"), Some("mint"));
+        assert_eq!(id("Debian 13.2.0 amd64 n"), Some("debian"));
+        assert_eq!(id("Fedora-WS-Live-43-1-1"), Some("fedora"));
+        assert_eq!(id("openSUSE-Tumbleweed-DVD-x86_64"), Some("opensuse"));
+        assert_eq!(id("alpine-virt 3.25.0 x86_64"), Some("alpine"));
+        assert_eq!(id("MY_BACKUP"), None);
+    }
+
+    #[test]
+    fn labels_of_windows_media() {
+        let id = |label| detect(label).map(|template| template.id);
+        assert_eq!(id("CCCOMA_X64FRE_EN-US_DV9"), Some("windows11"));
+        assert_eq!(id("CCCOMA_X86FRE_EN-US_DV9"), Some("windows10-32"));
+        assert_eq!(id("IR5_CCSA_X64FRE_EN-US_DV9"), Some("windows81"));
+        assert_eq!(id("IR5_CPRA_X86FRE_EN-US_DV9"), Some("windows81-32"));
+        assert_eq!(id("GRMCULXFRER_EN_DVD"), Some("windows7"));
+        assert_eq!(id("GSP1RMCPRXFRER_EN_DVD"), Some("windows7"));
+        assert_eq!(id("GRMCULFRER_EN_DVD"), Some("windows7-32"));
+        assert_eq!(id("LRMCXFRE_EN_DVD"), Some("windowsvista"));
+        assert_eq!(id("LRMCFRE_EN_DVD"), Some("windowsvista-32"));
+        assert_eq!(id("WXPFPP_EN"), Some("windowsxp"));
+        assert_eq!(id("GRTMPVOL_EN"), Some("windowsxp"));
+        assert_eq!(id("SSS_X64FREE_EN-US_DV9"), Some("server2022"));
+        assert_eq!(id("IR3_SSS_X64FREE_EN-US_DV9"), Some("server2012r2"));
+    }
+}

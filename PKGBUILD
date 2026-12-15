@@ -55,9 +55,10 @@ package_qvirt() {
   # the UEFI firmware, found through its descriptors in /usr/share/qemu/firmware.
   # qemu-ui-opengl: the dbus display module loads only next to it, and qemu-ui-dbus does not
   # pull it in; without it QEMU says "Display 'dbus' is not available".
+  # swtpm: the TPM 2.0 of machines that have one, Windows 11 among them.
   depends=('glibc' 'gcc-libs' 'dbus' 'systemd'
            'qemu-system-x86' 'qemu-img' 'qemu-ui-dbus' 'qemu-ui-opengl'
-           'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf')
+           'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf' 'swtpm')
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/qvirtd, /usr/bin/qvirt, the D-Bus activation file and the user unit
   just rootdir="$pkgdir" prefix=/usr install-qvirt

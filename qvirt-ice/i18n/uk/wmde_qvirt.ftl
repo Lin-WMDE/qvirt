@@ -43,6 +43,8 @@ field-iso = Образ ISO
 no-iso = Не вибрано
 field-machine-type = Тип машини
 field-firmware = Прошивка
+field-os = Операційна система
+field-hardware = Обладнання
 load-cpu = Процесор
 load-memory = Памʼять
 load-disk = Диск
@@ -77,6 +79,21 @@ field-disk = Диск, ГБ
 field-memory = Памʼять, МБ
 create = Створити
 cancel = Скасувати
+field-disk-bus = Шина диска
+field-nic = Мережева карта
+field-video = Відеокарта
+field-usb = USB
+expert-mode = Експертний режим
+basic-mode = Базовий режим
+os-other-linux = Інший Linux
+os-other = Інша ОС
+os-32-bit = { $name } (32-біт)
+template-summary = { $memory } памʼяті, { $cpus ->
+    [one] { $cpus } процесор
+    [few] { $cpus } процесори
+   *[many] { $cpus } процесорів
+}, диск { $disk }
+conflict-uefi-ide = UEFI не працює з диском IDE: такий диск дає старий чипсет i440FX, який тут завантажується лише з BIOS.
 
 ## Помилки
 

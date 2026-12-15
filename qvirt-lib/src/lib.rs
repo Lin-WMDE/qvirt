@@ -12,14 +12,17 @@
 
 pub mod framebuffer;
 pub mod group;
+pub mod hardware;
+pub mod iso;
 pub mod keymap;
 pub mod stats;
+pub mod template;
 
 #[cfg(feature = "display")]
 pub mod display;
 
 use serde::{Deserialize, Serialize};
-use zbus::Type;
+use zbus::{DeserializeDict, SerializeDict, Type};
 
 /// The daemon's well-known name on the session bus.
 pub const BUS_NAME: &str = "fun.wmde.QVirtd";
@@ -74,7 +77,7 @@ impl State {
     }
 }
 
-/// One machine as `ListMachines` returns it: `(ssss)`.
+/// One machine as `ListMachines` returns it: `(sssss)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineInfo {
     pub uuid: String,
@@ -83,9 +86,37 @@ pub struct MachineInfo {
     pub state: String,
     /// The group's name, see [`group`]; empty for no group.
     pub group: String,
+    /// The template's id, see [`template`]; empty for a machine made before templates.
+    pub os: String,
 }
 
-/// What `MachineDetails` returns: `(suuttssss)`.
+/// What `CreateMachine` takes besides the name and the template: `a{sv}`. What is missing comes
+/// from the template; a key the daemon does not know is refused, so a typo is no silent default.
+/// The hardware keys carry the strings of [`hardware`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
+#[zbus(signature = "a{sv}", deny_unknown_fields)]
+pub struct CreateOptions {
+    /// A group name as [`group::normalize`] takes it; missing or empty for no group.
+    pub group: Option<String>,
+    /// An absolute path of an installation image.
+    pub iso: Option<String>,
+    pub disk_gib: Option<u32>,
+    pub memory_mib: Option<u32>,
+    pub cpus: Option<u32>,
+    /// [`hardware::Firmware`]
+    pub firmware: Option<String>,
+    /// [`hardware::DiskBus`]
+    pub disk_bus: Option<String>,
+    /// [`hardware::Nic`]
+    pub nic: Option<String>,
+    /// [`hardware::Video`]
+    pub video: Option<String>,
+    /// [`hardware::Usb`]
+    pub usb: Option<String>,
+    pub tpm: Option<bool>,
+}
+
+/// What `MachineDetails` returns: `(suuttsssssssssssb)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineDetails {
     pub group: String,
@@ -99,9 +130,18 @@ pub struct MachineDetails {
     pub iso: String,
     /// The versioned machine type, `pc-q35-11.1`.
     pub machine_type: String,
-    /// The UEFI code file.
+    /// The UEFI code file; empty for a BIOS machine.
     pub firmware: String,
     pub arch: String,
+    /// The template's id, see [`template`]; empty for a machine made before templates.
+    pub os: String,
+    /// The strings of [`hardware`]: firmware, disk bus, network card, video, USB.
+    pub boot: String,
+    pub disk_bus: String,
+    pub nic: String,
+    pub video: String,
+    pub usb: String,
+    pub tpm: bool,
 }
 
 impl MachineInfo {
@@ -143,17 +183,9 @@ pub trait Manager {
     /// A reading of a running machine's load, see [`stats`].
     fn machine_stats(&self, uuid: &str) -> zbus::Result<stats::MachineStats>;
 
-    /// Creates a machine and returns its uuid. `group` is a name as [`group::normalize`] takes
-    /// it, empty for no group; `iso` an absolute path or empty.
-    fn create_machine(
-        &self,
-        name: &str,
-        group: &str,
-        iso: &str,
-        disk_gib: u32,
-        memory_mib: u32,
-        cpus: u32,
-    ) -> zbus::Result<String>;
+    /// Creates a machine for the template `os` (see [`template`]) and returns its uuid; the
+    /// options override the template.
+    fn create_machine(&self, name: &str, os: &str, options: CreateOptions) -> zbus::Result<String>;
 
     /// Moves a machine to another group; the empty name takes it out of any.
     fn set_group(&self, uuid: &str, group: &str) -> zbus::Result<()>;

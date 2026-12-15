@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 /// Features that demand something of the machine or the host; a plain machine cannot take
 /// firmware with any of them. `amd-sev` and the like only say what the firmware can do.
+/// A Secure Boot machine takes those of [`SECURE_BOOT`] and none of the rest.
 const REQUIREMENTS: &[&str] = &[
     "secure-boot",
     "enrolled-keys",
@@ -21,6 +22,10 @@ const REQUIREMENTS: &[&str] = &[
     "host-uefi-vars",
     "intel-tdx",
 ];
+
+/// What a Secure Boot machine takes: the feature itself, SMM (QEMU turns it on), and Microsoft's
+/// keys where a distribution ships them.
+const SECURE_BOOT: &[&str] = &["secure-boot", "requires-smm", "enrolled-keys"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Uefi {
@@ -76,8 +81,8 @@ pub fn search_dirs() -> Vec<PathBuf> {
 }
 
 /// UEFI firmware with a separate variables template for `machine` (a versioned type such as
-/// `pc-q35-11.1`) of `arch`.
-pub fn find_uefi(dirs: &[PathBuf], arch: &str, machine: &str) -> Option<Uefi> {
+/// `pc-q35-11.1`) of `arch`; with `secure_boot`, firmware that does Secure Boot.
+pub fn find_uefi(dirs: &[PathBuf], arch: &str, machine: &str, secure_boot: bool) -> Option<Uefi> {
     let mut files: BTreeMap<OsString, PathBuf> = BTreeMap::new();
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -92,25 +97,34 @@ pub fn find_uefi(dirs: &[PathBuf], arch: &str, machine: &str) -> Option<Uefi> {
     }
     files.values().find_map(|path| {
         let text = std::fs::read_to_string(path).ok()?;
-        choose(&text, arch, machine)
+        choose(&text, arch, machine, secure_boot)
     })
 }
 
 /// The firmware of one descriptor, if it fits. An empty or broken descriptor fits nothing.
-pub fn choose(descriptor: &str, arch: &str, machine: &str) -> Option<Uefi> {
+pub fn choose(descriptor: &str, arch: &str, machine: &str, secure_boot: bool) -> Option<Uefi> {
     let descriptor: Descriptor = serde_json::from_str(descriptor).ok()?;
     let fits_target = descriptor.targets.iter().any(|target| {
         target.architecture == arch && target.machines.iter().any(|glob| matches(glob, machine))
     });
     let mapping = &descriptor.mapping;
+    let has = |feature: &str| descriptor.features.iter().any(|own| own == feature);
+    let demands = || {
+        descriptor
+            .features
+            .iter()
+            .filter(|feature| REQUIREMENTS.contains(&feature.as_str()))
+    };
+    let fits_features = if secure_boot {
+        has("secure-boot") && demands().all(|feature| SECURE_BOOT.contains(&feature.as_str()))
+    } else {
+        demands().next().is_none()
+    };
     if !descriptor.interface_types.iter().any(|kind| kind == "uefi")
         || mapping.device != "flash"
         || mapping.mode.as_deref().is_some_and(|mode| mode != "split")
         || !fits_target
-        || descriptor
-            .features
-            .iter()
-            .any(|feature| REQUIREMENTS.contains(&feature.as_str()))
+        || !fits_features
     {
         return None;
     }
@@ -174,7 +188,7 @@ mod tests {
 
     #[test]
     fn plain_firmware_fits_q35() {
-        let uefi = choose(PLAIN, "x86_64", "pc-q35-11.1").unwrap();
+        let uefi = choose(PLAIN, "x86_64", "pc-q35-11.1", false).unwrap();
         assert_eq!(uefi.code, PathBuf::from("/usr/share/edk2/x64/OVMF_CODE.4m.fd"));
         assert_eq!(uefi.vars_template, PathBuf::from("/usr/share/edk2/x64/OVMF_VARS.4m.fd"));
         assert_eq!((uefi.code_format.as_str(), uefi.vars_format.as_str()), ("raw", "raw"));
@@ -182,14 +196,22 @@ mod tests {
 
     #[test]
     fn firmware_that_demands_secure_boot_or_smm_does_not_fit() {
-        assert_eq!(choose(SECURE, "x86_64", "pc-q35-11.1"), None);
+        assert_eq!(choose(SECURE, "x86_64", "pc-q35-11.1", false), None);
+    }
+
+    #[test]
+    fn a_secure_boot_machine_takes_the_secure_build_on_q35_only() {
+        let uefi = choose(SECURE, "x86_64", "pc-q35-11.1", true).unwrap();
+        assert_eq!(uefi.code, PathBuf::from("/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd"));
+        assert_eq!(choose(SECURE, "x86_64", "pc-i440fx-11.1", true), None);
+        assert_eq!(choose(PLAIN, "x86_64", "pc-q35-11.1", true), None);
     }
 
     #[test]
     fn other_machines_and_mappings_do_not_fit() {
-        assert_eq!(choose(MICROVM, "x86_64", "pc-q35-11.1"), None);
-        assert_eq!(choose(PLAIN, "aarch64", "virt-11.1"), None);
-        assert_eq!(choose("", "x86_64", "pc-q35-11.1"), None);
+        assert_eq!(choose(MICROVM, "x86_64", "pc-q35-11.1", false), None);
+        assert_eq!(choose(PLAIN, "aarch64", "virt-11.1", false), None);
+        assert_eq!(choose("", "x86_64", "pc-q35-11.1", false), None);
     }
 
     #[test]
@@ -202,11 +224,13 @@ mod tests {
         std::fs::write(system.join("60-microvm.json"), MICROVM).unwrap();
         std::fs::write(system.join("60-x86_64.json"), PLAIN).unwrap();
         let dirs = [system.clone(), user.clone()];
-        let found = find_uefi(&dirs, "x86_64", "pc-q35-11.1").unwrap();
+        let found = find_uefi(&dirs, "x86_64", "pc-q35-11.1", false).unwrap();
         assert_eq!(found.code, PathBuf::from("/usr/share/edk2/x64/OVMF_CODE.4m.fd"));
+        let secure = find_uefi(&dirs, "x86_64", "pc-q35-11.1", true).unwrap();
+        assert_eq!(secure.code, PathBuf::from("/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd"));
         // An empty file of the same name in the user's directory hides the system one.
         std::fs::write(user.join("60-x86_64.json"), "").unwrap();
-        assert_eq!(find_uefi(&dirs, "x86_64", "pc-q35-11.1"), None);
+        assert_eq!(find_uefi(&dirs, "x86_64", "pc-q35-11.1", false), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

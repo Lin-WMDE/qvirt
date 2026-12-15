@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Nic, Usb, Video};
+
 use crate::machine::{DISK, EFIVARS, Machine};
 
 /// The emulator of a guest architecture.
@@ -24,48 +26,89 @@ pub struct Host<'a> {
     pub kvm: bool,
     /// QEMU waits for a saved state to be loaded (`migrate-incoming`) instead of booting.
     pub incoming: bool,
+    /// The control socket of the machine's swtpm, for a machine with a TPM.
+    pub swtpm: &'a Path,
 }
 
 /// The arguments after the binary.
 ///
-/// No defaults (`-nodefaults`): every device the guest sees is named here. The firmware, the
-/// disk and the ISO are `-blockdev` nodes; the disk boots first, the ISO second, so an
-/// installed system starts from its disk while the ISO is still attached.
+/// No defaults (`-nodefaults`): every device the guest sees is named here, as the machine's
+/// `[hardware]` says. The firmware, the disk and the ISO are `-blockdev` nodes; the disk boots
+/// first, the ISO second, so an installed system starts from its disk while the ISO is still
+/// attached. The default hardware gives the command line every machine had before there was a
+/// choice, so a state saved then still loads.
+#[allow(clippy::too_many_lines)] // one device after another, in the order QEMU gets them
 pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
+    let hardware = machine.hardware;
+    let secure_boot = hardware.firmware == Firmware::UefiSecureBoot;
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|item| (*item).to_owned()));
 
     push(&["-nodefaults", "-no-user-config"]);
     push(&["-name", &format!("guest={}", escape(&machine.name))]);
     push(&["-uuid", &machine.uuid]);
-    push(&["-machine", &format!("{},pflash0=fw-code,pflash1=fw-vars", machine.machine_type)]);
+    let mut machine_option = machine.machine_type.clone();
+    if secure_boot {
+        // The Secure Boot build keeps its variables safe in SMM.
+        machine_option.push_str(",smm=on");
+    }
+    if machine.firmware.is_some() {
+        machine_option.push_str(",pflash0=fw-code,pflash1=fw-vars");
+    }
+    push(&["-machine", &machine_option]);
+    if secure_boot {
+        push(&["-global", "driver=cfi.pflash01,property=secure,value=on"]);
+    }
     if host.kvm {
-        push(&["-accel", "kvm", "-cpu", "host"]);
+        let cpu = if hardware.hyperv {
+            format!("host,{HYPERV}")
+        } else {
+            "host".to_owned()
+        };
+        push(&["-accel", "kvm", "-cpu", &cpu]);
     } else {
         push(&["-accel", "tcg", "-cpu", "max"]);
     }
     push(&["-smp", &machine.cpus.to_string()]);
     push(&["-m", &format!("{}M", machine.memory_mib)]);
+    if hardware.clock == Clock::Localtime {
+        push(&["-rtc", "base=localtime"]);
+    }
 
-    let code = escape(&machine.firmware.code.to_string_lossy());
-    let vars = escape(&host.dir.join(EFIVARS).to_string_lossy());
+    if let Some(firmware) = &machine.firmware {
+        let code = escape(&firmware.code.to_string_lossy());
+        let vars = escape(&host.dir.join(EFIVARS).to_string_lossy());
+        push(&[
+            "-blockdev",
+            &format!("driver=file,node-name=fw-code-file,filename={code},read-only=on"),
+        ]);
+        push(&[
+            "-blockdev",
+            &format!(
+                "driver={},node-name=fw-code,file=fw-code-file,read-only=on",
+                firmware.code_format
+            ),
+        ]);
+        push(&["-blockdev", &format!("driver=file,node-name=fw-vars-file,filename={vars}")]);
+        push(&["-blockdev", "driver=qcow2,node-name=fw-vars,file=fw-vars-file"]);
+    }
     let disk = escape(&host.dir.join(DISK).to_string_lossy());
-    push(&[
-        "-blockdev",
-        &format!("driver=file,node-name=fw-code-file,filename={code},read-only=on"),
-    ]);
-    push(&[
-        "-blockdev",
-        &format!(
-            "driver={},node-name=fw-code,file=fw-code-file,read-only=on",
-            machine.firmware.code_format
-        ),
-    ]);
-    push(&["-blockdev", &format!("driver=file,node-name=fw-vars-file,filename={vars}")]);
-    push(&["-blockdev", "driver=qcow2,node-name=fw-vars,file=fw-vars-file"]);
     push(&["-blockdev", &format!("driver=file,node-name=disk-file,filename={disk}")]);
     push(&["-blockdev", "driver=qcow2,node-name=disk,file=disk-file"]);
-    push(&["-device", "virtio-blk-pci,drive=disk,bootindex=1"]);
+    // On q35 the ide buses are the AHCI ports, on i440FX the PIIX channels: the disk takes the
+    // first, the ISO the second. A virtio disk leaves the ISO to the first free port.
+    let (disk_device, cd_device) = match hardware.disk_bus {
+        DiskBus::Virtio => ("virtio-blk-pci,drive=disk,bootindex=1", "ide-cd,drive=cd,bootindex=2"),
+        DiskBus::Sata => (
+            "ide-hd,drive=disk,bus=ide.0,bootindex=1",
+            "ide-cd,drive=cd,bus=ide.1,bootindex=2",
+        ),
+        DiskBus::Ide => (
+            "ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1",
+            "ide-cd,drive=cd,bus=ide.1,unit=0,bootindex=2",
+        ),
+    };
+    push(&["-device", disk_device]);
     if let Some(iso) = &machine.iso {
         let iso = escape(&iso.to_string_lossy());
         push(&[
@@ -73,16 +116,41 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
             &format!("driver=file,node-name=cd-file,filename={iso},read-only=on"),
         ]);
         push(&["-blockdev", "driver=raw,node-name=cd,file=cd-file,read-only=on"]);
-        push(&["-device", "ide-cd,drive=cd,bootindex=2"]);
+        push(&["-device", cd_device]);
     }
 
     // NAT through QEMU itself; no boot ROM, so the firmware does not try the network.
     push(&["-netdev", "user,id=net0"]);
-    push(&["-device", "virtio-net-pci,netdev=net0,romfile="]);
-    push(&["-device", "virtio-vga"]);
+    let nic = match hardware.nic {
+        Nic::Virtio => "virtio-net-pci",
+        Nic::E1000e => "e1000e",
+        Nic::E1000 => "e1000",
+        Nic::Rtl8139 => "rtl8139",
+    };
+    push(&["-device", &format!("{nic},netdev=net0,romfile=")]);
+    push(&[
+        "-device",
+        match hardware.video {
+            Video::Virtio => "virtio-vga",
+            Video::Vga => "VGA",
+            Video::Cirrus => "cirrus-vga",
+        },
+    ]);
     // An absolute pointer: the window sends positions, nothing has to grab the mouse.
-    push(&["-device", "qemu-xhci,id=usb"]);
+    push(&[
+        "-device",
+        match hardware.usb {
+            Usb::Xhci => "qemu-xhci,id=usb",
+            Usb::Uhci => "piix3-usb-uhci,id=usb",
+        },
+    ]);
     push(&["-device", "usb-tablet,bus=usb.0"]);
+    if hardware.tpm {
+        let socket = escape(&host.swtpm.to_string_lossy());
+        push(&["-chardev", &format!("socket,id=tpm-chr,path={socket}")]);
+        push(&["-tpmdev", "emulator,id=tpm,chardev=tpm-chr"]);
+        push(&["-device", "tpm-crb,tpmdev=tpm"]);
+    }
     push(&["-display", "dbus,p2p=yes"]);
     push(&[
         "-qmp",
@@ -94,6 +162,10 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     }
     args
 }
+
+/// The Hyper-V enlightenments a Windows guest gets under KVM: what QEMU's documentation
+/// recommends for Windows, without the ones that need a host feature to be present.
+const HYPERV: &str = "hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,hv-time,hv-synic,hv-stimer,hv-frequencies,hv-reset";
 
 /// A value inside a QEMU option list: a comma is written twice.
 pub fn escape(value: &str) -> String {
@@ -127,6 +199,8 @@ pub fn kvm_usable() -> bool {
 mod tests {
     use std::path::Path;
 
+    use qvirt_lib::template;
+
     use super::{Host, args, escape, resolve_alias};
     use crate::machine::{Firmware, Machine};
 
@@ -140,10 +214,24 @@ mod tests {
             cpus: 2,
             memory_mib: 512,
             iso: iso.map(Into::into),
-            firmware: Firmware {
+            os: String::new(),
+            hardware: qvirt_lib::hardware::Hardware::default(),
+            firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
-            },
+            }),
+        }
+    }
+
+    /// A machine of a template, with an ISO; `firmware` is the UEFI code it would get.
+    fn from_template(id: &str, machine_type: &str, firmware: Option<&str>) -> Machine {
+        let template = template::find(id).unwrap();
+        Machine {
+            os: id.into(),
+            machine_type: machine_type.into(),
+            hardware: template.hardware,
+            firmware: firmware.map(|code| Firmware { code: code.into(), code_format: "raw".into() }),
+            ..machine(Some("/home/u/setup.iso"))
         }
     }
 
@@ -154,6 +242,7 @@ mod tests {
             pidfile: Path::new("/run/user/1000/qvirt/0f4c/qemu.pid"),
             kvm,
             incoming: false,
+            swtpm: Path::new("/run/user/1000/qvirt/0f4c/swtpm.sock"),
         }
     }
 
@@ -212,6 +301,66 @@ mod tests {
     fn a_saved_machine_waits_for_its_state() {
         let args = args(&machine(None), &Host { incoming: true, ..host(true) });
         assert_eq!(values(&args, "-incoming"), ["defer"]);
+    }
+
+    #[test]
+    fn windows_11_gets_secure_boot_a_tpm_and_sata() {
+        let args = args(
+            &from_template("windows11", "pc-q35-11.1", Some("/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd")),
+            &host(true),
+        );
+        assert_eq!(values(&args, "-machine"), ["pc-q35-11.1,smm=on,pflash0=fw-code,pflash1=fw-vars"]);
+        assert_eq!(values(&args, "-global"), ["driver=cfi.pflash01,property=secure,value=on"]);
+        assert!(values(&args, "-cpu")[0].starts_with("host,hv-relaxed,"));
+        assert_eq!(values(&args, "-rtc"), ["base=localtime"]);
+        assert_eq!(
+            values(&args, "-device"),
+            [
+                "ide-hd,drive=disk,bus=ide.0,bootindex=1",
+                "ide-cd,drive=cd,bus=ide.1,bootindex=2",
+                "e1000e,netdev=net0,romfile=",
+                "VGA",
+                "qemu-xhci,id=usb",
+                "usb-tablet,bus=usb.0",
+                "tpm-crb,tpmdev=tpm",
+            ]
+        );
+        assert_eq!(values(&args, "-chardev"), ["socket,id=tpm-chr,path=/run/user/1000/qvirt/0f4c/swtpm.sock"]);
+        assert_eq!(values(&args, "-tpmdev"), ["emulator,id=tpm,chardev=tpm-chr"]);
+    }
+
+    #[test]
+    fn windows_7_boots_bios_with_usb_1() {
+        let args = args(&from_template("windows7", "pc-q35-11.1", None), &host(true));
+        assert_eq!(values(&args, "-machine"), ["pc-q35-11.1"]);
+        assert!(!args.iter().any(|arg| arg.contains("pflash") || arg.contains("fw-")));
+        assert!(values(&args, "-device").contains(&"e1000,netdev=net0,romfile="));
+        assert!(values(&args, "-device").contains(&"piix3-usb-uhci,id=usb"));
+        assert_eq!(values(&args, "-tpmdev"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn windows_xp_gets_an_i440fx_machine_with_ide() {
+        let args = args(&from_template("windowsxp", "pc-i440fx-11.1", None), &host(true));
+        assert_eq!(values(&args, "-machine"), ["pc-i440fx-11.1"]);
+        assert_eq!(values(&args, "-cpu"), ["host"]);
+        assert_eq!(
+            values(&args, "-device"),
+            [
+                "ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1",
+                "ide-cd,drive=cd,bus=ide.1,unit=0,bootindex=2",
+                "rtl8139,netdev=net0,romfile=",
+                "cirrus-vga",
+                "piix3-usb-uhci,id=usb",
+                "usb-tablet,bus=usb.0",
+            ]
+        );
+    }
+
+    #[test]
+    fn hyper_v_needs_kvm() {
+        let args = args(&from_template("windows10", "pc-q35-11.1", Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd")), &host(false));
+        assert_eq!(values(&args, "-cpu"), ["max"]);
     }
 
     #[test]

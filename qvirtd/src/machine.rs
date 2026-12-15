@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use qvirt_lib::hardware::Hardware;
 use serde::{Deserialize, Serialize};
 
 pub const CONFIG: &str = "machine.toml";
@@ -12,6 +13,8 @@ pub const DISK: &str = "disk.qcow2";
 pub const EFIVARS: &str = "efivars.qcow2";
 /// The guest's memory of a saved machine, written by QEMU's migration to a file.
 pub const SAVED_STATE: &str = "state.sav";
+/// The directory swtpm keeps a machine's TPM in.
+pub const TPM_STATE: &str = "tpm";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
@@ -31,8 +34,17 @@ pub struct Machine {
     pub memory_mib: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iso: Option<PathBuf>,
-    // A table: TOML wants it after every plain value.
-    pub firmware: Firmware,
+    /// The template the machine was made from (`qvirt_lib::template`); empty for a machine
+    /// made before there were templates.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    // Tables: TOML wants them after every plain value. A machine without `[hardware]` has the
+    // hardware every machine had before there was a choice.
+    #[serde(default)]
+    pub hardware: Hardware,
+    /// The UEFI code; none for a BIOS machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<Firmware>,
 }
 
 /// The UEFI code the machine boots; its variables are the machine's own `efivars.qcow2`.
@@ -102,6 +114,16 @@ impl Dirs {
         self.machine(uuid).join(SAVED_STATE)
     }
 
+    /// Where swtpm keeps the machine's TPM.
+    pub fn tpm_state(&self, uuid: &str) -> PathBuf {
+        self.machine(uuid).join(TPM_STATE)
+    }
+
+    /// The control socket of the machine's swtpm, which QEMU connects to.
+    pub fn swtpm_socket(&self, uuid: &str) -> PathBuf {
+        self.runtime(uuid).join("swtpm.sock")
+    }
+
     /// # Errors
     ///
     /// The file cannot be read or is not a machine.
@@ -153,6 +175,8 @@ pub fn valid_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use qvirt_lib::hardware::{DiskBus, Firmware as Boot, Hardware, Nic};
+
     use super::{Firmware, Machine, valid_name};
 
     fn machine(iso: Option<&str>) -> Machine {
@@ -165,10 +189,12 @@ mod tests {
             cpus: 2,
             memory_mib: 512,
             iso: iso.map(Into::into),
-            firmware: Firmware {
+            os: String::new(),
+            hardware: Hardware::default(),
+            firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
-            },
+            }),
         }
     }
 
@@ -188,6 +214,23 @@ mod tests {
         machine.group = "Сервери".into();
         let text = machine.to_toml().unwrap();
         assert!(text.contains("group = \"Сервери\""));
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+    }
+
+    #[test]
+    fn a_bios_machine_from_a_template_survives_its_file() {
+        let mut machine = machine(Some("/home/u/xp.iso"));
+        machine.os = "windowsxp".into();
+        machine.firmware = None;
+        machine.hardware = Hardware {
+            firmware: Boot::Bios,
+            disk_bus: DiskBus::Ide,
+            nic: Nic::Rtl8139,
+            ..Hardware::default()
+        };
+        let text = machine.to_toml().unwrap();
+        assert!(text.contains("os = \"windowsxp\"") && text.contains("disk_bus = \"ide\""));
+        assert!(!text.contains("[firmware]"));
         assert_eq!(Machine::from_toml(&text).unwrap(), machine);
     }
 
