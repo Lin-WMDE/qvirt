@@ -184,10 +184,11 @@ impl App {
         ]
     }
 
-    /// The Overview: the machine's name and what to do with it on top; under it what the machine
-    /// is on the left, scrolled, and its screen and load on the right. The right column is not
+    /// The Overview in two columns from the top: the machine's name and under it what the machine
+    /// is on the left, scrolled; its screen and load on the right. The right column is not
     /// scrolled: the graphs take their width from `responsive`, and a `responsive` inside a
-    /// `scrollable` leaves the whole window deaf to clicks.
+    /// `scrollable` leaves the whole window deaf to clicks. What to do with the machine is on the
+    /// strip under the title; what to do with its screen, in the Screen section.
     fn view_overview<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         let Some((_, details)) = &self.details else {
@@ -255,60 +256,18 @@ impl App {
         let right = widget::column::with_children(vec![self.view_screen_small(machine), self.view_load(details)])
             .spacing(spacing.space_s)
             .width(Length::Fixed(SCREEN_WIDTH));
-        widget::column::with_children(vec![
-            widget::container(self.view_header(machine))
-                .padding([spacing.space_m, spacing.space_m, 0, spacing.space_m])
+        let left = widget::column::with_children(vec![
+            header(machine),
+            // The scrollbar runs in the room before the right column, not over the lists.
+            widget::scrollable(widget::container(groups).padding([0, spacing.space_s, spacing.space_m, 0]))
+                .height(Length::Fill)
                 .into(),
-            widget::row::with_children(vec![
-                // The scrollbar runs in the room before the right column, not over the lists.
-                widget::scrollable(widget::container(groups).padding([0, spacing.space_s, spacing.space_m, 0]))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into(),
-                right.into(),
-            ])
-            .spacing(spacing.space_m)
-            .padding([0, spacing.space_m, 0, spacing.space_m])
-            .into(),
         ])
         .spacing(spacing.space_m)
-        .into()
-    }
-
-    /// The head of the Overview: the machine's icon, its name and under it its state and system,
-    /// and at the right end the one thing to do with it now.
-    fn view_header<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
-        let spacing = cosmic::theme::spacing();
-        let state = machine.state();
-        // A running machine's screen opens, a paused one goes on, one at rest starts.
-        let idle = !self.busy;
-        let (label, next) = match state {
-            Some(State::Running) => (fl!("open-screen"), Some(Message::Section(Section::Screen))),
-            Some(State::Paused) => (fl!("resume"), idle.then_some(Message::Resume)),
-            Some(State::Stopped | State::Saved) => (fl!("start"), idle.then_some(Message::Start)),
-            None => (fl!("start"), None),
-        };
-        let mut children: Vec<Element<'a, Message>> = vec![
-            widget::icon(names::icon_handle(machine_icon(machine))).size(48).into(),
-            widget::column::with_children(vec![
-                widget::text::title3(machine.name.as_str()).into(),
-                widget::text::body(summary(machine)).into(),
-            ])
-            .spacing(spacing.space_xxxs)
-            .width(Length::Fill)
-            .into(),
-            widget::button::suggested(label).on_press_maybe(next).into(),
-        ];
-        if state == Some(State::Running) {
-            children.push(
-                widget::button::standard(fl!("ctrl-alt-del"))
-                    .on_press_maybe(self.selected_console().map(|_| Message::CtrlAltDel))
-                    .into(),
-            );
-        }
-        widget::row::with_children(children)
-            .spacing(spacing.space_s)
-            .align_y(Alignment::Center)
+        .width(Length::Fill);
+        widget::row::with_children(vec![left.into(), right.into()])
+            .spacing(spacing.space_m)
+            .padding([spacing.space_m, spacing.space_m, 0, spacing.space_m])
             .into()
     }
 
@@ -997,6 +956,23 @@ fn summary(machine: &MachineInfo) -> String {
         Some(template) => fl!("machine-summary", state = state, os = names::template(template)),
         None => state,
     }
+}
+
+/// The head of the Overview: the machine's icon, its name and under it its state and system.
+fn header(machine: &MachineInfo) -> Element<'_, Message> {
+    let spacing = cosmic::theme::spacing();
+    widget::row::with_children(vec![
+        widget::icon(names::icon_handle(machine_icon(machine))).size(48).into(),
+        widget::column::with_children(vec![
+            widget::text::title3(machine.name.as_str()).into(),
+            widget::text::body(summary(machine)).into(),
+        ])
+        .spacing(spacing.space_xxxs)
+        .into(),
+    ])
+    .spacing(spacing.space_s)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// A titled list of what the machine is: a name and its value a line, the names in a column of

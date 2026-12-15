@@ -17,7 +17,6 @@ group-general = Загальне
 group-system = Система
 group-storage = Сховище
 group-devices = Пристрої
-open-screen = Відкрити екран
 # The line under a machine's name in the list and in the Overview.
 machine-summary = { $state }, { $os }
 settings-unsaved = Є незбережені зміни.
