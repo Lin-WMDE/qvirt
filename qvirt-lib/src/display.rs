@@ -14,6 +14,10 @@
 //! - keys go to `org.qemu.Display1.Keyboard` as [`crate::keymap`] numbers, the pointer to
 //!   `org.qemu.Display1.Mouse` in frame pixels (the machine has an absolute `usb-tablet`).
 
+// The listener's stubs take QEMU's arguments under unused names, and the interface macro
+// reads those names in code it generates, where an attribute on the impl does not reach.
+#![allow(clippy::used_underscore_binding)]
+
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -250,6 +254,8 @@ impl Listener {
     }
 }
 
+// The signatures are QEMU's: owned frames, and arguments the stubs do not use.
+#[allow(clippy::needless_pass_by_value, clippy::unused_self)]
 #[zbus::interface(name = "org.qemu.Display1.Listener")]
 impl Listener {
     fn scanout(&self, width: u32, height: u32, stride: u32, pixman_format: u32, data: ByteBuf) {

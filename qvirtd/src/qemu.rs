@@ -34,7 +34,7 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     push(&["-nodefaults", "-no-user-config"]);
     push(&["-name", &format!("guest={}", escape(&machine.name))]);
     push(&["-uuid", &machine.uuid]);
-    push(&["-machine", &format!("{},pflash0=fw-code,pflash1=fw-vars", machine.machine)]);
+    push(&["-machine", &format!("{},pflash0=fw-code,pflash1=fw-vars", machine.machine_type)]);
     if host.kvm {
         push(&["-accel", "kvm", "-cpu", "host"]);
     } else {
@@ -127,7 +127,7 @@ mod tests {
             name: "alpine, test".into(),
             uuid: "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90".into(),
             arch: "x86_64".into(),
-            machine: "pc-q35-11.1".into(),
+            machine_type: "pc-q35-11.1".into(),
             cpus: 2,
             memory_mib: 512,
             iso: iso.map(Into::into),

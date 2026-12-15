@@ -5,7 +5,7 @@
 //! iced and winit give physical keys and browsers give `KeyboardEvent.code`.
 //!
 //! The table is generated from `data/keymaps.csv` of keycodemapdb
-//! (https://gitlab.com/keycodemap/keycodemapdb), the columns `HTML code` and `AT set1 keycode`,
+//! (<https://gitlab.com/keycodemap/keycodemapdb>), the columns `HTML code` and `AT set1 keycode`,
 //! by the rule QEMU applies to the same file: a code of 0xE0xx becomes `0x80 | (code & 0x7f)`.
 
 /// Sorted by name for the binary search in [`qnum`].

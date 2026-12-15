@@ -59,12 +59,13 @@ impl Manager {
             if !path.exists() {
                 continue;
             }
-            match tokio::time::timeout(Duration::from_secs(2), Qmp::connect(&path)).await {
-                Ok(Ok(qmp)) => {
-                    tracing::info!("machine {} runs, taken over", machine.name);
-                    self.shared.attach(machine.uuid, qmp).await;
-                }
-                _ => tracing::debug!("stale monitor of {}", machine.name),
+            if let Ok(Ok(qmp)) =
+                tokio::time::timeout(Duration::from_secs(2), Qmp::connect(&path)).await
+            {
+                tracing::info!("machine {} runs, taken over", machine.name);
+                self.shared.attach(machine.uuid, qmp).await;
+            } else {
+                tracing::debug!("stale monitor of {}", machine.name);
             }
         }
     }
@@ -216,7 +217,7 @@ impl Manager {
             name,
             uuid: uuid::Uuid::new_v4().to_string(),
             arch: ARCH.to_owned(),
-            machine: machine_type,
+            machine_type,
             cpus,
             memory_mib,
             iso,

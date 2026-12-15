@@ -6380,9 +6380,11 @@ dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
  "libcosmic",
+ "qvirt-lib",
  "rust-embed",
  "tracing",
  "tracing-subscriber",
+ "zbus 6.5.0",
 ]
 
 [[package]]

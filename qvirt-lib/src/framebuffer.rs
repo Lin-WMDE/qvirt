@@ -136,11 +136,12 @@ fn copy_rows(
     for line in 0..height {
         let from = &src[line * stride..line * stride + row];
         let at = dst_start + line * dst_stride;
-        for (pixel, out) in from.chunks_exact(4).zip(dst[at..at + row].chunks_exact_mut(4)) {
+        let (pixels, _) = from.as_chunks::<4>();
+        let (outs, _) = dst[at..at + row].as_chunks_mut::<4>();
+        for (pixel, out) in pixels.iter().zip(outs) {
             // A native-endian 0xXXRRGGBB word; big-endian bytes give X, R, G, B in order.
-            let [_, red, green, blue] =
-                u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]).to_be_bytes();
-            out.copy_from_slice(&[red, green, blue, 0xff]);
+            let [_, red, green, blue] = u32::from_ne_bytes(*pixel).to_be_bytes();
+            *out = [red, green, blue, 0xff];
         }
     }
 }

@@ -178,7 +178,7 @@ async fn read(
     let _ = closing.send(true);
 }
 
-/// Writes `bytes` with `fd` attached as SCM_RIGHTS to the first chunk.
+/// Writes `bytes` with `fd` attached as `SCM_RIGHTS` to the first chunk.
 async fn send_with_fd(stream: &UnixStream, bytes: &[u8], fd: BorrowedFd<'_>) -> std::io::Result<()> {
     let mut sent = 0;
     let mut fd_sent = false;

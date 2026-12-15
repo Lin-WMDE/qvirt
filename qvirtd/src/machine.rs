@@ -19,7 +19,9 @@ pub struct Machine {
     pub arch: String,
     /// The machine type with its version, `pc-q35-11.1`: fixed when the machine is created, so
     /// a newer QEMU does not change the guest's hardware.
-    pub machine: String,
+    #[serde(rename = "machine")]
+    #[allow(clippy::struct_field_names)] // QEMU's own term
+    pub machine_type: String,
     pub cpus: u32,
     pub memory_mib: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,7 +130,7 @@ mod tests {
             name: "alpine".into(),
             uuid: "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90".into(),
             arch: "x86_64".into(),
-            machine: "pc-q35-11.1".into(),
+            machine_type: "pc-q35-11.1".into(),
             cpus: 2,
             memory_mib: 512,
             iso: iso.map(Into::into),
