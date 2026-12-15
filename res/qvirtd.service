@@ -1,0 +1,9 @@
+[Unit]
+Description=QVirt virtual machine manager
+
+# No [Install]: the session bus starts the daemon when a front end first calls it
+# (fun.wmde.QVirtd.service in dbus-1/services).
+[Service]
+Type=dbus
+BusName=fun.wmde.QVirtd
+ExecStart=/usr/bin/qvirtd

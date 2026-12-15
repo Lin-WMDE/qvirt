@@ -1,0 +1,39 @@
+[package]
+# The package and binary keep the stack's wmde- name; the directory follows the front end
+# scheme of this workspace (-ice, later -gtk, -qt, -web).
+name = "wmde-qvirt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# Interface text. Ukrainian and English only - the stack has no Russian locale, and the
+# build gate in build-packages.sh fails if an i18n/ru* directory appears.
+i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+rust-embed = "8.11.0"
+
+# The same features as wmde-archiver, so the toolkit built for it in the shared target
+# cache is reused rather than built again for a second feature set.
+[dependencies.libcosmic]
+path = "../../libcosmic"
+default-features = false
+features = [
+    "about",
+    "autosize",
+    "multi-window",
+    "tokio",
+    "winit",
+    "surface-message",
+    "xdg-portal",
+]
+
+[features]
+default = ["dbus-config", "wgpu", "wayland"]
+dbus-config = ["libcosmic/dbus-config"]
+wgpu = ["libcosmic/wgpu"]
+wayland = ["libcosmic/wayland"]

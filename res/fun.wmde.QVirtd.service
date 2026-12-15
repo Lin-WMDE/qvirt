@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=fun.wmde.QVirtd
+Exec=/usr/bin/qvirtd
+SystemdService=qvirtd.service

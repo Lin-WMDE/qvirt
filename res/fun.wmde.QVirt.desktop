@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=QVirt
+Name[uk]=QVirt
+GenericName=Virtual Machines
+GenericName[uk]=Віртуальні машини
+Comment=Create and run virtual machines on QEMU
+Comment[uk]=Створення і запуск віртуальних машин на QEMU
+Exec=wmde-qvirt
+Terminal=false
+Type=Application
+StartupNotify=true
+Icon=fun.wmde.QVirt
+Categories=System;Emulator;
+Keywords=WMDE;QEMU;KVM;VM;Virtual;Machine;Emulator;
+Keywords[uk]=WMDE;QEMU;KVM;VM;Віртуальна;Машина;Емулятор;

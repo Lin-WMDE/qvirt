@@ -1,0 +1,13 @@
+[package]
+name = "qvirtd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+qvirt-lib.workspace = true
+zbus = { workspace = true, features = ["service"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
