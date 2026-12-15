@@ -14,10 +14,22 @@ section-screen = Екран
 section-log = Журнал
 section-settings = Налаштування
 eject = Вийняти
+field-icon = Значок
+icon-computer = Компʼютер
+icon-server = Сервер
+icon-games = Ігри
+icon-development = Розробка
+icon-terminal = Термінал
+icon-multimedia = Мультимедіа
+icon-office = Офіс
+icon-graphics = Графіка
+icon-science = Наука
+icon-internet = Інтернет
+icon-disk = Диск
 on = Увімкнено
 off = Вимкнено
-settings-hint-running = Машина працює: змінюються лише назва, система й образ ISO. Щоб змінити решту, вимкніть машину.
-settings-hint-saved = Стан машини збережено: змінюються лише назва й система. Щоб змінити решту, запустіть машину або скиньте збережений стан.
+settings-hint-running = Машина працює: змінюються лише назва, значок і образ ISO. Щоб змінити решту, вимкніть машину.
+settings-hint-saved = Стан машини збережено: змінюються лише назва й значок. Щоб змінити решту, запустіть машину або скиньте збережений стан.
 settings-disk-shrink = Диск можна лише збільшити.
 
 ## Машина

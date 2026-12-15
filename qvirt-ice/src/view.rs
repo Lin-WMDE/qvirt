@@ -32,6 +32,8 @@ const GRAPH_HEIGHT: f32 = 64.0;
 /// task manager.
 const GRID_COLS: u16 = 6;
 const GRID_ROWS: u16 = 4;
+/// The narrowest a Settings column gets before the two stand one under the other.
+const SETTINGS_COLUMN: f32 = 380.0;
 /// The width of the sections column.
 const SECTIONS_WIDTH: f32 = 180.0;
 
@@ -116,11 +118,10 @@ impl App {
                 // The state at the end of the row, for every state there is.
                 let state = state_icon(machine.state())
                     .map(|name| widget::icon::from_name(name).handle());
-                // The system's logo, as VirtualBox shows its guests; a machine made before
-                // templates is a computer.
-                let icon = template::find(&machine.os).map_or("computer", |template| template.icon);
+                // The machine's own icon, its system's logo unless the user chose another.
+                let icon = if machine.icon.is_empty() { qvirt_lib::icons::FALLBACK } else { &machine.icon };
                 column = column.push(sidebar::entry_with_end(
-                    sidebar::named(icon),
+                    names::icon_handle(icon),
                     machine.name.clone(),
                     self.selected.as_ref() == Some(&machine.uuid),
                     Message::Select(machine.uuid.clone()),
@@ -355,8 +356,9 @@ impl App {
         .into()
     }
 
-    /// The Settings section. What the machine's state does not let change is text, with a line
-    /// above saying why.
+    /// The Settings section in two columns: what the machine is and has on the left, its hardware
+    /// on the right; one under the other when the window is narrow. What the machine's state does
+    /// not let change is text, with a line above saying why.
     #[allow(clippy::too_many_lines)] // one form, field after field
     fn view_settings<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
@@ -380,6 +382,69 @@ impl App {
             || fl!("no-iso"),
             |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
         );
+        // Every icon a machine may wear; the one it wears is marked as a selected row is.
+        let icons: Vec<Element<'a, Message>> = qvirt_lib::icons::ICONS
+            .iter()
+            .map(|(icon, _)| {
+                let button = widget::button::custom(widget::icon(names::icon_handle(icon)).size(24))
+                    .padding(spacing.space_xxs)
+                    .on_press_maybe(idle.then_some(Message::SettingsIcon(icon)))
+                    .class(if settings.icon == *icon {
+                        sidebar::selected_style()
+                    } else {
+                        cosmic::theme::Button::ListItem([2.0; 4])
+                    });
+                widget::tooltip(button, widget::text::body(names::icon_name(icon)), widget::tooltip::Position::Bottom).into()
+            })
+            .collect();
+        let general = widget::settings::section()
+            .add(widget::settings::item(
+                fl!("field-name"),
+                input(&settings.name, idle, Message::SettingsName, 200.0),
+            ))
+            .add(widget::settings::item(
+                fl!("field-iso"),
+                widget::row::with_children(vec![
+                    widget::text::body(iso).into(),
+                    widget::button::standard(fl!("choose-iso"))
+                        .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso))
+                        .into(),
+                    widget::button::standard(fl!("eject"))
+                        .on_press_maybe((iso_free && settings.iso.is_some()).then_some(Message::SettingsEject))
+                        .into(),
+                ])
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center),
+            ))
+            .add(
+                widget::column::with_children(vec![
+                    widget::text::body(fl!("field-icon")).into(),
+                    widget::flex_row(icons).column_spacing(spacing.space_xxxs).row_spacing(spacing.space_xxxs).into(),
+                ])
+                .spacing(spacing.space_xs)
+                .padding([spacing.space_xs, spacing.space_s]),
+            );
+        let resources = widget::settings::section()
+            .add(widget::settings::item(
+                fl!("field-memory"),
+                input(&settings.memory_mib, hardware_free, Message::SettingsMemory, 120.0),
+            ))
+            .add(widget::settings::item(
+                fl!("field-cpus"),
+                input(&settings.cpus, hardware_free, Message::SettingsCpus, 120.0),
+            ))
+            .add(widget::settings::item(
+                fl!("field-disk"),
+                input(&settings.disk_gib, hardware_free, Message::SettingsDisk, 120.0),
+            ));
+        let left = widget::column::with_children(vec![general.into(), resources.into()])
+            .spacing(spacing.space_s)
+            .width(Length::Fill);
+        let right = widget::column::with_children(vec![
+            fields::rows(settings.hardware, hardware_free.then_some(Message::SettingsHardware as fn(_) -> _)).into(),
+        ])
+        .width(Length::Fill);
+
         let mut content: Vec<Element<'a, Message>> = Vec::new();
         if alive {
             content.push(widget::text::body(fl!("settings-hint-running")).into());
@@ -387,57 +452,12 @@ impl App {
             content.push(widget::text::body(fl!("settings-hint-saved")).into());
         }
         content.push(
-            widget::settings::section()
-                .add(widget::settings::item(
-                    fl!("field-name"),
-                    input(&settings.name, idle, Message::SettingsName, 240.0),
-                ))
-                .add(widget::settings::item(fl!("field-os"), {
-                    let os: Element<'a, Message> = if idle {
-                        widget::dropdown(&settings.os_labels, settings.template_index(), Message::SettingsOs)
-                            .icons(Cow::Borrowed(&settings.os_icons))
-                            .into()
-                    } else {
-                        // While the change goes out, the system is read-only like the rest.
-                        let name = settings.template_index().and_then(|index| settings.os_labels.get(index));
-                        widget::text::body(name.cloned().unwrap_or_default()).into()
-                    };
-                    os
-                }))
-                .add(widget::settings::item(
-                    fl!("field-iso"),
-                    widget::row::with_children(vec![
-                        widget::text::body(iso).into(),
-                        widget::button::standard(fl!("choose-iso"))
-                            .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso))
-                            .into(),
-                        widget::button::standard(fl!("eject"))
-                            .on_press_maybe((iso_free && settings.iso.is_some()).then_some(Message::SettingsEject))
-                            .into(),
-                    ])
-                    .spacing(spacing.space_xs)
-                    .align_y(Alignment::Center),
-                ))
+            widget::flex_row(vec![left.into(), right.into()])
+                .min_item_width(SETTINGS_COLUMN)
+                .column_spacing(spacing.space_m)
+                .row_spacing(spacing.space_s)
+                .width(Length::Fill)
                 .into(),
-        );
-        content.push(
-            widget::settings::section()
-                .add(widget::settings::item(
-                    fl!("field-memory"),
-                    input(&settings.memory_mib, hardware_free, Message::SettingsMemory, 120.0),
-                ))
-                .add(widget::settings::item(
-                    fl!("field-cpus"),
-                    input(&settings.cpus, hardware_free, Message::SettingsCpus, 120.0),
-                ))
-                .add(widget::settings::item(
-                    fl!("field-disk"),
-                    input(&settings.disk_gib, hardware_free, Message::SettingsDisk, 120.0),
-                ))
-                .into(),
-        );
-        content.push(
-            fields::rows(settings.hardware, hardware_free.then_some(Message::SettingsHardware as fn(_) -> _)).into(),
         );
         let changes = settings.changes();
         match changes {

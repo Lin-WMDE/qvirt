@@ -38,6 +38,10 @@ pub struct Machine {
     /// made before there were templates.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub os: String,
+    /// The icon the machine wears (`qvirt_lib::icons`); empty for a machine made before there
+    /// were icons, which wears its template's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
     // Tables: TOML wants them after every plain value. A machine without `[hardware]` has the
     // hardware every machine had before there was a choice.
     #[serde(default)]
@@ -190,6 +194,7 @@ mod tests {
             memory_mib: 512,
             iso: iso.map(Into::into),
             os: String::new(),
+            icon: String::new(),
             hardware: Hardware::default(),
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),

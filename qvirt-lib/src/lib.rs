@@ -13,6 +13,7 @@
 pub mod framebuffer;
 pub mod group;
 pub mod hardware;
+pub mod icons;
 pub mod iso;
 pub mod keymap;
 pub mod stats;
@@ -73,7 +74,7 @@ impl State {
     }
 }
 
-/// One machine as `ListMachines` returns it: `(sssss)`.
+/// One machine as `ListMachines` returns it: `(ssssss)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineInfo {
     pub uuid: String,
@@ -84,6 +85,8 @@ pub struct MachineInfo {
     pub group: String,
     /// The template's id, see [`template`]; empty for a machine made before templates.
     pub os: String,
+    /// The icon the machine wears, one of [`icons::ICONS`].
+    pub icon: String,
 }
 
 /// What `CreateMachine` takes besides the name and the template: `a{sv}`. What is missing comes
@@ -114,14 +117,14 @@ pub struct CreateOptions {
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
 /// daemon does not know is refused. What may change depends on the machine's state: a stopped
-/// machine takes everything, a running or paused one `name`, `os` and `iso`, a saved one `name`
-/// and `os`.
+/// machine takes everything, a running or paused one `name`, `icon` and `iso`, a saved one
+/// `name` and `icon`. The system stays what the machine was made as.
 #[derive(Clone, Debug, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}", deny_unknown_fields)]
 pub struct MachineChanges {
     pub name: Option<String>,
-    /// A template id, see [`template`]: the system the machine is said to run; the hardware stays.
-    pub os: Option<String>,
+    /// One of [`icons::ICONS`].
+    pub icon: Option<String>,
     pub memory_mib: Option<u32>,
     pub cpus: Option<u32>,
     /// The disk's new size; it only grows.

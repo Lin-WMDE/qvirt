@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use qvirt_lib::hardware::{Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::stats::MachineStats;
-use qvirt_lib::template;
+use qvirt_lib::{icons, template};
 use qvirt_lib::{CreateOptions, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State};
 use serde_json::json;
 use tokio::process::Command;
@@ -336,6 +336,7 @@ impl Manager {
                 }
                 .as_str()
                 .to_owned(),
+                icon: icon_of(&machine),
                 uuid: machine.uuid,
                 name: machine.name,
                 group: machine.group,
@@ -420,9 +421,11 @@ impl Manager {
             }
             machine.name = name;
         }
-        if let Some(os) = &changes.os {
-            template::find(os).ok_or_else(|| failed(format!("there is no template {os}")))?;
-            machine.os.clone_from(os);
+        if let Some(icon) = &changes.icon {
+            if !icons::known(icon) {
+                return Err(failed(format!("there is no machine icon {icon}")));
+            }
+            machine.icon.clone_from(icon);
         }
         if let Some(memory_mib) = changes.memory_mib {
             if !(64..=1_048_576).contains(&memory_mib) {
@@ -617,6 +620,7 @@ impl Manager {
             memory_mib,
             iso,
             os: template.id.to_owned(),
+            icon: template.icon.to_owned(),
             hardware,
             firmware: uefi.as_ref().map(|uefi| Firmware {
                 code: uefi.code.clone(),
@@ -902,8 +906,8 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
 }
 
 /// Whether a machine in `state` takes `changes`: a stopped one takes everything, one with a QEMU
-/// its name, system and image, a saved one its name and system - its state belongs to its
-/// hardware and to the image in its drive.
+/// its name, icon and image, a saved one its name and icon - its state belongs to its hardware
+/// and to the image in its drive.
 fn allowed(state: State, changes: &MachineChanges) -> Result<(), &'static str> {
     match state {
         State::Running | State::Paused if changes.needs_stopped() => {
@@ -914,6 +918,15 @@ fn allowed(state: State, changes: &MachineChanges) -> Result<(), &'static str> {
         }
         _ => Ok(()),
     }
+}
+
+/// The icon a machine wears: its own, or its template's for a machine made before there were
+/// icons, or a computer.
+fn icon_of(machine: &Machine) -> String {
+    if !machine.icon.is_empty() {
+        return machine.icon.clone();
+    }
+    template::find(&machine.os).map_or(icons::FALLBACK, |template| template.icon).to_owned()
 }
 
 fn normalize_group(group: &str) -> fdo::Result<String> {
@@ -1031,7 +1044,7 @@ mod tests {
 
     #[test]
     fn what_a_machine_takes_in_each_state() {
-        let name = MachineChanges { name: Some("b".into()), os: Some("debian".into()), ..MachineChanges::default() };
+        let name = MachineChanges { name: Some("b".into()), icon: Some("windows".into()), ..MachineChanges::default() };
         let iso = MachineChanges { iso: Some(String::new()), ..MachineChanges::default() };
         let memory = MachineChanges { memory_mib: Some(1024), ..MachineChanges::default() };
         let bus = MachineChanges { disk_bus: Some("sata".into()), ..MachineChanges::default() };

@@ -214,6 +214,7 @@ mod tests {
             memory_mib: 512,
             iso: iso.map(Into::into),
             os: String::new(),
+            icon: String::new(),
             hardware: qvirt_lib::hardware::Hardware::default(),
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),

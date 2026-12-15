@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The Settings section: the selected machine's name, system, image, memory, processors, disk
-//! and hardware as fields, and what of them changed, for `UpdateMachine`.
+//! The Settings section: the selected machine's name, icon, image, memory, processors, disk and
+//! hardware as fields, and what of them changed, for `UpdateMachine`.
 
 use std::path::PathBuf;
 
-use cosmic::widget::icon;
-
 use qvirt_lib::hardware::{Conflict, Hardware};
-use qvirt_lib::template::{self, TEMPLATES, Template};
 use qvirt_lib::{MachineChanges, MachineDetails};
 
 use crate::names;
@@ -19,7 +16,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Machine {
     name: String,
-    os: String,
+    icon: String,
     iso: Option<PathBuf>,
     memory_mib: u32,
     cpus: u32,
@@ -31,8 +28,8 @@ pub struct SettingsForm {
     /// The machine the fields are of.
     pub uuid: String,
     pub name: String,
-    /// `None` for a machine made before templates, until a system is chosen.
-    pub template: Option<&'static Template>,
+    /// One of `qvirt_lib::icons::ICONS`.
+    pub icon: String,
     pub iso: Option<PathBuf>,
     pub memory_mib: String,
     pub cpus: String,
@@ -40,8 +37,6 @@ pub struct SettingsForm {
     pub hardware: Hardware,
     /// `UpdateMachine` is under way.
     pub busy: bool,
-    pub os_labels: Vec<String>,
-    pub os_icons: Vec<icon::Handle>,
     machine: Machine,
 }
 
@@ -56,10 +51,11 @@ pub enum Invalid {
 }
 
 impl SettingsForm {
-    pub fn new(uuid: String, name: String, details: &MachineDetails) -> Self {
+    /// The fields of a machine; `name` and `icon` come from the list, the rest from its details.
+    pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails) -> Self {
         let machine = Machine {
             name,
-            os: details.os.clone(),
+            icon,
             iso: (!details.iso.is_empty()).then(|| PathBuf::from(&details.iso)),
             memory_mib: details.memory_mib,
             cpus: details.cpus,
@@ -69,15 +65,13 @@ impl SettingsForm {
         let mut settings = Self {
             uuid,
             name: String::new(),
-            template: None,
+            icon: String::new(),
             iso: None,
             memory_mib: String::new(),
             cpus: String::new(),
             disk_gib: String::new(),
             hardware: Hardware::default(),
             busy: false,
-            os_labels: names::template_labels(),
-            os_icons: names::template_icons(),
             machine,
         };
         settings.reset();
@@ -88,17 +82,12 @@ impl SettingsForm {
     pub fn reset(&mut self) {
         let machine = &self.machine;
         self.name.clone_from(&machine.name);
-        self.template = template::find(&machine.os);
+        self.icon.clone_from(&machine.icon);
         self.iso.clone_from(&machine.iso);
         self.memory_mib = machine.memory_mib.to_string();
         self.cpus = machine.cpus.to_string();
         self.disk_gib = machine.disk_gib.to_string();
         self.hardware = machine.hardware;
-    }
-
-    pub fn template_index(&self) -> Option<usize> {
-        let template = self.template?;
-        TEMPLATES.iter().position(|other| other.id == template.id)
     }
 
     /// What differs from the machine, or why the fields cannot go as they are. Nothing that
@@ -120,8 +109,8 @@ impl SettingsForm {
         if name != machine.name {
             changes.name = Some(name.to_owned());
         }
-        if let Some(template) = self.template.filter(|template| template.id != machine.os) {
-            changes.os = Some(template.id.to_owned());
+        if self.icon != machine.icon {
+            changes.icon = Some(self.icon.clone());
         }
         if self.iso != machine.iso {
             changes.iso = Some(self.iso.as_ref().map(|iso| iso.to_string_lossy().into_owned()).unwrap_or_default());
@@ -175,16 +164,18 @@ mod tests {
 
     #[test]
     fn only_what_differs_is_sent() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), &details());
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "distributor-logo".into(), &details());
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
         assert!(!settings.dirty());
         settings.memory_mib = "4096".into();
         settings.iso = None;
         settings.name = " beta ".into();
+        settings.icon = "windows".into();
         assert_eq!(
             settings.changes(),
             Ok(MachineChanges {
                 name: Some("beta".into()),
+                icon: Some("windows".into()),
                 memory_mib: Some(4096),
                 iso: Some(String::new()),
                 ..MachineChanges::default()
@@ -196,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_disk_does_not_shrink_and_uefi_needs_no_ide() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), &details());
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details());
         settings.disk_gib = "10".into();
         assert_eq!(settings.changes(), Err(Invalid::Shrink));
         settings.disk_gib = "20".into();

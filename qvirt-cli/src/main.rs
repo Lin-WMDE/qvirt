@@ -22,10 +22,11 @@ Commands:
                   a new machine from a template (see templates); without --os the
                   template the ISO's label names, or linux. The rest overrides the template
   templates       the templates of guest systems and what they give a machine
-  set NAME [--name NEW] [--os ID] [--memory MIB] [--cpus N] [--disk GIB]
+  set NAME [--name NEW] [--icon ICON] [--memory MIB] [--cpus N] [--disk GIB]
            [--iso PATH | --eject] [--firmware ..] [--disk-bus ..] [--nic ..]
            [--video ..] [--usb ..] [--tpm|--no-tpm]
-                  change a machine; a running one takes --name, --os and the image only
+                  change a machine; a running one takes --name, --icon and the image only
+  icons           the icons a machine may wear (see set --icon)
   move NAME GROUP put a machine in a group; \"\" takes it out of any
   delete NAME     delete a stopped or saved machine with its disk
   start NAME      start a machine, or bring a saved one back where it was
@@ -49,6 +50,7 @@ enum Command {
     Ping,
     List,
     Templates,
+    Icons,
     Create {
         name: String,
         /// The template; `None` lets the ISO's label decide.
@@ -123,6 +125,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
         "ping" => Command::Ping,
         "list" => Command::List,
         "templates" => Command::Templates,
+        "icons" => Command::Icons,
         "create" => {
             let name = args.next().ok_or("create needs a name")?;
             let (mut os, mut iso, mut options) = (None, None, CreateOptions::default());
@@ -205,7 +208,7 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
         let value = args.next().ok_or_else(|| format!("{option} needs a value"))?;
         match option.as_str() {
             "--name" => changes.name = Some(value),
-            "--os" => changes.os = Some(value),
+            "--icon" => changes.icon = Some(value),
             "--iso" => iso = Some(PathBuf::from(value)),
             "--disk" => changes.disk_gib = Some(number(&option, &value)?),
             "--memory" => changes.memory_mib = Some(number(&option, &value)?),
@@ -246,6 +249,7 @@ fn number(option: &str, value: &str) -> Result<u32, String> {
         .map_err(|_| format!("{option} takes a whole number, not '{value}'"))
 }
 
+#[allow(clippy::too_many_lines)] // one arm per command
 async fn execute(command: Command) -> Result<(), String> {
     let connection = zbus::Connection::session()
         .await
@@ -292,6 +296,11 @@ async fn execute(command: Command) -> Result<(), String> {
                     hardware.usb.as_str(),
                     if hardware.tpm { " tpm" } else { "" },
                 );
+            }
+        }
+        Command::Icons => {
+            for (icon, name) in qvirt_lib::icons::ICONS {
+                println!("{icon:30}  {}", name.unwrap_or(""));
             }
         }
         Command::Create { name, os, iso, mut options } => {
@@ -407,12 +416,13 @@ mod tests {
     #[test]
     fn set_takes_what_changes() {
         assert_eq!(
-            parse(words("set alpine --memory 1024 --eject --name beta --no-tpm")),
+            parse(words("set alpine --memory 1024 --eject --name beta --no-tpm --icon windows")),
             Ok(Command::Set {
                 name: "alpine".into(),
                 iso: None,
                 changes: Box::new(MachineChanges {
                     name: Some("beta".into()),
+                    icon: Some("windows".into()),
                     memory_mib: Some(1024),
                     iso: Some(String::new()),
                     tpm: Some(false),

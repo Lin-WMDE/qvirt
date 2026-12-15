@@ -139,8 +139,8 @@ pub enum Message {
     FormExpert,
     FormHardware(fields::HardwareField),
     SettingsName(String),
-    /// A position in `TEMPLATES`.
-    SettingsOs(usize),
+    /// One of `qvirt_lib::icons::ICONS`.
+    SettingsIcon(&'static str),
     SettingsMemory(String),
     SettingsCpus(String),
     SettingsDisk(String),
@@ -560,8 +560,11 @@ impl App {
                         .as_ref()
                         .is_some_and(|settings| settings.uuid == uuid && (settings.busy || settings.dirty()));
                     if !keep {
-                        let name = self.selected_machine().map(|machine| machine.name.clone()).unwrap_or_default();
-                        self.settings = Some(SettingsForm::new(uuid.clone(), name, &details));
+                        let (name, icon) = self
+                            .selected_machine()
+                            .map(|machine| (machine.name.clone(), machine.icon.clone()))
+                            .unwrap_or_default();
+                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details));
                     }
                     self.details = Some((uuid, *details));
                 }
@@ -715,9 +718,9 @@ impl App {
                     settings.name = text;
                 }
             }
-            Message::SettingsOs(index) => {
-                if let (Some(settings), Some(template)) = (self.settings.as_mut(), TEMPLATES.get(index)) {
-                    settings.template = Some(template);
+            Message::SettingsIcon(icon) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    icon.clone_into(&mut settings.icon);
                 }
             }
             Message::SettingsMemory(text) => {
