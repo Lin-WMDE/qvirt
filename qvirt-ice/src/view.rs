@@ -11,16 +11,22 @@ use cosmic::prelude::*;
 use cosmic::widget::{self, segmented_button};
 // The stack's grouped sidebar rows, the same as in Files.
 use cosmic::wmde_sidebar as sidebar;
+use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
 use qvirt_lib::{MachineInfo, State};
 
 use crate::console::Console;
 use crate::create::Form;
 use crate::fl;
+use crate::monitor;
 use crate::{App, CONSOLE_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
-/// The width of the machine list, as of the sidebar in Files.
-const LIST_WIDTH: f32 = 208.0;
+/// The height of a load graph in the Overview.
+const GRAPH_HEIGHT: f32 = 64.0;
+/// The grid of a load graph: ten seconds a column, a quarter a row, as the small graphs of the
+/// task manager.
+const GRID_COLS: u16 = 6;
+const GRID_ROWS: u16 = 4;
 /// The width of the sections column.
 const SECTIONS_WIDTH: f32 = 180.0;
 
@@ -101,7 +107,7 @@ impl App {
         }
         widget::scrollable(column)
             .height(Length::Fill)
-            .width(Length::Fixed(LIST_WIDTH))
+            .width(Length::Fixed(sidebar::WIDTH))
             .into()
     }
 
@@ -198,56 +204,101 @@ impl App {
                 fl!("field-firmware"),
                 widget::text::body(file_name(&details.firmware)),
             ));
-        // Two thirds for what the machine is, one for how busy it is.
+        // Two thirds for what the machine is, one for how busy it is. The load column is not
+        // scrolled: its graphs take their width from `responsive`, and a `responsive` inside a
+        // `scrollable` leaves the whole window deaf to clicks.
         widget::row::with_children(vec![
             widget::scrollable(section)
                 .width(Length::FillPortion(2))
                 .height(Length::Fill)
                 .into(),
-            widget::scrollable(self.view_load(details))
+            widget::container(self.view_load(details))
                 .width(Length::FillPortion(1))
-                .height(Length::Fill)
                 .into(),
         ])
         .spacing(spacing.space_m)
         .into()
     }
 
-    /// The load column of the Overview: the last second of a running machine, nothing at all
-    /// for a stopped one.
+    /// The load column of the Overview: a name, the last second and the last minute as a graph
+    /// for the processor, memory and disk. A stopped machine has the names and empty graphs.
     // reason: a share of 0..=1 as a whole percent.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn view_load(&self, details: &qvirt_lib::MachineDetails) -> Element<'_, Message> {
-        let load = self.monitor.current();
-        let value = |text: Option<String>| widget::text::body(text.unwrap_or_default());
+        let spacing = cosmic::theme::spacing();
+        let load = self.monitor.current.as_ref();
         let given = u64::from(details.memory_mib) * 1024 * 1024;
-        widget::settings::section()
-            .add(widget::settings::item(
-                fl!("load-cpu"),
-                value(load.map(|load| {
-                    let percent = (load.cpu * 100.0).round() as u32;
-                    fl!("percent", value = percent)
-                })),
-            ))
-            .add(widget::settings::item(
-                fl!("load-memory"),
-                value(load.map(|load| {
-                    fl!(
-                        "memory-of",
-                        used = cosmic::units::size(load.memory_bytes),
-                        total = cosmic::units::size(given)
-                    )
-                })),
-            ))
-            .add(widget::settings::item(
-                fl!("load-disk-read"),
-                value(load.map(|load| cosmic::units::rate(load.disk_read_per_second))),
-            ))
-            .add(widget::settings::item(
-                fl!("load-disk-write"),
-                value(load.map(|load| cosmic::units::rate(load.disk_write_per_second))),
-            ))
+        let values = [
+            load.map(|load| {
+                let percent = (load.cpu * 100.0).round() as u32;
+                fl!("percent", value = percent)
+            }),
+            load.map(|load| {
+                fl!(
+                    "memory-of",
+                    used = cosmic::units::size(load.memory_bytes),
+                    total = cosmic::units::size(given)
+                )
+            }),
+            load.map(|load| {
+                fl!(
+                    "disk-rates",
+                    read = cosmic::units::rate(load.disk_read_per_second),
+                    write = cosmic::units::rate(load.disk_write_per_second)
+                )
+            }),
+        ];
+        let names = [fl!("load-cpu"), fl!("load-memory"), fl!("load-disk")];
+        let mut column = widget::column::with_capacity(2 * monitor::GRAPHS.len()).spacing(spacing.space_xxs);
+        for (i, ((kind, name), value)) in monitor::GRAPHS.iter().zip(names).zip(values).enumerate() {
+            if i > 0 {
+                column = column.push(widget::Space::new().height(spacing.space_xs));
+            }
+            column = column
+                .push(
+                    widget::row::with_capacity(3)
+                        .push(widget::text::body(name))
+                        .push(widget::Space::new().width(Length::Fill))
+                        .push(widget::text::body(value.unwrap_or_default()))
+                        .spacing(spacing.space_xs),
+                )
+                .push(self.graph(*kind, i));
+        }
+        column.into()
+    }
+
+    /// One graph of the load column, as wide as the column.
+    fn graph(&self, kind: Kind, cache: usize) -> Element<'_, Message> {
+        let monitor = &self.monitor;
+        widget::responsive(move |size| {
+            Strip::new(
+                &Kind::ALL[kind.index()..=kind.index()],
+                &monitor.rings,
+                &monitor.colors,
+                &monitor.caches[cache],
+                Metrics {
+                    horizontal: true,
+                    length: size.width.max(1.0),
+                    thickness: GRAPH_HEIGHT,
+                    gap: 0.0,
+                },
+            )
+            // The disk's read and write as lines of their own, read solid and write dashed.
+            .style(if kind == Kind::Disk {
+                Style::Lines {
+                    cols: GRID_COLS,
+                    rows: GRID_ROWS,
+                }
+            } else {
+                Style::Curve {
+                    cols: GRID_COLS,
+                    rows: GRID_ROWS,
+                }
+            })
             .into()
+        })
+        .height(Length::Fixed(GRAPH_HEIGHT))
+        .into()
     }
 
     fn view_screen<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {

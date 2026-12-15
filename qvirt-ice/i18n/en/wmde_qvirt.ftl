@@ -37,8 +37,8 @@ field-machine-type = Machine type
 field-firmware = Firmware
 load-cpu = Processor
 load-memory = Memory
-load-disk-read = Disk read
-load-disk-write = Disk write
+load-disk = Disk
+disk-rates = read { $read }, write { $write }
 percent = { $value }%
 memory-of = { $used } of { $total }
 

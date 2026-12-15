@@ -37,8 +37,8 @@ field-machine-type = Тип машини
 field-firmware = Прошивка
 load-cpu = Процесор
 load-memory = Памʼять
-load-disk-read = Диск: читання
-load-disk-write = Диск: запис
+load-disk = Диск
+disk-rates = читання { $read }, запис { $write }
 percent = { $value } %
 memory-of = { $used } з { $total }
 
