@@ -66,9 +66,12 @@ impl App {
             Section::Log => self.view_log(),
             Section::Settings => self.view_settings(machine),
         };
-        // Every section keeps the same margin all round. Settings keep it inside, so that their
-        // bar of changes runs from edge to edge.
-        let padding = if self.section == Section::Settings { 0 } else { spacing.space_m };
+        // Every section keeps the same margin all round. The Overview and Settings keep it inside,
+        // so that their scrollbar runs in the margin and the bar of changes from edge to edge.
+        let padding = match self.section {
+            Section::Overview | Section::Settings => 0,
+            Section::Screen | Section::Log => spacing.space_m,
+        };
         let content = widget::column::with_children(vec![
             widget::container(
                 widget::tab_bar::horizontal(&self.tabs)
@@ -247,9 +250,17 @@ impl App {
         .row_spacing(spacing.space_m)
         .width(Length::Fill);
         widget::column::with_children(vec![
-            self.view_header(machine),
-            self.view_load(details),
-            widget::scrollable(cards).height(Length::Fill).into(),
+            widget::container(
+                widget::column::with_children(vec![self.view_header(machine), self.view_load(details)])
+                    .spacing(spacing.space_m),
+            )
+            .padding([spacing.space_m, spacing.space_m, 0, spacing.space_m])
+            .into(),
+            widget::scrollable(
+                widget::container(cards).padding([0, spacing.space_m, spacing.space_m, spacing.space_m]),
+            )
+            .height(Length::Fill)
+            .into(),
         ])
         .spacing(spacing.space_m)
         .into()
@@ -956,6 +967,8 @@ fn action(icon: &'static str, name: String, on_press: Option<Message>) -> Elemen
     widget::button::text(name)
         .leading_icon(widget::icon::from_name(icon).handle())
         .on_press_maybe(on_press)
+        // The icon buttons' colours: a name in the ink of the strip, not in the accent.
+        .class(cosmic::theme::Button::Icon)
         .into()
 }
 
@@ -980,13 +993,14 @@ fn machine_icon(machine: &MachineInfo) -> &str {
     }
 }
 
-/// The line under a machine's name: its state and its system.
+/// The line under a machine's name: its state and its system; the state alone when the system
+/// is not one of the templates.
 fn summary(machine: &MachineInfo) -> String {
-    fl!(
-        "machine-summary",
-        state = crate::state_name(machine.state()),
-        os = os_name(&machine.os)
-    )
+    let state = crate::state_name(machine.state());
+    match template::find(&machine.os) {
+        Some(template) => fl!("machine-summary", state = state, os = names::template(template)),
+        None => state,
+    }
 }
 
 /// The name of the system a template id stands for.
