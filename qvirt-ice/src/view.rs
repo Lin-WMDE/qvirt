@@ -14,14 +14,15 @@ use cosmic::widget;
 use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
-use qvirt_lib::hardware::{DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::template;
 use qvirt_lib::{MachineInfo, State};
 
 use crate::console::Console;
 use crate::create::Form;
 use crate::fl;
+use crate::fields;
 use crate::monitor;
+use crate::settings::Invalid;
 use crate::names;
 use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
@@ -65,6 +66,7 @@ impl App {
                 // and the folder wins the lookup.
                 Section::Screen => ("preferences-desktop-wallpaper", fl!("section-screen")),
                 Section::Log => ("utilities-log-viewer", fl!("section-log")),
+                Section::Settings => ("preferences-system", fl!("section-settings")),
             };
             sections = sections.push(sidebar::entry(
                 sidebar::named(icon),
@@ -81,6 +83,7 @@ impl App {
             Section::Overview => self.view_overview(),
             Section::Screen => self.view_screen(machine),
             Section::Log => self.view_log(),
+            Section::Settings => self.view_settings(machine),
         };
         let content = widget::column::with_children(vec![body])
             .spacing(spacing.space_m)
@@ -352,6 +355,110 @@ impl App {
         .into()
     }
 
+    /// The Settings section. What the machine's state does not let change is text, with a line
+    /// above saying why.
+    #[allow(clippy::too_many_lines)] // one form, field after field
+    fn view_settings<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let Some(settings) = self.settings.as_ref().filter(|settings| settings.uuid == machine.uuid) else {
+            return widget::text::body(fl!("loading")).into();
+        };
+        let state = machine.state();
+        let alive = state.is_some_and(State::alive);
+        let saved = state == Some(State::Saved);
+        let idle = !settings.busy;
+        let hardware_free = idle && !alive && !saved;
+        let iso_free = idle && !saved;
+        let input = |value: &'a str, free: bool, on_input: fn(String) -> Message, width: f32| -> Element<'a, Message> {
+            if free {
+                widget::text_input("", value).on_input(on_input).width(Length::Fixed(width)).into()
+            } else {
+                widget::text::body(value).into()
+            }
+        };
+        let iso = settings.iso.as_ref().map_or_else(
+            || fl!("no-iso"),
+            |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
+        );
+        let mut content: Vec<Element<'a, Message>> = Vec::new();
+        if alive {
+            content.push(widget::text::body(fl!("settings-hint-running")).into());
+        } else if saved {
+            content.push(widget::text::body(fl!("settings-hint-saved")).into());
+        }
+        content.push(
+            widget::settings::section()
+                .add(widget::settings::item(
+                    fl!("field-name"),
+                    input(&settings.name, idle, Message::SettingsName, 240.0),
+                ))
+                .add(widget::settings::item(
+                    fl!("field-os"),
+                    widget::dropdown(&settings.os_labels, settings.template_index(), Message::SettingsOs)
+                        .icons(Cow::Borrowed(&settings.os_icons)),
+                ))
+                .add(widget::settings::item(
+                    fl!("field-iso"),
+                    widget::row::with_children(vec![
+                        widget::text::body(iso).into(),
+                        widget::button::standard(fl!("choose-iso"))
+                            .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso))
+                            .into(),
+                        widget::button::standard(fl!("eject"))
+                            .on_press_maybe((iso_free && settings.iso.is_some()).then_some(Message::SettingsEject))
+                            .into(),
+                    ])
+                    .spacing(spacing.space_xs)
+                    .align_y(Alignment::Center),
+                ))
+                .into(),
+        );
+        content.push(
+            widget::settings::section()
+                .add(widget::settings::item(
+                    fl!("field-memory"),
+                    input(&settings.memory_mib, hardware_free, Message::SettingsMemory, 120.0),
+                ))
+                .add(widget::settings::item(
+                    fl!("field-cpus"),
+                    input(&settings.cpus, hardware_free, Message::SettingsCpus, 120.0),
+                ))
+                .add(widget::settings::item(
+                    fl!("field-disk"),
+                    input(&settings.disk_gib, hardware_free, Message::SettingsDisk, 120.0),
+                ))
+                .into(),
+        );
+        content.push(
+            fields::rows(settings.hardware, hardware_free.then_some(Message::SettingsHardware as fn(_) -> _)).into(),
+        );
+        let changes = settings.changes();
+        match changes {
+            Err(Invalid::Shrink) => content.push(widget::text::body(fl!("settings-disk-shrink")).into()),
+            Err(Invalid::Conflict(_)) => content.push(widget::text::body(fl!("conflict-uefi-ide")).into()),
+            Err(Invalid::Number) | Ok(_) => {}
+        }
+        let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());
+        let buttons = widget::row::with_children(vec![
+            widget::space::horizontal().into(),
+            widget::button::standard(fl!("cancel"))
+                .on_press_maybe((idle && settings.dirty()).then_some(Message::SettingsReset))
+                .into(),
+            widget::button::suggested(fl!("apply"))
+                .on_press_maybe(can_apply.then_some(Message::SettingsApply))
+                .into(),
+        ])
+        .spacing(spacing.space_xs);
+        widget::column::with_children(vec![
+            widget::scrollable(widget::column::with_children(content).spacing(spacing.space_s))
+                .height(Length::Fill)
+                .into(),
+            buttons.into(),
+        ])
+        .spacing(spacing.space_s)
+        .into()
+    }
+
     fn view_screen<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         if !machine.state().is_some_and(State::alive) {
@@ -470,9 +577,6 @@ impl App {
                     .width(Length::Fixed(120.0)),
             )
         };
-        let choice = |label: String, names: Vec<&'static str>, selected: Option<usize>, on_select: fn(usize) -> Message| {
-            widget::settings::item(label, widget::dropdown(names, selected, on_select))
-        };
         let iso = form.iso.as_ref().map_or_else(
             || fl!("no-iso"),
             |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
@@ -516,44 +620,7 @@ impl App {
                     .add(field(fl!("field-disk"), &form.disk_gib, Message::FormDisk))
                     .into(),
             );
-            content.push(
-                widget::settings::section()
-                    .add(choice(
-                        fl!("field-firmware"),
-                        names::list(Firmware::ALL, names::firmware),
-                        position(Firmware::ALL, hardware.firmware),
-                        Message::FormFirmware,
-                    ))
-                    .add(choice(
-                        fl!("field-disk-bus"),
-                        names::list(DiskBus::ALL, names::disk_bus),
-                        position(DiskBus::ALL, hardware.disk_bus),
-                        Message::FormDiskBus,
-                    ))
-                    .add(choice(
-                        fl!("field-nic"),
-                        names::list(Nic::ALL, names::nic),
-                        position(Nic::ALL, hardware.nic),
-                        Message::FormNic,
-                    ))
-                    .add(choice(
-                        fl!("field-video"),
-                        names::list(Video::ALL, names::video),
-                        position(Video::ALL, hardware.video),
-                        Message::FormVideo,
-                    ))
-                    .add(choice(
-                        fl!("field-usb"),
-                        names::list(Usb::ALL, names::usb),
-                        position(Usb::ALL, hardware.usb),
-                        Message::FormUsb,
-                    ))
-                    .add(widget::settings::item(
-                        "TPM 2.0",
-                        widget::toggler(hardware.tpm).on_toggle(Message::FormTpm),
-                    ))
-                    .into(),
-            );
+            content.push(fields::rows(hardware, Some(Message::FormHardware)).into());
             if form.conflict().is_some() {
                 content.push(widget::text::body(fl!("conflict-uefi-ide")).into());
             }
@@ -726,9 +793,4 @@ fn state_icon(state: Option<State>) -> Option<&'static str> {
         State::Saved => Some("document-save-symbolic"),
         State::Stopped => Some("media-playback-stop-symbolic"),
     }
-}
-
-/// Where `value` stands in `all`, for a dropdown's selection.
-fn position<T: PartialEq + Copy>(all: &[T], value: T) -> Option<usize> {
-    all.iter().position(|item| *item == value)
 }

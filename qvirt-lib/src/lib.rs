@@ -112,6 +112,52 @@ pub struct CreateOptions {
     pub tpm: Option<bool>,
 }
 
+/// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
+/// daemon does not know is refused. What may change depends on the machine's state: a stopped
+/// machine takes everything, a running or paused one `name`, `os` and `iso`, a saved one `name`
+/// and `os`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
+#[zbus(signature = "a{sv}", deny_unknown_fields)]
+pub struct MachineChanges {
+    pub name: Option<String>,
+    /// A template id, see [`template`]: the system the machine is said to run; the hardware stays.
+    pub os: Option<String>,
+    pub memory_mib: Option<u32>,
+    pub cpus: Option<u32>,
+    /// The disk's new size; it only grows.
+    pub disk_gib: Option<u32>,
+    /// An absolute path of an image; empty takes the image out.
+    pub iso: Option<String>,
+    /// [`hardware::Firmware`]
+    pub firmware: Option<String>,
+    /// [`hardware::DiskBus`]
+    pub disk_bus: Option<String>,
+    /// [`hardware::Nic`]
+    pub nic: Option<String>,
+    /// [`hardware::Video`]
+    pub video: Option<String>,
+    /// [`hardware::Usb`]
+    pub usb: Option<String>,
+    pub tpm: Option<bool>,
+}
+
+impl MachineChanges {
+    /// Something a QEMU that runs cannot take: the memory, the processors, the disk or the
+    /// hardware.
+    #[must_use]
+    pub fn needs_stopped(&self) -> bool {
+        self.memory_mib.is_some()
+            || self.cpus.is_some()
+            || self.disk_gib.is_some()
+            || self.firmware.is_some()
+            || self.disk_bus.is_some()
+            || self.nic.is_some()
+            || self.video.is_some()
+            || self.usb.is_some()
+            || self.tpm.is_some()
+    }
+}
+
 /// What `MachineDetails` returns: `(suuttssssssssssb)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineDetails {
@@ -182,6 +228,9 @@ pub trait Manager {
     /// Creates a machine for the template `os` (see [`template`]) and returns its uuid; the
     /// options override the template.
     fn create_machine(&self, name: &str, os: &str, options: CreateOptions) -> zbus::Result<String>;
+
+    /// Changes a machine, see [`MachineChanges`].
+    fn update_machine(&self, uuid: &str, changes: MachineChanges) -> zbus::Result<()>;
 
     /// Moves a machine to another group; the empty name takes it out of any.
     fn set_group(&self, uuid: &str, group: &str) -> zbus::Result<()>;

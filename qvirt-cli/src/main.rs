@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use qvirt_lib::template::{self, Family, TEMPLATES};
-use qvirt_lib::{CreateOptions, ManagerProxy, describe};
+use qvirt_lib::{CreateOptions, MachineChanges, ManagerProxy, describe};
 
 const USAGE: &str = "\
 Usage: qvirt COMMAND [ARGUMENTS]
@@ -22,6 +22,10 @@ Commands:
                   a new machine from a template (see templates); without --os the
                   template the ISO's label names, or linux. The rest overrides the template
   templates       the templates of guest systems and what they give a machine
+  set NAME [--name NEW] [--os ID] [--memory MIB] [--cpus N] [--disk GIB]
+           [--iso PATH | --eject] [--firmware ..] [--disk-bus ..] [--nic ..]
+           [--video ..] [--usb ..] [--tpm|--no-tpm]
+                  change a machine; a running one takes --name, --os and the image only
   move NAME GROUP put a machine in a group; \"\" takes it out of any
   delete NAME     delete a stopped or saved machine with its disk
   start NAME      start a machine, or bring a saved one back where it was
@@ -53,6 +57,13 @@ enum Command {
         /// Everything else; the ISO goes in once it is an absolute path. Boxed: the dictionary
         /// is ten times the size of any other command.
         options: Box<CreateOptions>,
+    },
+    Set {
+        name: String,
+        /// An image to put in; the path becomes absolute when the command runs.
+        iso: Option<PathBuf>,
+        /// Boxed for the size, as `Create`'s options.
+        changes: Box<MachineChanges>,
     },
     Move(String, String),
     Delete(String),
@@ -145,6 +156,10 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             }
             return Ok(Command::Create { name, os, iso, options: Box::new(options) });
         }
+        "set" => {
+            let name = args.next().ok_or("set needs a machine name")?;
+            return parse_set(name, args);
+        }
         "move" => {
             let name = args.next().ok_or("move needs a machine name")?;
             let group = args.next().ok_or("move needs a group")?;
@@ -170,6 +185,46 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
         Some(extra) => Err(format!("unexpected '{extra}'")),
         None => Ok(command),
     }
+}
+
+/// `set NAME` and what follows it.
+fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Command, String> {
+    let (mut iso, mut changes) = (None, MachineChanges::default());
+    while let Some(option) = args.next() {
+        match option.as_str() {
+            "--tpm" | "--no-tpm" => {
+                changes.tpm = Some(option == "--tpm");
+                continue;
+            }
+            "--eject" => {
+                changes.iso = Some(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        let value = args.next().ok_or_else(|| format!("{option} needs a value"))?;
+        match option.as_str() {
+            "--name" => changes.name = Some(value),
+            "--os" => changes.os = Some(value),
+            "--iso" => iso = Some(PathBuf::from(value)),
+            "--disk" => changes.disk_gib = Some(number(&option, &value)?),
+            "--memory" => changes.memory_mib = Some(number(&option, &value)?),
+            "--cpus" => changes.cpus = Some(number(&option, &value)?),
+            "--firmware" => changes.firmware = Some(value),
+            "--disk-bus" => changes.disk_bus = Some(value),
+            "--nic" => changes.nic = Some(value),
+            "--video" => changes.video = Some(value),
+            "--usb" => changes.usb = Some(value),
+            other => return Err(format!("unknown option '{other}'")),
+        }
+    }
+    if iso.is_some() && changes.iso.is_some() {
+        return Err("--iso and --eject together".into());
+    }
+    if iso.is_none() && changes == MachineChanges::default() {
+        return Err("set needs something to change".into());
+    }
+    Ok(Command::Set { name, iso, changes: Box::new(changes) })
 }
 
 /// A template's name in English: its own, or what the generic ones stand for.
@@ -254,6 +309,17 @@ async fn execute(command: Command) -> Result<(), String> {
             let uuid = manager.create_machine(&name, &os, *options).await.map_err(call)?;
             println!("created {name} ({uuid}) from template {os}");
         }
+        Command::Set { name, iso, mut changes } => {
+            if let Some(iso) = iso {
+                // The daemon has a working directory of its own: it gets an absolute path.
+                let iso = std::fs::canonicalize(&iso).map_err(|error| format!("{}: {error}", iso.display()))?;
+                changes.iso = Some(iso.to_string_lossy().into_owned());
+            }
+            manager
+                .update_machine(&uuid(&manager, &name).await?, *changes)
+                .await
+                .map_err(call)?;
+        }
         Command::Move(name, group) => manager
             .set_group(&uuid(&manager, &name).await?, &group)
             .await
@@ -295,7 +361,7 @@ async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::{Command, parse};
-    use qvirt_lib::CreateOptions;
+    use qvirt_lib::{CreateOptions, MachineChanges};
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -336,6 +402,26 @@ mod tests {
             })
         );
         assert_eq!(parse(words("templates")), Ok(Command::Templates));
+    }
+
+    #[test]
+    fn set_takes_what_changes() {
+        assert_eq!(
+            parse(words("set alpine --memory 1024 --eject --name beta --no-tpm")),
+            Ok(Command::Set {
+                name: "alpine".into(),
+                iso: None,
+                changes: Box::new(MachineChanges {
+                    name: Some("beta".into()),
+                    memory_mib: Some(1024),
+                    iso: Some(String::new()),
+                    tpm: Some(false),
+                    ..MachineChanges::default()
+                }),
+            })
+        );
+        assert!(parse(words("set alpine")).is_err());
+        assert!(parse(words("set alpine --iso a.iso --eject")).is_err());
     }
 
     #[test]

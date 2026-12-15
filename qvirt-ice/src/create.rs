@@ -61,11 +61,8 @@ impl Form {
             hardware: fallback.hardware,
             busy: false,
             error: None,
-            os_labels: TEMPLATES.iter().map(names::template).collect(),
-            os_icons: TEMPLATES
-                .iter()
-                .map(|template| icon::from_name(template.icon).prefer_svg(true).size(16).handle())
-                .collect(),
+            os_labels: names::template_labels(),
+            os_icons: names::template_icons(),
         };
         form.set_template(fallback);
         form

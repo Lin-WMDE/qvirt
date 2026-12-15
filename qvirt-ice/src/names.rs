@@ -5,7 +5,8 @@
 
 use qvirt_lib::MachineDetails;
 use qvirt_lib::hardware::{DiskBus, Firmware, Hardware, Nic, Usb, Video};
-use qvirt_lib::template::{Family, Template};
+use cosmic::widget::icon;
+use qvirt_lib::template::{Family, TEMPLATES, Template};
 
 use crate::fl;
 
@@ -22,6 +23,19 @@ pub fn template(template: &Template) -> String {
     } else {
         name
     }
+}
+
+/// Every template's name, in the order of `TEMPLATES`, for a dropdown.
+pub fn template_labels() -> Vec<String> {
+    TEMPLATES.iter().map(template).collect()
+}
+
+/// Every template's icon, in the order of `TEMPLATES`, for the same dropdown.
+pub fn template_icons() -> Vec<icon::Handle> {
+    TEMPLATES
+        .iter()
+        .map(|template| icon::from_name(template.icon).prefer_svg(true).size(16).handle())
+        .collect()
 }
 
 pub fn firmware(firmware: Firmware) -> &'static str {

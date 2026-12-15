@@ -12,6 +12,13 @@ unknown = Unknown
 section-overview = Overview
 section-screen = Screen
 section-log = Log
+section-settings = Settings
+eject = Eject
+on = On
+off = Off
+settings-hint-running = The machine is running: only its name, system and ISO image change. Stop it to change the rest.
+settings-hint-saved = The machine's state is saved: only its name and system change. Start it or discard the saved state to change the rest.
+settings-disk-shrink = A disk can only grow.
 
 ## A machine
 

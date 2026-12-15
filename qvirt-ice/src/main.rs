@@ -8,9 +8,11 @@
 
 mod console;
 mod create;
+mod fields;
 mod localize;
 mod monitor;
 mod names;
+mod settings;
 mod view;
 
 use std::collections::HashMap;
@@ -27,7 +29,6 @@ use cosmic::prelude::*;
 use cosmic::widget;
 
 use qvirt_lib::display::Display;
-use qvirt_lib::hardware::{DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::template::{self, TEMPLATES};
 use qvirt_lib::stats::MachineStats;
 use qvirt_lib::{MachineDetails, MachineInfo, ManagerProxy, State, describe};
@@ -35,6 +36,7 @@ use qvirt_lib::{MachineDetails, MachineInfo, ManagerProxy, State, describe};
 use crate::console::Console;
 use crate::create::Form;
 use crate::monitor::Monitor;
+use crate::settings::SettingsForm;
 
 /// Matches the basename of `res/fun.wmde.QVirt.desktop` and its `Icon=`: the toolkit hands
 /// this out as the Wayland app id, and that is the only thing tying a window to its entry and
@@ -70,11 +72,12 @@ pub enum Section {
     Overview,
     Screen,
     Log,
+    Settings,
 }
 
 impl Section {
     /// Top to bottom.
-    pub const ALL: [Section; 3] = [Section::Overview, Section::Screen, Section::Log];
+    pub const ALL: [Section; 4] = [Section::Overview, Section::Screen, Section::Log, Section::Settings];
 }
 
 /// The screen of the selected machine.
@@ -134,13 +137,20 @@ pub enum Message {
     /// A position in `TEMPLATES`.
     FormOs(usize),
     FormExpert,
-    /// Positions in the `ALL` of each hardware choice.
-    FormFirmware(usize),
-    FormDiskBus(usize),
-    FormNic(usize),
-    FormVideo(usize),
-    FormUsb(usize),
-    FormTpm(bool),
+    FormHardware(fields::HardwareField),
+    SettingsName(String),
+    /// A position in `TEMPLATES`.
+    SettingsOs(usize),
+    SettingsMemory(String),
+    SettingsCpus(String),
+    SettingsDisk(String),
+    SettingsChooseIso,
+    SettingsIso(Option<PathBuf>),
+    SettingsEject,
+    SettingsHardware(fields::HardwareField),
+    SettingsReset,
+    SettingsApply,
+    SettingsApplied(Result<(), String>),
     FormChooseIso,
     FormIso(Option<PathBuf>),
     FormSubmit,
@@ -185,6 +195,8 @@ struct App {
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
+    /// The Settings section's fields, for the selected machine once its details came.
+    settings: Option<SettingsForm>,
     screen: Screen,
     /// The keyboard goes to the embedded screen.
     captured: bool,
@@ -273,6 +285,7 @@ impl App {
         self.release_keyboard();
         self.selected = uuid;
         self.details = None;
+        self.settings = None;
         self.log = None;
         self.group_input = self
             .selected_machine()
@@ -305,7 +318,7 @@ impl App {
     /// What the current section needs from the daemon.
     fn load_section(&mut self) -> Task<Message> {
         let section = match self.section {
-            Section::Overview => self.load_details(),
+            Section::Overview | Section::Settings => self.load_details(),
             Section::Log => self.load_log(),
             Section::Screen => Task::none(),
         };
@@ -541,6 +554,15 @@ impl App {
             }
             Message::Details(uuid, Ok(details)) => {
                 if self.selected.as_ref() == Some(&uuid) {
+                    // The fields follow the machine unless someone is editing them.
+                    let keep = self
+                        .settings
+                        .as_ref()
+                        .is_some_and(|settings| settings.uuid == uuid && (settings.busy || settings.dirty()));
+                    if !keep {
+                        let name = self.selected_machine().map(|machine| machine.name.clone()).unwrap_or_default();
+                        self.settings = Some(SettingsForm::new(uuid.clone(), name, &details));
+                    }
                     self.details = Some((uuid, *details));
                 }
             }
@@ -683,48 +705,87 @@ impl App {
                     .chain(window::set_min_size(id, Some(size)))
                     .chain(window::set_max_size(id, Some(size)));
             }
-            Message::FormFirmware(index) => {
-                if let (Some(form), Some(choice)) = (self.form.as_mut(), Firmware::ALL.get(index)) {
-                    form.hardware.firmware = *choice;
-                }
-            }
-            Message::FormDiskBus(index) => {
-                if let (Some(form), Some(choice)) = (self.form.as_mut(), DiskBus::ALL.get(index)) {
-                    form.hardware.disk_bus = *choice;
-                }
-            }
-            Message::FormNic(index) => {
-                if let (Some(form), Some(choice)) = (self.form.as_mut(), Nic::ALL.get(index)) {
-                    form.hardware.nic = *choice;
-                }
-            }
-            Message::FormVideo(index) => {
-                if let (Some(form), Some(choice)) = (self.form.as_mut(), Video::ALL.get(index)) {
-                    form.hardware.video = *choice;
-                }
-            }
-            Message::FormUsb(index) => {
-                if let (Some(form), Some(choice)) = (self.form.as_mut(), Usb::ALL.get(index)) {
-                    form.hardware.usb = *choice;
-                }
-            }
-            Message::FormTpm(on) => {
+            Message::FormHardware(field) => {
                 if let Some(form) = self.form.as_mut() {
-                    form.hardware.tpm = on;
+                    field.apply(&mut form.hardware);
                 }
             }
-            Message::FormChooseIso => {
-                return cosmic::task::future(async {
-                    let chosen = cosmic::dialog::file_chooser::open::Dialog::new()
-                        .title(fl!("choose-iso-title"))
-                        .modal(true)
-                        .open_file()
-                        .await
-                        .ok()
-                        .and_then(|response| response.url().to_file_path().ok());
-                    Message::FormIso(chosen)
-                });
+            Message::SettingsName(text) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.name = text;
+                }
             }
+            Message::SettingsOs(index) => {
+                if let (Some(settings), Some(template)) = (self.settings.as_mut(), TEMPLATES.get(index)) {
+                    settings.template = Some(template);
+                }
+            }
+            Message::SettingsMemory(text) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.memory_mib = text;
+                }
+            }
+            Message::SettingsCpus(text) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.cpus = text;
+                }
+            }
+            Message::SettingsDisk(text) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.disk_gib = text;
+                }
+            }
+            Message::SettingsChooseIso => return choose_iso(Message::SettingsIso),
+            Message::SettingsIso(Some(iso)) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.iso = Some(iso);
+                }
+            }
+            Message::SettingsEject => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.iso = None;
+                }
+            }
+            Message::SettingsHardware(field) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    field.apply(&mut settings.hardware);
+                }
+            }
+            Message::SettingsReset => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.reset();
+                }
+            }
+            Message::SettingsApply => {
+                let Some(settings) = self.settings.as_mut() else {
+                    return Task::none();
+                };
+                let Ok(changes) = settings.changes() else {
+                    return Task::none();
+                };
+                if settings.busy || changes == qvirt_lib::MachineChanges::default() {
+                    return Task::none();
+                }
+                settings.busy = true;
+                let uuid = settings.uuid.clone();
+                return self.call(
+                    move |manager| async move { manager.update_machine(&uuid, changes).await },
+                    Message::SettingsApplied,
+                );
+            }
+            Message::SettingsApplied(Ok(())) => {
+                // Applied: the fields start over from the machine as it is now.
+                self.settings = None;
+                return self.load_details();
+            }
+            Message::SettingsApplied(Err(error)) => {
+                // Refused: the fields stay as typed, to be put right.
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.busy = false;
+                }
+                self.error = Some(error);
+            }
+            Message::FormChooseIso => return choose_iso(Message::FormIso),
             Message::FormIso(Some(iso)) => {
                 if let Some(form) = self.form.as_mut() {
                     // The image's label names the system, as VirtualBox reads it; an unknown
@@ -735,7 +796,8 @@ impl App {
                     form.iso = Some(iso);
                 }
             }
-            Message::FormIso(None) => {}
+            // Nothing chosen in the file chooser.
+            Message::FormIso(None) | Message::SettingsIso(None) => {}
             Message::FormSubmit => {
                 let Some(form) = self.form.as_mut() else {
                     return Task::none();
@@ -918,6 +980,7 @@ impl cosmic::Application for App {
             group_input: String::new(),
             log: None,
             monitor: Monitor::default(),
+            settings: None,
             screen: Screen::Closed,
             captured: false,
             windows: HashMap::new(),
@@ -994,6 +1057,21 @@ impl cosmic::Application for App {
         }
         Subscription::batch(subscriptions)
     }
+}
+
+/// Asks for an installation image through the file chooser portal; `done` gets the path, or
+/// `None` when nothing was chosen.
+fn choose_iso(done: fn(Option<PathBuf>) -> Message) -> Task<Message> {
+    cosmic::task::future(async move {
+        let chosen = cosmic::dialog::file_chooser::open::Dialog::new()
+            .title(fl!("choose-iso-title"))
+            .modal(true)
+            .open_file()
+            .await
+            .ok()
+            .and_then(|response| response.url().to_file_path().ok());
+        done(chosen)
+    })
 }
 
 /// The name of a state as the window shows it; a state this window does not know yet is

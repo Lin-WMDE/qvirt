@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use qvirt_lib::hardware::{Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::stats::MachineStats;
-use qvirt_lib::template::{self, Template};
-use qvirt_lib::{CreateOptions, MachineDetails, MachineInfo, OBJECT_PATH, State};
+use qvirt_lib::template;
+use qvirt_lib::{CreateOptions, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State};
 use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -258,31 +258,61 @@ impl Shared {
         ])
         .await?;
         if machine.hardware.tpm {
-            // The TPM's keys are the machine's secrets: nobody else reads the directory.
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(dir.join(machine::TPM_STATE))
-                .map_err(|error| failed(format!("cannot create the TPM directory: {error}")))?;
+            create_tpm_state(dir)?;
         }
-        let Some(uefi) = uefi else {
-            return self.dirs.save(machine).map_err(failed);
-        };
-        // The variables are the machine's own copy of the template, in qcow2 from the start:
-        // savevm refuses a machine with any writable block device that is not qcow2.
-        let vars = dir.join(machine::EFIVARS);
-        run(&qemu_img, &[
-            OsStr::new("convert"),
-            OsStr::new("-q"),
-            OsStr::new("-f"),
-            OsStr::new(&uefi.vars_format),
-            OsStr::new("-O"),
-            OsStr::new("qcow2"),
-            uefi.vars_template.as_os_str(),
-            vars.as_os_str(),
-        ])
-        .await?;
+        if let Some(uefi) = uefi {
+            create_efivars(dir, uefi).await?;
+        }
         self.dirs.save(machine).map_err(failed)
     }
+}
+
+/// The machine's UEFI variables: its own copy of the firmware's template, in qcow2 from the
+/// start, as savevm refuses a machine with any writable block device that is not qcow2.
+async fn create_efivars(dir: &Path, uefi: &firmware::Uefi) -> fdo::Result<()> {
+    let qemu_img = which("qemu-img")?;
+    let vars = dir.join(machine::EFIVARS);
+    run(&qemu_img, &[
+        OsStr::new("convert"),
+        OsStr::new("-q"),
+        OsStr::new("-f"),
+        OsStr::new(&uefi.vars_format),
+        OsStr::new("-O"),
+        OsStr::new("qcow2"),
+        uefi.vars_template.as_os_str(),
+        vars.as_os_str(),
+    ])
+    .await?;
+    Ok(())
+}
+
+/// The TPM's directory; its keys are the machine's secrets, so nobody else reads it.
+fn create_tpm_state(dir: &Path) -> fdo::Result<()> {
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir.join(machine::TPM_STATE))
+        .map_err(|error| failed(format!("cannot create the TPM directory: {error}")))
+}
+
+/// The UEFI firmware a machine of `machine_type` boots with `boot`; none for BIOS.
+fn find_firmware(machine_type: &str, boot: Boot) -> fdo::Result<Option<firmware::Uefi>> {
+    if boot == Boot::Bios {
+        return Ok(None);
+    }
+    let secure_boot = boot == Boot::UefiSecureBoot;
+    let uefi = firmware::find_uefi(&firmware::search_dirs(), ARCH, machine_type, secure_boot);
+    uefi.map(Some).ok_or_else(|| {
+        let kind = if secure_boot { "Secure Boot UEFI" } else { "UEFI" };
+        failed(format!("no {kind} firmware for {ARCH} {machine_type}; install edk2-ovmf"))
+    })
+}
+
+/// The versioned machine type of a chipset, from the emulator's `-machine help`.
+async fn machine_type_of(arch: &str, chipset: qvirt_lib::hardware::Chipset) -> fdo::Result<String> {
+    let emulator = which(&qemu::binary(arch))?;
+    let help = run(&emulator, &[OsStr::new("-machine"), OsStr::new("help")]).await?;
+    let alias = chipset.alias();
+    qemu::resolve_alias(&help, alias).ok_or_else(|| failed(format!("this QEMU has no {alias} machine")))
 }
 
 #[zbus::interface(name = "fun.wmde.QVirt.Manager1")]
@@ -369,6 +399,144 @@ impl Manager {
         })
     }
 
+    #[allow(clippy::too_many_lines)] // every kind of change, checked before anything is done
+    async fn update_machine(&self, uuid: String, changes: MachineChanges) -> fdo::Result<()> {
+        // Held as creating holds it: a new name must still be free when it is written.
+        let _creating = self.shared.creating.lock().await;
+        let mut machine = self.load(&uuid)?;
+        let live = self.shared.running.lock().await.get(&uuid).map(|live| live.qmp.clone());
+        let state = if live.is_some() { State::Running } else { self.shared.at_rest(&uuid) };
+        allowed(state, &changes).map_err(failed)?;
+        let dir = self.shared.dirs.machine(&uuid);
+
+        // Everything is checked first; nothing on disk changes until it all holds.
+        if let Some(name) = &changes.name {
+            let name = name.trim().to_owned();
+            if !machine::valid_name(&name) {
+                return Err(failed("the name is empty, too long or has a control character"));
+            }
+            if self.shared.dirs.load_all().iter().any(|other| other.name == name && other.uuid != uuid) {
+                return Err(failed(format!("a machine named {name} exists")));
+            }
+            machine.name = name;
+        }
+        if let Some(os) = &changes.os {
+            template::find(os).ok_or_else(|| failed(format!("there is no template {os}")))?;
+            machine.os.clone_from(os);
+        }
+        if let Some(memory_mib) = changes.memory_mib {
+            if !(64..=1_048_576).contains(&memory_mib) {
+                return Err(failed("memory out of range"));
+            }
+            machine.memory_mib = memory_mib;
+        }
+        if let Some(cpus) = changes.cpus {
+            if !(1..=256).contains(&cpus) {
+                return Err(failed("processors out of range"));
+            }
+            machine.cpus = cpus;
+        }
+        // `Some(None)` takes the image out.
+        let iso = match changes.iso.as_deref() {
+            None => None,
+            Some("") => Some(None),
+            Some(path) => {
+                let path = PathBuf::from(path);
+                if !path.is_absolute() || !path.is_file() {
+                    return Err(failed(format!("{} is not a file", path.display())));
+                }
+                Some(Some(path))
+            }
+        };
+        let disk = dir.join(machine::DISK);
+        let grow = match changes.disk_gib {
+            None => None,
+            Some(gib) => {
+                const GIB: u64 = 1024 * 1024 * 1024;
+                let (now, _) = disk_sizes(&disk).await;
+                if !(1..=65536).contains(&gib) || u64::from(gib) * GIB <= now {
+                    return Err(failed(format!("the disk only grows: it has {} GiB", now / GIB)));
+                }
+                Some(gib)
+            }
+        };
+        let hardware = hardware_of(machine.hardware, (&changes).into())?;
+        let mut new_vars = None;
+        let mut drop_vars = false;
+        if hardware != machine.hardware {
+            if hardware.tpm && !machine.hardware.tpm {
+                which("swtpm")?;
+            }
+            if hardware.chipset() != machine.hardware.chipset() {
+                machine.machine_type = machine_type_of(&machine.arch, hardware.chipset()).await?;
+            }
+            if hardware.firmware != machine.hardware.firmware || machine.firmware.is_none() {
+                let uefi = find_firmware(&machine.machine_type, hardware.firmware)?;
+                drop_vars = uefi.is_none() && machine.firmware.is_some();
+                if uefi.is_some() && machine.firmware.is_none() {
+                    new_vars.clone_from(&uefi);
+                }
+                machine.firmware = uefi.map(|uefi| Firmware {
+                    code: uefi.code,
+                    code_format: uefi.code_format,
+                });
+            }
+        }
+
+        if let Some(gib) = grow {
+            let size = format!("{gib}G");
+            run(&which("qemu-img")?, &[
+                OsStr::new("resize"),
+                OsStr::new("-q"),
+                OsStr::new("-f"),
+                OsStr::new("qcow2"),
+                disk.as_os_str(),
+                OsStr::new(&size),
+            ])
+            .await?;
+        }
+        if let Some(uefi) = &new_vars {
+            create_efivars(&dir, uefi).await?;
+        }
+        // Turning the TPM off leaves its directory: the keys in it are the guest's.
+        if hardware.tpm && !dir.join(machine::TPM_STATE).exists() {
+            create_tpm_state(&dir)?;
+        }
+        machine.hardware = hardware;
+        if let Some(iso) = iso {
+            if let Some(qmp) = &live {
+                let medium = match &iso {
+                    Some(path) => {
+                        qmp.execute(
+                            "blockdev-change-medium",
+                            Some(json!({
+                                "id": qemu::CDROM,
+                                "filename": path.to_string_lossy(),
+                                "format": "raw",
+                                "read-only-mode": "read-only",
+                            })),
+                        )
+                        .await
+                    }
+                    // The guest may hold the tray locked; the drive is emptied all the same.
+                    None => qmp.execute("eject", Some(json!({ "id": qemu::CDROM, "force": true }))).await,
+                };
+                medium.map_err(failed)?;
+            }
+            machine.iso = iso;
+        }
+        self.shared.dirs.save(&machine).map_err(failed)?;
+        if drop_vars {
+            let vars = dir.join(machine::EFIVARS);
+            if let Err(error) = std::fs::remove_file(&vars) {
+                tracing::error!("cannot remove {}: {error}", vars.display());
+            }
+        }
+        tracing::info!("machine {} changed", machine.name);
+        self.shared.emit_machines().await;
+        Ok(())
+    }
+
     async fn set_group(&self, uuid: String, group: String) -> fdo::Result<()> {
         let mut machine = self.load(&uuid)?;
         let group = normalize_group(&group)?;
@@ -420,7 +588,7 @@ impl Manager {
         if !(1..=65536).contains(&disk_gib) || !(64..=1_048_576).contains(&memory_mib) || !(1..=256).contains(&cpus) {
             return Err(failed("disk, memory or processors out of range"));
         }
-        let hardware = hardware_of(template, &options)?;
+        let hardware = hardware_of(template.hardware, (&options).into())?;
         let iso = match options.iso.filter(|iso| !iso.is_empty()) {
             None => None,
             Some(iso) => {
@@ -436,22 +604,8 @@ impl Manager {
             which("swtpm")?;
         }
 
-        let emulator = which(&qemu::binary(ARCH))?;
-        let help = run(&emulator, &[OsStr::new("-machine"), OsStr::new("help")]).await?;
-        let alias = hardware.chipset().alias();
-        let machine_type = qemu::resolve_alias(&help, alias)
-            .ok_or_else(|| failed(format!("this QEMU has no {alias} machine")))?;
-        let uefi = match hardware.firmware {
-            Boot::Bios => None,
-            boot => {
-                let secure_boot = boot == Boot::UefiSecureBoot;
-                let uefi = firmware::find_uefi(&firmware::search_dirs(), ARCH, &machine_type, secure_boot);
-                Some(uefi.ok_or_else(|| {
-                    let kind = if secure_boot { "Secure Boot UEFI" } else { "UEFI" };
-                    failed(format!("no {kind} firmware for {ARCH} {machine_type}; install edk2-ovmf"))
-                })?)
-            }
-        };
+        let machine_type = machine_type_of(ARCH, hardware.chipset()).await?;
+        let uefi = find_firmware(&machine_type, hardware.firmware)?;
 
         let machine = Machine {
             name,
@@ -683,22 +837,60 @@ impl Manager {
     }
 }
 
-/// A template's hardware with the options laid over it.
-fn hardware_of(template: &Template, options: &CreateOptions) -> fdo::Result<Hardware> {
+/// The hardware values of a request as the bus carries them: the strings of
+/// `qvirt_lib::hardware`.
+#[derive(Clone, Copy)]
+struct HardwareFields<'a> {
+    firmware: Option<&'a String>,
+    disk_bus: Option<&'a String>,
+    nic: Option<&'a String>,
+    video: Option<&'a String>,
+    usb: Option<&'a String>,
+    tpm: Option<bool>,
+}
+
+impl<'a> From<&'a CreateOptions> for HardwareFields<'a> {
+    fn from(options: &'a CreateOptions) -> Self {
+        Self {
+            firmware: options.firmware.as_ref(),
+            disk_bus: options.disk_bus.as_ref(),
+            nic: options.nic.as_ref(),
+            video: options.video.as_ref(),
+            usb: options.usb.as_ref(),
+            tpm: options.tpm,
+        }
+    }
+}
+
+impl<'a> From<&'a MachineChanges> for HardwareFields<'a> {
+    fn from(changes: &'a MachineChanges) -> Self {
+        Self {
+            firmware: changes.firmware.as_ref(),
+            disk_bus: changes.disk_bus.as_ref(),
+            nic: changes.nic.as_ref(),
+            video: changes.video.as_ref(),
+            usb: changes.usb.as_ref(),
+            tpm: changes.tpm,
+        }
+    }
+}
+
+/// `base` with the request's hardware laid over it: a template's for a new machine, the
+/// machine's own for a change.
+fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardware> {
     fn pick<T>(text: Option<&String>, parse: fn(&str) -> Option<T>, what: &str, default: T) -> fdo::Result<T> {
         match text {
             None => Ok(default),
             Some(text) => parse(text).ok_or_else(|| failed(format!("unknown {what} '{text}'"))),
         }
     }
-    let base = template.hardware;
     let hardware = Hardware {
-        firmware: pick(options.firmware.as_ref(), Boot::parse, "firmware", base.firmware)?,
-        disk_bus: pick(options.disk_bus.as_ref(), DiskBus::parse, "disk bus", base.disk_bus)?,
-        nic: pick(options.nic.as_ref(), Nic::parse, "network card", base.nic)?,
-        video: pick(options.video.as_ref(), Video::parse, "video", base.video)?,
-        usb: pick(options.usb.as_ref(), Usb::parse, "USB controller", base.usb)?,
-        tpm: options.tpm.unwrap_or(base.tpm),
+        firmware: pick(fields.firmware, Boot::parse, "firmware", base.firmware)?,
+        disk_bus: pick(fields.disk_bus, DiskBus::parse, "disk bus", base.disk_bus)?,
+        nic: pick(fields.nic, Nic::parse, "network card", base.nic)?,
+        video: pick(fields.video, Video::parse, "video", base.video)?,
+        usb: pick(fields.usb, Usb::parse, "USB controller", base.usb)?,
+        tpm: fields.tpm.unwrap_or(base.tpm),
         ..base
     };
     match hardware.conflict() {
@@ -706,6 +898,21 @@ fn hardware_of(template: &Template, options: &CreateOptions) -> fdo::Result<Hard
             "UEFI needs a SATA or VirtIO disk: an IDE disk makes an i440FX machine, which boots BIOS",
         )),
         None => Ok(hardware),
+    }
+}
+
+/// Whether a machine in `state` takes `changes`: a stopped one takes everything, one with a QEMU
+/// its name, system and image, a saved one its name and system - its state belongs to its
+/// hardware and to the image in its drive.
+fn allowed(state: State, changes: &MachineChanges) -> Result<(), &'static str> {
+    match state {
+        State::Running | State::Paused if changes.needs_stopped() => {
+            Err("the machine is running: stop it to change its memory, processors, disk or hardware")
+        }
+        State::Saved if changes.needs_stopped() || changes.iso.is_some() => {
+            Err("the machine has a saved state: start it or discard the state first")
+        }
+        _ => Ok(()),
     }
 }
 
@@ -814,4 +1021,28 @@ async fn run(program: &Path, args: &[&OsStr]) -> fdo::Result<String> {
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use qvirt_lib::{MachineChanges, State};
+
+    use super::allowed;
+
+    #[test]
+    fn what_a_machine_takes_in_each_state() {
+        let name = MachineChanges { name: Some("b".into()), os: Some("debian".into()), ..MachineChanges::default() };
+        let iso = MachineChanges { iso: Some(String::new()), ..MachineChanges::default() };
+        let memory = MachineChanges { memory_mib: Some(1024), ..MachineChanges::default() };
+        let bus = MachineChanges { disk_bus: Some("sata".into()), ..MachineChanges::default() };
+        for changes in [&name, &iso, &memory, &bus] {
+            assert_eq!(allowed(State::Stopped, changes), Ok(()));
+        }
+        for state in [State::Running, State::Paused] {
+            assert!(allowed(state, &name).is_ok() && allowed(state, &iso).is_ok());
+            assert!(allowed(state, &memory).is_err() && allowed(state, &bus).is_err());
+        }
+        assert!(allowed(State::Saved, &name).is_ok());
+        assert!(allowed(State::Saved, &iso).is_err() && allowed(State::Saved, &memory).is_err());
+    }
 }

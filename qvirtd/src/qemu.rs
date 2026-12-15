@@ -35,8 +35,8 @@ pub struct Host<'a> {
 /// No defaults (`-nodefaults`): every device the guest sees is named here, as the machine's
 /// `[hardware]` says. The firmware, the disk and the ISO are `-blockdev` nodes; the disk boots
 /// first, the ISO second, so an installed system starts from its disk while the ISO is still
-/// attached. The default hardware gives the command line every machine had before there was a
-/// choice, so a state saved then still loads.
+/// attached. The CD drive `cdrom` is there with no ISO too, empty, so that an image can go in
+/// while the machine runs.
 #[allow(clippy::too_many_lines)] // one device after another, in the order QEMU gets them
 pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     let hardware = machine.hardware;
@@ -96,19 +96,14 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     push(&["-blockdev", &format!("driver=file,node-name=disk-file,filename={disk}")]);
     push(&["-blockdev", "driver=qcow2,node-name=disk,file=disk-file"]);
     // On q35 the ide buses are the AHCI ports, on i440FX the PIIX channels: the disk takes the
-    // first, the ISO the second. A virtio disk leaves the ISO to the first free port.
-    let (disk_device, cd_device) = match hardware.disk_bus {
-        DiskBus::Virtio => ("virtio-blk-pci,drive=disk,bootindex=1", "ide-cd,drive=cd,bootindex=2"),
-        DiskBus::Sata => (
-            "ide-hd,drive=disk,bus=ide.0,bootindex=1",
-            "ide-cd,drive=cd,bus=ide.1,bootindex=2",
-        ),
-        DiskBus::Ide => (
-            "ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1",
-            "ide-cd,drive=cd,bus=ide.1,unit=0,bootindex=2",
-        ),
+    // first, the CD drive the second. A virtio disk leaves the drive to the first free port.
+    let (disk_device, cd_place) = match hardware.disk_bus {
+        DiskBus::Virtio => ("virtio-blk-pci,drive=disk,bootindex=1", ""),
+        DiskBus::Sata => ("ide-hd,drive=disk,bus=ide.0,bootindex=1", ",bus=ide.1"),
+        DiskBus::Ide => ("ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1", ",bus=ide.1,unit=0"),
     };
     push(&["-device", disk_device]);
+    let mut cd_medium = "";
     if let Some(iso) = &machine.iso {
         let iso = escape(&iso.to_string_lossy());
         push(&[
@@ -116,8 +111,9 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
             &format!("driver=file,node-name=cd-file,filename={iso},read-only=on"),
         ]);
         push(&["-blockdev", "driver=raw,node-name=cd,file=cd-file,read-only=on"]);
-        push(&["-device", cd_device]);
+        cd_medium = ",drive=cd";
     }
+    push(&["-device", &format!("ide-cd,id={CDROM}{cd_medium}{cd_place},bootindex=2")]);
 
     // NAT through QEMU itself; no boot ROM, so the firmware does not try the network.
     push(&["-netdev", "user,id=net0"]);
@@ -162,6 +158,9 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     }
     args
 }
+
+/// The CD drive's id, which QMP's medium commands name.
+pub const CDROM: &str = "cdrom";
 
 /// The Hyper-V enlightenments a Windows guest gets under KVM: what QEMU's documentation
 /// recommends for Windows, without the ones that need a host feature to be present.
@@ -281,7 +280,7 @@ mod tests {
             values(&args, "-device"),
             [
                 "virtio-blk-pci,drive=disk,bootindex=1",
-                "ide-cd,drive=cd,bootindex=2",
+                "ide-cd,id=cdrom,drive=cd,bootindex=2",
                 "virtio-net-pci,netdev=net0,romfile=",
                 "virtio-vga",
                 "qemu-xhci,id=usb",
@@ -317,7 +316,7 @@ mod tests {
             values(&args, "-device"),
             [
                 "ide-hd,drive=disk,bus=ide.0,bootindex=1",
-                "ide-cd,drive=cd,bus=ide.1,bootindex=2",
+                "ide-cd,id=cdrom,drive=cd,bus=ide.1,bootindex=2",
                 "e1000e,netdev=net0,romfile=",
                 "VGA",
                 "qemu-xhci,id=usb",
@@ -348,7 +347,7 @@ mod tests {
             values(&args, "-device"),
             [
                 "ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1",
-                "ide-cd,drive=cd,bus=ide.1,unit=0,bootindex=2",
+                "ide-cd,id=cdrom,drive=cd,bus=ide.1,unit=0,bootindex=2",
                 "rtl8139,netdev=net0,romfile=",
                 "cirrus-vga",
                 "piix3-usb-uhci,id=usb",
@@ -368,7 +367,9 @@ mod tests {
         let args = args(&machine(None), &host(false));
         assert_eq!(values(&args, "-accel"), ["tcg"]);
         assert_eq!(values(&args, "-cpu"), ["max"]);
-        assert!(!args.iter().any(|arg| arg.contains("ide-cd") || arg.contains("cd-file")));
+        // The drive is there, empty.
+        assert!(values(&args, "-device").contains(&"ide-cd,id=cdrom,bootindex=2"));
+        assert!(!args.iter().any(|arg| arg.contains("cd-file") || arg.contains("drive=cd")));
     }
 
     #[test]
