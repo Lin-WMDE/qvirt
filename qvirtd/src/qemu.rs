@@ -125,6 +125,7 @@ mod tests {
     fn machine(iso: Option<&str>) -> Machine {
         Machine {
             name: "alpine, test".into(),
+            group: String::new(),
             uuid: "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90".into(),
             arch: "x86_64".into(),
             machine_type: "pc-q35-11.1".into(),

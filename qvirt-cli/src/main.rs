@@ -13,10 +13,12 @@ const USAGE: &str = "\
 Usage: qvirt COMMAND [ARGUMENTS]
 
 Commands:
-  list            the machines and whether they run
-  create NAME [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N]
+  list            the machines, their groups and whether they run
+  create NAME [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N]
                   a new machine; 20 GiB of disk, 2048 MiB of memory and 2 processors
                   unless given
+  move NAME GROUP put a machine in a group, a path such as Work/Servers; \"\" or / is
+                  the top level
   delete NAME     delete a stopped machine with its disk
   start NAME      start a machine
   stop NAME       ask the guest to power off, as the power button does
@@ -35,11 +37,13 @@ enum Command {
     List,
     Create {
         name: String,
+        group: String,
         iso: Option<PathBuf>,
         disk_gib: u32,
         memory_mib: u32,
         cpus: u32,
     },
+    Move(String, String),
     Delete(String),
     Start(String),
     Stop(String),
@@ -93,11 +97,12 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
         "list" => Command::List,
         "create" => {
             let name = args.next().ok_or("create needs a name")?;
-            let (mut iso, mut disk_gib, mut memory_mib, mut cpus) =
-                (None, DEFAULT_DISK_GIB, DEFAULT_MEMORY_MIB, DEFAULT_CPUS);
+            let (mut group, mut iso, mut disk_gib, mut memory_mib, mut cpus) =
+                (String::new(), None, DEFAULT_DISK_GIB, DEFAULT_MEMORY_MIB, DEFAULT_CPUS);
             while let Some(option) = args.next() {
                 let value = args.next().ok_or_else(|| format!("{option} needs a value"))?;
                 match option.as_str() {
+                    "--group" => group = value,
                     "--iso" => iso = Some(PathBuf::from(value)),
                     "--disk" => disk_gib = number(&option, &value)?,
                     "--memory" => memory_mib = number(&option, &value)?,
@@ -107,11 +112,17 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             }
             return Ok(Command::Create {
                 name,
+                group,
                 iso,
                 disk_gib,
                 memory_mib,
                 cpus,
             });
+        }
+        "move" => {
+            let name = args.next().ok_or("move needs a machine name")?;
+            let group = args.next().ok_or("move needs a group")?;
+            Command::Move(name, group)
         }
         "delete" | "start" | "stop" | "kill" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
@@ -149,19 +160,27 @@ async fn execute(command: Command) -> Result<(), String> {
         Command::Ping => println!("qvirtd {}", manager.version().await.map_err(call)?),
         Command::List => {
             let machines = manager.list_machines().await.map_err(call)?;
-            let width = machines
-                .iter()
-                .map(|machine| machine.name.chars().count())
-                .max()
-                .unwrap_or(0)
-                .max("NAME".len());
-            println!("{:width$}  {:7}  UUID", "NAME", "STATE");
+            let column = |name: &str, get: fn(&qvirt_lib::MachineInfo) -> &str| {
+                machines
+                    .iter()
+                    .map(|machine| get(machine).chars().count())
+                    .max()
+                    .unwrap_or(0)
+                    .max(name.len())
+            };
+            let width = column("NAME", |machine| &machine.name);
+            let group_width = column("GROUP", |machine| &machine.group);
+            println!("{:width$}  {:group_width$}  {:7}  UUID", "NAME", "GROUP", "STATE");
             for machine in machines {
-                println!("{:width$}  {:7}  {}", machine.name, machine.state, machine.uuid);
+                println!(
+                    "{:width$}  {:group_width$}  {:7}  {}",
+                    machine.name, machine.group, machine.state, machine.uuid
+                );
             }
         }
         Command::Create {
             name,
+            group,
             iso,
             disk_gib,
             memory_mib,
@@ -176,11 +195,15 @@ async fn execute(command: Command) -> Result<(), String> {
                 None => String::new(),
             };
             let uuid = manager
-                .create_machine(&name, &iso, disk_gib, memory_mib, cpus)
+                .create_machine(&name, &group, &iso, disk_gib, memory_mib, cpus)
                 .await
                 .map_err(call)?;
             println!("created {name} ({uuid})");
         }
+        Command::Move(name, group) => manager
+            .set_group(&uuid(&manager, &name).await?, &group)
+            .await
+            .map_err(call)?,
         Command::Delete(name) => manager.delete_machine(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Start(name) => manager.start(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Stop(name) => manager.shutdown(&uuid(&manager, &name).await?).await.map_err(call)?,
@@ -211,9 +234,10 @@ mod tests {
     #[test]
     fn create_takes_its_options_in_any_order() {
         assert_eq!(
-            parse(words("create alpine --memory 512 --iso a.iso --disk 2")),
+            parse(words("create alpine --memory 512 --iso a.iso --group Work/Servers --disk 2")),
             Ok(Command::Create {
                 name: "alpine".into(),
+                group: "Work/Servers".into(),
                 iso: Some("a.iso".into()),
                 disk_gib: 2,
                 memory_mib: 512,
@@ -227,6 +251,15 @@ mod tests {
         assert_eq!(parse(words("start alpine")), Ok(Command::Start("alpine".into())));
         assert!(parse(words("start")).is_err());
         assert!(parse(words("start a b")).is_err());
+    }
+
+    #[test]
+    fn move_takes_a_name_and_a_group() {
+        assert_eq!(
+            parse(words("move alpine Test")),
+            Ok(Command::Move("alpine".into(), "Test".into()))
+        );
+        assert!(parse(words("move alpine")).is_err());
     }
 
     #[test]

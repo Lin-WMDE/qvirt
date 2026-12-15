@@ -14,6 +14,9 @@ pub const EFIVARS: &str = "efivars.qcow2";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     pub name: String,
+    /// The group path, see `qvirt_lib::group`; empty at the top level, and then not written.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     pub uuid: String,
     /// The guest architecture; `x86_64` is the only one so far.
     pub arch: String,
@@ -97,6 +100,21 @@ impl Dirs {
         Machine::from_toml(&text).map_err(|error| format!("{}: {error}", path.display()))
     }
 
+    /// Writes the machine's `machine.toml` whole: a new file renamed over the old one, so a
+    /// failure leaves the old file as it was.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written.
+    pub fn save(&self, machine: &Machine) -> Result<(), String> {
+        let text = machine.to_toml().map_err(|error| error.to_string())?;
+        let dir = self.machine(&machine.uuid);
+        let fresh = dir.join(format!(".{CONFIG}.new"));
+        std::fs::write(&fresh, text)
+            .and_then(|()| std::fs::rename(&fresh, dir.join(CONFIG)))
+            .map_err(|error| format!("cannot write {}: {error}", dir.join(CONFIG).display()))
+    }
+
     /// Every machine that loads, sorted by name. One that does not load is logged and left out.
     pub fn load_all(&self) -> Vec<Machine> {
         let Ok(entries) = std::fs::read_dir(&self.machines) else {
@@ -128,6 +146,7 @@ mod tests {
     fn machine(iso: Option<&str>) -> Machine {
         Machine {
             name: "alpine".into(),
+            group: String::new(),
             uuid: "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90".into(),
             arch: "x86_64".into(),
             machine_type: "pc-q35-11.1".into(),
@@ -148,6 +167,16 @@ mod tests {
             let text = machine.to_toml().unwrap();
             assert_eq!(Machine::from_toml(&text).unwrap(), machine);
         }
+    }
+
+    #[test]
+    fn a_group_is_written_only_when_there_is_one() {
+        let mut machine = machine(None);
+        assert!(!machine.to_toml().unwrap().contains("group"));
+        machine.group = "Робота/Сервери".into();
+        let text = machine.to_toml().unwrap();
+        assert!(text.contains("group = \"Робота/Сервери\""));
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use qvirt_lib::{MachineInfo, OBJECT_PATH, State};
+use qvirt_lib::{MachineDetails, MachineInfo, OBJECT_PATH, State};
 use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -148,9 +148,7 @@ impl Shared {
             vars.as_os_str(),
         ])
         .await?;
-        let text = machine.to_toml().map_err(|error| failed(error.to_string()))?;
-        std::fs::write(dir.join(machine::CONFIG), text)
-            .map_err(|error| failed(format!("cannot write {}: {error}", machine::CONFIG)))
+        self.dirs.save(machine).map_err(failed)
     }
 }
 
@@ -177,13 +175,62 @@ impl Manager {
                 .to_owned(),
                 uuid: machine.uuid,
                 name: machine.name,
+                group: machine.group,
             })
             .collect()
+    }
+
+    async fn machine_details(&self, uuid: String) -> fdo::Result<MachineDetails> {
+        let machine = self.load(&uuid)?;
+        let (disk_bytes, disk_used_bytes) = disk_sizes(&self.shared.dirs.machine(&uuid).join(machine::DISK)).await;
+        Ok(MachineDetails {
+            group: machine.group,
+            cpus: machine.cpus,
+            memory_mib: machine.memory_mib,
+            disk_bytes,
+            disk_used_bytes,
+            iso: machine
+                .iso
+                .map(|iso| iso.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            machine_type: machine.machine_type,
+            firmware: machine.firmware.code.to_string_lossy().into_owned(),
+            arch: machine.arch,
+        })
+    }
+
+    async fn set_group(&self, uuid: String, group: String) -> fdo::Result<()> {
+        let mut machine = self.load(&uuid)?;
+        machine.group = normalize_group(&group)?;
+        self.shared.dirs.save(&machine).map_err(failed)?;
+        tracing::info!("machine {} moved to group '{}'", machine.name, machine.group);
+        self.shared.emit_machines().await;
+        Ok(())
+    }
+
+    async fn log(&self, uuid: String, lines: u32) -> fdo::Result<Vec<String>> {
+        self.load(&uuid)?;
+        let journalctl = which("journalctl")?;
+        let count = lines.clamp(1, 10_000).to_string();
+        let unit = unit::name(&uuid);
+        let output = run(&journalctl, &[
+            OsStr::new("--user"),
+            OsStr::new("--unit"),
+            OsStr::new(&unit),
+            OsStr::new("--lines"),
+            OsStr::new(&count),
+            OsStr::new("--output"),
+            OsStr::new("short-iso"),
+            OsStr::new("--no-pager"),
+        ])
+        .await?;
+        Ok(output.lines().map(str::to_owned).collect())
     }
 
     async fn create_machine(
         &self,
         name: String,
+        group: String,
         iso: String,
         disk_gib: u32,
         memory_mib: u32,
@@ -194,6 +241,7 @@ impl Manager {
         if !machine::valid_name(&name) {
             return Err(failed("the name is empty or too long"));
         }
+        let group = normalize_group(&group)?;
         if self.shared.dirs.load_all().iter().any(|machine| machine.name == name) {
             return Err(failed(format!("a machine named {name} exists")));
         }
@@ -219,6 +267,7 @@ impl Manager {
 
         let machine = Machine {
             name,
+            group,
             uuid: uuid::Uuid::new_v4().to_string(),
             arch: ARCH.to_owned(),
             machine_type,
@@ -347,6 +396,36 @@ impl Manager {
         uuid::Uuid::parse_str(uuid).map_err(|_| failed("not a machine uuid"))?;
         self.shared.dirs.load(uuid).map_err(failed)
     }
+}
+
+fn normalize_group(group: &str) -> fdo::Result<String> {
+    qvirt_lib::group::normalize(group).map_err(|error| match error {
+        qvirt_lib::group::Error::Control => failed("the group has a control character"),
+        qvirt_lib::group::Error::TooLong => failed(format!(
+            "a level of the group is longer than {} characters",
+            qvirt_lib::group::MAX_SEGMENT
+        )),
+    })
+}
+
+/// The disk's size for the guest and what it takes on the host, from `qemu-img info`; zeros
+/// when it cannot be read. `-U`: a running machine holds a lock on its disk.
+async fn disk_sizes(disk: &Path) -> (u64, u64) {
+    let Ok(qemu_img) = which("qemu-img") else {
+        return (0, 0);
+    };
+    let info = run(&qemu_img, &[
+        OsStr::new("info"),
+        OsStr::new("-U"),
+        OsStr::new("--output=json"),
+        disk.as_os_str(),
+    ])
+    .await;
+    let Some(info) = info.ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else {
+        return (0, 0);
+    };
+    let size = |key: &str| info.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    (size("virtual-size"), size("actual-size"))
 }
 
 fn failed(message: impl Into<String>) -> fdo::Error {

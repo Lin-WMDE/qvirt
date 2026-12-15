@@ -5,12 +5,15 @@
 //! one place makes a change to the interface that one side misses fail to compile. A front end
 //! in another language reads the same interface from the daemon's introspection data.
 //!
-//! Also here, for every front end that draws a machine's screen: the key table
-//! ([`keymap`]), the screen buffer ([`framebuffer`]) and, with the `display` feature, the
-//! client of QEMU's D-Bus display ([`display`]).
+//! Also here, for every front end: machine groups ([`group`]) and the tree drawn from them
+//! ([`tree`]); for every front end that draws a machine's screen: the key table ([`keymap`]),
+//! the screen buffer ([`framebuffer`]) and, with the `display` feature, the client of QEMU's
+//! D-Bus display ([`display`]).
 
 pub mod framebuffer;
+pub mod group;
 pub mod keymap;
+pub mod tree;
 
 #[cfg(feature = "display")]
 pub mod display;
@@ -56,13 +59,34 @@ impl State {
     }
 }
 
-/// One machine as `ListMachines` returns it: `(sss)`.
+/// One machine as `ListMachines` returns it: `(ssss)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineInfo {
     pub uuid: String,
     pub name: String,
     /// [`State::as_str`]
     pub state: String,
+    /// The group path, see [`group`]; empty at the top level.
+    pub group: String,
+}
+
+/// What `MachineDetails` returns: `(suuttssss)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct MachineDetails {
+    pub group: String,
+    pub cpus: u32,
+    pub memory_mib: u32,
+    /// The disk's size as the guest sees it, in bytes; 0 if it could not be read.
+    pub disk_bytes: u64,
+    /// What the disk takes on the host, in bytes; 0 if it could not be read.
+    pub disk_used_bytes: u64,
+    /// The ISO's path, or empty.
+    pub iso: String,
+    /// The versioned machine type, `pc-q35-11.1`.
+    pub machine_type: String,
+    /// The UEFI code file.
+    pub firmware: String,
+    pub arch: String,
 }
 
 impl MachineInfo {
@@ -98,15 +122,26 @@ pub trait Manager {
     /// Every machine of the user, sorted by name.
     fn list_machines(&self) -> zbus::Result<Vec<MachineInfo>>;
 
-    /// Creates a machine and returns its uuid. `iso` is an absolute path or empty.
+    /// What the overview of a machine shows.
+    fn machine_details(&self, uuid: &str) -> zbus::Result<MachineDetails>;
+
+    /// Creates a machine and returns its uuid. `group` is a path as [`group::normalize`] takes
+    /// it, `iso` an absolute path or empty.
     fn create_machine(
         &self,
         name: &str,
+        group: &str,
         iso: &str,
         disk_gib: u32,
         memory_mib: u32,
         cpus: u32,
     ) -> zbus::Result<String>;
+
+    /// Moves a machine to another group; the empty path is the top level.
+    fn set_group(&self, uuid: &str, group: &str) -> zbus::Result<()>;
+
+    /// The last `lines` lines of the journal of the machine's QEMU unit.
+    fn log(&self, uuid: &str, lines: u32) -> zbus::Result<Vec<String>>;
 
     /// Deletes a stopped machine with its disk.
     fn delete_machine(&self, uuid: &str) -> zbus::Result<()>;
@@ -126,7 +161,7 @@ pub trait Manager {
     #[zbus(signal)]
     fn state_changed(&self, uuid: &str, state: &str) -> zbus::Result<()>;
 
-    /// A machine was created or deleted.
+    /// A machine was created, deleted or moved to another group.
     #[zbus(signal)]
     fn machines_changed(&self) -> zbus::Result<()>;
 }
