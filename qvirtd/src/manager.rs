@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! `fun.wmde.QVirt.Manager1`: the machines of the user, what runs, and the way to a running
+//! machine's screen. A machine runs while the daemon holds a QMP connection to it; the end of
+//! that connection is the machine stopping.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use qvirt_lib::{MachineInfo, OBJECT_PATH, State};
+use serde_json::json;
+use tokio::process::Command;
+use tokio::sync::Mutex;
+use zbus::fdo;
+use zbus::object_server::SignalEmitter;
+
+use crate::machine::{self, Dirs, Firmware, Machine};
+use crate::qmp::Qmp;
+use crate::{firmware, qemu, unit};
+
+/// The only guest architecture so far.
+const ARCH: &str = "x86_64";
+/// How long a starting QEMU gets to open its monitor.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub struct Manager {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    conn: zbus::Connection,
+    dirs: Dirs,
+    running: Mutex<HashMap<String, Arc<Qmp>>>,
+    /// Numbers the descriptors handed to QEMU, so two displays opened at once do not mix.
+    next_fd: AtomicU64,
+}
+
+impl Manager {
+    pub fn new(conn: zbus::Connection, dirs: Dirs) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                conn,
+                dirs,
+                running: Mutex::new(HashMap::new()),
+                next_fd: AtomicU64::new(1),
+            }),
+        }
+    }
+
+    /// Takes over machines started before this daemon: every one whose monitor answers.
+    pub async fn reattach(&self) {
+        for machine in self.shared.dirs.load_all() {
+            let path = self.shared.dirs.qmp(&machine.uuid);
+            if !path.exists() {
+                continue;
+            }
+            match tokio::time::timeout(Duration::from_secs(2), Qmp::connect(&path)).await {
+                Ok(Ok(qmp)) => {
+                    tracing::info!("machine {} runs, taken over", machine.name);
+                    self.shared.attach(machine.uuid, qmp).await;
+                }
+                _ => tracing::debug!("stale monitor of {}", machine.name),
+            }
+        }
+    }
+}
+
+impl Shared {
+    async fn attach(self: &Arc<Self>, uuid: String, qmp: Arc<Qmp>) {
+        self.running.lock().await.insert(uuid.clone(), qmp.clone());
+        let shared = self.clone();
+        let watched = uuid.clone();
+        tokio::spawn(async move {
+            qmp.closed().await;
+            let mut running = shared.running.lock().await;
+            if running.get(&watched).is_some_and(|held| Arc::ptr_eq(held, &qmp)) {
+                running.remove(&watched);
+            }
+            drop(running);
+            shared.emit_state(&watched, State::Stopped).await;
+        });
+        self.emit_state(&uuid, State::Running).await;
+    }
+
+    async fn qmp(&self, uuid: &str) -> fdo::Result<Arc<Qmp>> {
+        self.running
+            .lock()
+            .await
+            .get(uuid)
+            .cloned()
+            .ok_or_else(|| failed("the machine is not running"))
+    }
+
+    async fn emit_state(&self, uuid: &str, state: State) {
+        let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
+            Ok(emitter) => Manager::state_changed(&emitter, uuid, state.as_str()).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = sent {
+            tracing::warn!("StateChanged not sent: {error}");
+        }
+    }
+
+    async fn emit_machines(&self) {
+        let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
+            Ok(emitter) => Manager::machines_changed(&emitter).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = sent {
+            tracing::warn!("MachinesChanged not sent: {error}");
+        }
+    }
+
+    /// Creates the machine's files; the caller removes the directory on failure.
+    async fn build(&self, machine: &Machine, dir: &Path, disk_gib: u32, uefi: &firmware::Uefi) -> fdo::Result<()> {
+        let qemu_img = which("qemu-img")?;
+        let disk = dir.join(machine::DISK);
+        let size = format!("{disk_gib}G");
+        run(&qemu_img, &[
+            OsStr::new("create"),
+            OsStr::new("-q"),
+            OsStr::new("-f"),
+            OsStr::new("qcow2"),
+            disk.as_os_str(),
+            OsStr::new(&size),
+        ])
+        .await?;
+        // The variables are the machine's own copy of the template, in qcow2 from the start:
+        // savevm refuses a machine with any writable block device that is not qcow2.
+        let vars = dir.join(machine::EFIVARS);
+        run(&qemu_img, &[
+            OsStr::new("convert"),
+            OsStr::new("-q"),
+            OsStr::new("-f"),
+            OsStr::new(&uefi.vars_format),
+            OsStr::new("-O"),
+            OsStr::new("qcow2"),
+            uefi.vars_template.as_os_str(),
+            vars.as_os_str(),
+        ])
+        .await?;
+        let text = machine.to_toml().map_err(|error| failed(error.to_string()))?;
+        std::fs::write(dir.join(machine::CONFIG), text)
+            .map_err(|error| failed(format!("cannot write {}: {error}", machine::CONFIG)))
+    }
+}
+
+#[zbus::interface(name = "fun.wmde.QVirt.Manager1")]
+impl Manager {
+    #[allow(clippy::unused_self)] // the macro needs a method, not an associated function
+    fn version(&self) -> String {
+        env!("CARGO_PKG_VERSION").to_owned()
+    }
+
+    async fn list_machines(&self) -> Vec<MachineInfo> {
+        let running = self.shared.running.lock().await;
+        self.shared
+            .dirs
+            .load_all()
+            .into_iter()
+            .map(|machine| MachineInfo {
+                state: if running.contains_key(&machine.uuid) {
+                    State::Running
+                } else {
+                    State::Stopped
+                }
+                .as_str()
+                .to_owned(),
+                uuid: machine.uuid,
+                name: machine.name,
+            })
+            .collect()
+    }
+
+    async fn create_machine(
+        &self,
+        name: String,
+        iso: String,
+        disk_gib: u32,
+        memory_mib: u32,
+        cpus: u32,
+    ) -> fdo::Result<String> {
+        let name = name.trim().to_owned();
+        if !machine::valid_name(&name) {
+            return Err(failed("the name is empty or too long"));
+        }
+        if self.shared.dirs.load_all().iter().any(|machine| machine.name == name) {
+            return Err(failed(format!("a machine named {name} exists")));
+        }
+        if !(1..=65536).contains(&disk_gib) || !(64..=1_048_576).contains(&memory_mib) || !(1..=256).contains(&cpus) {
+            return Err(failed("disk, memory or processors out of range"));
+        }
+        let iso = if iso.is_empty() {
+            None
+        } else {
+            let iso = PathBuf::from(iso);
+            if !iso.is_absolute() || !iso.is_file() {
+                return Err(failed(format!("{} is not a file", iso.display())));
+            }
+            Some(iso)
+        };
+
+        let emulator = which(&qemu::binary(ARCH))?;
+        let help = run(&emulator, &[OsStr::new("-machine"), OsStr::new("help")]).await?;
+        let machine_type = qemu::resolve_alias(&help, "q35")
+            .ok_or_else(|| failed("this QEMU has no q35 machine"))?;
+        let uefi = firmware::find_uefi(&firmware::search_dirs(), ARCH, &machine_type)
+            .ok_or_else(|| failed(format!("no UEFI firmware for {ARCH} {machine_type}; install edk2-ovmf")))?;
+
+        let machine = Machine {
+            name,
+            uuid: uuid::Uuid::new_v4().to_string(),
+            arch: ARCH.to_owned(),
+            machine: machine_type,
+            cpus,
+            memory_mib,
+            iso,
+            firmware: Firmware {
+                code: uefi.code.clone(),
+                code_format: uefi.code_format.clone(),
+            },
+        };
+        let dir = self.shared.dirs.machine(&machine.uuid);
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
+        if let Err(error) = self.shared.build(&machine, &dir, disk_gib, &uefi).await {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(error);
+        }
+        tracing::info!("machine {} created as {}", machine.name, machine.uuid);
+        self.shared.emit_machines().await;
+        Ok(machine.uuid)
+    }
+
+    async fn delete_machine(&self, uuid: String) -> fdo::Result<()> {
+        let machine = self.load(&uuid)?;
+        if self.shared.running.lock().await.contains_key(&uuid) {
+            return Err(failed("the machine is running"));
+        }
+        let dir = self.shared.dirs.machine(&uuid);
+        std::fs::remove_dir_all(&dir)
+            .map_err(|error| failed(format!("cannot delete {}: {error}", dir.display())))?;
+        tracing::info!("machine {} deleted", machine.name);
+        self.shared.emit_machines().await;
+        Ok(())
+    }
+
+    async fn start(&self, uuid: String) -> fdo::Result<()> {
+        let machine = self.load(&uuid)?;
+        if self.shared.running.lock().await.contains_key(&uuid) {
+            return Err(failed("the machine is running"));
+        }
+        let dirs = &self.shared.dirs;
+        let qmp_path = dirs.qmp(&uuid);
+        std::fs::create_dir_all(dirs.runtime(&uuid))
+            .map_err(|error| failed(format!("cannot create the runtime directory: {error}")))?;
+        // A socket left by a QEMU that died would be taken for the new one.
+        let _ = std::fs::remove_file(&qmp_path);
+
+        let dir = dirs.machine(&uuid);
+        let host = qemu::Host {
+            dir: &dir,
+            qmp: &qmp_path,
+            kvm: qemu::kvm_usable(),
+        };
+        let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
+        argv.extend(qemu::args(&machine, &host));
+        unit::start(&self.shared.conn, &uuid, &format!("QVirt machine {}", machine.name), &argv)
+            .await
+            .map_err(|error| failed(format!("systemd did not start {}: {error}", unit::name(&uuid))))?;
+
+        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+        let qmp = loop {
+            match Qmp::connect(&qmp_path).await {
+                Ok(qmp) => break qmp,
+                Err(error) if tokio::time::Instant::now() >= deadline => {
+                    return Err(failed(format!(
+                        "QEMU did not open its monitor ({error}); see journalctl --user -u {}",
+                        unit::name(&uuid)
+                    )));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        };
+        tracing::info!("machine {} started, kvm {}", machine.name, host.kvm);
+        self.shared.attach(uuid, qmp).await;
+        Ok(())
+    }
+
+    async fn shutdown(&self, uuid: String) -> fdo::Result<()> {
+        let qmp = self.shared.qmp(&uuid).await?;
+        qmp.execute("system_powerdown", None).await.map_err(failed)?;
+        Ok(())
+    }
+
+    async fn power_off(&self, uuid: String) -> fdo::Result<()> {
+        let qmp = self.shared.qmp(&uuid).await?;
+        // QEMU may close the monitor before it answers; either way it is gone.
+        let _ = qmp.execute("quit", None).await;
+        Ok(())
+    }
+
+    async fn open_display(&self, uuid: String) -> fdo::Result<zbus::OwnedFd> {
+        let qmp = self.shared.qmp(&uuid).await?;
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair()
+            .map_err(|error| failed(format!("cannot create a socket pair: {error}")))?;
+        let name = format!("qvirt-display-{}", self.shared.next_fd.fetch_add(1, Ordering::Relaxed));
+        qmp.execute_with_fd("getfd", Some(json!({ "fdname": name })), ours.as_fd())
+            .await
+            .map_err(failed)?;
+        // QEMU has its own copy now.
+        drop(ours);
+        qmp.execute(
+            "add_client",
+            Some(json!({ "protocol": "@dbus-display", "fdname": name })),
+        )
+        .await
+        .map_err(failed)?;
+        Ok(std::os::fd::OwnedFd::from(theirs).into())
+    }
+
+    #[zbus(signal)]
+    async fn state_changed(emitter: &SignalEmitter<'_>, uuid: &str, state: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn machines_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+impl Manager {
+    fn load(&self, uuid: &str) -> fdo::Result<Machine> {
+        // A uuid and nothing else, so it cannot point outside the machines directory.
+        uuid::Uuid::parse_str(uuid).map_err(|_| failed("not a machine uuid"))?;
+        self.shared.dirs.load(uuid).map_err(failed)
+    }
+}
+
+fn failed(message: impl Into<String>) -> fdo::Error {
+    fdo::Error::Failed(message.into())
+}
+
+/// The absolute path of `program` on `PATH`: systemd wants one for `ExecStart`.
+fn which(program: &str) -> fdo::Result<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin".into());
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| failed(format!("{program} is not installed")))
+}
+
+/// Runs a program to its end and returns what it printed.
+async fn run(program: &Path, args: &[&OsStr]) -> fdo::Result<String> {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .await
+        .map_err(|error| failed(format!("cannot run {}: {error}", program.display())))?;
+    if !output.status.success() {
+        return Err(failed(format!(
+            "{} failed: {}",
+            program.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}

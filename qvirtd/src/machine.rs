@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A machine on disk: `~/.qvirt/machines/<uuid>/` holds `machine.toml`, the disk and the UEFI
+//! variables. What runs lives apart, under `$XDG_RUNTIME_DIR/qvirt/<uuid>/`.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const CONFIG: &str = "machine.toml";
+pub const DISK: &str = "disk.qcow2";
+pub const EFIVARS: &str = "efivars.qcow2";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Machine {
+    pub name: String,
+    pub uuid: String,
+    /// The guest architecture; `x86_64` is the only one so far.
+    pub arch: String,
+    /// The machine type with its version, `pc-q35-11.1`: fixed when the machine is created, so
+    /// a newer QEMU does not change the guest's hardware.
+    pub machine: String,
+    pub cpus: u32,
+    pub memory_mib: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iso: Option<PathBuf>,
+    // A table: TOML wants it after every plain value.
+    pub firmware: Firmware,
+}
+
+/// The UEFI code the machine boots; its variables are the machine's own `efivars.qcow2`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Firmware {
+    pub code: PathBuf,
+    pub code_format: String,
+}
+
+impl Machine {
+    /// # Errors
+    ///
+    /// Never for a machine built here; the error is TOML's own.
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string(self)
+    }
+
+    /// # Errors
+    ///
+    /// The text is not a machine.
+    pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+}
+
+/// Where machines and their running state live.
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    /// `~/.qvirt/machines`
+    pub machines: PathBuf,
+    /// `$XDG_RUNTIME_DIR/qvirt`
+    pub runtime: PathBuf,
+}
+
+impl Dirs {
+    /// # Errors
+    ///
+    /// `HOME` or `XDG_RUNTIME_DIR` is not set.
+    pub fn from_env() -> Result<Self, String> {
+        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+        Ok(Self {
+            machines: Path::new(&home).join(".qvirt").join("machines"),
+            runtime: Path::new(&runtime).join("qvirt"),
+        })
+    }
+
+    pub fn machine(&self, uuid: &str) -> PathBuf {
+        self.machines.join(uuid)
+    }
+
+    pub fn runtime(&self, uuid: &str) -> PathBuf {
+        self.runtime.join(uuid)
+    }
+
+    pub fn qmp(&self, uuid: &str) -> PathBuf {
+        self.runtime(uuid).join("qmp.sock")
+    }
+
+    /// # Errors
+    ///
+    /// The file cannot be read or is not a machine.
+    pub fn load(&self, uuid: &str) -> Result<Machine, String> {
+        let path = self.machine(uuid).join(CONFIG);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        Machine::from_toml(&text).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// Every machine that loads, sorted by name. One that does not load is logged and left out.
+    pub fn load_all(&self) -> Vec<Machine> {
+        let Ok(entries) = std::fs::read_dir(&self.machines) else {
+            return Vec::new();
+        };
+        let mut machines: Vec<Machine> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let uuid = entry.file_name().into_string().ok()?;
+                self.load(&uuid)
+                    .inspect_err(|error| tracing::warn!("machine left out: {error}"))
+                    .ok()
+            })
+            .collect();
+        machines.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.uuid.cmp(&b.uuid)));
+        machines
+    }
+}
+
+/// A name a machine may take: not blank, no control characters, at most 64 characters.
+pub fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Firmware, Machine, valid_name};
+
+    fn machine(iso: Option<&str>) -> Machine {
+        Machine {
+            name: "alpine".into(),
+            uuid: "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90".into(),
+            arch: "x86_64".into(),
+            machine: "pc-q35-11.1".into(),
+            cpus: 2,
+            memory_mib: 512,
+            iso: iso.map(Into::into),
+            firmware: Firmware {
+                code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
+                code_format: "raw".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_machine_survives_its_file() {
+        for iso in [None, Some("/home/u/alpine.iso")] {
+            let machine = machine(iso);
+            let text = machine.to_toml().unwrap();
+            assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+        }
+    }
+
+    #[test]
+    fn the_file_reads_as_written_by_hand() {
+        let text = r#"
+            name = "alpine"
+            uuid = "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"
+            arch = "x86_64"
+            machine = "pc-q35-11.1"
+            cpus = 2
+            memory_mib = 512
+
+            [firmware]
+            code = "/usr/share/edk2/x64/OVMF_CODE.4m.fd"
+            code_format = "raw"
+        "#;
+        assert_eq!(Machine::from_toml(text).unwrap(), machine(None));
+    }
+
+    #[test]
+    fn names() {
+        assert!(valid_name("Alpine 3.21, тест"));
+        assert!(!valid_name(""));
+        assert!(!valid_name("   "));
+        assert!(!valid_name("a\nb"));
+        assert!(!valid_name(&"x".repeat(65)));
+    }
+}

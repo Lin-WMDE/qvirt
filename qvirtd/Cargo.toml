@@ -7,7 +7,14 @@ license.workspace = true
 
 [dependencies]
 qvirt-lib.workspace = true
-zbus = { workspace = true, features = ["service"] }
-tokio.workspace = true
+zbus = { workspace = true, features = ["proxy", "service"] }
+tokio = { workspace = true, features = ["net", "io-util", "process", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The version the rest of the stack already resolves to.
+toml = "0.5"
+uuid = { version = "1", features = ["v4"] }
+# sendmsg with SCM_RIGHTS: QMP's getfd takes the descriptor that way.
+rustix = { version = "1", features = ["net"] }
