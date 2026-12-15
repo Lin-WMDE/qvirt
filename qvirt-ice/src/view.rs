@@ -57,7 +57,7 @@ impl App {
         for section in Section::ALL {
             let (icon, name) = match section {
                 Section::Overview => ("utilities-system-monitor", fl!("section-overview")),
-                Section::Screen => ("preferences-desktop-display", fl!("section-screen")),
+                Section::Screen => ("desktop", fl!("section-screen")),
                 Section::Log => ("utilities-log-viewer", fl!("section-log")),
             };
             sections = sections.push(sidebar::entry(
