@@ -72,6 +72,15 @@ impl MachineInfo {
     }
 }
 
+/// What went wrong, for a person: the daemon's own message when it refused a call.
+#[must_use]
+pub fn describe(error: &zbus::Error) -> String {
+    match error {
+        zbus::Error::MethodError(_, Some(detail), _) => detail.clone(),
+        other => other.to_string(),
+    }
+}
+
 // The macro takes literals only, so the three values above are spelled out again here; the
 // test below keeps the two copies in step.
 #[zbus::proxy(

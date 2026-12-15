@@ -8,8 +8,6 @@
 #   wmde-qvirt  the window for WMDE on libcosmic, a client of the daemon
 # Only the WMDE front end carries the wmde- prefix: the daemon, and the GTK, Qt and web
 # front ends to come, are meant for other desktops too.
-#
-# No QEMU in depends yet: nothing starts a machine so far.
 pkgbase=wmde-qvirt
 pkgname=('qvirt' 'wmde-qvirt')
 pkgver=0.1.0
@@ -48,8 +46,13 @@ check() {
 
 package_qvirt() {
   pkgdesc="QVirt - virtual machines on QEMU: the daemon and the command line"
-  # dbus and systemd: the session bus activates the daemon as a systemd user unit.
-  depends=('glibc' 'gcc-libs' 'dbus' 'systemd')
+  # dbus and systemd: the session bus activates the daemon as a systemd user unit, and every
+  # machine runs in a transient unit of the user's manager.
+  # QEMU: x86_64 guests with a virtio-vga screen shown over the D-Bus display; edk2-ovmf is
+  # the UEFI firmware, found through its descriptors in /usr/share/qemu/firmware.
+  depends=('glibc' 'gcc-libs' 'dbus' 'systemd'
+           'qemu-system-x86' 'qemu-img' 'qemu-ui-dbus'
+           'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf')
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/qvirtd, /usr/bin/qvirt, the D-Bus activation file and the user unit
   just rootdir="$pkgdir" prefix=/usr install-qvirt
