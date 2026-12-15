@@ -9,7 +9,6 @@
 mod console;
 mod create;
 mod localize;
-mod sidebar;
 mod view;
 
 use std::collections::HashMap;

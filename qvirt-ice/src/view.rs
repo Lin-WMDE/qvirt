@@ -9,15 +9,18 @@ use cosmic::app::Chrome;
 use cosmic::iced::{Alignment, ContentFit, Length, Point, mouse, window};
 use cosmic::prelude::*;
 use cosmic::widget::{self, segmented_button};
+// The stack's grouped sidebar rows, the same as in Files.
+use cosmic::wmde_sidebar as sidebar;
 
 use qvirt_lib::{MachineInfo, State};
 
 use crate::console::Console;
 use crate::create::Form;
 use crate::fl;
-use crate::sidebar;
 use crate::{App, CONSOLE_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
+/// The width of the machine list, as of the sidebar in Files.
+const LIST_WIDTH: f32 = 208.0;
 /// The width of the sections column.
 const SECTIONS_WIDTH: f32 = 180.0;
 
@@ -83,18 +86,22 @@ impl App {
                 column = column.push(sidebar::header(group.to_owned()));
             }
             for machine in members {
-                column = column.push(sidebar::entry(
+                // A running machine carries the play mark at the end of its row.
+                let running = (machine.state() == Some(State::Running))
+                    .then(|| widget::icon::from_name("media-playback-start-symbolic").handle());
+                column = column.push(sidebar::entry_with_end(
                     sidebar::named("computer"),
                     machine.name.clone(),
-                    machine.state() == Some(State::Running),
                     self.selected.as_ref() == Some(&machine.uuid),
                     Message::Select(machine.uuid.clone()),
+                    None,
+                    running,
                 ));
             }
         }
         widget::scrollable(column)
             .height(Length::Fill)
-            .width(Length::Fixed(sidebar::WIDTH))
+            .width(Length::Fixed(LIST_WIDTH))
             .into()
     }
 
