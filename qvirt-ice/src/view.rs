@@ -275,7 +275,8 @@ impl App {
     }
 
     /// The guest's screen at the top of the Overview's right column; a click opens the Screen
-    /// section. Without a frame, the words for why.
+    /// section. A saved machine shows its screen as it was saved; without either, the words for
+    /// why.
     fn view_screen_small<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
         let state = machine.state();
         let alive = state.is_some_and(State::alive);
@@ -283,8 +284,13 @@ impl App {
             .selected_console()
             .and_then(|console| console.image.as_ref())
             .filter(|_| alive);
+        let saved = self
+            .screenshot
+            .as_ref()
+            .filter(|(of, _)| state == Some(State::Saved) && *of == machine.uuid)
+            .map(|(_, handle)| handle);
         // The screen on black, as the guest draws it.
-        let screen: Element<'a, Message> = if let Some((handle, _, _)) = frame {
+        let screen: Element<'a, Message> = if let Some(handle) = frame.map(|(handle, _, _)| handle).or(saved) {
             widget::container(
                 widget::image(handle.clone())
                     .content_fit(ContentFit::Contain)

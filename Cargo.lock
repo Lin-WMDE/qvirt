@@ -6379,6 +6379,7 @@ version = "1.12.0"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
+ "image",
  "libcosmic",
  "qvirt-lib",
  "rust-embed",

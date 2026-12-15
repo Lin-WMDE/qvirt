@@ -18,6 +18,8 @@ tracing-subscriber.workspace = true
 i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
 i18n-embed-fl = "0.10"
 rust-embed = "8.11.0"
+# The saved machine's screenshot comes as PNG; the toolkit already builds this crate with it.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # The same features as wmde-archiver, so the toolkit built for it in the shared target
 # cache is reused rather than built again for a second feature set.

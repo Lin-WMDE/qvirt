@@ -894,6 +894,7 @@ impl Manager {
             if let Err(error) = std::fs::remove_file(&saved) {
                 tracing::error!("cannot remove {}: {error}", saved.display());
             }
+            remove_screenshot(&dirs.screenshot(&uuid));
             tracing::info!("machine {} restored, kvm {}", machine.name, host.kvm);
         } else {
             tracing::info!("machine {} started, kvm {}", machine.name, host.kvm);
@@ -933,6 +934,18 @@ impl Manager {
         // never be taken for a saved machine.
         let part = saved.with_extension("sav.part");
         qmp.execute("stop", None).await.map_err(failed)?;
+        // The screen as the guest is left, for the saved machine's Overview; the state is saved
+        // without it as well.
+        let screenshot = self.shared.dirs.screenshot(&uuid);
+        let dumped = qmp
+            .execute(
+                "screendump",
+                Some(json!({ "filename": screenshot.to_string_lossy(), "format": "png" })),
+            )
+            .await;
+        if let Err(error) = dumped {
+            tracing::warn!("no screenshot of {}: {error}", machine.name);
+        }
         let written = async {
             set_mapped_ram(&qmp).await?;
             qmp.execute("migrate", Some(json!({ "channels": [file_channel(&part)] })))
@@ -944,6 +957,7 @@ impl Manager {
         };
         if let Err(error) = written.await {
             let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&screenshot);
             if !paused {
                 let _ = qmp.execute("cont", None).await;
             }
@@ -967,6 +981,7 @@ impl Manager {
         }
         std::fs::remove_file(&saved)
             .map_err(|error| failed(format!("cannot remove {}: {error}", saved.display())))?;
+        remove_screenshot(&self.shared.dirs.screenshot(&uuid));
         tracing::info!("machine {} discarded its saved state", machine.name);
         self.shared.emit_state(&uuid, State::Stopped).await;
         Ok(())
@@ -1018,6 +1033,16 @@ impl Manager {
         .await
         .map_err(failed)?;
         Ok(std::os::fd::OwnedFd::from(theirs).into())
+    }
+
+    fn machine_screenshot(&self, uuid: &str) -> fdo::Result<Vec<u8>> {
+        self.load(uuid)?;
+        let path = self.shared.dirs.screenshot(uuid);
+        match std::fs::read(&path) {
+            Ok(png) => Ok(png),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(failed(format!("cannot read {}: {error}", path.display()))),
+        }
     }
 
     async fn guest_info(&self, uuid: String) -> fdo::Result<GuestInfo> {
@@ -1260,6 +1285,15 @@ async fn restore(qmp: &Qmp, saved: &Path) -> fdo::Result<()> {
     wait_migration(qmp).await?;
     qmp.execute("cont", None).await.map_err(failed)?;
     Ok(())
+}
+
+/// Removes the screenshot of a machine that is no longer saved; there may be none.
+fn remove_screenshot(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::error!("cannot remove {}: {error}", path.display());
+    }
 }
 
 fn failed(message: impl Into<String>) -> fdo::Error {

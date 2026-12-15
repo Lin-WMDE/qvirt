@@ -127,6 +127,9 @@ pub enum Message {
     Stats(String, Result<MachineStats, String>),
     /// What the guest agent of the machine whose load is read said.
     Guest(String, Result<GuestInfo, String>),
+    /// The screen of a saved machine, decoded: width, height and RGBA; `None` when there is
+    /// none.
+    Screenshot(String, Result<Option<(u32, u32, Vec<u8>)>, String>),
     /// The daemon says the virtio-win image changed: time to ask again.
     DriversChanged,
     Drivers(Result<DriversStatus, String>),
@@ -231,6 +234,8 @@ struct App {
     guest: Guest,
     /// Where the virtio-win image stands.
     drivers: Option<DriversStatus>,
+    /// The screen of the selected machine as it was saved.
+    screenshot: Option<(String, widget::image::Handle)>,
     /// The Settings section's fields, for the selected machine once its details came.
     settings: Option<SettingsForm>,
     screen: Screen,
@@ -350,11 +355,41 @@ impl App {
     /// What the current section needs from the daemon.
     fn load_section(&mut self) -> Task<Message> {
         let section = match self.section {
-            Section::Overview | Section::Settings => self.load_details(),
+            Section::Overview => Task::batch([self.load_details(), self.load_screenshot()]),
+            Section::Settings => self.load_details(),
             Section::Log => self.load_log(),
             Section::Screen => Task::none(),
         };
         Task::batch([section, self.sync_load()])
+    }
+
+    /// The screenshot of the selected machine, when it is saved; decoded off the window's
+    /// thread.
+    fn load_screenshot(&mut self) -> Task<Message> {
+        let Some(machine) = self.selected_machine() else {
+            return Task::none();
+        };
+        if machine.state() != Some(State::Saved) {
+            self.screenshot = None;
+            return Task::none();
+        }
+        let (uuid, Some(manager)) = (machine.uuid.clone(), self.manager.clone()) else {
+            return Task::none();
+        };
+        cosmic::task::future(async move {
+            let decoded = async {
+                let png = manager.machine_screenshot(&uuid).await.map_err(|error| describe(&error))?;
+                if png.is_empty() {
+                    return Ok(None);
+                }
+                let frame = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                    .map_err(|error| format!("the screenshot is no PNG: {error}"))?
+                    .to_rgba8();
+                Ok(Some((frame.width(), frame.height(), frame.into_raw())))
+            };
+            let decoded = decoded.await;
+            Message::Screenshot(uuid, decoded)
+        })
     }
 
     /// The machine whose load is read: the selected one, while the Overview shows it with a
@@ -652,6 +687,19 @@ impl App {
                         Ok(guest) => Some((uuid, guest)),
                         Err(error) => {
                             tracing::debug!("no guest information: {error}");
+                            None
+                        }
+                    };
+                }
+            }
+            Message::Screenshot(uuid, screenshot) => {
+                if self.selected.as_ref() == Some(&uuid) {
+                    self.screenshot = match screenshot {
+                        Ok(frame) => frame.map(|(width, height, rgba)| {
+                            (uuid, widget::image::Handle::from_rgba(width, height, rgba))
+                        }),
+                        Err(error) => {
+                            tracing::warn!("no screenshot: {error}");
                             None
                         }
                     };
@@ -1064,6 +1112,7 @@ impl cosmic::Application for App {
             monitor: Monitor::default(),
             guest: Guest::default(),
             drivers: None,
+            screenshot: None,
             settings: None,
             screen: Screen::Closed,
             captured: false,

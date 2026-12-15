@@ -13,6 +13,8 @@ pub const DISK: &str = "disk.qcow2";
 pub const EFIVARS: &str = "efivars.qcow2";
 /// The guest's memory of a saved machine, written by QEMU's migration to a file.
 pub const SAVED_STATE: &str = "state.sav";
+/// The guest's screen as a saved machine left it, in PNG.
+pub const SCREENSHOT: &str = "screen.png";
 /// The directory swtpm keeps a machine's TPM in.
 pub const TPM_STATE: &str = "tpm";
 
@@ -129,6 +131,11 @@ impl Dirs {
     /// The saved state of a machine; it exists only while the machine is saved.
     pub fn saved_state(&self, uuid: &str) -> PathBuf {
         self.machine(uuid).join(SAVED_STATE)
+    }
+
+    /// The screen of a saved machine; it exists only while the machine is saved.
+    pub fn screenshot(&self, uuid: &str) -> PathBuf {
+        self.machine(uuid).join(SCREENSHOT)
     }
 
     /// Where swtpm keeps the machine's TPM.

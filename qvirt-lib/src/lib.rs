@@ -345,6 +345,9 @@ pub trait Manager {
     /// A socket for QEMU's D-Bus display of a running or paused machine, see [`display`].
     fn open_display(&self, uuid: &str) -> zbus::Result<zbus::OwnedFd>;
 
+    /// The screen of a saved machine as it was saved, in PNG; empty when there is none.
+    fn machine_screenshot(&self, uuid: &str) -> zbus::Result<Vec<u8>>;
+
     /// What the guest agent of a running or paused machine says, see [`GuestInfo`].
     fn guest_info(&self, uuid: &str) -> zbus::Result<GuestInfo>;
 
