@@ -27,6 +27,7 @@ use cosmic::iced::keyboard::{self, key};
 use cosmic::iced::{Limits, Point, Size, Subscription, event, mouse, window};
 use cosmic::prelude::*;
 use cosmic::widget;
+use cosmic::widget::segmented_button;
 
 use qvirt_lib::display::Display;
 use qvirt_lib::template::{self, TEMPLATES};
@@ -66,7 +67,7 @@ impl std::fmt::Debug for Opened {
     }
 }
 
-/// The sections of a machine, the middle column.
+/// The sections of a machine, the tabs over the content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Overview,
@@ -76,8 +77,17 @@ pub enum Section {
 }
 
 impl Section {
-    /// Top to bottom.
+    /// Left to right.
     pub const ALL: [Section; 4] = [Section::Overview, Section::Screen, Section::Log, Section::Settings];
+
+    fn name(self) -> String {
+        match self {
+            Section::Overview => fl!("section-overview"),
+            Section::Screen => fl!("section-screen"),
+            Section::Log => fl!("section-log"),
+            Section::Settings => fl!("section-settings"),
+        }
+    }
 }
 
 /// The screen of the selected machine.
@@ -103,6 +113,8 @@ pub enum Message {
     /// A row of the machine list.
     Select(String),
     Section(Section),
+    /// A click on a section's tab.
+    Tab(segmented_button::Entity),
     /// Boxed: the details are four times the size of any other message.
     Details(String, Result<Box<MachineDetails>, String>),
     Log(String, Result<Vec<String>, String>),
@@ -183,6 +195,8 @@ struct App {
     /// The uuid of the selected machine.
     selected: Option<String>,
     section: Section,
+    /// The sections' tabs; the active one is always `section`.
+    tabs: segmented_button::SingleSelectModel,
     manager: Option<ManagerProxy<'static>>,
     /// An action is under way; the buttons wait for it.
     busy: bool,
@@ -356,8 +370,9 @@ impl App {
     }
 
     /// Brings the screen in line with the selection, the section and the machine's state: opens
-    /// the display of a running machine when the Screen section shows it, closes a display that
-    /// belongs to another machine or to a stopped one.
+    /// the display of a running machine when the Screen section shows it or the Overview shows it
+    /// in small, closes a display that belongs to another machine or to a stopped one. Going
+    /// from the Overview to the Screen keeps the display open.
     fn sync_screen(&mut self) -> Task<Message> {
         let selected = self
             .selected_machine()
@@ -385,7 +400,7 @@ impl App {
             return Task::none();
         }
         self.close_screen();
-        if !running || self.section != Section::Screen {
+        if !running || !matches!(self.section, Section::Screen | Section::Overview) {
             return Task::none();
         }
         let Some(manager) = self.manager.clone() else {
@@ -537,9 +552,18 @@ impl App {
             }
 
             Message::Select(uuid) => return self.select(Some(uuid)),
+            Message::Tab(entity) => {
+                if let Some(section) = self.tabs.data::<Section>(entity).copied() {
+                    return self.handle(Message::Section(section));
+                }
+            }
             Message::Section(section) => {
                 self.release_keyboard();
                 self.section = section;
+                let tab = self.tabs.iter().find(|tab| self.tabs.data::<Section>(*tab) == Some(&section));
+                if let Some(tab) = tab {
+                    self.tabs.activate(tab);
+                }
                 return Task::batch([self.load_section(), self.sync_screen()]);
             }
             Message::Details(uuid, Ok(details)) => {
@@ -950,6 +974,15 @@ impl cosmic::Application for App {
             machines: Vec::new(),
             selected: None,
             section: Section::Overview,
+            tabs: Section::ALL
+                .into_iter()
+                .fold(segmented_button::Model::builder(), |tabs, section| {
+                    tabs.insert(move |tab| {
+                        let tab = tab.text(section.name()).data(section);
+                        if section == Section::Overview { tab.activate() } else { tab }
+                    })
+                })
+                .build(),
             manager: None,
             busy: false,
             error: None,
@@ -1055,7 +1088,7 @@ fn choose_iso(done: fn(Option<PathBuf>) -> Message) -> Task<Message> {
 
 /// The name of a state as the window shows it; a state this window does not know yet is
 /// `unknown`.
-fn state_name(state: Option<State>) -> String {
+pub(crate) fn state_name(state: Option<State>) -> String {
     match state {
         Some(State::Running) => fl!("state-running"),
         Some(State::Paused) => fl!("state-paused"),

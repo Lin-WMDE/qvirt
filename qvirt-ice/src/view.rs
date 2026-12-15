@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What the windows draw: the main window's sections column and content, the dialogs, the
-//! New form and a screen in a window of its own.
+//! What the windows draw: the main window's machine list, section tabs and content, the
+//! dialogs, the New form and a screen in a window of its own.
 
 use std::borrow::Cow;
 use std::path::Path;
 
 use cosmic::app::Chrome;
-use cosmic::iced::{Alignment, ContentFit, Length, Point, mouse, window};
+use cosmic::iced::{Alignment, Color, ContentFit, Length, Point, mouse, window};
 use cosmic::prelude::*;
 use cosmic::widget;
 // The stack's grouped sidebar rows, the same as in Files.
@@ -36,8 +36,9 @@ const GRID_ROWS: u16 = 4;
 const SETTINGS_COLUMN: f32 = 380.0;
 /// The width of the icon popup in Settings: seven icons a row.
 const ICON_POPUP_WIDTH: f32 = 300.0;
-/// The width of the sections column.
-const SECTIONS_WIDTH: f32 = 180.0;
+/// The screen in small at the head of the Overview, 16:9.
+const THUMBNAIL_WIDTH: f32 = 240.0;
+const THUMBNAIL_HEIGHT: f32 = 135.0;
 
 impl App {
     pub(crate) fn view_main(&self) -> Element<'_, Message> {
@@ -59,57 +60,34 @@ impl App {
             ])
             .into();
         };
-        // The sections are rows of the same sidebar as the machine list.
-        let mut sections = widget::column::with_capacity(Section::ALL.len())
-            .spacing(spacing.space_xxxs)
-            .padding([spacing.space_xxxs, spacing.space_xxs]);
-        for section in Section::ALL {
-            let (icon, name) = match section {
-                Section::Overview => ("utilities-system-monitor", fl!("section-overview")),
-                // The plain blue screen of the theme; `desktop` itself is also a folder icon,
-                // and the folder wins the lookup.
-                Section::Screen => ("preferences-desktop-wallpaper", fl!("section-screen")),
-                Section::Log => ("utilities-log-viewer", fl!("section-log")),
-                Section::Settings => ("preferences-system", fl!("section-settings")),
-            };
-            sections = sections.push(sidebar::entry(
-                sidebar::named(icon),
-                name,
-                self.section == section,
-                Message::Section(section),
-                None,
-            ));
-        }
-        let sections = widget::container(sections)
-            .width(Length::Fixed(SECTIONS_WIDTH))
-            .height(Length::Fill);
         let body = match self.section {
-            Section::Overview => self.view_overview(),
+            Section::Overview => self.view_overview(machine),
             Section::Screen => self.view_screen(machine),
             Section::Log => self.view_log(),
             Section::Settings => self.view_settings(machine),
         };
-        // The Overview's table stands right against the sections column and the strip above, and
-        // Settings have no margin at all; the other sections keep one all round.
-        let padding = match self.section {
-            Section::Overview => [0, spacing.space_m, spacing.space_m, 0],
-            Section::Settings => [0; 4],
-            Section::Screen | Section::Log => [spacing.space_m; 4],
-        };
-        let content = widget::column::with_children(vec![body])
-            .spacing(spacing.space_m)
-            .padding(padding)
-            .width(Length::Fill)
-            .height(Length::Fill);
-        widget::row::with_children(vec![
-            list,
-            sidebar::rule(),
-            sections.into(),
-            sidebar::rule(),
-            content.into(),
+        // Every section keeps the same margin all round. Settings keep it inside, so that their
+        // bar of changes runs from edge to edge.
+        let padding = if self.section == Section::Settings { 0 } else { spacing.space_m };
+        let content = widget::column::with_children(vec![
+            widget::container(
+                widget::tab_bar::horizontal(&self.tabs)
+                    .on_activate(Message::Tab)
+                    .width(Length::Shrink),
+            )
+            .padding([0, spacing.space_m])
+            .into(),
+            widget::container(body)
+                .padding(padding)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
         ])
-        .height(Length::Fill)
-        .into()
+        .width(Length::Fill)
+        .height(Length::Fill);
+        widget::row::with_children(vec![list, sidebar::rule(), content.into()])
+            .height(Length::Fill)
+            .into()
     }
 
     /// The machines like the sidebar of Files: those without a group on top, then each group
@@ -124,18 +102,12 @@ impl App {
                 column = column.push(sidebar::header(group.to_owned()));
             }
             for machine in members {
-                // The state at the end of the row, for every state there is.
-                let state = state_icon(machine.state())
-                    .map(|name| widget::icon::from_name(name).handle());
-                // The machine's own icon, its system's logo unless the user chose another.
-                let icon = if machine.icon.is_empty() { qvirt_lib::icons::FALLBACK } else { &machine.icon };
-                column = column.push(sidebar::entry_with_end(
-                    names::icon_handle(icon),
+                column = column.push(sidebar::entry_with_detail(
+                    names::icon_handle(machine_icon(machine)),
                     machine.name.clone(),
+                    summary(machine),
                     self.selected.as_ref() == Some(&machine.uuid),
                     Message::Select(machine.uuid.clone()),
-                    None,
-                    state,
                 ));
             }
         }
@@ -145,8 +117,9 @@ impl App {
             .into()
     }
 
-    /// The strip under the title: a new machine, then what can be done to the selected one,
-    /// as icons with their names in tooltips; deleting stands apart at the right end.
+    /// The strip under the title: a new machine, then what can be done to the selected one. The
+    /// common actions carry their names, the rare ones are icons with their names in tooltips;
+    /// deleting stands apart at the right end.
     pub(crate) fn view_strip(&self) -> Vec<Element<'_, Message>> {
         let spacing = cosmic::theme::spacing();
         // No machine, a call under way or a state this window does not know: nothing to do.
@@ -163,25 +136,31 @@ impl App {
         } else {
             (when(&[State::Stopped, State::Saved], Message::Start), fl!("start"))
         };
+        let separator = || -> Element<'static, Message> {
+            widget::container(widget::divider::vertical::default())
+                .height(Length::Fixed(f32::from(spacing.space_s)))
+                .into()
+        };
         vec![
-            tool("list-add-symbolic", fl!("new-machine"), self.manager.as_ref().map(|_| Message::New)),
-            widget::Space::new().width(spacing.space_s).into(),
-            tool("media-playback-start-symbolic", play_name, play),
-            tool(
+            action("list-add-symbolic", fl!("new-machine"), self.manager.as_ref().map(|_| Message::New)),
+            separator(),
+            action("media-playback-start-symbolic", play_name, play),
+            action(
                 "media-playback-pause-symbolic",
                 fl!("pause"),
                 when(&[State::Running], Message::Pause),
             ),
-            tool(
+            action(
                 "document-save-symbolic",
                 fl!("save-state"),
                 when(&[State::Running, State::Paused], Message::SaveState),
             ),
-            tool(
+            action(
                 "system-shutdown-symbolic",
                 fl!("shutdown"),
                 when(&[State::Running], Message::Shutdown),
             ),
+            separator(),
             tool(
                 "process-stop-symbolic",
                 fl!("power-off"),
@@ -193,7 +172,7 @@ impl App {
                 when(&[State::Saved], Message::DiscardState),
             ),
             widget::space::horizontal().width(Length::Fill).into(),
-            tool(
+            action(
                 "edit-delete-symbolic",
                 fl!("delete"),
                 when(&[State::Stopped, State::Saved], Message::Delete),
@@ -201,11 +180,16 @@ impl App {
         ]
     }
 
-    fn view_overview(&self) -> Element<'_, Message> {
+    /// The Overview: the head with the screen in small, how busy the machine is, then what it is
+    /// in three cards. The graphs stay out of the scrolled part: their width comes from
+    /// `responsive`, and a `responsive` inside a `scrollable` leaves the whole window deaf to
+    /// clicks.
+    fn view_overview<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         let Some((_, details)) = &self.details else {
             return widget::text::body(fl!("loading")).into();
         };
+        let hardware = names::details_hardware(details);
         let mib = u64::from(details.memory_mib) * 1024 * 1024;
         let disk = if details.disk_bytes == 0 {
             fl!("unknown")
@@ -221,58 +205,139 @@ impl App {
         } else {
             file_name(&details.iso)
         };
-        let section = widget::settings::section()
-            .add(widget::settings::item(
-                fl!("field-os"),
-                widget::text::body(template::find(&details.os).map_or_else(|| fl!("unknown"), names::template)),
-            ))
-            .add(widget::settings::item(
-                fl!("field-cpus"),
-                widget::text::body(details.cpus.to_string()),
-            ))
-            .add(widget::settings::item(
-                fl!("field-memory-size"),
-                widget::text::body(cosmic::units::size(mib)),
-            ))
-            .add(widget::settings::item(fl!("field-disk-size"), widget::text::body(disk)))
-            .add(widget::settings::item(fl!("field-iso"), widget::text::body(iso)))
-            .add(widget::settings::item(
-                fl!("field-machine-type"),
-                widget::text::body(format!("{} {}", details.arch, details.machine_type)),
-            ))
-            .add(widget::settings::item(
+        // A BIOS machine has no UEFI code: it boots QEMU's SeaBIOS.
+        let firmware_file = if details.firmware.is_empty() {
+            "SeaBIOS".to_owned()
+        } else {
+            file_name(&details.firmware)
+        };
+        let item = |label: String, value: String| widget::settings::item(label, widget::text::body(value));
+        let system = widget::settings::section()
+            .title(fl!("group-system"))
+            .add(item(fl!("field-os"), os_name(&details.os)))
+            .add(item(fl!("field-cpus"), details.cpus.to_string()))
+            .add(item(fl!("field-memory-size"), cosmic::units::size(mib)))
+            .add(item(
                 fl!("field-firmware"),
-                // A BIOS machine has no UEFI code: it boots QEMU's SeaBIOS.
-                widget::text::body(if details.firmware.is_empty() {
-                    "SeaBIOS".to_owned()
-                } else {
-                    file_name(&details.firmware)
-                }),
+                format!("{}, {firmware_file}", names::firmware(hardware.firmware)),
             ))
-            .add(widget::settings::item(
-                fl!("field-hardware"),
-                widget::text::body(names::hardware(names::details_hardware(details))),
-            ));
-        // Two thirds for what the machine is, one for how busy it is. The load column is not
-        // scrolled: its graphs take their width from `responsive`, and a `responsive` inside a
-        // `scrollable` leaves the whole window deaf to clicks.
-        widget::row::with_children(vec![
-            widget::scrollable(section)
-                .width(Length::FillPortion(2))
-                .height(Length::Fill)
+            .add(item(
+                fl!("field-machine-type"),
+                format!("{} {}", details.arch, details.machine_type),
+            ))
+            .add(item("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }));
+        let storage = widget::settings::section()
+            .title(fl!("group-storage"))
+            .add(item(fl!("field-disk-size"), disk))
+            .add(item(fl!("field-disk-bus"), names::disk_bus(hardware.disk_bus).to_owned()))
+            .add(item(fl!("field-iso"), iso));
+        let devices = widget::settings::section()
+            .title(fl!("group-devices"))
+            .add(item(fl!("field-nic"), names::nic(hardware.nic).to_owned()))
+            .add(item(fl!("field-video"), names::video(hardware.video).to_owned()))
+            .add(item(fl!("field-usb"), names::usb(hardware.usb).to_owned()));
+        let cards = widget::flex_row(vec![
+            system.into(),
+            widget::column::with_children(vec![storage.into(), devices.into()])
+                .spacing(spacing.space_m)
                 .into(),
-            // The graphs keep their margin above, the table beside them does not.
-            widget::container(self.view_load(details))
-                .padding([spacing.space_m, 0, 0, 0])
-                .width(Length::FillPortion(1))
-                .into(),
+        ])
+        .min_item_width(SETTINGS_COLUMN)
+        .column_spacing(spacing.space_m)
+        .row_spacing(spacing.space_m)
+        .width(Length::Fill);
+        widget::column::with_children(vec![
+            self.view_header(machine),
+            self.view_load(details),
+            widget::scrollable(cards).height(Length::Fill).into(),
         ])
         .spacing(spacing.space_m)
         .into()
     }
 
-    /// The load column of the Overview: a name, the last second and the last minute as a graph
-    /// for the processor, memory and disk. A stopped machine has the names and empty graphs.
+    /// The head of the Overview: the guest's screen in small, which opens the Screen section,
+    /// the machine's icon, name, state and system, and the one thing to do with it now.
+    fn view_header<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let state = machine.state();
+        let alive = state.is_some_and(State::alive);
+        let frame = self
+            .selected_console()
+            .and_then(|console| console.image.as_ref())
+            .filter(|_| alive);
+        // The screen on black, as the guest draws it; without one, the words for why.
+        let screen: Element<'a, Message> = if let Some((handle, _, _)) = frame {
+            widget::container(
+                widget::image(handle.clone())
+                    .content_fit(ContentFit::Contain)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .class(cosmic::theme::Container::custom(|_| cosmic::iced::widget::container::Style {
+                background: Some(Color::BLACK.into()),
+                ..cosmic::iced::widget::container::Style::default()
+            }))
+            .into()
+        } else {
+            let why = match state {
+                Some(State::Saved) => fl!("machine-saved"),
+                _ if alive => fl!("waiting-screen"),
+                _ => fl!("machine-stopped"),
+            };
+            widget::container(widget::text::caption(why))
+                .center(Length::Fill)
+                .class(cosmic::theme::Container::List)
+                .into()
+        };
+        let thumbnail = widget::button::custom(screen)
+            .padding(0)
+            .width(Length::Fixed(THUMBNAIL_WIDTH))
+            .height(Length::Fixed(THUMBNAIL_HEIGHT))
+            .on_press_maybe(alive.then_some(Message::Section(Section::Screen)))
+            .class(cosmic::theme::Button::Image);
+        let title = widget::row::with_children(vec![
+            widget::icon(names::icon_handle(machine_icon(machine))).size(48).into(),
+            widget::column::with_children(vec![
+                widget::text::title3(machine.name.as_str()).into(),
+                widget::text::body(summary(machine)).into(),
+            ])
+            .spacing(spacing.space_xxxs)
+            .into(),
+        ])
+        .spacing(spacing.space_s)
+        .align_y(Alignment::Center);
+        // A running machine's screen opens, a paused one goes on, one at rest starts.
+        let idle = !self.busy;
+        let (label, next) = match state {
+            Some(State::Running) => (fl!("open-screen"), Some(Message::Section(Section::Screen))),
+            Some(State::Paused) => (fl!("resume"), idle.then_some(Message::Resume)),
+            Some(State::Stopped | State::Saved) => (fl!("start"), idle.then_some(Message::Start)),
+            None => (fl!("start"), None),
+        };
+        let mut buttons: Vec<Element<'a, Message>> = vec![widget::button::suggested(label).on_press_maybe(next).into()];
+        if state == Some(State::Running) {
+            buttons.push(
+                widget::button::standard(fl!("ctrl-alt-del"))
+                    .on_press_maybe(self.selected_console().map(|_| Message::CtrlAltDel))
+                    .into(),
+            );
+        }
+        widget::row::with_children(vec![
+            thumbnail.into(),
+            widget::column::with_children(vec![
+                title.into(),
+                widget::row::with_children(buttons).spacing(spacing.space_xs).into(),
+            ])
+            .spacing(spacing.space_s)
+            .into(),
+        ])
+        .spacing(spacing.space_m)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// How busy the machine is: a card each for the processor, memory and disk with the last
+    /// second in words and the last minute as a graph. A stopped machine has empty graphs.
     // reason: a share of 0..=1 as a whole percent.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn view_load(&self, details: &qvirt_lib::MachineDetails) -> Element<'_, Message> {
@@ -300,25 +365,35 @@ impl App {
             }),
         ];
         let names = [fl!("load-cpu"), fl!("load-memory"), fl!("load-disk")];
-        let mut column = widget::column::with_capacity(2 * monitor::GRAPHS.len()).spacing(spacing.space_xxs);
-        for (i, ((kind, name), value)) in monitor::GRAPHS.iter().zip(names).zip(values).enumerate() {
-            if i > 0 {
-                column = column.push(widget::Space::new().height(spacing.space_xs));
-            }
-            column = column
-                .push(
-                    widget::row::with_capacity(3)
-                        .push(widget::text::body(name))
-                        .push(widget::Space::new().width(Length::Fill))
-                        .push(widget::text::body(value.unwrap_or_default()))
-                        .spacing(spacing.space_xs),
+        let cards = monitor::GRAPHS
+            .iter()
+            .zip(names)
+            .zip(values)
+            .enumerate()
+            .map(|(i, ((kind, name), value))| {
+                widget::container(
+                    widget::column::with_children(vec![
+                        widget::row::with_children(vec![
+                            widget::text::heading(name).into(),
+                            widget::Space::new().width(Length::Fill).into(),
+                            widget::text::body(value.unwrap_or_default()).into(),
+                        ])
+                        .spacing(spacing.space_xs)
+                        .into(),
+                        self.graph(*kind, i),
+                    ])
+                    .spacing(spacing.space_xxs),
                 )
-                .push(self.graph(*kind, i));
-        }
-        column.into()
+                .padding(spacing.space_s)
+                .width(Length::FillPortion(1))
+                .class(cosmic::theme::Container::List)
+                .into()
+            })
+            .collect::<Vec<_>>();
+        widget::row::with_children(cards).spacing(spacing.space_m).into()
     }
 
-    /// One graph of the load column, as wide as the column.
+    /// One graph of the load, as wide as its card.
     fn graph(&self, kind: Kind, cache: usize) -> Element<'_, Message> {
         let monitor = &self.monitor;
         widget::responsive(move |size| {
@@ -352,9 +427,9 @@ impl App {
         .into()
     }
 
-    /// The Settings section in two columns: what the machine is and has on the left, its hardware
-    /// on the right; one under the other when the window is narrow. What the machine's state does
-    /// not let change is text, with a line above saying why.
+    /// The Settings section: four cards in two columns, the general and the storage on the left,
+    /// the system and the devices on the right; one under the other when the window is narrow.
+    /// What the machine's state does not let change is text, with a line above saying why.
     #[allow(clippy::too_many_lines)] // one form, field after field
     fn view_settings<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
@@ -428,8 +503,10 @@ impl App {
                 )
                 .on_close(Message::SettingsIconPicker(false));
         }
-        // What the machine is and has, in one card: the margins are gone but between columns.
+        let on_hardware = hardware_free.then_some(Message::SettingsHardware as fn(_) -> _);
+        let hardware = |part| fields::item(part, settings.hardware, on_hardware);
         let general = widget::settings::section()
+            .title(fl!("group-general"))
             .add(widget::settings::item(
                 fl!("field-name"),
                 widget::row::with_children(vec![
@@ -449,7 +526,14 @@ impl App {
                     widget::text::body(settings.group.as_str()).into()
                 };
                 group
-            }))
+            }));
+        let storage = widget::settings::section()
+            .title(fl!("group-storage"))
+            .add(widget::settings::item(
+                fl!("field-disk"),
+                input(&settings.disk_gib, hardware_free, Message::SettingsDisk, 120.0),
+            ))
+            .add(hardware(fields::Part::DiskBus))
             .add(widget::settings::item(
                 fl!("field-iso"),
                 // The file's name above its two buttons: in one row they do not fit a column.
@@ -468,7 +552,9 @@ impl App {
                 ])
                 .spacing(spacing.space_xxs)
                 .align_x(Alignment::End),
-            ))
+            ));
+        let system = widget::settings::section()
+            .title(fl!("group-system"))
             .add(widget::settings::item(
                 fl!("field-memory"),
                 input(&settings.memory_mib, hardware_free, Message::SettingsMemory, 120.0),
@@ -477,60 +563,79 @@ impl App {
                 fl!("field-cpus"),
                 input(&settings.cpus, hardware_free, Message::SettingsCpus, 120.0),
             ))
-            .add(widget::settings::item(
-                fl!("field-disk"),
-                input(&settings.disk_gib, hardware_free, Message::SettingsDisk, 120.0),
-            ));
-        let left = widget::column::with_children(vec![general.into()]).width(Length::Fill);
-        let right = widget::column::with_children(vec![
-            fields::rows(settings.hardware, hardware_free.then_some(Message::SettingsHardware as fn(_) -> _)).into(),
-        ])
-        .width(Length::Fill);
-
-        // A line of text gets the room a row of the cards has, the cards none.
-        let note = |text: String| -> Element<'a, Message> {
-            widget::container(widget::text::body(text)).padding([spacing.space_xs, spacing.space_s]).into()
+            .add(hardware(fields::Part::Firmware))
+            .add(hardware(fields::Part::Tpm));
+        let devices = widget::settings::section()
+            .title(fl!("group-devices"))
+            .add(hardware(fields::Part::Nic))
+            .add(hardware(fields::Part::Video))
+            .add(hardware(fields::Part::Usb));
+        let column = |cards: Vec<Element<'a, Message>>| -> Element<'a, Message> {
+            widget::column::with_children(cards)
+                .spacing(spacing.space_m)
+                .width(Length::Fill)
+                .into()
         };
+
         let mut content: Vec<Element<'a, Message>> = Vec::new();
         if alive {
-            content.push(note(fl!("settings-hint-running")));
+            content.push(widget::text::body(fl!("settings-hint-running")).into());
         } else if saved {
-            content.push(note(fl!("settings-hint-saved")));
+            content.push(widget::text::body(fl!("settings-hint-saved")).into());
         }
         content.push(
-            widget::flex_row(vec![left.into(), right.into()])
-                .min_item_width(SETTINGS_COLUMN)
-                .column_spacing(spacing.space_m)
-                .row_spacing(spacing.space_s)
-                .width(Length::Fill)
-                .into(),
+            widget::flex_row(vec![
+                column(vec![general.into(), storage.into()]),
+                column(vec![system.into(), devices.into()]),
+            ])
+            .min_item_width(SETTINGS_COLUMN)
+            .column_spacing(spacing.space_m)
+            .row_spacing(spacing.space_m)
+            .width(Length::Fill)
+            .into(),
         );
-        let changes = settings.changes();
-        match changes {
-            Err(Invalid::Shrink) => content.push(note(fl!("settings-disk-shrink"))),
-            Err(Invalid::Group) => content.push(note(fl!("settings-group-bad"))),
-            Err(Invalid::Conflict(_)) => content.push(note(fl!("conflict-uefi-ide"))),
-            Err(Invalid::Number) | Ok(_) => {}
+        let mut page: Vec<Element<'a, Message>> = vec![
+            widget::scrollable(
+                widget::column::with_children(content)
+                    .spacing(spacing.space_m)
+                    .padding(spacing.space_m),
+            )
+            .height(Length::Fill)
+            .into(),
+        ];
+        // The bar of changes, from the first change until they are applied or cancelled: what is
+        // wrong with them, or that they wait.
+        if settings.dirty() || settings.busy {
+            let changes = settings.changes();
+            let text = match changes {
+                Err(Invalid::Shrink) => fl!("settings-disk-shrink"),
+                Err(Invalid::Group) => fl!("settings-group-bad"),
+                Err(Invalid::Conflict(_)) => fl!("conflict-uefi-ide"),
+                Err(Invalid::Number) | Ok(_) => fl!("settings-unsaved"),
+            };
+            let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());
+            page.push(widget::divider::horizontal::default().into());
+            page.push(
+                widget::container(
+                    widget::row::with_children(vec![
+                        widget::text::body(text).width(Length::Fill).into(),
+                        widget::button::standard(fl!("cancel"))
+                            .on_press_maybe(idle.then_some(Message::SettingsReset))
+                            .into(),
+                        widget::button::suggested(fl!("apply"))
+                            .on_press_maybe(can_apply.then_some(Message::SettingsApply))
+                            .into(),
+                    ])
+                    .spacing(spacing.space_xs)
+                    .align_y(Alignment::Center),
+                )
+                .padding([spacing.space_s, spacing.space_m])
+                .width(Length::Fill)
+                .class(cosmic::theme::Container::Primary)
+                .into(),
+            );
         }
-        let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());
-        let buttons = widget::row::with_children(vec![
-            widget::space::horizontal().into(),
-            widget::button::standard(fl!("cancel"))
-                .on_press_maybe((idle && settings.dirty()).then_some(Message::SettingsReset))
-                .into(),
-            widget::button::suggested(fl!("apply"))
-                .on_press_maybe(can_apply.then_some(Message::SettingsApply))
-                .into(),
-        ])
-        .spacing(spacing.space_xs)
-        .padding(spacing.space_s);
-        widget::column::with_children(vec![
-            widget::scrollable(widget::column::with_children(content))
-                .height(Length::Fill)
-                .into(),
-            buttons.into(),
-        ])
-        .into()
+        widget::column::with_children(page).into()
     }
 
     fn view_screen<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
@@ -846,6 +951,14 @@ fn file_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
+/// A button of the strip under the title with its icon and name; `None` greys it out.
+fn action(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
+    widget::button::text(name)
+        .leading_icon(widget::icon::from_name(icon).handle())
+        .on_press_maybe(on_press)
+        .into()
+}
+
 /// An icon button of the strip under the title, its name in a tooltip; `None` greys it out.
 fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
     widget::tooltip(
@@ -858,13 +971,25 @@ fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<
     .into()
 }
 
-/// The mark of a state at the end of a machine's row, the icon of the button that leads to it.
-/// A state the window does not know yet has none.
-fn state_icon(state: Option<State>) -> Option<&'static str> {
-    match state? {
-        State::Running => Some("media-playback-start-symbolic"),
-        State::Paused => Some("media-playback-pause-symbolic"),
-        State::Saved => Some("document-save-symbolic"),
-        State::Stopped => Some("media-playback-stop-symbolic"),
+/// The machine's own icon, its system's logo unless the user chose another.
+fn machine_icon(machine: &MachineInfo) -> &str {
+    if machine.icon.is_empty() {
+        qvirt_lib::icons::FALLBACK
+    } else {
+        &machine.icon
     }
+}
+
+/// The line under a machine's name: its state and its system.
+fn summary(machine: &MachineInfo) -> String {
+    fl!(
+        "machine-summary",
+        state = crate::state_name(machine.state()),
+        os = os_name(&machine.os)
+    )
+}
+
+/// The name of the system a template id stands for.
+fn os_name(os: &str) -> String {
+    template::find(os).map_or_else(|| fl!("unknown"), names::template)
 }

@@ -13,6 +13,14 @@ section-overview = Overview
 section-screen = Screen
 section-log = Log
 section-settings = Settings
+group-general = General
+group-system = System
+group-storage = Storage
+group-devices = Devices
+open-screen = Open screen
+# The line under a machine's name in the list and in the Overview.
+machine-summary = { $state }, { $os }
+settings-unsaved = There are unsaved changes.
 eject = Eject
 field-icon = Icon
 icons-systems = Systems
