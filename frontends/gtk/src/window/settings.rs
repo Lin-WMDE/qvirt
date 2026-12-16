@@ -21,7 +21,7 @@ use qvirt_ui::settings::{BootEdit, Device, Invalid, SettingsForm};
 use qvirt_ui::{fl, names, text};
 
 use super::rows::{self, Card};
-use super::{App, SPACE, SPACE_SMALL, line_tool, machine_image};
+use super::{App, SPACE, SPACE_SMALL, line_tool, machine_image, theme_image};
 use crate::daemon;
 
 /// The width a column of cards takes before the two stand one under the other.
@@ -492,7 +492,7 @@ impl App {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
             let check = gtk::CheckButton::builder().active(on).sensitive(free).build();
             check.connect_toggled(self.handler(move |app, check: gtk::CheckButton| app.boot_edit(BootEdit::Boot(device, check.is_active()))).into_fn());
-            let icon = gtk::Image::builder().icon_name(text::device_icon(shown)).pixel_size(16).build();
+            let icon = theme_image(text::device_icon(shown), 16);
             let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
             names.set_hexpand(true);
             names.append(&gtk::Label::builder().label(text::device_name(shown, settings)).xalign(0.0).build());

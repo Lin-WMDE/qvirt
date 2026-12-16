@@ -877,6 +877,16 @@ fn machine_image(icon: &str, size: i32) -> gtk::Image {
     image
 }
 
+/// A theme icon of `size`; empty where the theme lacks it, as the WMDE window draws one, rather
+/// than GTK's missing image.
+pub(crate) fn theme_image(icon: &str, size: i32) -> gtk::Image {
+    let image = gtk::Image::builder().pixel_size(size).build();
+    if drawable(icon_theme().as_ref(), icon) {
+        image.set_icon_name(Some(icon));
+    }
+    image
+}
+
 /// A small button of a list's line: an icon, its name in a tooltip; the name in place of the
 /// icon when the theme lacks it.
 fn line_tool(icon: &str, name: &str) -> gtk::Button {

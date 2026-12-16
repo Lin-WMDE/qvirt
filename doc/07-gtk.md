@@ -58,7 +58,7 @@ types, the group order, the display client and the key tables.
 | a dialog preset window (New) | a `gtk::Window` transient for the main one, not resizable, its content the mode's size (520x500, 560x760) |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240 |
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
-| an icon the theme lacks drawn empty | no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): `power-off`, `discard-state` and a line's button show their name in place of the icon, the other strip buttons their name alone; a machine's icon falls back to `computer`, then `computer-symbolic`, then none |
+| an icon the theme lacks drawn empty | no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): `power-off`, `discard-state` and a line's button show their name in place of the icon, the other strip buttons their name alone; a machine's icon falls back to `computer`, then `computer-symbolic`, then none; a device's icon and a drive's light the theme lacks stay empty (`theme_image`) |
 | the accent colour of a busy drive's light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
 
 A page of the WMDE window is drawn anew with every message; a GTK page is built and then follows.

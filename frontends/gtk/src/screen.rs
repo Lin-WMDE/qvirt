@@ -294,7 +294,8 @@ impl DriveLights {
                 drive::DRIVERS => ("media-optical-symbolic", fl!("drive-drivers")),
                 other => ("drive-harddisk-symbolic", other.to_owned()),
             };
-            let light = gtk::Image::builder().icon_name(icon).pixel_size(16).tooltip_text(name).build();
+            let light = crate::window::theme_image(icon, 16);
+            light.set_tooltip_text(Some(&name));
             if drive.busy {
                 light.add_css_class(BUSY_CLASS);
             }

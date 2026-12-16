@@ -18,7 +18,7 @@ use qvirt_ui::{fl, names, text, units};
 
 use super::rows::{self, Card};
 use super::settings::{IntoFn, restore_scroll, state_hint};
-use super::{App, SPACE, SPACE_SMALL, line_tool};
+use super::{App, SPACE, SPACE_SMALL, line_tool, theme_image};
 
 /// The width of the list of devices and of the Add menu.
 const DEVICE_LIST_WIDTH: i32 = 280;
@@ -172,7 +172,7 @@ impl App {
         let model = self.model.borrow();
         if let Some(settings) = model.settings.as_ref() {
             for device in settings.devices() {
-                let icon = gtk::Image::builder().icon_name(text::device_icon(device)).pixel_size(24).build();
+                let icon = theme_image(text::device_icon(device), 24);
                 let name = gtk::Label::builder()
                     .label(text::device_name(device, settings))
                     .xalign(0.0)
@@ -209,7 +209,7 @@ impl App {
         items.set_width_request(ADD_MENU_WIDTH);
         let popover = gtk::Popover::new();
         for device in addable {
-            let icon = gtk::Image::builder().icon_name(text::new_device_icon(device)).pixel_size(16).build();
+            let icon = theme_image(text::new_device_icon(device), 16);
             let name = gtk::Label::builder().label(text::new_device_name(device)).xalign(0.0).build();
             let hint = gtk::Label::builder().xalign(0.0).css_classes(["dim-label"]).build();
             hint.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&text::new_device_hint(device))));
@@ -301,7 +301,7 @@ impl App {
             let model = self.model.borrow();
             let Some(settings) = model.settings.as_ref() else { return };
             let head = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL * 2);
-            head.append(&gtk::Image::builder().icon_name(text::device_icon(device)).pixel_size(32).build());
+            head.append(&theme_image(text::device_icon(device), 32));
             let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
             names.set_valign(gtk::Align::Center);
             let name = gtk::Label::builder().xalign(0.0).build();
