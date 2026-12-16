@@ -1,21 +1,25 @@
-# wmde-qvirt
+# QVirt
 
 QVirt: virtual machines on QEMU, without libvirt, managed the way VirtualBox does it.
 
-Written here rather than forked, so it has no upstream and is never merged from anywhere.
+Written from scratch, so it has no upstream and is never merged from anywhere.
 
 One daemon owns every machine of the user; front ends are its clients over the session bus.
 QMP accepts one connection per machine, so the daemon is the only thing that talks to QEMU's
 monitor. A front end that shows a machine's screen gets a socket for QEMU's D-Bus display
 from the daemon and talks to the display directly.
 
-    directory    what it is                                        package
-    qvirt-lib/   what the daemon and the Rust front ends share:    (built in)
-                 bus name, interface and proxy, groups, the
-                 display client, the frame buffer, the key table
-    qvirtd/      the daemon, started on demand by the session bus  qvirt
-    qvirt-cli/   the command line, binary qvirt                    qvirt
-    qvirt-ice/   the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
+    directory        what it is                                        package
+    qvirt-lib/       what the daemon and the Rust front ends share:    (built in)
+                     bus name, interface and proxy, groups, the
+                     display client, the frame buffer, the key table
+    qvirtd/          the daemon, started on demand by the session bus  qvirt
+    qvirt-cli/       the command line, binary qvirt                    qvirt
+    frontends/wmde/  the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
+
+The root is QVirt's core, a Cargo workspace that builds anywhere: `just build-core`, `just test`.
+The window for WMDE is a workspace of its own and builds only in the WMDE stack, against WMDE's
+local libcosmic: `QVIRT_LIBCOSMIC_PATH=<libcosmic> just build-window` (see the justfile).
 
 A machine is `~/.qvirt/machines/<uuid>/`: `machine.toml`, the disk and the UEFI variables.
 It may belong to a group, one level, a name.

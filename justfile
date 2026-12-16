@@ -4,6 +4,15 @@ rootdir := ''
 prefix := '/usr'
 cargo-target-dir := env('CARGO_TARGET_DIR', 'target')
 
+# The window for WMDE is a workspace of its own, frontends/wmde. It builds against a local
+# checkout of WMDE's libcosmic, QVIRT_LIBCOSMIC_PATH (the WMDE stack's build-packages.sh sets
+# it): the fork's git branch takes the settings daemon's bindings by paths beside it, which a
+# git checkout lacks. The core (library, daemon, command line) builds without it.
+libcosmic-path := env('QVIRT_LIBCOSMIC_PATH', '')
+window-manifest := 'frontends/wmde/Cargo.toml'
+window-target-dir := env('CARGO_TARGET_DIR', 'frontends/wmde/target')
+libcosmic-patch := window-target-dir / 'libcosmic-patch.toml'
+
 base-dir := absolute_path(clean(rootdir / prefix))
 bin-dir := base-dir / 'bin'
 data-dir := base-dir / 'share'
@@ -13,23 +22,32 @@ lib-dir := base-dir / 'lib'
 [private]
 default: build-release
 
-# Compiles with debug profile. The window and the daemon with its command line are built in
-# two runs: cargo unifies the features of everything one run builds, and the daemon's must not
-# change the toolkit's graph, which is the one wmde-archiver already has in the shared cache.
-build-debug *args:
-    cargo build -p wmde-qvirt {{args}}
+# Compiles with debug profile: the core, then the window
+build-debug *args: (build-core args) (build-window args)
+
+# Compiles the daemon and the command line
+build-core *args:
     cargo build -p qvirtd -p qvirt {{args}}
+
+# Compiles the window against QVIRT_LIBCOSMIC_PATH
+build-window *args: patch-libcosmic
+    cargo build --manifest-path {{window-manifest}} --config {{libcosmic-patch}} {{args}}
 
 # Compiles with release profile
 build-release *args: (build-debug '--release' args)
 
-# Runs `cargo clean`
+# Runs `cargo clean` in both workspaces
 clean:
     cargo clean
+    cargo clean --manifest-path {{window-manifest}}
 
-# Runs a clippy check
+# Runs a clippy check of the core
 check *args:
-    cargo clippy --workspace --all-features {{args}} -- -W clippy::pedantic
+    cargo clippy --workspace --all-targets {{args}} -- -W clippy::pedantic
+
+# Runs a clippy check of the window
+check-window *args: patch-libcosmic
+    cargo clippy --manifest-path {{window-manifest}} --config {{libcosmic-patch}} --all-targets {{args}} -- -W clippy::pedantic
 
 # Runs the test suite of the daemon, the command line and the library. The window's tests
 # (the Settings form) need a debug build of the whole toolkit: `just test-window`.
@@ -37,8 +55,32 @@ test *args:
     cargo test -p qvirt-lib -p qvirtd -p qvirt {{args}}
 
 # The window's tests.
-test-window *args:
-    cargo test -p wmde-qvirt {{args}}
+test-window *args: patch-libcosmic
+    cargo test --manifest-path {{window-manifest}} --config {{libcosmic-patch}} {{args}}
+
+# Writes the cargo configuration that takes libcosmic and iced from QVIRT_LIBCOSMIC_PATH in
+# place of the git branch the window's manifest names: every crate of that source, or part of
+# the graph would come from git.
+[private]
+patch-libcosmic:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z '{{libcosmic-path}}' ]; then
+        echo 'the window builds against a local libcosmic: set QVIRT_LIBCOSMIC_PATH' >&2
+        exit 1
+    fi
+    root=$(realpath '{{libcosmic-path}}')
+    mkdir -p "$(dirname '{{libcosmic-patch}}')"
+    {
+        echo '[patch."https://github.com/Lin-WMDE/libcosmic"]'
+        echo "libcosmic = { path = \"$root\" }"
+        for crate in cosmic-config cosmic-config-derive cosmic-theme iced; do
+            echo "$crate = { path = \"$root/$crate\" }"
+        done
+        for part in accessibility core debug futures graphics program renderer runtime tiny_skia wgpu widget winit; do
+            echo "iced_$part = { path = \"$root/iced/$part\" }"
+        done
+    } > '{{libcosmic-patch}}'
 
 # Installs the daemon, the command line, D-Bus activation and the user unit: package qvirt
 install-qvirt:
@@ -49,6 +91,6 @@ install-qvirt:
 
 # Installs the window, its desktop entry and icon: package wmde-qvirt
 install-ice:
-    install -Dm0755 {{ cargo-target-dir / 'release' / 'wmde-qvirt' }} {{ bin-dir / 'wmde-qvirt' }}
+    install -Dm0755 {{ window-target-dir / 'release' / 'wmde-qvirt' }} {{ bin-dir / 'wmde-qvirt' }}
     install -Dm0644 res/{{appid}}.desktop {{ data-dir / 'applications' / appid + '.desktop' }}
     install -Dm0644 res/icons/hicolor/scalable/apps/{{appid}}.svg {{ data-dir / 'icons' / 'hicolor' / 'scalable' / 'apps' / appid + '.svg' }}

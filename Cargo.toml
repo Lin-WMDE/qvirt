@@ -1,9 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["qvirt-lib", "qvirtd", "qvirt-cli", "qvirt-ice"]
+# QVirt's core: builds anywhere, without libcosmic. The window for WMDE is a workspace of its
+# own, built only in the WMDE stack (frontends/wmde/Cargo.toml).
+members = ["qvirt-lib", "qvirtd", "qvirt-cli"]
+exclude = ["frontends/wmde"]
 
-# One version for every crate here, the stack's: build-packages.sh checks it against the
-# pkgver prefix, and `qvirt --version` and the daemon's Version report it.
+# One version for every crate here: WMDE's build-packages.sh checks it against the pkgver
+# prefix, and `qvirt --version` and the daemon's Version report it.
 [workspace.package]
 version = "1.12.1"
 edition = "2024"
@@ -18,31 +21,7 @@ tokio = { version = "1", features = ["rt", "macros"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
-# Build libcosmic and iced from the local WMDE fork, so the rebranded config root and the
-# fun.wmde.* theme ids resolve. ONE table per canonical git source: cargo folds the
-# `.../libcosmic`, `.../libcosmic/` and `.../libcosmic.git` spellings into a single source,
-# and a second table for it does not add to this one - part of the graph would silently
-# resolve to upstream with no warning and no error.
-[patch."https://github.com/pop-os/libcosmic"]
-libcosmic = { path = "../libcosmic" }
-cosmic-config = { path = "../libcosmic/cosmic-config" }
-cosmic-config-derive = { path = "../libcosmic/cosmic-config-derive" }
-cosmic-theme = { path = "../libcosmic/cosmic-theme" }
-iced = { path = "../libcosmic/iced" }
-iced_accessibility = { path = "../libcosmic/iced/accessibility" }
-iced_core = { path = "../libcosmic/iced/core" }
-iced_debug = { path = "../libcosmic/iced/debug" }
-iced_futures = { path = "../libcosmic/iced/futures" }
-iced_graphics = { path = "../libcosmic/iced/graphics" }
-iced_program = { path = "../libcosmic/iced/program" }
-iced_renderer = { path = "../libcosmic/iced/renderer" }
-iced_runtime = { path = "../libcosmic/iced/runtime" }
-iced_tiny_skia = { path = "../libcosmic/iced/tiny_skia" }
-iced_wgpu = { path = "../libcosmic/iced/wgpu" }
-iced_widget = { path = "../libcosmic/iced/widget" }
-iced_winit = { path = "../libcosmic/iced/winit" }
-
-# WMDE: the release profile shared by every package of the stack.
+# The WMDE stack's shared release profile; frontends/wmde has the same.
 #  - panic = "abort" drops .eh_frame and .gcc_except_table; catch_unwind stops catching,
 #    which in this stack only guards SVG parsing in iced's vector backends.
 #  - lto = "fat" with one codegen unit removes what monomorphisation duplicated.

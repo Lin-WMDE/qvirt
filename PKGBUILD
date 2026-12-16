@@ -1,27 +1,32 @@
 # Maintainer: WMDE <https://wmde.fun>
 #
-# Builds our own Lin-WMDE/wmde-qvirt (branch wmde). No upstream: written here and never
-# merged from anywhere.
+# Builds QVirt, Softer/qvirt (branch master), for the WMDE package repository.
 #
 # QVirt manages virtual machines on QEMU, without libvirt. One repository, two packages:
 #   qvirt       the daemon qvirtd, which owns every machine, and the command line qvirt
 #   wmde-qvirt  the window for WMDE on libcosmic, a client of the daemon
-# Only the WMDE front end carries the wmde- prefix: the daemon, and the GTK, Qt and web
-# front ends to come, are meant for other desktops too.
+# Only the WMDE front end carries the wmde- prefix: the daemon and the command line are meant
+# for any desktop, and so are the front ends to come.
+#
+# The window builds only in the WMDE stack: against WMDE's local libcosmic, whose path comes
+# in QVIRT_LIBCOSMIC_PATH (build-packages.sh sets it; see the justfile). The core needs nothing
+# of WMDE.
 pkgbase=wmde-qvirt
 pkgname=('qvirt' 'wmde-qvirt')
 pkgver=0.1.0
 pkgrel=1
 arch=('x86_64')
-url="https://wmde.fun"
+url="https://github.com/Softer/qvirt"
 license=('GPL-3.0-only')
 makedepends=('rust' 'cargo' 'just' 'git' 'wayland' 'clang' 'lld' 'pkgconf')
-source=("$pkgbase::git+https://github.com/Lin-WMDE/wmde-qvirt.git#branch=wmde")
+source=("$pkgbase::git+https://github.com/Softer/qvirt.git#branch=master")
 sha256sums=('SKIP')
 
 pkgver() {
   cd "$srcdir/$pkgbase"
-  # WMDE version: <COSMIC major.minor>.<WMDE release>.<commits since the nearest tag>.g<short>.
+  # QVirt's own version, begun at 1.12.1, the WMDE version it left the stack with, so pacman
+  # takes no package for older: <major.minor>.<release>.<commits since the tag
+  # pre-<major.minor.release>>.g<short>. The prefix moves with the root Cargo.toml's version.
   local desc
   desc=$(git describe --long --tags --abbrev=7 2>/dev/null || true)
   if [ -n "$desc" ]; then
@@ -38,6 +43,7 @@ build() {
   # The build both qvirtd and the window carry (qvirt_lib::BUILD): a window tells a daemon of
   # another build by it.
   export QVIRT_BUILD="$pkgver"
+  # The core, then the window against QVIRT_LIBCOSMIC_PATH.
   just build-release
 }
 
