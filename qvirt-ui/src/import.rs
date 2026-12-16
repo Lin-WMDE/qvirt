@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The "Import from VirtualBox" dialog: the plan the daemon's `InspectImport` made of a
+//! machine's settings file, the name, the group and whether the disks are copied, the lines of
+//! what comes along and the notes on what does not, and the options of `ImportMachine`. The
+//! options carry the plan's sources, so a settings file that changed since it was inspected is
+//! refused rather than imported as it now is.
+
+use std::path::{Path, PathBuf};
+
+use qvirt_lib::ImportOptions;
+use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::storage::Format;
+use qvirt_lib::template;
+use qvirt_lib::vbox::{self, ImportNote, ImportPlan};
+
+use crate::{fl, names, text, units};
+
+pub struct ImportForm {
+    /// The settings file, absolute.
+    pub path: PathBuf,
+    pub plan: ImportPlan,
+    /// VirtualBox's name to begin with.
+    pub name: String,
+    /// VirtualBox's first group to begin with.
+    pub group: String,
+    /// The disks stay where they are, shared with VirtualBox; else they are copied.
+    pub link: bool,
+    /// The daemon is importing the machine: copying the disks takes a while.
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl ImportForm {
+    #[must_use]
+    pub fn new(path: PathBuf, plan: ImportPlan) -> Self {
+        Self { name: plan.name.clone(), group: plan.group.clone(), path, plan, link: false, busy: false, error: None }
+    }
+
+    /// What `ImportMachine` takes, or `None` while the name is empty.
+    #[must_use]
+    pub fn options(&self) -> Option<ImportOptions> {
+        let name = self.name.trim();
+        (!name.is_empty()).then(|| ImportOptions {
+            name: Some(name.to_owned()),
+            group: Some(self.group.clone()),
+            link: Some(self.link),
+            sources: Some(self.plan.sources.clone()),
+        })
+    }
+
+    /// What the copies of the disks take, about: what the images take now.
+    #[must_use]
+    pub fn copy_size(&self) -> u64 {
+        self.plan.disks.iter().map(|disk| disk.used).sum()
+    }
+
+    /// The hardware of the plan, as `names::hardware` words it.
+    #[must_use]
+    pub fn hardware(&self) -> Hardware {
+        let plan = &self.plan;
+        Hardware {
+            firmware: Firmware::parse(&plan.firmware).unwrap_or_default(),
+            disk_bus: DiskBus::parse(&plan.disk_bus).unwrap_or_default(),
+            nic: Nic::parse(&plan.nic).unwrap_or_default(),
+            video: Video::parse(&plan.video).unwrap_or_default(),
+            usb: Usb::parse(&plan.usb).unwrap_or_default(),
+            tpm: plan.tpm,
+            clock: Clock::parse(&plan.clock).unwrap_or_default(),
+            hyperv: plan.hyperv,
+            ..Hardware::default()
+        }
+    }
+
+    /// What comes along, a name and its value a line: the system, the numbers, the hardware, each
+    /// disk with what its copy takes, each CD drive and each card.
+    #[must_use]
+    pub fn lines(&self) -> Vec<(String, String)> {
+        let plan = &self.plan;
+        let mut lines = vec![
+            (fl!("field-os"), template::find(&plan.os).map_or_else(|| fl!("unknown"), names::template)),
+            (fl!("field-cpus"), plan.cpus.to_string()),
+            (fl!("field-memory-size"), units::size(u64::from(plan.memory_mib) << 20)),
+            (fl!("import-hardware"), names::hardware(self.hardware())),
+        ];
+        let several = |count: usize| count > 1;
+        for (index, disk) in plan.disks.iter().enumerate() {
+            let label = if several(plan.disks.len()) { fl!("device-disk-n", number = (index + 1).to_string()) } else { fl!("field-disk-size") };
+            let format = Format::parse(&disk.format).map_or_else(|| disk.format.clone(), |format| names::disk_format(format).to_owned());
+            let bus = DiskBus::parse(&disk.bus).map_or_else(|| disk.bus.clone(), |bus| names::disk_bus(bus).to_owned());
+            let file = text::file_name(&disk.source);
+            let size = if disk.size > 0 { units::size(disk.size) } else { fl!("unknown") };
+            let value = if self.link {
+                fl!("import-disk-link", file = file, format = format, bus = bus, size = size)
+            } else {
+                fl!("import-disk-copy", file = file, format = format, bus = bus, size = size, used = units::size(disk.used))
+            };
+            lines.push((label, value));
+        }
+        for (index, cd) in plan.cds.iter().enumerate() {
+            let label = if several(plan.cds.len()) { fl!("device-cd-n", number = (index + 1).to_string()) } else { fl!("field-iso") };
+            lines.push((label, if cd.is_empty() { fl!("no-iso") } else { text::file_name(cd) }));
+        }
+        for (index, card) in plan.networks.iter().enumerate() {
+            let label = if several(plan.networks.len()) { fl!("field-network-n", number = (index + 1).to_string()) } else { fl!("field-network") };
+            lines.extend(text::network_lines(card, label, false));
+        }
+        lines
+    }
+
+    /// The notes on what does not come along or comes changed, worded.
+    #[must_use]
+    pub fn notes(&self) -> Vec<String> {
+        self.plan.notes.iter().map(note).collect()
+    }
+
+    /// The settings file's name, for the dialog's head.
+    #[must_use]
+    pub fn file_name(&self) -> String {
+        self.path.file_name().unwrap_or(self.path.as_os_str()).to_string_lossy().into_owned()
+    }
+}
+
+/// A VirtualBox attachment mode as a person knows it.
+fn mode(name: &str) -> String {
+    match name {
+        "BridgedInterface" | "HostInterface" => fl!("import-mode-bridged"),
+        "HostOnlyInterface" | "HostOnlyNetwork" => fl!("import-mode-host-only"),
+        "NATNetwork" => fl!("import-mode-nat-network"),
+        other => other.to_owned(),
+    }
+}
+
+/// A note worded; a code this frontend does not know is the daemon's English.
+#[must_use]
+pub fn note(note: &ImportNote) -> String {
+    let detail = note.detail.clone();
+    // "3 BridgedInterface": the card's number, then what it is about.
+    let (number, rest) = detail.split_once(' ').map_or((detail.clone(), String::new()), |(number, rest)| (number.to_owned(), rest.to_owned()));
+    match note.code.as_str() {
+        vbox::NOTE_SAVED_STATE => fl!("import-note-saved-state"),
+        vbox::NOTE_SNAPSHOTS => fl!("import-note-snapshots"),
+        vbox::NOTE_UEFI_VARIABLES => fl!("import-note-uefi-variables"),
+        vbox::NOTE_TPM_STATE => fl!("import-note-tpm-state"),
+        vbox::NOTE_TPM_12 => fl!("import-note-tpm-12"),
+        vbox::NOTE_CONTROLLER => fl!("import-note-controller", controller = detail),
+        vbox::NOTE_IDE_TO_SATA => fl!("import-note-ide-to-sata"),
+        vbox::NOTE_NETWORK_MODE => fl!("import-note-network-mode", card = number, mode = mode(&rest)),
+        vbox::NOTE_NOT_ATTACHED => fl!("import-note-not-attached", card = number),
+        vbox::NOTE_NIC_MODEL => fl!("import-note-nic-model", card = number, model = rest),
+        vbox::NOTE_CD_EMPTY => fl!("import-note-cd-empty", image = Path::new(&detail).file_name().map_or(detail.clone(), |name| name.to_string_lossy().into_owned())),
+        vbox::NOTE_FLOPPY => fl!("import-note-floppy"),
+        vbox::NOTE_SHARED_FOLDERS => fl!("import-note-shared-folders", count = detail),
+        vbox::NOTE_3D => fl!("import-note-3d"),
+        vbox::NOTE_TOO_MANY => fl!("import-note-too-many", what = detail),
+        vbox::NOTE_NESTED_GROUP => fl!("import-note-nested-group", group = detail),
+        _ => vbox::note_text(note),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_NETWORK_MODE, NOTE_SAVED_STATE};
+
+    use super::{ImportForm, note};
+
+    fn plan() -> ImportPlan {
+        ImportPlan {
+            name: "Win 10".into(),
+            group: "Lab".into(),
+            os: "windows10".into(),
+            memory_mib: 4096,
+            cpus: 2,
+            firmware: "uefi".into(),
+            disk_bus: "sata".into(),
+            nic: "e1000".into(),
+            video: "vga".into(),
+            usb: "xhci".into(),
+            disks: vec![ImportDisk { source: "/vms/Win 10/Win 10.vdi".into(), format: "vdi".into(), bus: "sata".into(), size: 40 << 30, used: 15 << 30, reserved: 0 }],
+            cds: vec![String::new()],
+            sources: vec!["/vms/Win 10/Win 10.vdi".into()],
+            notes: vec![
+                ImportNote { code: NOTE_SAVED_STATE.into(), detail: String::new() },
+                ImportNote { code: NOTE_NETWORK_MODE.into(), detail: "2 BridgedInterface".into() },
+                ImportNote { code: "a-new-one".into(), detail: "x".into() },
+            ],
+            ..ImportPlan::default()
+        }
+    }
+
+    #[test]
+    fn the_form_sends_what_it_shows_and_the_sources_it_read() {
+        let mut form = ImportForm::new(PathBuf::from("/vms/Win 10/Win 10.vbox"), plan());
+        assert_eq!((form.name.as_str(), form.group.as_str(), form.link), ("Win 10", "Lab", false));
+        assert_eq!(form.file_name(), "Win 10.vbox");
+        let options = form.options().unwrap();
+        assert_eq!((options.link, options.sources.as_deref()), (Some(false), Some(["/vms/Win 10/Win 10.vdi".to_owned()].as_slice())));
+        assert_eq!(form.copy_size(), 15 << 30);
+        form.name = "  ".into();
+        assert!(form.options().is_none());
+        // The lines: the system, the numbers, the hardware, the disk, the CD drive.
+        let lines = form.lines();
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert!(lines[4].1.contains("Win 10.vdi") && lines[4].1.contains("VDI"), "{lines:?}");
+        form.link = true;
+        assert_ne!(form.lines()[4].1, lines[4].1);
+        // Notes: each worded, an unknown code in the daemon's English.
+        let notes = form.notes();
+        assert_eq!(notes.len(), 3);
+        assert!(notes[1].contains('2'), "{notes:?}");
+        assert_eq!(note(&ImportNote { code: "a-new-one".into(), detail: "x".into() }), "a-new-one x");
+    }
+}

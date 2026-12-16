@@ -3974,6 +3974,7 @@ dependencies = [
 name = "qvirt-lib"
 version = "1.12.1"
 dependencies = [
+ "roxmltree 0.20.0",
  "serde",
  "serde_bytes",
  "tokio",

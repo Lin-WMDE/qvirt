@@ -54,6 +54,8 @@ const APP_BINARY: &str = "wmde-qvirt";
 const CREATE_SIZE: Size = Size::new(520.0, 500.0);
 const CREATE_EXPERT_SIZE: Size = Size::new(560.0, 760.0);
 const CREATE_WINDOW: WindowPreset = WindowPreset::dialog(CREATE_SIZE);
+const IMPORT_SIZE: Size = Size::new(620.0, 680.0);
+const IMPORT_WINDOW: WindowPreset = WindowPreset::dialog(IMPORT_SIZE);
 const CREATE_EXPERT_WINDOW: WindowPreset = WindowPreset::dialog(CREATE_EXPERT_SIZE);
 /// How many load ticks pass between two questions to the guest agent: its addresses change
 /// seldom, and a guest without an agent costs the daemon a second's wait each time.
@@ -153,6 +155,17 @@ pub enum Message {
     /// An architecture of the first list, by its position there.
     FormPlatform(usize),
     FormExpert,
+    /// The strip's Import: choose a VirtualBox machine's settings file.
+    Import,
+    ImportChosen(Option<PathBuf>),
+    /// `InspectImport` answered for the settings file.
+    ImportPlanned(Result<Box<(PathBuf, qvirt_lib::vbox::ImportPlan)>, String>),
+    ImportName(String),
+    ImportGroup(String),
+    ImportLink(bool),
+    ImportSubmit,
+    /// `ImportMachine` answered: the new machine's uuid.
+    Imported(Result<String, String>),
     FormHardware(fields::HardwareField),
     SettingsName(String),
     SettingsGroup(String),
@@ -251,6 +264,8 @@ struct App {
     outdated: Option<Outdated>,
     confirm_delete: Option<MachineInfo>,
     form: Option<Form>,
+    /// The "Import from VirtualBox" dialog and its window.
+    import: Option<(window::Id, qvirt_ui::import::ImportForm)>,
     /// The New dialog opens in the expert mode: the mode it was last left in, while QVirt runs.
     expert_mode: bool,
     details: Option<(String, MachineDetails)>,
@@ -731,7 +746,7 @@ impl App {
                     self.outdated = Some(Outdated::side());
                 }
             }
-            Message::DaemonBuild(Err(error)) => self.show_error(error),
+            Message::DaemonBuild(Err(error)) | Message::ImportPlanned(Err(error)) => self.show_error(error),
             Message::Restart => {
                 if self.outdated == Some(Outdated::Daemon) {
                     // The machines run on: the new daemon takes them over.
@@ -937,6 +952,67 @@ impl App {
             }
 
             Message::New => return self.open_form(),
+            Message::Import => return choose_file(fl!("choose-vbox-title"), Message::ImportChosen),
+            Message::ImportChosen(Some(path)) => {
+                return self.call(
+                    move |manager| async move {
+                        let plan = manager.inspect_import(&path.to_string_lossy()).await?;
+                        Ok(Box::new((path, plan)))
+                    },
+                    Message::ImportPlanned,
+                );
+            }
+            Message::ImportPlanned(Ok(planned)) => {
+                let (path, plan) = *planned;
+                // One dialog at a time: a second file takes the open one's place.
+                let close = self.import.take().map_or_else(Task::none, |(id, _)| window::close(id));
+                let (id, open) = window::open(IMPORT_WINDOW.settings(APP_ID));
+                let _ = self.set_window_title(fl!("import-title"), id);
+                self.import = Some((id, qvirt_ui::import::ImportForm::new(path, plan)));
+                return Task::batch([close, open.map(|_| cosmic::action::none())]);
+            }
+            Message::ImportName(text) => {
+                if let Some((_, form)) = self.import.as_mut() {
+                    form.name = text;
+                }
+            }
+            Message::ImportGroup(text) => {
+                if let Some((_, form)) = self.import.as_mut() {
+                    form.group = text;
+                }
+            }
+            Message::ImportLink(on) => {
+                if let Some((_, form)) = self.import.as_mut() {
+                    form.link = on;
+                }
+            }
+            Message::ImportSubmit => {
+                let Some((_, form)) = self.import.as_mut() else {
+                    return Task::none();
+                };
+                let Some(options) = form.options() else {
+                    return Task::none();
+                };
+                let path = form.path.to_string_lossy().into_owned();
+                form.busy = true;
+                form.error = None;
+                return self.call(move |manager| async move { manager.import_machine(&path, options).await }, Message::Imported);
+            }
+            Message::Imported(Ok(uuid)) => {
+                let close = self.import.take().map_or_else(Task::none, |(id, _)| window::close(id));
+                self.select_after_list = Some(uuid);
+                return Task::batch([close, self.list()]);
+            }
+            Message::Imported(Err(error)) => {
+                if let Some((_, form)) = self.import.as_mut() {
+                    form.busy = false;
+                    if error == qvirt_lib::OUTDATED {
+                        self.outdated = Some(Outdated::side());
+                    } else {
+                        form.error = Some(error);
+                    }
+                }
+            }
             Message::FormName(text) => {
                 if let Some(form) = self.form.as_mut() {
                     form.name = text;
@@ -1160,7 +1236,11 @@ impl App {
                 }
             }
             // Nothing chosen in the file chooser.
-            Message::FormIso(None) | Message::SettingsIso(_, None) | Message::IsoChosen(_, _, None) | Message::ImageChosen(None) => {}
+            Message::FormIso(None)
+            | Message::SettingsIso(_, None)
+            | Message::IsoChosen(_, _, None)
+            | Message::ImageChosen(None)
+            | Message::ImportChosen(None) => {}
             Message::FormSubmit => {
                 let Some(form) = self.form.as_mut() else {
                     return Task::none();
@@ -1294,6 +1374,9 @@ impl App {
                 if self.form.as_ref().is_some_and(|form| form.window == id) {
                     self.form = None;
                 }
+                if self.import.as_ref().is_some_and(|(window, _)| *window == id) {
+                    self.import = None;
+                }
                 if let Some(mut console) = self.windows.remove(&id) {
                     console.release_keys();
                     if matches!(self.screen, Screen::Detached(detached) if detached == id) {
@@ -1353,6 +1436,7 @@ impl cosmic::Application for App {
             outdated: None,
             confirm_delete: None,
             form: None,
+            import: None,
             expert_mode: false,
             details: None,
             networks: None,
@@ -1403,6 +1487,9 @@ impl cosmic::Application for App {
         }
         if let Some(form) = self.form.as_ref().filter(|form| form.window == id) {
             return self.view_form(id, form);
+        }
+        if let Some((_, form)) = self.import.as_ref().filter(|(window, _)| *window == id) {
+            return self.view_import(id, form);
         }
         widget::space::horizontal().into()
     }

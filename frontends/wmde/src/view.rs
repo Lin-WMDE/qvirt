@@ -31,7 +31,7 @@ use qvirt_ui::text::{
     self, device_icon, device_name, disk_line, drivers_text, file_name, network_lines, new_device_hint, new_device_icon,
     new_device_name, os_name, summary,
 };
-use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, Message, Screen, Section};
+use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, IMPORT_WINDOW, Message, Screen, Section};
 
 /// The height of a load graph in the Overview: a line of its own beside the name and value.
 const GRAPH_HEIGHT: f32 = 32.0;
@@ -163,6 +163,7 @@ impl App {
         };
         vec![
             action("list-add-symbolic", fl!("new-machine"), self.manager.as_ref().map(|_| Message::New)),
+            action("document-import-symbolic", fl!("import"), self.manager.as_ref().map(|_| Message::Import)),
             separator(),
             action("media-playback-start-symbolic", play_name, play),
             action(
@@ -1065,6 +1066,70 @@ impl App {
             &self.core,
             id,
             Chrome::dialog(fl!("create-title"), Message::WindowClose(id), Message::WindowDrag(id)),
+            body,
+        )
+    }
+
+    /// The "Import from VirtualBox" dialog: the name, the group and whether the disks are
+    /// copied, what comes along, a name and its value a line, and the notes on what does not.
+    pub(crate) fn view_import<'a>(&'a self, id: window::Id, form: &'a qvirt_ui::import::ImportForm) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let free = !form.busy;
+        let input = |value: &'a str, on_input: fn(String) -> Message| -> Element<'a, Message> {
+            let field = widget::text_input("", value).width(Length::Fixed(260.0));
+            if free { field.on_input(on_input).into() } else { field.into() }
+        };
+        let choices = widget::settings::section()
+            .title(form.file_name())
+            .add(widget::settings::item(fl!("field-name"), input(&form.name, Message::ImportName)))
+            .add(widget::settings::item(fl!("field-group"), input(&form.group, Message::ImportGroup)))
+            .add(widget::settings::item(
+                fl!("import-link"),
+                widget::toggler(form.link).on_toggle_maybe(free.then_some(Message::ImportLink as fn(bool) -> Message)),
+            ));
+        let summary = form
+            .lines()
+            .into_iter()
+            .fold(widget::settings::section(), |section, (label, value)| section.add(widget::settings::item(label, widget::text::body(value))));
+        let mut content: Vec<Element<'a, Message>> = vec![
+            choices.into(),
+            widget::text::caption(if form.link {
+                fl!("import-link-hint")
+            } else {
+                format!("{} {}", fl!("import-copy-total", size = qvirt_ui::units::size(form.copy_size())), fl!("import-link-hint"))
+            })
+            .into(),
+            summary.into(),
+        ];
+        let notes = form.notes();
+        if !notes.is_empty() {
+            let mut list = vec![widget::text::heading(fl!("import-notes")).into()];
+            list.extend(notes.into_iter().map(|note| widget::text::body(format!("- {note}")).into()));
+            content.push(widget::column::with_children(list).spacing(spacing.space_xxs).into());
+        }
+        if let Some(error) = &form.error {
+            content.push(widget::text::body(error.as_str()).into());
+        }
+        let buttons = widget::row::with_children(vec![
+            widget::space::horizontal().into(),
+            widget::button::standard(fl!("cancel")).on_press(Message::WindowClose(id)).into(),
+            widget::button::suggested(fl!("import-confirm"))
+                .on_press_maybe((free && form.options().is_some()).then_some(Message::ImportSubmit))
+                .into(),
+        ])
+        .spacing(spacing.space_xs)
+        .align_y(Alignment::Center);
+        let body = widget::column::with_children(vec![
+            widget::scrollable(widget::column::with_children(content).spacing(spacing.space_s)).height(Length::Fill).into(),
+            buttons.into(),
+        ])
+        .spacing(spacing.space_s)
+        .padding(spacing.space_m)
+        .height(Length::Fill);
+        IMPORT_WINDOW.view(
+            &self.core,
+            id,
+            Chrome::dialog(fl!("import-title"), Message::WindowClose(id), Message::WindowDrag(id)),
             body,
         )
     }
