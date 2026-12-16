@@ -9,7 +9,8 @@
 //! Of `config.txt` it takes `kernel`, `initramfs` and `ramfsfile`, `auto_initramfs`,
 //! `device_tree`, `cmdline`, `os_prefix` and `upstream_kernel`, under the conditional sections
 //! of the emulated model; overlays it does not apply. The kernel is the 64-bit one,
-//! `kernel8.img`, when `config.txt` names none.
+//! `kernel8.img`, when `config.txt` names none. Of the device tree it turns on what QEMU has and
+//! the board's tree leaves off (`enabled_nodes`), as an overlay would.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -62,6 +63,81 @@ fn model(board: Board) -> &'static str {
         Board::Generic => "",
         Board::Raspi3b => "pi3",
         Board::Raspi4b => "pi4",
+    }
+}
+
+/// The nodes of the board's device tree the start turns on: devices QEMU emulates that the tree
+/// leaves off. The Pi 4's USB ports are on PCI Express through a `VL805`, which QEMU 11.1 has not; its
+/// DWC2 OTG port, off unless the `dwc2` overlay turns it on, is the USB QEMU gives it, the
+/// keyboard, the tablet and the network card on it.
+fn enabled_nodes(board: Board) -> &'static [&'static str] {
+    match board {
+        Board::Raspi4b => &["/soc/usb@7e980000"],
+        Board::Generic | Board::Raspi3b => &[],
+    }
+}
+
+/// Turns the node at `path` of the flattened device tree `dtb` on: its `status = "disabled"`
+/// becomes "okay" in place, the value keeping its length with NULs after the word, which the
+/// kernel reads as "okay". Whether such a node was there; a tree that does not read changes in
+/// nothing.
+fn enable_node(dtb: &mut [u8], path: &str) -> bool {
+    const BEGIN_NODE: u32 = 1;
+    const END_NODE: u32 = 2;
+    const PROP: u32 = 3;
+    const NOP: u32 = 4;
+    let word = |dtb: &[u8], at: usize| -> Option<u32> {
+        let bytes = dtb.get(at..at + 4)?;
+        Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    };
+    let index = |value: u32| usize::try_from(value).ok();
+    let (Some(0xd00d_feed), Some(off_struct), Some(off_strings)) = (word(dtb, 0), word(dtb, 8).and_then(index), word(dtb, 12).and_then(index)) else {
+        return false;
+    };
+    let text = |dtb: &[u8], at: usize| -> Option<String> {
+        let rest = dtb.get(at..)?;
+        let end = rest.iter().position(|byte| *byte == 0)?;
+        String::from_utf8(rest[..end].to_vec()).ok()
+    };
+    let mut at = off_struct;
+    let mut nodes: Vec<String> = Vec::new();
+    loop {
+        let Some(token) = word(dtb, at) else {
+            return false;
+        };
+        at += 4;
+        match token {
+            BEGIN_NODE => {
+                let Some(name) = text(dtb, at) else {
+                    return false;
+                };
+                at = (at + name.len() + 1 + 3) & !3;
+                nodes.push(name);
+            }
+            END_NODE => {
+                if nodes.pop().is_none() {
+                    return false;
+                }
+            }
+            PROP => {
+                let (Some(len), Some(name_at)) = (word(dtb, at).and_then(index), word(dtb, at + 4).and_then(index)) else {
+                    return false;
+                };
+                at += 8;
+                let here = nodes.get(1..).map(|names| format!("/{}", names.join("/")));
+                if here.as_deref() == Some(path)
+                    && text(dtb, off_strings + name_at).as_deref() == Some("status")
+                    && dtb.get(at..at + len) == Some(b"disabled\0".as_slice())
+                {
+                    dtb[at..at + len].fill(0);
+                    dtb[at..at + 4].copy_from_slice(b"okay");
+                    return true;
+                }
+                at = (at + len + 3) & !3;
+            }
+            NOP => {}
+            _ => return false,
+        }
     }
 }
 
@@ -200,10 +276,18 @@ pub fn prepare(card: &Path, board: Board, into: &Path) -> Result<Boot, String> {
     };
     let initrd_path = into.join("initrd");
     let _ = std::fs::remove_file(&initrd_path);
+    let dtb = copy(&dtb, "board.dtb")?;
+    if !enabled_nodes(board).is_empty() {
+        let mut tree = std::fs::read(&dtb).map_err(|error| format!("cannot read {}: {error}", dtb.display()))?;
+        for node in enabled_nodes(board) {
+            enable_node(&mut tree, node);
+        }
+        std::fs::write(&dtb, tree).map_err(|error| format!("cannot write {}: {error}", dtb.display()))?;
+    }
     Ok(Boot {
         kernel: copy(&kernel, "kernel")?,
         initrd: initramfs.map(|name| copy(&name, "initrd")).transpose()?,
-        dtb: copy(&dtb, "board.dtb")?,
+        dtb,
         cmdline,
     })
 }
@@ -425,6 +509,59 @@ arm_64bit=1
         let error = prepare(&path, Board::Raspi3b, &path.with_file_name("boot")).unwrap_err();
         assert_eq!(error, "the SD card has no kernel kernel8.img: QVirt boots a Raspberry Pi system's 64-bit kernel");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A flattened device tree of `/`, `/soc` and `/soc/usb@7e980000` with `status`.
+    fn tree(status: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        let word = |body: &mut Vec<u8>, value: u32| body.extend(value.to_be_bytes());
+        let node = |body: &mut Vec<u8>, name: &str| {
+            body.extend(1u32.to_be_bytes());
+            body.extend(name.as_bytes());
+            body.push(0);
+            while !body.len().is_multiple_of(4) {
+                body.push(0);
+            }
+        };
+        node(&mut body, "");
+        node(&mut body, "soc");
+        node(&mut body, "usb@7e980000");
+        word(&mut body, 3);
+        word(&mut body, u32::try_from(status.len()).unwrap());
+        word(&mut body, 0);
+        body.extend(status);
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        for _ in 0..3 {
+            word(&mut body, 2);
+        }
+        word(&mut body, 9);
+        let strings = b"status\0";
+        let off_struct = 40u32;
+        let off_strings = off_struct + u32::try_from(body.len()).unwrap();
+        let mut dtb = Vec::new();
+        for value in [0xd00d_feed, off_strings + 8, off_struct, off_strings, 0, 17, 16, 0, 8, u32::try_from(body.len()).unwrap()] {
+            dtb.extend(u32::to_be_bytes(value));
+        }
+        dtb.extend(body);
+        dtb.extend(strings);
+        dtb
+    }
+
+    #[test]
+    fn the_pi_4_s_usb_is_turned_on() {
+        let mut dtb = tree(b"disabled\0");
+        assert!(super::enable_node(&mut dtb, "/soc/usb@7e980000"));
+        let at = dtb.windows(4).position(|window| window == b"okay").unwrap();
+        assert_eq!(&dtb[at..at + 9], b"okay\0\0\0\0\0");
+        assert_eq!(dtb.len(), tree(b"disabled\0").len());
+        // A node that is on, another path, a tree that is no tree: nothing changes.
+        let mut on = tree(b"okay\0");
+        assert!(!super::enable_node(&mut on, "/soc/usb@7e980000"));
+        assert!(!super::enable_node(&mut tree(b"disabled\0"), "/soc/usb@7e9800"));
+        assert!(!super::enable_node(&mut [0u8; 64], "/soc/usb@7e980000"));
+        assert_eq!(super::enabled_nodes(Board::Raspi4b), ["/soc/usb@7e980000"]);
     }
 
     #[test]
