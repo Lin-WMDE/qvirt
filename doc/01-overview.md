@@ -841,8 +841,8 @@ there is a row with the reason:
 | State | What changes | Row |
 |---|---|---|
 | `stopped` | everything | none |
-| `running`, `paused` | `field-name`, `field-icon`, the images in the drives, the forwards, the cable, the capture | `settings-hint-running`: "Машина працює: змінюються лише назва, значок, образ ISO, переспрямування портів, кабель і запис трафіку. Щоб змінити решту, вимкніть машину." |
-| `saved` | `field-name`, `field-icon`, the forwards, the cable, the capture | `settings-hint-saved`: "Стан машини збережено: змінюються лише назва, значок, переспрямування портів, кабель і запис трафіку. Щоб змінити решту, запустіть машину або скиньте збережений стан." |
+| `running`, `paused` | `field-name`, `field-icon`, the images in the drives, the forwards, the cable, the capture, the agent switches | `settings-hint-running`: "Машина працює: змінюються лише назва, значок, образ ISO, переспрямування портів, кабель, запис трафіку і гостьовий агент. Щоб змінити решту, вимкніть машину." |
+| `saved` | `field-name`, `field-icon`, the forwards, the cable, the capture, the agent switches | `settings-hint-saved`: "Стан машини збережено: змінюються лише назва, значок, переспрямування портів, кабель, запис трафіку і гостьовий агент. Щоб змінити решту, запустіть машину або скиньте збережений стан." |
 
 While the `UpdateMachine` call is in progress (`SettingsForm::busy`), the fields of the name,
 resources, hardware, the icons, the buttons for choosing and ejecting an image, and both buttons are

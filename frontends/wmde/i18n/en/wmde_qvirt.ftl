@@ -46,8 +46,8 @@ icon-graphics = Graphics
 icon-science = Science
 on = On
 off = Off
-settings-hint-running = The machine is running: only its name, icon, ISO image, port forwarding, cable and traffic recording change. Stop it to change the rest.
-settings-hint-saved = The machine's state is saved: only its name, icon, port forwarding, cable and traffic recording change. Start it or discard the saved state to change the rest.
+settings-hint-running = The machine is running: only its name, icon, ISO image, port forwarding, cable, traffic recording and guest agent change. Stop it to change the rest.
+settings-hint-saved = The machine's state is saved: only its name, icon, port forwarding, cable, traffic recording and guest agent change. Start it or discard the saved state to change the rest.
 settings-disk-shrink = A disk can only grow.
 settings-group-bad = The group name has a control character or is longer than 64 characters.
 

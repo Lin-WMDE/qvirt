@@ -504,12 +504,23 @@ needed; the path to it below is `$ISO`.
     of its `/dev/input/eventN` shows `ABS_X`, `ABS_Y` at those points of the 0-65535 scale and
     `BTN_LEFT`, `BTN_RIGHT` down and up); `5000 10` refuses as off the screen. `qvirt stop
     alpine` powers off the live system, which ignores ACPI, by the agent.
-34. Window and daemon of different builds. Install the new packages without restarting the daemon
+34. The guest agent switches, on `alpine` with the agent running in the guest (step 33). `qvirt
+    guest alpine` of a stopped machine prints `agent the machine does not run`, `sync-time on`,
+    `shutdown agent, then ACPI`, and `machine.toml` has no `[agent]`; `qvirt set alpine
+    --no-agent-shutdown --no-sync-time` writes `[agent]` with both `false`, `--sync-time` leaves
+    `shutdown = false` alone. Running: with the clock sync on, `date -s "2001-02-03"` in the guest
+    and a pause and resume bring the guest's year back to the host's; with it off the guest stays
+    in 2001. With shutdown by the agent off `qvirt stop alpine` presses the ACPI button only and
+    the live system runs on, with it switched on while the machine runs the agent powers it off.
+    In the window "Налаштування" shows "Звіряти час після відновлення" under "Годинник" and
+    "Вимикати через агента" under "Гостьовий агент" as the machine has them; both stay switches
+    while the machine runs, a change brings up the changes bar, and "Застосувати" writes it.
+35. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`.
-35. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+36. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".
