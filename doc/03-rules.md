@@ -202,6 +202,9 @@
 
 ## Packages and window
 
+- **Every GUI change goes to all graphical frontends.** A new setting, page, switch or action
+  is made in the WMDE window (`frontends/wmde`) and in `qvirt-gtk` (`frontends/gtk`) alike; a
+  frontend does not get ahead of the other.
 - **`wmde-qvirt` depends on `qvirt` of the same version** (`qvirt=$pkgver-$pkgrel`).
 - **`qvirt` depends on `swtpm`:** a machine with a TPM, and the Windows 11 template is one, does not
   start without it. `tools/verify-packages.sh` checks the dependency.
