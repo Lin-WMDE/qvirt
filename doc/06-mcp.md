@@ -1,0 +1,195 @@
+# MCP server
+
+`qvirt-mcp` is QVirt's MCP server: an AI assistant's MCP client starts it and talks to it over
+stdin and stdout. To the daemon it is one more client on the session bus, as `qvirt` and the
+windows are. Crate and directory `qvirt-mcp/`, binary `qvirt-mcp`, package `qvirt`.
+
+- **stdio only.** The MCP client starts the program; a server that is not in the client's
+  configuration is off. From another computer the client starts `ssh HOST qvirt-mcp`. The server
+  listens on no port and has no HTTP transport.
+- **The boundary is the set of tools.** The daemon does not tell one caller from another: what an
+  assistant may do is decided in `qvirt-mcp` by its options, not by a setting of QVirt.
+- **`--guest` and `--manage` are separate levels.** The first is a danger to the guests' data, the
+  second to the host.
+
+| Module | What is in it |
+|---|---|
+| `qvirt-mcp/src/main.rs` | options, the log to stderr, the session bus, one MCP session on `rmcp::transport::stdio` |
+| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`), `normalize`, `check_cards`, `FORWARD_ADDR` |
+| `qvirt-mcp/src/server.rs` | `Server`, the routers `always_tools`, `guest_tools`, `manage_tools`, `tools`, the parameters of each tool, `get_info` with the instructions |
+| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `Details`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
+
+The SDK is `rmcp` with `default-features = false` and the features `server`, `macros` and
+`transport-io`: no HTTP, no TLS. `cargo tree -p qvirt-mcp -e normal` lists none of `ring`,
+`rustls`, `reqwest`, `hyper`, `openssl`. The parameters' schemas come from `schemars` 1, the
+major version `rmcp` takes; screenshots and files that are not text go out in base64 (`base64`).
+
+## Options
+
+| Option | What it does |
+|---|---|
+| none | the tools of the first level only |
+| `--guest` | adds the tools that work inside the guests |
+| `--manage` | adds the tools that create, change and delete machines |
+| `--allow-dir DIR` | with `--manage` only: a directory whose files a machine may get as ISO images; may be given more than once. Without it no tool takes a file of the host |
+| `--group GROUP` | the assistant sees and touches only the machines of this group and creates machines in it; `""` is the machines of no group |
+| `-h`, `--help` | the help, `USAGE` |
+| `-V`, `--version` | `qvirt-mcp <version>` |
+
+`parse` refuses, with exit code 2 and the help: an unknown option (`--listen` too), an option
+without its value, `--group` twice, a group name with a control character or longer than
+`group::MAX_LENGTH`, an `--allow-dir` that is not a directory, `--allow-dir` without `--manage`.
+`--allow-dir` and `--group` are made into their one form when the server starts: the directory
+canonical (`std::fs::canonicalize`), the group through `group::normalize`.
+
+The log goes to stderr, stdout carries the protocol: `warn` by default, `RUST_LOG` overrides,
+without colours. Without a session bus the program ends with exit code 1 before the session.
+
+## Tools
+
+`Server::new` takes the router of each level the options turn on (`tools`): `always_tools`, plus
+`guest_tools` with `--guest`, plus `manage_tools` with `--manage`. A tool of another level is not
+in `tools/list`, and calling it is the protocol error `tool not found`.
+
+| Tool | Level | Daemon calls | `readOnlyHint` / `destructiveHint` |
+|---|---|---|---|
+| `list_machines` | always | `ListMachines`, the machines `Policy::sees` | true / - |
+| `machine_info` | always | `MachineDetails`, `MachineStorage`, `MachineNetworks`; for a machine with QEMU `GuestInfo` | true / - |
+| `machine_log` | always | `Log`, `lines` 100 when left out | true / - |
+| `start` | always | `Start` | false / false |
+| `pause`, `resume`, `save_state` | always | `Pause`, `Resume`, `SaveState` | false / false |
+| `shutdown`, `power_off` | always | `Shutdown`, `PowerOff` | false / true |
+| `screenshot` | always | a running or paused machine `CaptureScreen`, a saved one `MachineScreenshot`; a stopped one is refused | true / - |
+| `send_keys` | `--guest` | `SendKeys`, each item through `keymap::chord` | false / true |
+| `type_text` | `--guest` | `SendKeys` with the chords of `keymap::text_chords`, `CHORDS_PER_CALL` (1024) chords a call | false / true |
+| `click` | `--guest` | `Click`, `count` 2 for `double` | false / true |
+| `guest_exec` | `--guest` | `GuestExec`, then `GuestExecStatus` until the program ends or the time is up | false / true |
+| `guest_read_file` | `--guest` | `GuestReadFile` | true / - |
+| `guest_write_file` | `--guest` | `GuestWriteFile` | false / true |
+| `create_machine` | `--manage` | `CreateMachine` | false / false |
+| `update_machine` | `--manage` | `MachineNetworks`, for `boot_order` `MachineStorage`, then `UpdateMachine` | false / true |
+| `insert_iso`, `eject_iso` | `--manage` | `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
+| `discard_state`, `delete_machine` | `--manage` | `DiscardState`, `DeleteMachine` | false / true |
+
+Every tool has `openWorldHint` false. A tool that only reads has `readOnlyHint` true and no
+`destructiveHint`; every other one says both; the test
+`every_tool_says_whether_it_reads_or_destroys` holds this.
+
+A machine is named by its name or its uuid, as `list_machines` gives them: `Server::find` looks for
+the name first, then the uuid, among the machines the assistant sees.
+
+### Answers
+
+- The answer is text: JSON (`serde_json::to_string_pretty`) or one line. A refusal of the daemon or
+  of the server is a result with `isError` and the text of `qvirt_lib::describe`; parameters that
+  do not fit the schema (an unknown key too: every parameter struct has `deny_unknown_fields`)
+  are the same, with the text of `rmcp`.
+- `screenshot` gives a line - name, state and, from the PNG header (`png_size`), the size in
+  pixels - and the image as `image/png`. `click` takes points in those pixels.
+- `machine_info` gives `Details`: the hardware of `MachineDetails`, `disks`, `cd_drives` and
+  `networks` in the order of the daemon (numbered from 1 in the tools), `boot_order` - the names
+  `disk1`, `cd1`, `net1` of `Places::order` - and, for a machine with QEMU, `guest`.
+- `guest_exec` asks `GuestExecStatus` after 50 ms, doubling the pause up to 1 s, until
+  `timeout_seconds` (30 when left out, held to 1-600). An ended program gives `exit_code`, or
+  `signal` when a signal ended it, and `stdout` and `stderr`, each cut at `MAX_OUTPUT` (64 KiB) with
+  a line saying how many bytes were left out (`clip`) and a line when the guest agent cut it. A
+  program still running gives `exited` false and its `pid`: it goes on in the guest.
+- `guest_read_file` reads `length` bytes from `offset`, 64 KiB when left out, at most `MAX_READ`
+  (1 MiB); valid UTF-8 comes as text (`encoding` `utf8`), anything else in base64.
+- `guest_write_file` takes `content` as text, or as base64 with `encoding` `base64`, and `append`.
+
+What comes from inside a guest - output, file contents, what its agent reports - carries the note
+`FROM_THE_GUEST` in the answer, and the tool's description says so; the server's instructions
+(`get_info`) say it for the screen too.
+
+## What the server checks
+
+- **Files of the host only from `--allow-dir`** (`Policy::host_file`, `create_machine` and
+  `insert_iso`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
+  and must be a regular file inside one of the directories, compared by whole components
+  (`Path::starts_with`: `/a/bc` is not in `/a/b`). The daemon gets the canonical path. A file that is
+  not there is refused in the same words as one outside: the answer does not tell which files of the
+  host exist. Without `--allow-dir` every path is refused.
+- **Forwards on `127.0.0.1` only** (`check_cards`, `FORWARD_ADDR`). A forward without `host_addr`
+  gets `127.0.0.1`. A forward on another address passes only when the machine has the same forward -
+  protocol, address and both ports - on any of its cards: the assistant keeps what the user set up.
+- **Tunnels are not made or changed.** A card of mode `tunnel` passes only when the machine has a
+  tunnel with the same `tunnel_port` and `tunnel_remote`: a tunnel listens on every address of the
+  host.
+- **`--group`** (`Policy::sees`, `group_for`). `list_machines` and every lookup see only the group;
+  `create_machine` puts the machine into it, a `group` that is another one is refused; `update_machine`
+  refuses a `group` that is another one.
+
+`update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib` as they are;
+`networks` replaces every card (`Card::to_info`), and what `Card` lacks - the recording and the
+boot place - is that of the card in the same place before. `boot_order` is device names or
+`["default"]` (`shape::boot_order`, `None` for the default); `boot::set_order` puts it on the
+devices, and `disks`, `cds` and `networks` go together, so a boot order needs a stopped machine.
+`insert_iso` and `eject_iso` change the image of drive `drive` (1 when left out) in the list of
+`MachineStorage` and send it as `cds`; the drivers drive is refused.
+
+`create_machine` takes the template `os`; an unknown one is refused with the ids of
+`template::TEMPLATES`. Without `os` the template is the one the ISO's label names
+(`iso::volume_label`, `template::detect`), else `template::FALLBACK`, as `qvirt create` does.
+
+## Connecting a client
+
+An MCP client gets the command and its arguments in its configuration of stdio servers:
+
+```json
+{ "mcpServers": { "qvirt": { "command": "qvirt-mcp", "args": ["--guest"] } } }
+```
+
+Another client takes the same command and arguments:
+
+```json
+{ "mcpServers": { "qvirt": { "command": "qvirt-mcp", "args": ["--guest"] } } }
+```
+
+Over ssh the program runs in the remote user's session: it finds the session bus at
+`$XDG_RUNTIME_DIR/bus`, which the user's systemd manager gives an ssh login.
+
+## Tests
+
+The tests need neither the bus nor the daemon; `host_files_come_only_from_the_allowed_directories`
+makes files and links in a temporary directory.
+
+| Test | Where | What it holds |
+|---|---|---|
+| `options_turn_on_the_levels` | `qvirt-mcp/src/policy.rs` | `--guest`, `--manage`, `--group` with the name trimmed; `--help` and `-V` |
+| `bad_options_are_refused` | `qvirt-mcp/src/policy.rs` | an unknown option, no value, `--group` twice, a control character, a missing `--allow-dir`, `--allow-dir` without `--manage` |
+| `a_group_holds_the_assistant` | `qvirt-mcp/src/policy.rs` | `sees` and `group_for` without a group, with one, with `""` |
+| `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir` |
+| `forwards_listen_on_the_host_alone` | `qvirt-mcp/src/policy.rs` | a new forward on `127.0.0.1`; the user's forward on another address stays on any card; a new one there is refused |
+| `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
+| `a_card_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | `Card::of` and `to_info` give the card back, the recording and the boot place from the card before; a new card has neither |
+| `a_forward_without_an_address_listens_on_the_host_alone` | `qvirt-mcp/src/shape.rs` | the defaults `tcp`, `127.0.0.1` and a plugged cable; an unknown key is refused |
+| `boot_orders_name_devices` | `qvirt-mcp/src/shape.rs` | names in order, `["default"]` alone is `None`, an unknown name and `default` among others are refused |
+| `the_boot_order_reads_from_the_places` | `qvirt-mcp/src/shape.rs` | `Places::order` sorts by place |
+| `png_headers_give_the_size` | `qvirt-mcp/src/shape.rs` | width and height from IHDR; no PNG or a short one - none |
+| `long_output_is_clipped_with_a_note` | `qvirt-mcp/src/shape.rs` | the cut, the note with the bytes left out, a character split by the cut goes whole |
+| `each_level_lists_its_own_tools_and_no_other` | `qvirt-mcp/src/server.rs` | the names of `tools` for each of the four combinations of `--guest` and `--manage` |
+| `every_tool_says_whether_it_reads_or_destroys` | `qvirt-mcp/src/server.rs` | every tool has annotations, `openWorldHint` false, a reading tool no `destructiveHint`, every other one a `destructiveHint` |
+
+## Verification on the VM
+
+The steps run in the user's session on the VM, with an Alpine virt ISO in `~/qvirt-test`. Every
+step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initialized`, then
+`tools/list` or `tools/call`, one object per line, and keeps stdin open until the answers are in.
+
+1. Levels: without options `tools/list` has the ten tools of the first level; `--guest` adds six,
+   `--manage` adds six others; `guest_exec` without `--guest` is `tool not found`.
+2. Files: `--manage --allow-dir ~/qvirt-test`. `create_machine` with the ISO there creates a stopped
+   machine of the template `alpine`; `insert_iso` with `/etc/passwd`, with
+   `~/qvirt-test/../.ssh/authorized_keys` and with a link in `~/qvirt-test` to a file outside is
+   refused in the same words.
+3. Group: `--group Lab` with a machine in `Lab` and one outside: `list_machines` shows the first,
+   `machine_info` of the second says there is no such machine in the group.
+4. Screen: `start`, then `screenshot` gives the PNG and its size; the picture is the guest's console.
+5. Input: `type_text` with `root` and Enter logs in on the live Alpine; a network and the agent:
+   `setup-interfaces -a`, `ifup eth0`, `apk add qemu-guest-agent`, `qemu-ga -d`.
+6. Agent: `guest_exec` with `uname` and `-a` gives exit code 0 and the kernel line;
+   `guest_write_file` and `guest_read_file` of `/tmp/probe` give the same text back;
+   `machine_info` gives `guest` with the host name and addresses.
+7. ssh: from another computer `ssh USER@VM qvirt-mcp` with the same lines answers the same.
+8. `power_off` and `delete_machine` take the machines of the steps away.

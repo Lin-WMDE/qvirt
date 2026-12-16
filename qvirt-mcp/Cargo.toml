@@ -1,0 +1,21 @@
+[package]
+name = "qvirt-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+qvirt-lib.workspace = true
+zbus.workspace = true
+tokio = { workspace = true, features = ["io-std", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# The server half over stdin and stdout and nothing else: no HTTP and no TLS, so no ring.
+rmcp = { version = "3.15", default-features = false, features = ["server", "macros", "transport-io"] }
+# The JSON schemas of the tools' parameters; the major version rmcp takes.
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Screenshots go to the client as base64, and so do files of the guest that are not text.
+base64 = "0.22"

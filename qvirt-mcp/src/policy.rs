@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What an assistant may do: the levels of tools the options turn on, the group it is held to,
+//! the directories of the host whose files it may give a machine, and the checks of what it
+//! asks for. The daemon does not tell one caller from another; the boundary is here.
+
+use std::path::{Path, PathBuf};
+
+use qvirt_lib::group;
+use qvirt_lib::network::{Mode, NetworkInfo};
+
+pub const USAGE: &str = "\
+Usage: qvirt-mcp [--guest] [--manage [--allow-dir DIR]..] [--group GROUP]
+
+QVirt's MCP server on stdin and stdout, for an MCP client to start. Without options the
+assistant sees the machines, their screens and logs, and starts, stops, pauses and saves them.
+
+Options:
+  --guest          also work inside the guests: keys, text and clicks, and commands and files
+                   by the guest agent
+  --manage         also create, change and delete machines and change the images in their CD
+                   drives
+  --allow-dir DIR  with --manage: a directory whose files a machine may get as ISO images;
+                   none without it. May be given more than once
+  --group GROUP    see and touch only the machines of this group, and create machines in it;
+                   \"\" holds the assistant to the machines of no group
+  -h, --help       show this help
+  -V, --version    show the version of this program";
+
+/// The address every forward an assistant adds listens on: the host's own, not its network's.
+pub const FORWARD_ADDR: &str = "127.0.0.1";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Version,
+    Serve(Policy),
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Policy {
+    /// `--guest`: input, commands and files inside the guests.
+    pub guest: bool,
+    /// `--manage`: creating, changing and deleting machines.
+    pub manage: bool,
+    /// `--group`, in the form [`group::normalize`] gives it; `Some("")` is no group.
+    pub group: Option<String>,
+    /// `--allow-dir`, each canonical: symbolic links and `..` resolved.
+    pub allow_dirs: Vec<PathBuf>,
+}
+
+/// The command line, without the program's name.
+///
+/// # Errors
+///
+/// An unknown option, an option without its value, a group the daemon would refuse, an
+/// `--allow-dir` that is no directory or comes without `--manage`.
+pub fn parse(args: Vec<String>) -> Result<Command, String> {
+    let mut policy = Policy::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "-V" | "--version" => return Ok(Command::Version),
+            "--guest" => policy.guest = true,
+            "--manage" => policy.manage = true,
+            "--group" => {
+                let value = args.next().ok_or("--group needs a value")?;
+                if policy.group.is_some() {
+                    return Err("--group is given twice".into());
+                }
+                policy.group = Some(normalize(&value)?);
+            }
+            "--allow-dir" => {
+                let value = args.next().ok_or("--allow-dir needs a value")?;
+                let dir = std::fs::canonicalize(&value).map_err(|error| format!("--allow-dir {value}: {error}"))?;
+                if !dir.is_dir() {
+                    return Err(format!("--allow-dir {value}: not a directory"));
+                }
+                policy.allow_dirs.push(dir);
+            }
+            other => return Err(format!("unknown option '{other}'")),
+        }
+    }
+    if !policy.allow_dirs.is_empty() && !policy.manage {
+        return Err("--allow-dir goes with --manage: without it no tool takes a file of the host".into());
+    }
+    Ok(Command::Serve(policy))
+}
+
+/// A group name in its one form, refused as the daemon refuses it.
+///
+/// # Errors
+///
+/// A control character, or too long a name.
+pub fn normalize(name: &str) -> Result<String, String> {
+    group::normalize(name).map_err(|error| match error {
+        group::Error::Control => "the group has a control character".to_owned(),
+        group::Error::TooLong => format!("the group name is longer than {} characters", group::MAX_LENGTH),
+    })
+}
+
+impl Policy {
+    /// Whether the assistant sees the machines of `group`.
+    pub fn sees(&self, group: &str) -> bool {
+        self.group.as_deref().is_none_or(|own| own == group)
+    }
+
+    /// The group a machine the assistant creates or moves goes into: `asked`, which `--group`
+    /// leaves no choice of.
+    ///
+    /// # Errors
+    ///
+    /// `--group` holds the assistant to another group, or `asked` is no group name.
+    pub fn group_for(&self, asked: Option<&str>) -> Result<Option<String>, String> {
+        let asked = asked.map(normalize).transpose()?;
+        match (&self.group, asked) {
+            (Some(own), Some(asked)) if *own != asked => Err(format!("this server keeps to the group '{own}'")),
+            (Some(own), _) => Ok(Some(own.clone())),
+            (None, asked) => Ok(asked),
+        }
+    }
+
+    /// The file of the host `path` names, for a machine to get: canonical, a regular file, in
+    /// one of the `--allow-dir` directories. Symbolic links and `..` are resolved before the
+    /// comparison, so the file that counts is the one the machine would read; the comparison is
+    /// by whole components, so `/a/bc` is not in `/a/b`.
+    ///
+    /// # Errors
+    ///
+    /// No `--allow-dir`, a relative path, or no regular file in those directories. A file that
+    /// is not there is refused in the same words as one outside: the answer does not tell which
+    /// files of the host exist.
+    pub fn host_file(&self, path: &str) -> Result<PathBuf, String> {
+        if self.allow_dirs.is_empty() {
+            return Err("this server gives machines no file of the host: it was started without --allow-dir".into());
+        }
+        if !Path::new(path).is_absolute() {
+            return Err(format!("give an absolute path, not {path}"));
+        }
+        let refused = || format!("{path} is no file in the directories this server takes files from (--allow-dir)");
+        let file = std::fs::canonicalize(path).map_err(|_| refused())?;
+        if !self.allow_dirs.iter().any(|dir| file.starts_with(dir)) || !file.is_file() {
+            return Err(refused());
+        }
+        Ok(file)
+    }
+}
+
+/// Checks the network cards an assistant asks a machine to have against the ones it has. A
+/// forward that listens on another address than [`FORWARD_ADDR`], and a tunnel, which listens on
+/// every address of the host, pass only as the machine already has them: the assistant keeps
+/// what the user set up and does not open the host to the network.
+///
+/// # Errors
+///
+/// A new forward on another address, or a new or changed tunnel.
+pub fn check_cards(before: &[NetworkInfo], after: &[NetworkInfo]) -> Result<(), String> {
+    for (index, card) in after.iter().enumerate() {
+        let number = index + 1;
+        for forward in &card.forwards {
+            if forward.host_addr != FORWARD_ADDR && !before.iter().any(|known| known.forwards.contains(forward)) {
+                return Err(format!(
+                    "card {number}: a new forward listens on {FORWARD_ADDR} only, not on {}",
+                    forward.host_addr
+                ));
+            }
+        }
+        let tunnel = Mode::Tunnel.as_str();
+        if card.mode == tunnel
+            && !before.iter().any(|known| {
+                known.mode == tunnel && known.tunnel_port == card.tunnel_port && known.tunnel_remote == card.tunnel_remote
+            })
+        {
+            return Err(format!(
+                "card {number}: a tunnel listens on every address of the host; make or change it in QVirt itself"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use qvirt_lib::network::{Forward, NetworkInfo};
+
+    use super::{Command, FORWARD_ADDR, Policy, check_cards, parse};
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// A directory of its own under the system's temporary one, gone with the value.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("qvirt-mcp-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(std::fs::canonicalize(dir).unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn options_turn_on_the_levels() {
+        assert_eq!(parse(Vec::new()), Ok(Command::Serve(Policy::default())));
+        let Ok(Command::Serve(policy)) = parse(vec!["--manage".into(), "--guest".into(), "--group".into(), " Lab ".into()]) else {
+            panic!("the options are good");
+        };
+        assert!(policy.guest && policy.manage);
+        assert_eq!(policy.group.as_deref(), Some("Lab"));
+        assert_eq!(parse(words("--guest --help")), Ok(Command::Help));
+        assert_eq!(parse(words("-V")), Ok(Command::Version));
+    }
+
+    #[test]
+    fn bad_options_are_refused() {
+        assert!(parse(words("--listen")).is_err());
+        assert!(parse(words("--group")).is_err());
+        assert!(parse(words("--group a --group b")).is_err());
+        assert!(parse(vec!["--group".into(), "a\u{7}b".into()]).is_err());
+        assert!(parse(words("--manage --allow-dir /nonexistent/qvirt-mcp")).is_err());
+        // A host file goes into a machine only with --manage.
+        assert!(parse(words("--allow-dir /")).is_err());
+        assert!(parse(words("--manage --allow-dir /")).is_ok());
+    }
+
+    #[test]
+    fn a_group_holds_the_assistant() {
+        let free = Policy::default();
+        assert!(free.sees("") && free.sees("Lab"));
+        assert_eq!(free.group_for(Some(" Lab ")), Ok(Some("Lab".to_owned())));
+        assert_eq!(free.group_for(None), Ok(None));
+
+        let held = Policy { group: Some("Lab".into()), ..Policy::default() };
+        assert!(held.sees("Lab") && !held.sees("") && !held.sees("Lab2"));
+        assert_eq!(held.group_for(None), Ok(Some("Lab".to_owned())));
+        assert_eq!(held.group_for(Some("Lab ")), Ok(Some("Lab".to_owned())));
+        assert!(held.group_for(Some("Other")).is_err());
+
+        let ungrouped = Policy { group: Some(String::new()), ..Policy::default() };
+        assert!(ungrouped.sees("") && !ungrouped.sees("Lab"));
+    }
+
+    #[test]
+    fn host_files_come_only_from_the_allowed_directories() {
+        let root = Scratch::new("allow");
+        let allowed = root.0.join("isos");
+        let sibling = root.0.join("isos-other");
+        std::fs::create_dir_all(allowed.join("sub")).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        for file in [allowed.join("alpine.iso"), allowed.join("sub/deep.iso"), sibling.join("x.iso"), root.0.join("secret")] {
+            std::fs::write(file, b"image").unwrap();
+        }
+        std::os::unix::fs::symlink(root.0.join("secret"), allowed.join("link.iso")).unwrap();
+        std::os::unix::fs::symlink(allowed.join("alpine.iso"), sibling.join("in.iso")).unwrap();
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        let policy = Policy { manage: true, allow_dirs: vec![allowed.clone()], ..Policy::default() };
+
+        assert_eq!(policy.host_file(&text(allowed.join("alpine.iso"))), Ok(allowed.join("alpine.iso")));
+        assert_eq!(policy.host_file(&text(allowed.join("sub/deep.iso"))), Ok(allowed.join("sub/deep.iso")));
+        // A link from outside to a file inside gives the file inside.
+        assert_eq!(policy.host_file(&text(sibling.join("in.iso"))), Ok(allowed.join("alpine.iso")));
+        // `..` out, a link out, a directory whose name only starts the same, a directory, a
+        // file that is not there, a relative path.
+        assert!(policy.host_file(&text(allowed.join("../secret"))).is_err());
+        assert!(policy.host_file(&text(allowed.join("link.iso"))).is_err());
+        assert!(policy.host_file(&text(sibling.join("x.iso"))).is_err());
+        assert!(policy.host_file(&text(allowed.join("sub"))).is_err());
+        assert_eq!(
+            policy.host_file(&text(allowed.join("none.iso"))).unwrap_err(),
+            format!("{} is no file in the directories this server takes files from (--allow-dir)", text(allowed.join("none.iso")))
+        );
+        assert!(policy.host_file("isos/alpine.iso").is_err());
+        // Without --allow-dir nothing of the host goes in.
+        assert!(Policy { manage: true, ..Policy::default() }.host_file(&text(allowed.join("alpine.iso"))).is_err());
+    }
+
+    fn card(mode: &str, forwards: &[(&str, u16)]) -> NetworkInfo {
+        NetworkInfo {
+            mode: mode.to_owned(),
+            nic: String::new(),
+            nat_net: String::new(),
+            forwards: forwards
+                .iter()
+                .map(|&(addr, port)| Forward {
+                    protocol: "tcp".into(),
+                    host_addr: addr.into(),
+                    host_port: port,
+                    guest_port: 22,
+                })
+                .collect(),
+            internal: String::new(),
+            tunnel_port: if mode == "tunnel" { 5555 } else { 0 },
+            tunnel_remote: if mode == "tunnel" { "10.0.0.2:5555".into() } else { String::new() },
+            mac: String::new(),
+            link: true,
+            capture: false,
+            capture_file: String::new(),
+            boot: 0,
+        }
+    }
+
+    #[test]
+    fn forwards_listen_on_the_host_alone() {
+        let before = [card("nat", &[("0.0.0.0", 2222)])];
+        assert_eq!(check_cards(&before, &[card("nat", &[(FORWARD_ADDR, 8080)])]), Ok(()));
+        // The user's own forward stays, on any card.
+        assert_eq!(check_cards(&before, &[card("nat", &[]), card("nat", &[("0.0.0.0", 2222)])]), Ok(()));
+        assert!(check_cards(&before, &[card("nat", &[("0.0.0.0", 2223)])]).is_err());
+        assert!(check_cards(&[], &[card("nat", &[("192.168.1.5", 80)])]).is_err());
+    }
+
+    #[test]
+    fn a_tunnel_stays_only_as_it_is() {
+        let tunnel = card("tunnel", &[]);
+        assert_eq!(check_cards(std::slice::from_ref(&tunnel), &[tunnel.clone(), card("nat", &[])]), Ok(()));
+        assert!(check_cards(&[], std::slice::from_ref(&tunnel)).is_err());
+        let moved = NetworkInfo { tunnel_port: 6666, ..tunnel.clone() };
+        assert!(check_cards(&[tunnel], &[moved]).is_err());
+    }
+}
