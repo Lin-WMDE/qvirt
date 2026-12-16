@@ -2,7 +2,7 @@
 resolver = "3"
 # QVirt's core: builds anywhere, without libcosmic. The window for WMDE is a workspace of its
 # own, built only in the WMDE stack (frontends/wmde/Cargo.toml).
-members = ["qvirt-lib", "qvirtd", "qvirt-cli"]
+members = ["qvirt-lib", "qvirtd", "qvirt-cli", "qvirt-mcp"]
 exclude = ["frontends/wmde"]
 
 # One version for every crate here: WMDE's build-packages.sh checks it against the pkgver

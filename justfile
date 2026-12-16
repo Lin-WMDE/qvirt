@@ -25,9 +25,9 @@ default: build-release
 # Compiles with debug profile: the core, then the window
 build-debug *args: (build-core args) (build-window args)
 
-# Compiles the daemon and the command line
+# Compiles the daemon, the command line and the MCP server
 build-core *args:
-    cargo build -p qvirtd -p qvirt {{args}}
+    cargo build -p qvirtd -p qvirt -p qvirt-mcp {{args}}
 
 # Compiles the window against QVIRT_LIBCOSMIC_PATH
 build-window *args: patch-libcosmic
@@ -49,10 +49,10 @@ check *args:
 check-window *args: patch-libcosmic
     cargo clippy --manifest-path {{window-manifest}} --config {{libcosmic-patch}} --all-targets {{args}} -- -W clippy::pedantic
 
-# Runs the test suite of the daemon, the command line and the library. The window's tests
-# (the Settings form) need a debug build of the whole toolkit: `just test-window`.
+# Runs the test suite of the daemon, the command line, the MCP server and the library. The
+# window's tests (the Settings form) need a debug build of the whole toolkit: `just test-window`.
 test *args:
-    cargo test -p qvirt-lib -p qvirtd -p qvirt {{args}}
+    cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp {{args}}
 
 # The window's tests.
 test-window *args: patch-libcosmic
@@ -82,10 +82,12 @@ patch-libcosmic:
         done
     } > '{{libcosmic-patch}}'
 
-# Installs the daemon, the command line, D-Bus activation and the user unit: package qvirt
+# Installs the daemon, the command line, the MCP server, D-Bus activation and the user unit:
+# package qvirt
 install-qvirt:
     install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirtd' }} {{ bin-dir / 'qvirtd' }}
     install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirt' }} {{ bin-dir / 'qvirt' }}
+    install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirt-mcp' }} {{ bin-dir / 'qvirt-mcp' }}
     install -Dm0644 res/fun.wmde.QVirtd.service {{ data-dir / 'dbus-1' / 'services' / 'fun.wmde.QVirtd.service' }}
     install -Dm0644 res/qvirtd.service {{ lib-dir / 'systemd' / 'user' / 'qvirtd.service' }}
 

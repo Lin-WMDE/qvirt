@@ -3,7 +3,8 @@
 # Builds QVirt, Softer/qvirt (branch master), for the WMDE package repository.
 #
 # QVirt manages virtual machines on QEMU, without libvirt. One repository, two packages:
-#   qvirt       the daemon qvirtd, which owns every machine, and the command line qvirt
+#   qvirt       the daemon qvirtd, which owns every machine, the command line qvirt and the
+#               MCP server qvirt-mcp for AI assistants
 #   wmde-qvirt  the window for WMDE on libcosmic, a client of the daemon
 # Only the WMDE front end carries the wmde- prefix: the daemon and the command line are meant
 # for any desktop, and so are the front ends to come.
@@ -51,13 +52,13 @@ check() {
   cd "$srcdir/$pkgbase"
   # Everything but the window: the QEMU command line, the firmware choice, the machine file,
   # groups and the order the list shows them in, the frame buffer, the key table, the command
-  # line's arguments, and that the daemon and its clients agree on the bus name, the object path
-  # and the interface.
+  # line's arguments, the MCP server's tools and limits, and that the daemon and its clients
+  # agree on the bus name, the object path and the interface.
   just test
 }
 
 package_qvirt() {
-  pkgdesc="QVirt - virtual machines on QEMU: the daemon and the command line"
+  pkgdesc="QVirt - virtual machines on QEMU: the daemon, the command line and the MCP server"
   # dbus and systemd: the session bus activates the daemon as a systemd user unit, and every
   # machine runs in a transient unit of the user's manager.
   # QEMU: x86_64 guests with a virtio-vga screen shown over the D-Bus display; edk2-ovmf is
@@ -70,7 +71,8 @@ package_qvirt() {
            'qemu-system-x86' 'qemu-img' 'qemu-ui-dbus' 'qemu-ui-opengl'
            'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf' 'swtpm' 'curl')
   cd "$srcdir/$pkgbase"
-  # installs /usr/bin/qvirtd, /usr/bin/qvirt, the D-Bus activation file and the user unit
+  # installs /usr/bin/qvirtd, /usr/bin/qvirt, /usr/bin/qvirt-mcp, the D-Bus activation file and
+  # the user unit
   just rootdir="$pkgdir" prefix=/usr install-qvirt
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

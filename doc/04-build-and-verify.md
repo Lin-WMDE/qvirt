@@ -16,9 +16,9 @@ equals the version in the root `Cargo.toml`.
 |---|---|
 | `build-debug` | `build-core`, then `build-window` |
 | `build-release` | the same with `--release`; the default recipe |
-| `build-core` | `cargo build -p qvirtd -p qvirt` |
+| `build-core` | `cargo build -p qvirtd -p qvirt -p qvirt-mcp` |
 | `build-window` | `patch-libcosmic`, then `cargo build --manifest-path frontends/wmde/Cargo.toml --config <table>` |
-| `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt`: without the window, so as not to build the whole toolkit in the debug profile |
+| `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp`: without the window, so as not to build the whole toolkit in the debug profile |
 | `test-window` | window tests (the "Налаштування" form) with libcosmic substituted |
 | `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
 | `check-window` | the same for the window, with libcosmic substituted |
@@ -34,7 +34,7 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/` an
 
 | Package | Files |
 |---|---|
-| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service` |
+| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service` |
 | `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` |
 
 | Package | Dependencies |

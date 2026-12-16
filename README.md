@@ -15,6 +15,8 @@ from the daemon and talks to the display directly.
                      display client, the frame buffer, the key table
     qvirtd/          the daemon, started on demand by the session bus  qvirt
     qvirt-cli/       the command line, binary qvirt                    qvirt
+    qvirt-mcp/       the MCP server for AI assistants,                 qvirt
+                     binary qvirt-mcp
     frontends/wmde/  the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
 
 The root is QVirt's core, a Cargo workspace that builds anywhere: `just build-core`, `just test`.
@@ -29,6 +31,20 @@ Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.s
     qvirt create NAME [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N]
     qvirt move NAME GROUP
     qvirt start NAME | stop NAME | kill NAME | delete NAME
+
+MCP server: `qvirt-mcp`, for an AI assistant's MCP client to start. It speaks MCP on stdin and
+stdout and is one more client of the daemon. Without options the assistant sees the machines,
+their screens and logs, and starts, stops, pauses and saves them; `--guest` adds keys, text,
+clicks, and commands and files by the guest agent; `--manage` adds creating, changing and
+deleting machines, with ISO images only from the directories given by `--allow-dir` and forwards
+only on 127.0.0.1; `--group GROUP` holds the assistant to one group.
+
+An MCP client starts it from its configuration, on this machine or on another one by ssh:
+
+    {"mcpServers": {"qvirt": {"command": "qvirt-mcp", "args": ["--guest"]}}}
+    {"mcpServers": {"qvirt": {"command": "ssh", "args": ["HOST", "qvirt-mcp", "--guest"]}}}
+
+Details: `doc/06-mcp.md`.
 
 `qvirt-lib/src/keymap_table.rs` is generated: see `qvirt-lib/keymap.py`.
 
