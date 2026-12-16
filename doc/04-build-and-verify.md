@@ -108,6 +108,12 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
 | `sixteen_and_twenty_four_bit_frames_become_rgba` | `qvirt-lib/src/framebuffer.rs` | `r5g6b5`, `x1r5g5b5` and `r8g8b8` (rows with alignment) give RGBA, the full scale stays full |
 | `choices_go_by_their_strings` | `qvirt-lib/src/hardware.rs` | `parse` inverts `as_str` of `Firmware` and `Nic`, a foreign string gives `None` |
 | `the_disk_bus_decides_the_chipset` | `qvirt-lib/src/hardware.rs` | a disk on `ide` gives i440FX, anything else q35; UEFI with `ide` gives `Conflict::UefiWithIde`, BIOS with `ide` gives no conflict |
+| `a_virtualbox_7_1_windows_machine` | `qvirt-lib/src/vbox.rs` | a Windows 10 machine of VirtualBox 7.1 (`Platform`): name, first group, template, 8192 MiB and 4 processors, UEFI, TPM, local time, Hyper-V by default, USB 3; the NVMe disk first and on SATA, the VDI after it relative to the settings file; an ISO not there an empty drive; four cards: NAT with a TCP forward on every address and a UDP one on 127.0.0.1 and the address `08:00:27:a1:b2:c3`, an internal network `my-lab` on virtio, a bridged one on NAT, one attached to nothing with its cable out; the notes; `sources`; `info` |
+| `a_virtualbox_6_1_ubuntu_machine` | `qvirt-lib/src/vbox.rs` | an Ubuntu machine of 6.1 (everything in `Hardware`): BIOS, IDE, UTC, `pcnet`, no Hyper-V, an empty drive and no notes |
+| `what_cannot_come_is_refused_or_noted` | `qvirt-lib/src/vbox.rs` | UEFI with IDE goes on SATA, noted; a difference image (snapshots), an iSCSI disk, an ARM machine, no machine and no XML are refused; a saved state is noted |
+| `guest_types_name_templates` | `qvirt-lib/src/vbox.rs` | `template_of` for Windows 11, 10 32-bit, 7, XP, Server 2019, Debian 12, Ubuntu 22 LTS, Fedora, openSUSE Leap, Arch, a generic Linux and FreeBSD |
+| `import_takes_a_settings_file_and_its_options` | `qvirt-cli/src/main.rs` | `qvirt import FILE --link --name --group --dry-run`; without a file and with an unknown option a usage error |
+| `the_form_sends_what_it_shows_and_the_sources_it_read` | `qvirt-ui/src/import.rs` | the dialog begins with VirtualBox's name and group and a copy; its options carry the plan's sources, none for an empty name; what the copies take; six lines with the disk's file and format, another disk line with `link`; each note worded, an unknown code in English |
 | `a_board_has_its_own_hardware_and_the_clock_alone_changes` | `qvirt-lib/src/hardware.rs` | a board's hardware is `Chipset::Board` with the board's name as alias and its machine type, without a conflict, with the clock changed too; another disk bus, firmware, card, a TPM or `x86_64` give `Conflict::Board`, and so does the bus `sd` on a machine that is no board; `Board::size` of the Pi 4 is 2048 MiB and 4 processors, `virt-11.1` and `pc-q35-11.1` are no board |
 | `an_arm_machine_is_virt_with_uefi_and_virtio` | `qvirt-lib/src/hardware.rs` | an `aarch64` machine is `Chipset::Virt` (alias `virt`) and without a conflict on the default hardware; `bios`, `uefi-secure-boot`, a SATA disk, VGA, UHCI, a TPM and Hyper-V each give `Conflict::NotOnArm`; `Arch::parse` knows `aarch64`, not `riscv64` |
 | `every_group_has_icons_and_only_logos_have_titles` | `qvirt-lib/src/icons.rs` | every group has icons; only the system logos have a title |
@@ -590,12 +596,22 @@ needed; the path to it below is `$ISO`.
     --image <it>` picks `armbian-arm64`, makes a qcow2 of 8 GiB and `efivars.qcow2`; started, the
     guest boots UEFI to its first login setup in about two and a half minutes and takes the
     keyboard. A board's SD card takes up to its whole size on the host.
-37. Window and daemon of different builds. Install the new packages without restarting the daemon
+37. Import from VirtualBox, with no VirtualBox on the machine: a VDI made by `qemu-img create -f
+    vdi` holding a copy of the Alpine ISO's boot (`dd` of the ISO into it) and a `.vbox` written
+    by hand in the 7.1 layout - an `Alpine Linux` machine (`OSType="Linux26_64"`), BIOS, the VDI
+    on SATA, the ISO in a DVD drive, a NAT card with a forward `2222 -> 22` and an internal network
+    card. `qvirt import <it> --dry-run` prints the plan and makes nothing; `qvirt import` copies the
+    disk into `disk.qcow2` and makes the machine, which boots; `--link` makes one on the VDI itself.
+    A `.vbox` with a nested `HardDisk` is refused with `the machine has snapshots`; a disk held open
+    by another process (`sleep 1000 < disk.vdi &`) with `is open in process`. In the window
+    "Імпорт" opens the chooser, then the dialog with the plan, the notes and the copy's size;
+    "Імпортувати" makes the machine and selects it.
+38. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`.
-38. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+39. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

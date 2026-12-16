@@ -215,6 +215,33 @@ has the name or not), i440FX for an x86 IDE disk, q35 otherwise. The UEFI firmwa
 architecture: an ARM machine takes a descriptor of `edk2-aarch64`, and without one the refusal
 names that package.
 
+## Template by VirtualBox type
+
+An imported VirtualBox machine ([02-architecture.md](02-architecture.md)) takes the template its
+`OSType` names (`vbox::template_of`) for its id and icon; its hardware is the machine's own.
+VirtualBox names a 64-bit type with `_64`.
+
+| `OSType` | Template |
+|---|---|
+| `Windows11_64` | `windows11` |
+| `Windows10_64`, `Windows10` | `windows10`, `windows10-32` |
+| `Windows81_64` and `Windows8_64`, `Windows81` and `Windows8` | `windows81`, `windows81-32` |
+| `Windows7_64`, `Windows7` | `windows7`, `windows7-32` |
+| `WindowsVista_64`, `WindowsVista` | `windowsvista`, `windowsvista-32` |
+| `WindowsXP`, `WindowsXP_64` | `windowsxp` |
+| `Windows2000` | `windows2000` |
+| `Windows2003` | `server2003` |
+| `Windows2008_64`, `Windows2008` | `server2008r2`, `server2008` |
+| `Windows2012_64`, `Windows2016_64`, `Windows2019_64`, `Windows2022_64`, `Windows2025_64` | `server2012r2`, `server2016`, `server2019`, `server2022`, `server2025` |
+| `ArchLinux` | `arch` |
+| `Debian...` | `debian` |
+| containing `Mint` | `mint` |
+| `Ubuntu...`, containing `ubuntu` | `ubuntu` |
+| `Fedora...` | `fedora` |
+| `OpenSUSE...` in any case | `opensuse` |
+| `Linux...`, `RedHat...`, `Oracle...`, `Gentoo...` | `linux` |
+| any other Windows, any other type | `other` |
+
 ## Template by image
 
 `template::detect(label)` determines the template from the ISO 9660 volume label.

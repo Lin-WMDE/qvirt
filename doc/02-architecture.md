@@ -31,6 +31,66 @@ is normalized by `group::normalize`:
 Programs are looked up in `PATH` (`which`); a missing program is a refusal
 `<program> is not installed`.
 
+### Import from VirtualBox
+
+`qvirt_lib::vbox::plan` reads a VirtualBox machine's settings file (`.vbox`) into a `Plan` of a
+QVirt machine and `ImportNote`s on what does not come along. It reads the layout of VirtualBox
+6.1 and 7.0, where the processors, the chipset and the clock are in `Machine/Hardware`, and the
+one of 7.1 (settings 1.20), which moved them into `Machine/Platform`; a `Platform` of another
+`architecture` than `x86` is refused (`an ARM VirtualBox machine is not imported`).
+
+| VirtualBox | QVirt |
+|---|---|
+| `Machine@name`, the first part of `Groups/Group@name` | the name; the group, a nested path noted (`nested-group`) |
+| `Machine@OSType` | the template (`vbox::template_of`, [05-templates.md](05-templates.md)): its id and icon only |
+| `Hardware/Memory@RAMSize` (MiB), `CPU@count` | memory, processors |
+| `Hardware/Firmware@type` `EFI`, `EFI32`, `EFI64`, `EFIDUAL` | `uefi`, noted (`uefi-variables`: the NVRAM file, its boot entries and Secure Boot, stay); anything else `bios` |
+| `Hardware/TrustedPlatformModule@type` `v2_0`, `Swtpm` | a TPM, noted (`tpm-state`); `v1_2` none, noted (`tpm-1.2`) |
+| `RTC@localOrUTC` `UTC` | `utc`; anything else, and none, `localtime`, as VirtualBox's default |
+| `Hardware/Paravirt@provider` `HyperV` | Hyper-V; `Default` or none the template's; any other none |
+| `Hardware/USB/Controllers/Controller@type` `XHCI` or `EHCI`, or none | `xhci`; `OHCI` alone `uhci` |
+| `Hardware/Display` | `vga`; `accelerate3D` noted (`3d`) |
+| `StorageController@type` `AHCI`, `PIIX3`/`PIIX4`/`ICH6`, `VirtioSCSI` | `sata`, `ide`, `virtio`; any other (`NVMe`, `LsiLogic`, `BusLogic`, `LsiLogicSas`, `USB`) `sata`, noted (`controller`) |
+| `AttachedDevice` `HardDisk`, in controller, port, device order | the disks; the image from the machine's `MediaRegistry/HardDisks` by uuid, relative to the settings file's directory, `VDI`, `VMDK`, `VHD`, `VHDX`; the first is the machine's bus |
+| `AttachedDevice` `DVD` | a CD drive with the image of `MediaRegistry/DVDImages`; an image not there or a host drive an empty drive, noted (`cd-empty`) |
+| `AttachedDevice` `Floppy` | none, noted (`floppy`) |
+| `Hardware/Network/Adapter` with `enabled="true"`, by `slot` | the cards: the model (`Am79C970A`, `Am79C973`, `Am79C960` `pcnet`; `82540EM`, `82543GC`, `82545EM` `e1000`; `82574`, `82583V` `e1000e`; `virtio`; any other `e1000`, noted), `MACAddress`, `cable` |
+| `Adapter/NAT/Forwarding` | NAT and its forwards: `proto` 0 UDP and 1 TCP, an empty `hostip` every address (`0.0.0.0`) as VirtualBox has it |
+| `Adapter/InternalNetwork@name` | an internal network of that name, what `network::valid_name` refuses a dash |
+| any other attachment (`BridgedInterface`, `HostOnlyInterface`, `NATNetwork`, ...) | NAT, noted (`network-mode`); no attachment: NAT with the cable out, noted (`not-attached`) |
+| `Machine@stateFile` | nothing: the machine comes powered off, noted (`saved-state`) |
+| `Snapshot`, `currentSnapshot` | noted (`snapshots`) |
+| `Hardware/SharedFolders` | none, noted (`shared-folders`) |
+
+What is refused: a file that is not a VirtualBox machine, a machine without a disk, a disk not in
+the machine's own media registry (VirtualBox's global one, of settings older than VirtualBox 4,
+is not read), a disk of another format, and a disk that is a difference image - a nested
+`HardDisk` of the registry, which a machine with snapshots runs on: QEMU does not read
+VirtualBox's difference images (`the machine has snapshots: ... delete the snapshots in
+VirtualBox and import it again`). The machine's video is VGA and its drivers drive none; a UEFI
+machine's IDE first disk goes on SATA (`ide-to-sata`), as IDE makes an i440FX machine that boots
+BIOS; the other disks go on the controller the machine has, as a change of bus moves them. More
+disks, drives or cards than a machine has stay behind, noted (`too-many`).
+
+`InspectImport` reads the file (16 MiB at most, an absolute path) and returns the plan
+(`ImportPlan`) with each disk's size and what it takes (`qemu-img info`) and `sources`, every
+file of the host the import reads: the disks and the images. `ImportMachine` reads the file
+again under the creation lock and refuses, before anything is written:
+
+- a source not among `sources` when the caller gave them, both canonicalized: the settings file
+  changed since it was inspected, or names a file the caller did not allow;
+- a disk that is not there, that another process of the user has open (a VirtualBox running the
+  machine, found by the links in `/proc/<pid>/fd`), or that `qemu-img` finds in another format
+  than the settings file says (an image reading another file is refused as an attached one is);
+- a taken name the caller gave; VirtualBox's name, taken, gets " (2)" and on;
+- without `link`, copies larger than the free space of `~/.qvirt/machines` (`statvfs`).
+
+Then it makes the machine as `CreateMachine` does: the machine type, the UEFI code and
+`efivars.qcow2`, the TPM's directory, and the disks: without `link` each copied into qcow2
+(`qemu-img convert`, `disk.qcow2`, `disk-2.qcow2` and on), with `link` the VirtualBox images by
+their absolute paths, which VirtualBox and QVirt then share. A failure removes the machine's
+directory; the VirtualBox machine is not touched in either way.
+
 ### Machine update
 
 `Manager::update_machine` holds the lock `Shared::creating` the whole time: a name that was checked
