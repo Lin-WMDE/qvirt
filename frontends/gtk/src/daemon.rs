@@ -56,9 +56,19 @@ pub async fn connect() -> Result<ManagerProxy<'static>, String> {
     .map_err(|error| describe(&error))
 }
 
-/// One message per `StateChanged` and `MachinesChanged` of the daemon, on a connection of its
-/// own. Nothing comes when the subscription failed; the failure goes to the log.
-pub fn changes() -> mpsc::UnboundedReceiver<()> {
+/// What the daemon said changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// `StateChanged` or `MachinesChanged`: the list is to be read again.
+    Machines,
+    /// `DriversChanged`: the virtio-win image's download moved on.
+    Drivers,
+}
+
+/// One message per `StateChanged`, `MachinesChanged` and `DriversChanged` of the daemon, on a
+/// connection of its own. Nothing comes when the subscription failed; the failure goes to the
+/// log.
+pub fn changes() -> mpsc::UnboundedReceiver<Change> {
     let (sender, receiver) = mpsc::unbounded_channel();
     RUNTIME.spawn(async move {
         let subscribed = async {
@@ -66,7 +76,9 @@ pub fn changes() -> mpsc::UnboundedReceiver<()> {
             let manager = ManagerProxy::new(&connection).await?;
             let states = manager.receive_state_changed().await?;
             let sets = manager.receive_machines_changed().await?;
-            Ok::<_, zbus::Error>((connection, stream::select(states.map(|_| ()), sets.map(|_| ()))))
+            let drivers = manager.receive_drivers_changed().await?;
+            let machines = stream::select(states.map(|_| Change::Machines), sets.map(|_| Change::Machines));
+            Ok::<_, zbus::Error>((connection, stream::select(machines, drivers.map(|_| Change::Drivers))))
         };
         let (_connection, mut changes) = match subscribed.await {
             Ok(subscribed) => subscribed,
@@ -75,8 +87,8 @@ pub fn changes() -> mpsc::UnboundedReceiver<()> {
                 return;
             }
         };
-        while changes.next().await.is_some() {
-            if sender.send(()).is_err() {
+        while let Some(change) = changes.next().await {
+            if sender.send(change).is_err() {
                 break;
             }
         }

@@ -287,7 +287,7 @@ impl App {
             return self.sync_screen_page();
         }
         self.close_screen();
-        let Some(manager) = manager.filter(|_| alive && self.section() == Section::Screen) else {
+        let Some(manager) = manager.filter(|_| alive && matches!(self.section(), Section::Screen | Section::Overview)) else {
             return self.sync_screen_page();
         };
         *self.screen.borrow_mut() = Screen::Opening(uuid.clone());
@@ -352,6 +352,20 @@ impl App {
         }
     }
 
+    /// The last frame of the selected machine's screen, wherever it is.
+    pub(super) fn selected_texture(&self) -> Option<gdk::Texture> {
+        match &*self.screen.borrow() {
+            Screen::Embedded(console) => console.texture.clone(),
+            Screen::Detached(key) => self
+                .windows
+                .borrow()
+                .iter()
+                .find(|window| window.key == *key)
+                .and_then(|window| window.console.texture.clone()),
+            Screen::Closed | Screen::Opening(_) => None,
+        }
+    }
+
     fn any_console(&self) -> bool {
         matches!(*self.screen.borrow(), Screen::Embedded(_)) || !self.windows.borrow().is_empty()
     }
@@ -374,6 +388,7 @@ impl App {
             if first {
                 self.sync_screen_page();
             }
+            self.sync_thumbnail();
         }
         let windows: Vec<(ScreenView, Option<gdk::Texture>)> = self
             .windows
@@ -381,8 +396,12 @@ impl App {
             .iter_mut()
             .filter_map(|window| window.console.refresh().then(|| (window.view.clone(), window.console.texture.clone())))
             .collect();
+        let changed = !windows.is_empty();
         for (view, texture) in windows {
             view.set_texture(texture);
+        }
+        if changed {
+            self.sync_thumbnail();
         }
         glib::ControlFlow::Continue
     }
