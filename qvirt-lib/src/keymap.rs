@@ -27,9 +27,188 @@ pub fn qnum(code: &str) -> Option<u32> {
         .map(|index| TABLE[index].1)
 }
 
+/// The key number of a key named either way: its W3C `code` (`KeyA`, `ControlLeft`, `F5`) in
+/// any case, or a short name, also in any case - `Ctrl`, `Shift`, `Alt`, `AltGr`, `Meta`,
+/// `Super`, `Win`, `Esc`, `Del`, `Ins`, `Return`, `Space`, `Up`, `Down`, `Left`, `Right`,
+/// `PgUp`, `PgDn`, a letter `a`-`z` or a digit `0`-`9`. The short names of the modifiers are
+/// their left keys.
+#[must_use]
+pub fn key(name: &str) -> Option<u32> {
+    if let Some(number) = qnum(name) {
+        return Some(number);
+    }
+    if let Some((_, number)) = TABLE.iter().find(|(code, _)| code.eq_ignore_ascii_case(name)) {
+        return Some(*number);
+    }
+    let lower = name.to_ascii_lowercase();
+    let code = match lower.as_str() {
+        "ctrl" | "control" => "ControlLeft",
+        "shift" => "ShiftLeft",
+        "alt" => "AltLeft",
+        "altgr" => "AltRight",
+        "meta" | "super" | "win" | "windows" => "MetaLeft",
+        "esc" => "Escape",
+        "del" => "Delete",
+        "ins" => "Insert",
+        "return" => "Enter",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        "pgup" => "PageUp",
+        "pgdn" => "PageDown",
+        _ => {
+            let mut chars = lower.chars();
+            return match (chars.next(), chars.next()) {
+                (Some(letter @ 'a'..='z'), None) => qnum(LETTERS[usize::from(letter as u8 - b'a')]),
+                (Some(digit @ '0'..='9'), None) => qnum(DIGITS[usize::from(digit as u8 - b'0')]),
+                _ => None,
+            };
+        }
+    };
+    qnum(code)
+}
+
+/// The keys of a chord written `Ctrl+Alt+Delete`: the names between the `+`, each one a key
+/// [`key`] knows.
+///
+/// # Errors
+///
+/// An empty name, or one that is no key, with that name.
+pub fn chord(text: &str) -> Result<Vec<String>, String> {
+    text.split('+')
+        .map(|name| {
+            let name = name.trim();
+            if name.is_empty() {
+                Err(format!("an empty key in '{text}'"))
+            } else if key(name).is_none() {
+                Err(format!("no key named '{name}'"))
+            } else {
+                Ok(name.to_owned())
+            }
+        })
+        .collect()
+}
+
+/// The chords that type `text` on a US keyboard layout: a key for a lower case letter, a digit,
+/// the space and the unshifted signs; `ShiftLeft` with it for a capital and a shifted sign;
+/// `Enter` for a line feed, `Tab` for a tab.
+///
+/// # Errors
+///
+/// The first character the layout has no key for.
+pub fn text_chords(text: &str) -> Result<Vec<Vec<&'static str>>, char> {
+    text.chars()
+        .map(|c| {
+            let (shift, code) = typed(c).ok_or(c)?;
+            Ok(if shift { vec!["ShiftLeft", code] } else { vec![code] })
+        })
+        .collect()
+}
+
+const LETTERS: [&str; 26] = [
+    "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK", "KeyL", "KeyM",
+    "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX", "KeyY", "KeyZ",
+];
+const DIGITS: [&str; 10] = ["Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9"];
+
+/// The key that types `c` on a US layout, and whether Shift goes with it.
+fn typed(c: char) -> Option<(bool, &'static str)> {
+    Some(match c {
+        'a'..='z' => (false, LETTERS[usize::from(c as u8 - b'a')]),
+        'A'..='Z' => (true, LETTERS[usize::from(c as u8 - b'A')]),
+        '0'..='9' => (false, DIGITS[usize::from(c as u8 - b'0')]),
+        ' ' => (false, "Space"),
+        '\n' => (false, "Enter"),
+        '\t' => (false, "Tab"),
+        '-' => (false, "Minus"),
+        '_' => (true, "Minus"),
+        '=' => (false, "Equal"),
+        '+' => (true, "Equal"),
+        '[' => (false, "BracketLeft"),
+        '{' => (true, "BracketLeft"),
+        ']' => (false, "BracketRight"),
+        '}' => (true, "BracketRight"),
+        '\\' => (false, "Backslash"),
+        '|' => (true, "Backslash"),
+        ';' => (false, "Semicolon"),
+        ':' => (true, "Semicolon"),
+        '\'' => (false, "Quote"),
+        '"' => (true, "Quote"),
+        ',' => (false, "Comma"),
+        '<' => (true, "Comma"),
+        '.' => (false, "Period"),
+        '>' => (true, "Period"),
+        '/' => (false, "Slash"),
+        '?' => (true, "Slash"),
+        '`' => (false, "Backquote"),
+        '~' => (true, "Backquote"),
+        '!' => (true, "Digit1"),
+        '@' => (true, "Digit2"),
+        '#' => (true, "Digit3"),
+        '$' => (true, "Digit4"),
+        '%' => (true, "Digit5"),
+        '^' => (true, "Digit6"),
+        '&' => (true, "Digit7"),
+        '*' => (true, "Digit8"),
+        '(' => (true, "Digit9"),
+        ')' => (true, "Digit0"),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{TABLE, qnum};
+    use super::{LETTERS, TABLE, chord, key, qnum, text_chords, typed};
+
+    #[test]
+    fn keys_go_by_their_code_or_a_short_name() {
+        assert_eq!(key("ControlLeft"), qnum("ControlLeft"));
+        assert_eq!(key("controlleft"), qnum("ControlLeft"));
+        assert_eq!(key("Ctrl"), qnum("ControlLeft"));
+        assert_eq!(key("AltGr"), qnum("AltRight"));
+        assert_eq!(key("win"), qnum("MetaLeft"));
+        assert_eq!(key("Esc"), Some(0x01));
+        assert_eq!(key("del"), qnum("Delete"));
+        assert_eq!(key("Return"), qnum("Enter"));
+        assert_eq!(key("PgDn"), qnum("PageDown"));
+        assert_eq!(key("f5"), qnum("F5"));
+        assert_eq!(key("a"), Some(0x1e));
+        assert_eq!(key("Z"), qnum("KeyZ"));
+        assert_eq!(key("7"), qnum("Digit7"));
+        assert_eq!(key("aa"), None);
+        assert_eq!(key("NoSuchKey"), None);
+    }
+
+    #[test]
+    fn a_chord_names_its_keys() {
+        assert_eq!(chord("Ctrl+Alt+Delete"), Ok(vec!["Ctrl".to_owned(), "Alt".to_owned(), "Delete".to_owned()]));
+        assert_eq!(chord(" Shift + F10 "), Ok(vec!["Shift".to_owned(), "F10".to_owned()]));
+        assert_eq!(chord("Ctrl++"), Err("an empty key in 'Ctrl++'".to_owned()));
+        assert_eq!(chord("Ctrl+Hyper"), Err("no key named 'Hyper'".to_owned()));
+    }
+
+    #[test]
+    fn text_types_on_a_us_layout() {
+        assert_eq!(
+            text_chords("Ab 1!\n"),
+            Ok(vec![
+                vec!["ShiftLeft", "KeyA"],
+                vec!["KeyB"],
+                vec!["Space"],
+                vec!["Digit1"],
+                vec!["ShiftLeft", "Digit1"],
+                vec!["Enter"],
+            ])
+        );
+        assert_eq!(text_chords("ok ї"), Err('ї'));
+        // Every printable ASCII character has a key, and every key the layout uses is in the table.
+        for c in (b' '..=b'~').map(char::from) {
+            let (_, code) = typed(c).unwrap_or_else(|| panic!("no key for {c:?}"));
+            assert!(qnum(code).is_some(), "{code} is not in the table");
+        }
+        assert!(LETTERS.iter().all(|code| TABLE.iter().any(|(name, _)| name == code)));
+    }
 
     #[test]
     fn the_table_is_sorted_for_the_search() {

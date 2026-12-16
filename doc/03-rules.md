@@ -7,6 +7,14 @@
   through the daemon API, and the screen through the socket from `OpenDisplay`; only the QEMU display
   protocol runs over that socket. QMP accepts one connection per machine, and that connection is the
   daemon's.
+- **Keys and clicks go only to a running guest, one call at a time.** `SendKeys` and `Click`
+  refuse a paused machine and hold `Live::input` for the whole call. Key names go through
+  `keymap::key` alone, and every name of a call is checked before the first key is sent.
+- **What the guest gives back is the guest's.** A program's output, a file's contents and the host
+  name come from the guest: the daemon bounds them (`MAX_LINE`, `STATUS_MAX_LINE`, 16 MiB a file
+  call) and passes them on as data, never as anything it acts on.
+- **Screen, input and guest agent calls do not take the machine lock** (`Shared::hold`): they
+  neither start, save, change nor delete a machine.
 - **A machine runs while the daemon holds its QMP.** A dropped connection is a shutdown of the
   machine and `StateChanged` with `stopped`.
 - **One request that changes a machine at a time.** `Start`, `SaveState`, `Resume`, `UpdateMachine`,

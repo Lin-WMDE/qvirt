@@ -9,6 +9,9 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use qvirt_lib::GuestExecStatus;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -22,7 +25,12 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the agent gets to refuse a command it does not answer when it takes it.
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(1);
 /// The longest answer taken: the guest writes it, and the daemon's memory is not the guest's.
-const MAX_LINE: u64 = 1 << 20;
+pub const MAX_LINE: u64 = 1 << 20;
+/// The longest answer to `guest-exec-status`: the agent keeps 16 MiB of each of the two outputs,
+/// which base64 makes a third larger.
+pub const STATUS_MAX_LINE: u64 = 48 << 20;
+/// How long a command that carries data gets: a file's piece, a program's input or output.
+pub const DATA_TIMEOUT: Duration = Duration::from_secs(10);
 /// What the agent writes before its answer to `guest-sync-delimited`.
 const DELIMITER: u8 = 0xFF;
 
@@ -75,8 +83,21 @@ impl Agent {
     ///
     /// The agent refused the command, or did not answer in time.
     pub async fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value, String> {
-        self.send(&request(command, arguments)).await?;
-        let line = tokio::time::timeout(COMMAND_TIMEOUT, self.read_line())
+        self.request(command, arguments, MAX_LINE, COMMAND_TIMEOUT).await
+    }
+
+    /// Runs a command whose answer may be up to `max_line` long, sending it and waiting for the
+    /// answer `timeout` at most.
+    ///
+    /// # Errors
+    ///
+    /// As [`Agent::execute`], or the answer is longer.
+    pub async fn request(&mut self, command: &str, arguments: Option<Value>, max_line: u64, timeout: Duration) -> Result<Value, String> {
+        let exchanged = async {
+            self.send(&request(command, arguments)).await?;
+            self.read_line_of(max_line).await
+        };
+        let line = tokio::time::timeout(timeout, exchanged)
             .await
             .map_err(|_| format!("the guest agent did not answer {command}"))??;
         answer(&line)
@@ -107,8 +128,12 @@ impl Agent {
     }
 
     async fn read_line(&mut self) -> Result<String, String> {
+        self.read_line_of(MAX_LINE).await
+    }
+
+    async fn read_line_of(&mut self, max_line: u64) -> Result<String, String> {
         let mut line = String::new();
-        match (&mut self.reader).take(MAX_LINE).read_line(&mut line).await {
+        match (&mut self.reader).take(max_line).read_line(&mut line).await {
             Ok(0) => Err("the guest agent's channel closed".to_owned()),
             Ok(_) if !line.ends_with('\n') => Err("the guest agent's answer is too long".to_owned()),
             Ok(_) => Ok(line),
@@ -153,6 +178,44 @@ fn answer(line: &str) -> Result<Value, String> {
     Err(format!("guest agent: {description}"))
 }
 
+/// What the agent says of a program it started, from its answer to `guest-exec-status`.
+///
+/// # Errors
+///
+/// The answer has no `exited`, or an output that is not base64.
+pub fn exec_status(answer: &Value) -> Result<GuestExecStatus, String> {
+    let exited = answer.get("exited").and_then(Value::as_bool).ok_or("the guest agent did not say whether the program exited")?;
+    let number = |key: &str| answer.get(key).and_then(Value::as_i64).unwrap_or(0);
+    let flag = |key: &str| answer.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let output = |key: &str| match answer.get(key).and_then(Value::as_str) {
+        Some(text) => BASE64.decode(text).map_err(|error| format!("the guest agent's {key} is not base64: {error}")),
+        None => Ok(Vec::new()),
+    };
+    Ok(GuestExecStatus {
+        exited,
+        exit_code: number("exitcode"),
+        signal: number("signal"),
+        stdout: output("out-data")?,
+        stderr: output("err-data")?,
+        stdout_truncated: flag("out-truncated"),
+        stderr_truncated: flag("err-truncated"),
+    })
+}
+
+/// Bytes the agent carries in base64, as `guest-file-read` gives them in `buf-b64`.
+///
+/// # Errors
+///
+/// The text is not base64.
+pub fn decode(text: &str) -> Result<Vec<u8>, String> {
+    BASE64.decode(text).map_err(|error| format!("the guest agent sent no base64: {error}"))
+}
+
+/// Bytes in base64, as the agent takes them.
+pub fn encode(bytes: &[u8]) -> String {
+    BASE64.encode(bytes)
+}
+
 /// Text the guest wrote, fit to show: no control characters, which a terminal would act on, and
 /// no more than `max` characters.
 pub fn printable(text: &str, max: usize) -> String {
@@ -189,7 +252,29 @@ pub fn addresses(interfaces: &Value) -> Vec<String> {
 mod tests {
     use serde_json::json;
 
-    use super::{addresses, answer, printable, synced};
+    use super::{addresses, answer, exec_status, printable, synced};
+
+    #[test]
+    fn a_program_s_status_comes_out_of_base64() {
+        let running = exec_status(&json!({ "exited": false })).unwrap();
+        assert!(!running.exited);
+        assert_eq!(running.stdout, Vec::<u8>::new());
+        let done = exec_status(&json!({
+            "exited": true,
+            "exitcode": 3,
+            "out-data": "aGVsbG8K",
+            "err-data": "",
+            "out-truncated": true,
+        }))
+        .unwrap();
+        assert_eq!((done.exited, done.exit_code, done.signal), (true, 3, 0));
+        assert_eq!(done.stdout, b"hello\n");
+        assert!(done.stdout_truncated && !done.stderr_truncated);
+        let killed = exec_status(&json!({ "exited": true, "signal": 9 })).unwrap();
+        assert_eq!((killed.exit_code, killed.signal), (0, 9));
+        assert!(exec_status(&json!({ "exitcode": 0 })).is_err());
+        assert!(exec_status(&json!({ "exited": true, "out-data": "not base64!" })).is_err());
+    }
 
     #[test]
     fn what_the_guest_wrote_loses_its_control_characters() {

@@ -37,17 +37,17 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 
 | Module | Contents |
 |---|---|
-| `qvirt-lib/src/lib.rs` | bus constants, the `BUILD` build, `State`, `MachineInfo`, `MachineDetails`, `CreateOptions`, `MachineChanges`, `GuestInfo`, `DriversState`, `DriversStatus`, the `ManagerProxy` proxy, `describe` and its `OUTDATED` |
+| `qvirt-lib/src/lib.rs` | bus constants, the `BUILD` build, `State`, `MachineInfo`, `MachineDetails`, `CreateOptions`, `MachineChanges`, `GuestInfo`, `GuestExecStatus`, `DriversState`, `DriversStatus`, the `ManagerProxy` proxy, `describe` and its `OUTDATED` |
 | `qvirt-lib/src/hardware.rs` | machine hardware: `Hardware`, the enums `Firmware`, `DiskBus`, `Nic`, `Video`, `Usb`, `Clock`, `Chipset`, `Conflict` |
 | `qvirt-lib/src/network.rs` | machine network cards: `Network` (one card, the `[network]` table), `Mode`, `Forward`, `NetworkInfo` (a card on the bus, `of` and `to_card`); the checks `Network::check`, `check_cards`, `parse_net`, `parse_mac`, `valid_name`, `parse_remote`; `default_mac`, `default_mac_for`, `free_mac`, `guest_address`, `MAX_CARDS` (8) |
-| `qvirt-lib/src/boot.rs` | boot order: `BootDevice` (`Disk`, `Cd`, `Network` with a number from zero; `name` and `parse` - `disk1`, `cd2`, `net1`), device boot places `Places` (`of`, `write`, `settle`, `none`, `default_order`, `order`, `set`, `index_of`) |
+| `qvirt-lib/src/boot.rs` | boot order: `BootDevice` (`Disk`, `Cd`, `Network` with a number from zero; `name` and `parse` - `disk1`, `cd2`, `net1`), device boot places `Places` (`of`, `write`, `settle`, `none`, `default_order`, `order`, `set`, `index_of`); `set_order`: the places of an order on the devices as the bus carries them, for `UpdateMachine` |
 | `qvirt-lib/src/storage.rs` | machine disks and CD drives: `Disk`, `Cd`, `Format`, the controller `controller`, the disk bus `bus_of`, places on a controller `Place` and `places`, `settle_buses`, the check `check`; on the bus `DiskInfo`, `CdInfo`, `Storage`; `MAX_DISKS` (8), `MAX_CDS` (4), `FIRST_DISK`, `GIB` |
 | `qvirt-lib/src/template.rs` | system templates: `TEMPLATES`, `Template`, `Family`, `FALLBACK`, `find`, `detect` |
 | `qvirt-lib/src/iso.rs` | `volume_label`: the ISO 9660 volume label |
 | `qvirt-lib/src/group.rs` | group: `normalize`, `arrange`, `MAX_LENGTH`, `Error` |
 | `qvirt-lib/src/stats.rs` | load reading `MachineStats`, load between two readings `load` -> `Load`; drive requests `DriveActivity` and their names `drive` |
 | `qvirt-lib/src/framebuffer.rs` | `Framebuffer`: the guest screen in RGBA from five pixman formats |
-| `qvirt-lib/src/keymap.rs` | `qnum`: physical key -> QEMU key number |
+| `qvirt-lib/src/keymap.rs` | `qnum`: physical key -> QEMU key number; `key`: the number of a key by its W3C code in any case or a short name (`Ctrl`, `Shift`, `Alt`, `AltGr`, `Meta`/`Super`/`Win`, `Esc`, `Del`, `Ins`, `Return`, `Space`, `Up`, `Down`, `Left`, `Right`, `PgUp`, `PgDn`, a letter, a digit; modifiers are their left keys); `chord`: the keys of `Ctrl+Alt+Delete`; `text_chords`: the chords that type a text on a US layout, `ShiftLeft` with capitals and shifted signs, `Enter` for a line feed, `Tab` for a tab |
 | `qvirt-lib/src/keymap_table.rs` | the `TABLE` table for `qnum`; generates `qvirt-lib/keymap.py` |
 | `qvirt-lib/src/display.rs` | the QEMU display client `Display`; only with the `display` feature, which `wmde-qvirt` enables |
 | `qvirtd/src/main.rs` | log, bus connection, taking over machines, object and name |
@@ -196,6 +196,13 @@ for a person.
 | `OpenDisplay` | `uuid s` | `h` | D-Bus display socket of a machine with QEMU |
 | `MachineScreenshot` | `uuid s` | `ay` | `screen.png` of a saved machine as PNG; an empty array if there is no picture |
 | `GuestInfo` | `uuid s` | `(bsas)` | what the guest agent of a machine with QEMU said, the `GuestInfo` structure |
+| `CaptureScreen` | `uuid s` | `ay` | the screen of a machine with QEMU as it is now, PNG |
+| `SendKeys` | `uuid s`, `chords aas` | - | presses chords on a running machine one after another: the keys of a chord in order, released in reverse; key names as `keymap::key` takes them |
+| `Click` | `uuid s`, `x u`, `y u`, `button s`, `count u` | - | clicks `button` (`left`, `middle`, `right`) `count` times (1-3) at a point of a running machine's screen, in the pixels `CaptureScreen` shows |
+| `GuestExec` | `uuid s`, `path s`, `args as`, `input ay` | `x` | starts a program in the guest by its agent with `input` on its standard input (1 MiB at most) and its output kept; the process id in the guest |
+| `GuestExecStatus` | `uuid s`, `pid x` | `(bxxayaybb)` | how the program `pid` stands, the `GuestExecStatus` structure; once the answer says it exited, the agent forgets it |
+| `GuestReadFile` | `uuid s`, `path s`, `offset t`, `length u` | `(ayb)` | at most `length` bytes (16 MiB) of a guest file from `offset` on, and whether they reach its end |
+| `GuestWriteFile` | `uuid s`, `path s`, `data ay`, `append b` | - | writes `data` (16 MiB at most) to a guest file, made anew or, with `append`, added to its end |
 | `DriversStatus` | - | `(sttss)` | where the virtio-win image is, the `DriversStatus` structure |
 | `DownloadDrivers` | - | - | starts the virtio-win image download if the image is absent and no download is in progress (`Shared::fetch_drivers`) |
 
@@ -315,6 +322,19 @@ paused machine does not answer.
 | `hostname` | `s` | guest host name; empty if the agent did not answer the command | `guest-get-host-name` |
 | `addresses` | `as` | guest addresses: IPv4 first, then IPv6, each time, without loopback and link-local (`qga::addresses`) | `guest-network-get-interfaces` |
 
+Fields of `GuestExecStatus`, in order. Until the program exits, `exited` is false and the rest is
+empty or 0.
+
+| Field | Type | What | Source in `guest-exec-status` |
+|---|---|---|---|
+| `exited` | `b` | the program exited | `exited` |
+| `exit_code` | `x` | its exit code when it exited by itself; 0 otherwise | `exitcode` |
+| `signal` | `x` | the signal that ended it; 0 when none did | `signal` |
+| `stdout` | `ay` | its standard output as the agent kept it | `out-data`, base64 |
+| `stderr` | `ay` | its standard error as the agent kept it | `err-data`, base64 |
+| `stdout_truncated` | `b` | the agent kept only the beginning of the standard output | `out-truncated` |
+| `stderr_truncated` | `b` | the same for the standard error | `err-truncated` |
+
 Fields of `DriversStatus`, in order. The state is the string `DriversState::as_str`: `downloading` -
 a download is in progress, `ready` - the image file exists, `failed` - the last download failed,
 `absent` - none of these.
@@ -382,8 +402,11 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `Start` | `storage::check` rejects the disks and drives from `machine.toml` (including a disk `file` that is neither an absolute path nor a file name); the QEMU unit is active, its QMP did not answer within 2 s and the unit did not go away within 3 s: a refusal with the advice `systemctl --user stop qvirt-<uuid>.service` (an answering QMP is not a refusal: the machine is taken over); systemd did not accept the unit, the swtpm unit is stopped meanwhile; QEMU did not open QMP within `START_TIMEOUT` (10 s), the QEMU unit and the swtpm unit are stopped meanwhile |
 | `Start` of a machine with a TPM | there is no `swtpm` in `PATH`; the path of the `tpm/` directory or of the `swtpm.sock` socket has a comma (swtpm does not accept a comma in a value); systemd did not accept the swtpm unit even after a retry; swtpm did not open the socket within `START_TIMEOUT`, the swtpm unit is stopped meanwhile |
 | `Start` of `saved` | the state did not load: the unit is stopped, `state.sav` stays, the refusal text carries the QEMU reason and the advice to discard the state; `state.sav` was not removed after loading: the units are stopped before the guest ran, the state stays |
-| `Pause`, `Resume`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DriveActivity`, `GuestInfo` | the machine has no QEMU |
-| `Pause`, `Shutdown` | the machine is paused |
+| `Pause`, `Resume`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DriveActivity`, `GuestInfo`, `CaptureScreen`, `SendKeys`, `Click`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
+| `Pause`, `Shutdown`, `SendKeys`, `Click` | the machine is paused |
+| `SendKeys` | more than 4096 chords; a chord of no key or of more than 16; a key `keymap::key` does not know (`no key named '<name>'`) - checked before any key goes to the guest |
+| `Click` | a button other than `left`, `middle`, `right`; a count outside 1-3; the point is off the screen (`(<x>, <y>) is off the screen of <width>x<height>`); the screen dump is no PNG |
+| `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the agent does not answer (`the guest agent does not answer`); the agent refused the command, with its reason (an unknown `pid` among them); `GuestExec` with input over 1 MiB; `GuestReadFile` with `length` over 16 MiB, `GuestWriteFile` with data over 16 MiB; the guest took fewer bytes than were written |
 | `Resume` | the machine is not paused; `state.sav` lies beside it and is not removed |
 | `SaveState` | QEMU refused the migration or it did not finish: `.part` is removed, a guest that was running runs on |
 | `DiscardState` | the machine has no `state.sav` |
@@ -434,9 +457,16 @@ machine unit.
 | `qvirt storage NAME` | `MachineStorage`: one block per disk, then one block per CD drive, an empty line between blocks. A disk is `disk` with a number from 1, `file`, `format`, `bus`, `size` - the size and, after a comma, `<used> on the host` (`size`: binary units, one digit after the point below 10, `20 GiB`, `1.5 GiB`), `read-only on\|off`, `boot` - the boot place from 1 or `off` (`boot_line`). A drive is `cd` with a number from 1, `image`: a path, `none` or `virtio-win, the drivers drive`, and `boot`. For a machine without disks the first line is `no disk` |
 | `qvirt network NAME` | `MachineNetworks`: one block per card, an empty line between blocks: `card` with a number from 1, `mode`, `nic`; for NAT - `nat-net`, `guest` (the guest address `network::guest_address`) and one `forward` per rule, for an internal network - `internal`, for a tunnel - `tunnel <port> -> <other end>`; then `mac`, `boot` - the boot place from 1 or `off`, `link on\|off`, `capture` with a path or `off`. Without cards - `no network` |
 | `qvirt drivers [--download]` | `DriversStatus`: `ready` with the image label, `downloading` with the downloaded and total size in bytes, `failed` with the error, or `absent`; with `--download`, `DownloadDrivers` first |
+| `qvirt screenshot NAME FILE` | `CaptureScreen` of a running or paused machine, `MachineScreenshot` of a saved one; writes the PNG to `FILE`; a saved machine without a picture - refusal |
+| `qvirt keys NAME CHORD..` | `SendKeys`; each `CHORD` through `keymap::chord` at parsing, so an unknown key is a usage error (code 2) |
+| `qvirt type NAME TEXT` | `SendKeys` with the chords of `keymap::text_chords`; a character a US layout has no key for is a usage error |
+| `qvirt click NAME X Y [--button left\|middle\|right] [--double]` | `Click`, the left button once by default, twice with `--double` |
+| `qvirt exec NAME [--timeout SECONDS] PROGRAM [ARGUMENT..]` | `GuestExec` without input, then `GuestExecStatus` every 50 ms, doubling up to 500 ms, until the program exits or `--timeout` (30 s) passes - then refusal with its process id. Prints its standard output and error, a line on standard error if the agent kept only their beginning, and ends with its exit code, or 128 and the signal that ended it. Everything after `PROGRAM` is its own, `--help` included |
+| `qvirt cat NAME PATH` | `GuestReadFile` in pieces of 16 MiB to the end of the file; the bytes go to standard output |
+| `qvirt put NAME PATH` | reads standard input to its end and writes it with `GuestWriteFile`: the first 16 MiB make the file anew, the rest are appended; empty input leaves an empty file |
 | `qvirt ping` | `Version`, prints `qvirtd <build>` |
 | `qvirt --version`, `-V` | prints `qvirt <version>`, does not touch the daemon |
-| `qvirt --help`, `-h` | help; `--help` or `-h` after any command is also help, not a name and not an option value |
+| `qvirt --help`, `-h` | help; `--help` or `-h` after any command is also help, not a name and not an option value. After `keys`, `type` and `exec` only in the place of the machine's name: further on it is a key, a text or a guest program's argument |
 
 A machine in a command is named by its name: the command finds the uuid in `ListMachines` by an
 exact match. The command passes the group name as is; the daemon brings it to one form. Any

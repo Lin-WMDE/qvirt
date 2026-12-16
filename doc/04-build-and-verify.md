@@ -69,6 +69,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `the_proxy_addresses_the_daemon` | `qvirt-lib/src/lib.rs` | the proxy attributes equal `BUS_NAME`, `OBJECT_PATH`, `INTERFACE` |
 | `a_daemon_of_another_build_reads_as_outdated` | `qvirt-lib/src/lib.rs` | `describe` gives `OUTDATED` on `UnknownMethod` and on `SignatureMismatch`, an ordinary refusal - with its own text |
 | `states_cross_the_bus_as_their_names` | `qvirt-lib/src/lib.rs` | `State::parse` inverts `State::as_str` for all four states, a foreign string gives `None` |
+| `a_guest_program_s_status_crosses_the_bus_as_documented` | `qvirt-lib/src/lib.rs` | the signature of `GuestExecStatus` is `(bxxayaybb)` |
 | `drivers_states_cross_the_bus_as_their_names` | `qvirt-lib/src/lib.rs` | `DriversState::parse` inverts `as_str` for all four image states, a foreign string gives `None` |
 | `only_running_and_paused_machines_have_a_qemu` | `qvirt-lib/src/lib.rs` | `State::alive` is true for `Running` and `Paused`, false for `Stopped` and `Saved` |
 | `names_are_trimmed` | `qvirt-lib/src/group.rs` | `normalize` trims the name at the edges, leaves `/`, spaces give an empty name |
@@ -80,6 +81,9 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `prefixed_keys_carry_the_high_bit` | `qvirt-lib/src/keymap.rs` | keys with the `0xE0` prefix carry the high bit |
 | `winit_names_for_the_meta_keys` | `qvirt-lib/src/keymap.rs` | `SuperLeft` and `SuperRight` give the numbers of `MetaLeft` and `MetaRight` |
 | `unknown_keys_have_no_number` | `qvirt-lib/src/keymap.rs` | an unknown name gives `None` |
+| `keys_go_by_their_code_or_a_short_name` | `qvirt-lib/src/keymap.rs` | `key`: a W3C code in any case, `Ctrl`, `AltGr`, `win`, `Esc`, `del`, `Return`, `PgDn`, `f5`, a letter in either case, a digit; `aa` and an unknown name - `None` |
+| `a_chord_names_its_keys` | `qvirt-lib/src/keymap.rs` | `chord`: `Ctrl+Alt+Delete` and ` Shift + F10 ` give their names; `Ctrl++` (an empty key) and `Ctrl+Hyper` (no such key) are errors naming the part |
+| `text_types_on_a_us_layout` | `qvirt-lib/src/keymap.rs` | `text_chords`: a capital and `!` with `ShiftLeft`, a line feed is `Enter`, `ї` is an error; every printable ASCII character has a key, and every key is in the table |
 | `scanout_turns_rows_with_padding_into_rgba` | `qvirt-lib/src/framebuffer.rs` | `scanout` removes the row alignment and gives RGBA |
 | `update_draws_only_its_rectangle` | `qvirt-lib/src/framebuffer.rs` | `update` does not touch pixels outside the rectangle |
 | `update_outside_the_frame_is_refused` | `qvirt-lib/src/framebuffer.rs` | a rectangle beyond the frame and a negative coordinate give `OutOfFrame` |
@@ -101,6 +105,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `what_a_machine_cannot_have_is_refused` | `qvirt-lib/src/storage.rs` | `check` rejects an IDE disk on q35, "read-only" not on virtio, two disks on one file, `file` with `..`, two drivers drives, a drivers drive with an ISO; "read-only" on virtio and one drivers drive pass |
 | `disks_cross_the_bus_with_their_values` | `qvirt-lib/src/storage.rs` | `DiskInfo::of`: path, format, bus and `own` for a given VDI image and for the machine's own disk (full path in the machine directory, the machine's bus); `Format::parse`; `grows` for `raw`, not for `vdi` |
 | `a_machine_without_places_boots_as_before` | `qvirt-lib/src/boot.rs` | without places: the first disk, then the first CD drive; the drivers drive does not boot; without disks - the CD drive; the place of the CD drive is 2 |
+| `an_order_goes_onto_the_devices_as_the_bus_carries_them` | `qvirt-lib/src/boot.rs` | `set_order`: `net1,disk2` gives the second disk place 2 and the card place 1; the default order clears the places; a device the machine has not - `the machine has no cd2` |
 | `places_give_the_order_and_back` | `qvirt-lib/src/boot.rs` | `set` and `order` through each other; the default order has no places; a device that does not exist is absent from the places too, the places close up; equal places go in the order of the kinds |
 | `boot_devices_have_names` | `qvirt-lib/src/boot.rs` | `BootDevice::name` and `parse`: `disk1`, `cd2`, `net8`; `disk0` and a foreign kind do not parse |
 | `a_machine_survives_its_file` | `qvirtd/src/machine.rs` | `machine.toml` is written and read back, with and without an ISO |
@@ -115,6 +120,8 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `the_daemon_serves_the_interface_its_clients_call` | `qvirtd/src/main.rs` | the interface name of the daemon equals `INTERFACE` |
 | `what_a_machine_takes_in_each_state` | `qvirtd/src/manager.rs` | `allowed`: `stopped` accepts everything; `running` and `paused` accept the name, icon and `cds`, not the memory, not the disk bus and not `disks`; `saved` accepts the name, icon and `cds` (CD drives are resolved after reading), not the memory and not `disks` |
 | `an_image_that_reads_another_file_is_refused` | `qvirtd/src/manager.rs` | `image_of`: a plain qcow2 passes; a backing file and a data file are rejected with the path in the text; for VMDK the part files are returned; a format not from `storage::Format` is rejected |
+| `keys_are_checked_before_any_goes` | `qvirtd/src/manager.rs` | `key_numbers`: `Ctrl+Alt+Delete` and `a` give their numbers; an unknown key, an empty chord and 4097 chords are errors; `chord_time` of three keys is 80 ms |
+| `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
 | `a_card_on_the_machine_model_follows_it_when_it_changes` | `qvirtd/src/manager.rs` | `follow_machine_model`: a card with the old or the new machine model loses its own model, a card with its own model keeps it |
 | `only_what_differs_is_sent` | `frontends/wmde/src/settings.rs` | a form without edits gives an empty `MachineChanges`; edits of the name (trimmed), group, icon, memory and image go alone, the image as `cds` with all CD drives; `reset` returns the form |
@@ -158,6 +165,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `only_the_answer_to_this_sync_counts` | `qvirtd/src/qga.rs` | synchronization with the agent is closed only by the reply with its id |
 | `answers_and_errors` | `qvirtd/src/qga.rs` | the `return` of an agent reply and the `desc` of its error |
 | `addresses_skip_loopback_and_link_local_and_put_ipv4_first` | `qvirtd/src/qga.rs` | `addresses` without `lo`, `127.0.0.1`, `::1`, `fe80::`, `169.254.`; IPv4 before IPv6 |
+| `a_program_s_status_comes_out_of_base64` | `qvirtd/src/qga.rs` | `exec_status`: a running program has only `exited` false; an exited one has its code, decoded output and truncation flags; a killed one its signal and code 0; no `exited` and output that is not base64 are errors |
 | `what_the_guest_wrote_loses_its_control_characters` | `qvirtd/src/qga.rs` | `printable` removes control characters and cuts by length |
 | `the_last_content_length_is_the_file_s` | `qvirtd/src/drivers.rs` | the image size is the last `Content-Length` after redirects; without the header - `None` |
 | `the_address_is_where_the_redirects_ended` | `qvirtd/src/drivers.rs` | `effective_url` is the line `qvirt-url: ` after the headers; an address that is not `https://` and output without the line give `None` |
@@ -174,6 +182,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `set_takes_the_disks_and_drives` | `qvirt-cli/src/main.rs` | the disk and CD drive options of `set` go into `DriveEdits`; `--disk-bus` with disk options is the disk bus, alone it is the machine's `disk_bus`; `--remove-cd 0` is a parse error |
 | `drive_edits_go_onto_the_drives_the_machine_has` | `qvirt-cli/src/main.rs` | `DriveEdits::apply_disks`: new and given disks go onto the machine's bus, options go onto the disk `--disk-number`, then removal; `--disk` grows the first; a number that does not exist is an error. `apply_cds`: a new CD drive and an image in it, an image in the drivers drive is an error, `--no-drivers` removes it, `--drivers` adds nothing when it is present. `size`: `0 B`, `1.5 GiB`, `20 GiB` |
 | `boot_orders_go_onto_the_devices` | `qvirt-cli/src/main.rs` | `--boot net1,disk2` parses, `floppy1` is an error; `BootOrder::apply` sets places 1 and 2, `default` clears all; a device that does not exist is an error |
+| `screen_keys_clicks_and_the_guest_s_programs_and_files` | `qvirt-cli/src/main.rs` | `screenshot`, `keys` (chords parsed, an unknown key and no chord are errors), `type` (the text as chords, a character with no key is an error), `click` with `--double` and `--button`, `exec` with `--timeout` and the program's own `--help`, `exec --help` is help, `cat` and `put`, an extra argument is an error |
 | `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
 | `move_takes_a_name_and_a_group` | `qvirt-cli/src/main.rs` | `move` takes a name and a group; without a group it is a parse error |
 | `bad_input_is_a_usage_error` | `qvirt-cli/src/main.rs` | an empty call, a non-numeric value, a foreign option and command are a parse error; `--help` and `-h` after a command give help; `create` with an option in place of the name is an error |
@@ -469,7 +478,7 @@ needed; the path to it below is `$ISO`.
     machine, the other refuses with `the machine is busy with another request` or
     `the machine is running`; the machine runs, `qvirt ping` and the screen are alive.
     `systemctl --user kill -s STOP` of the QEMU unit, `systemctl --user restart qvirtd`, then
-    `kill -s CONT`: the journal has `stale monitor`, the machine is `stopped`; `qvirt start alpine`
+    `kill -s CONT`: the machine is `stopped`; `qvirt start alpine`
     takes it over (`runs, taken over`), the guest keeps running without a reboot. Before the
     take-over `qvirt set alpine --memory 512` refuses (`lost hold of it`). A copy of the machine
     directory (`cp -r ~/.qvirt/machines/<uuid> ~/.qvirt/machines/<another uuid>`) does not appear

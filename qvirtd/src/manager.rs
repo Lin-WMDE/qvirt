@@ -23,8 +23,8 @@ use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::{icons, template};
 use qvirt_lib::{
-    CreateOptions, DriversState, DriversStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH,
-    State,
+    CreateOptions, DriversState, DriversStatus, GuestExecStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo,
+    OBJECT_PATH, State, keymap,
 };
 use serde_json::json;
 use tokio::process::Command;
@@ -47,6 +47,21 @@ const TAKE_OVER_TIMEOUT: Duration = Duration::from_secs(2);
 const UNIT_END_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a migration to or from the saved state is asked how it stands.
 const MIGRATION_POLL: Duration = Duration::from_millis(200);
+/// The most chords one `SendKeys` takes, and the most keys of one chord: a chord of N keys is 2N
+/// events in QEMU's keyboard queue, which drops what goes past 1024.
+const MAX_CHORDS: usize = 4096;
+const MAX_CHORD_KEYS: usize = 16;
+/// How long one key event takes in QEMU's keyboard queue: `send-key` without a hold time spaces
+/// the events by its default delay.
+const KEY_EVENT: Duration = Duration::from_millis(10);
+/// How long the guest gets between the press and the release of a mouse button.
+const CLICK_STEP: Duration = Duration::from_millis(20);
+/// The most a guest file read or written by one call takes, and the piece of it one request to
+/// the agent carries.
+const MAX_GUEST_FILE: usize = 16 << 20;
+const GUEST_FILE_PIECE: usize = 512 << 10;
+/// The most input one `GuestExec` gives a program; more goes in a file.
+const MAX_GUEST_INPUT: usize = 1 << 20;
 
 pub struct Manager {
     shared: Arc<Shared>,
@@ -58,6 +73,8 @@ struct Live {
     paused: bool,
     /// Held for the length of a request to the guest agent: its channel takes one client.
     agent: Arc<Mutex<()>>,
+    /// Held while keys or a click go to the machine, so two requests do not interleave theirs.
+    input: Arc<Mutex<()>>,
 }
 
 /// The virtio-win download, as `DriversStatus` reports it.
@@ -83,6 +100,8 @@ struct Shared {
     busy: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Numbers the descriptors handed to QEMU, so two displays opened at once do not mix.
     next_fd: AtomicU64,
+    /// Numbers the files QEMU dumps a screen to, so two dumps at once do not mix.
+    next_dump: AtomicU64,
     drivers: Mutex<DriversProgress>,
     /// The internal networks whose switch runs.
     hubs: Mutex<HashSet<String>>,
@@ -98,6 +117,7 @@ impl Manager {
                 creating: Mutex::new(()),
                 busy: std::sync::Mutex::default(),
                 next_fd: AtomicU64::new(1),
+                next_dump: AtomicU64::new(1),
                 drivers: Mutex::new(DriversProgress::default()),
                 hubs: Mutex::new(HashSet::new()),
             }),
@@ -182,7 +202,7 @@ impl Shared {
             }
         }
         let events = qmp.events();
-        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default() });
+        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default(), input: Arc::default() });
         if let Some(events) = events {
             tokio::spawn(self.clone().follow(uuid.clone(), qmp.clone(), events));
         }
@@ -300,6 +320,35 @@ impl Shared {
             .get(uuid)
             .map(|live| (live.qmp.clone(), live.paused))
             .ok_or_else(|| failed("the machine is not running"))
+    }
+
+    /// The monitor of a machine whose guest runs, and the lock its input is sent under: keys and
+    /// clicks are not given to a paused guest.
+    async fn input(&self, uuid: &str) -> fdo::Result<(Arc<Qmp>, Arc<Mutex<()>>)> {
+        let running = self.running.lock().await;
+        let live = running.get(uuid).ok_or_else(|| failed("the machine is not running"))?;
+        if live.paused {
+            return Err(failed("the machine is paused"));
+        }
+        Ok((live.qmp.clone(), live.input.clone()))
+    }
+
+    /// The machine's screen as it is now, in PNG: QEMU dumps it into a file of the machine's
+    /// runtime directory, which goes once it is read, whatever happened.
+    async fn screendump(&self, uuid: &str, qmp: &Qmp) -> fdo::Result<Vec<u8>> {
+        let number = self.next_dump.fetch_add(1, Ordering::Relaxed);
+        let path = self.dirs.runtime(uuid).join(format!("screendump-{number}.png"));
+        let dumped = qmp
+            .execute("screendump", Some(json!({ "filename": path.to_string_lossy(), "format": "png" })))
+            .await
+            .map_err(failed)
+            .and_then(|_| std::fs::read(&path).map_err(|error| failed(format!("cannot read {}: {error}", path.display()))));
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!("cannot remove {}: {error}", path.display());
+        }
+        dumped
     }
 
     async fn emit_state(&self, uuid: &str, state: State) {
@@ -1247,6 +1296,111 @@ impl Manager {
         Ok(GuestInfo { agent: true, hostname, addresses })
     }
 
+    async fn capture_screen(&self, uuid: String) -> fdo::Result<Vec<u8>> {
+        self.load(&uuid)?;
+        let qmp = self.shared.qmp(&uuid).await?;
+        self.shared.screendump(&uuid, &qmp).await
+    }
+
+    async fn send_keys(&self, uuid: String, chords: Vec<Vec<String>>) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        let chords = key_numbers(&chords).map_err(failed)?;
+        let (qmp, input) = self.shared.input(&uuid).await?;
+        let _input = input.lock().await;
+        for chord in chords {
+            let keys: Vec<serde_json::Value> = chord.iter().map(|number| json!({ "type": "number", "data": number })).collect();
+            qmp.execute("send-key", Some(json!({ "keys": keys }))).await.map_err(failed)?;
+            // The next chord waits for this one's events to leave QEMU's queue.
+            tokio::time::sleep(chord_time(chord.len())).await;
+        }
+        Ok(())
+    }
+
+    async fn click(&self, uuid: String, x: u32, y: u32, button: String, count: u32) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        if !matches!(button.as_str(), "left" | "middle" | "right") {
+            return Err(failed(format!("there is no mouse button '{button}': left, middle or right")));
+        }
+        if !(1..=3).contains(&count) {
+            return Err(failed("a click is 1 to 3 presses"));
+        }
+        let (qmp, input) = self.shared.input(&uuid).await?;
+        let _input = input.lock().await;
+        // The points of the screen as a screen dump shows it: the pointer's axes span it.
+        let png = self.shared.screendump(&uuid, &qmp).await?;
+        let (width, height) = png_size(&png).ok_or_else(|| failed("the screen dump is no PNG"))?;
+        if x >= width || y >= height {
+            return Err(failed(format!("({x}, {y}) is off the screen of {width}x{height}")));
+        }
+        let moved = json!({ "events": [
+            { "type": "abs", "data": { "axis": "x", "value": pointer_axis(x, width) } },
+            { "type": "abs", "data": { "axis": "y", "value": pointer_axis(y, height) } },
+        ] });
+        qmp.execute("input-send-event", Some(moved)).await.map_err(failed)?;
+        // A press and its release go apart: in one batch the tablet would report neither.
+        for _ in 0..count {
+            for down in [true, false] {
+                tokio::time::sleep(CLICK_STEP).await;
+                let event = json!({ "events": [{ "type": "btn", "data": { "down": down, "button": button } }] });
+                qmp.execute("input-send-event", Some(event)).await.map_err(failed)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn guest_exec(&self, uuid: String, path: String, args: Vec<String>, input: Vec<u8>) -> fdo::Result<i64> {
+        self.load(&uuid)?;
+        if input.len() > MAX_GUEST_INPUT {
+            return Err(failed(format!("the input is over {} MiB: write it to a file in the guest", MAX_GUEST_INPUT >> 20)));
+        }
+        let (_guard, agent) = self.shared.agent(&uuid).await?;
+        let mut agent = agent.map_err(failed)?;
+        let mut arguments = json!({ "path": path, "arg": args, "capture-output": true });
+        if !input.is_empty() {
+            arguments["input-data"] = json!(qga::encode(&input));
+        }
+        let answer = agent.request("guest-exec", Some(arguments), qga::MAX_LINE, qga::DATA_TIMEOUT).await.map_err(failed)?;
+        answer.get("pid").and_then(serde_json::Value::as_i64).ok_or_else(|| failed("the guest agent gave no process id"))
+    }
+
+    async fn guest_exec_status(&self, uuid: String, pid: i64) -> fdo::Result<GuestExecStatus> {
+        self.load(&uuid)?;
+        let (_guard, agent) = self.shared.agent(&uuid).await?;
+        let mut agent = agent.map_err(failed)?;
+        let answer = agent
+            .request("guest-exec-status", Some(json!({ "pid": pid })), qga::STATUS_MAX_LINE, qga::DATA_TIMEOUT)
+            .await
+            .map_err(failed)?;
+        qga::exec_status(&answer).map_err(failed)
+    }
+
+    async fn guest_read_file(&self, uuid: String, path: String, offset: u64, length: u32) -> fdo::Result<(Vec<u8>, bool)> {
+        self.load(&uuid)?;
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        if length > MAX_GUEST_FILE {
+            return Err(failed(format!("a read takes {} MiB at most", MAX_GUEST_FILE >> 20)));
+        }
+        let (_guard, agent) = self.shared.agent(&uuid).await?;
+        let mut agent = agent.map_err(failed)?;
+        let handle = open_guest_file(&mut agent, &path, "r").await?;
+        let read = read_guest_file(&mut agent, handle, offset, length).await;
+        close_guest_file(&mut agent, handle, &path).await;
+        read
+    }
+
+    async fn guest_write_file(&self, uuid: String, path: String, data: Vec<u8>, append: bool) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        if data.len() > MAX_GUEST_FILE {
+            return Err(failed(format!("a write takes {} MiB at most", MAX_GUEST_FILE >> 20)));
+        }
+        let (_guard, agent) = self.shared.agent(&uuid).await?;
+        let mut agent = agent.map_err(failed)?;
+        let handle = open_guest_file(&mut agent, &path, if append { "a" } else { "w" }).await?;
+        let written = write_guest_file(&mut agent, handle, &data).await;
+        close_guest_file(&mut agent, handle, &path).await;
+        written
+    }
+
     async fn drivers_status(&self) -> DriversStatus {
         let image = self.shared.dirs.drivers_image();
         let progress = self.shared.drivers.lock().await;
@@ -1920,6 +2074,111 @@ fn remove_screenshot(path: &Path) {
     }
 }
 
+/// The key numbers of chords named as `keymap::key` takes them, every name checked before any key
+/// goes to the guest.
+fn key_numbers(chords: &[Vec<String>]) -> Result<Vec<Vec<u32>>, String> {
+    if chords.len() > MAX_CHORDS {
+        return Err(format!("one call takes {MAX_CHORDS} chords at most"));
+    }
+    chords
+        .iter()
+        .map(|chord| {
+            if chord.is_empty() || chord.len() > MAX_CHORD_KEYS {
+                return Err(format!("a chord has 1 to {MAX_CHORD_KEYS} keys"));
+            }
+            chord.iter().map(|name| keymap::key(name).ok_or_else(|| format!("no key named '{name}'"))).collect()
+        })
+        .collect()
+}
+
+/// How long a chord of `keys` keys takes to leave QEMU's queue: a press and a release each, a
+/// key event apart, and a little more.
+fn chord_time(keys: usize) -> Duration {
+    KEY_EVENT * u32::try_from(2 * keys).unwrap_or(u32::MAX) + KEY_EVENT * 2
+}
+
+/// The width and height a PNG's header gives.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let number = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    let (width, height) = (number(16), number(20));
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// A point of a screen `size` pixels across on an absolute pointer axis, which spans 0 to
+/// 0x7fff whatever the screen: QEMU's own scaling of a display's pointer.
+fn pointer_axis(point: u32, size: u32) -> u32 {
+    u32::try_from(u64::from(point) * 0x7fff / u64::from(size.max(1))).unwrap_or(0x7fff)
+}
+
+/// Opens a file in the guest; the agent's handle to it.
+async fn open_guest_file(agent: &mut Agent, path: &str, mode: &str) -> fdo::Result<i64> {
+    let answer = agent.execute("guest-file-open", Some(json!({ "path": path, "mode": mode }))).await.map_err(failed)?;
+    answer.as_i64().ok_or_else(|| failed("the guest agent gave no file handle"))
+}
+
+/// Closes a file the agent opened. A file that does not close after its read or write is only
+/// logged: the data went or came already.
+async fn close_guest_file(agent: &mut Agent, handle: i64, path: &str) {
+    if let Err(error) = agent.execute("guest-file-close", Some(json!({ "handle": handle }))).await {
+        tracing::warn!("{path} in the guest did not close: {error}");
+    }
+}
+
+/// Up to `length` bytes of an open guest file from `offset` on, piece by piece, and whether they
+/// reach its end.
+async fn read_guest_file(agent: &mut Agent, handle: i64, offset: u64, length: usize) -> fdo::Result<(Vec<u8>, bool)> {
+    if offset > 0 {
+        let offset = i64::try_from(offset).map_err(|_| failed("the offset is too large"))?;
+        agent
+            .execute("guest-file-seek", Some(json!({ "handle": handle, "offset": offset, "whence": "set" })))
+            .await
+            .map_err(failed)?;
+    }
+    let mut data = Vec::new();
+    while data.len() < length {
+        let count = (length - data.len()).min(GUEST_FILE_PIECE);
+        let answer = agent
+            .request("guest-file-read", Some(json!({ "handle": handle, "count": count })), qga::MAX_LINE, qga::DATA_TIMEOUT)
+            .await
+            .map_err(failed)?;
+        let piece = qga::decode(answer.get("buf-b64").and_then(serde_json::Value::as_str).unwrap_or_default()).map_err(failed)?;
+        let eof = answer.get("eof").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let empty = piece.is_empty();
+        data.extend(piece);
+        if eof {
+            return Ok((data, true));
+        }
+        // An agent that gives nothing and no end would keep this loop going.
+        if empty {
+            break;
+        }
+    }
+    Ok((data, false))
+}
+
+/// Writes `data` to an open guest file piece by piece.
+async fn write_guest_file(agent: &mut Agent, handle: i64, data: &[u8]) -> fdo::Result<()> {
+    for piece in data.chunks(GUEST_FILE_PIECE) {
+        let answer = agent
+            .request(
+                "guest-file-write",
+                Some(json!({ "handle": handle, "buf-b64": qga::encode(piece) })),
+                qga::MAX_LINE,
+                qga::DATA_TIMEOUT,
+            )
+            .await
+            .map_err(failed)?;
+        let count = answer.get("count").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        if usize::try_from(count).ok() != Some(piece.len()) {
+            return Err(failed(format!("the guest took {count} of {} bytes", piece.len())));
+        }
+    }
+    Ok(())
+}
+
 fn failed(message: impl Into<String>) -> fdo::Error {
     fdo::Error::Failed(message.into())
 }
@@ -1958,7 +2217,28 @@ mod tests {
     use qvirt_lib::{MachineChanges, State};
     use serde_json::json;
 
-    use super::{allowed, follow_machine_model, image_of, only_media_changes};
+    use super::{allowed, chord_time, follow_machine_model, image_of, key_numbers, only_media_changes, png_size, pointer_axis};
+
+    #[test]
+    fn keys_are_checked_before_any_goes() {
+        let chord = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(key_numbers(&[chord(&["Ctrl", "Alt", "Delete"]), chord(&["a"])]), Ok(vec![vec![0x1d, 0x38, 0xd3], vec![0x1e]]));
+        assert_eq!(key_numbers(&[chord(&["a"]), chord(&["Hyper"])]), Err("no key named 'Hyper'".to_owned()));
+        assert!(key_numbers(&[chord(&[])]).is_err());
+        assert!(key_numbers(&vec![chord(&["a"]); 4097]).is_err());
+        assert_eq!(chord_time(3), std::time::Duration::from_millis(80));
+    }
+
+    #[test]
+    fn a_click_lands_where_the_screen_dump_shows_it() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(1280_u32.to_be_bytes());
+        png.extend(800_u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((1280, 800)));
+        assert_eq!(png_size(&png[..20]), None);
+        assert_eq!(png_size(b"GIF89a.................."), None);
+        assert_eq!((pointer_axis(0, 1280), pointer_axis(640, 1280), pointer_axis(1279, 1280)), (0, 16383, 32741));
+    }
 
     #[test]
     fn an_image_that_reads_another_file_is_refused() {

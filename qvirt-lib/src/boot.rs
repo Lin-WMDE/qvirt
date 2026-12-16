@@ -5,8 +5,8 @@
 //! devices has one boots as every machine did before there was a choice: its first disk, then
 //! its first CD drive unless that is the drivers drive.
 
-use crate::network::Network;
-use crate::storage::{Cd, Disk};
+use crate::network::{Network, NetworkInfo};
+use crate::storage::{Cd, CdInfo, Disk, DiskInfo};
 
 /// A device a machine boots from, by its kind and its position from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -148,9 +148,69 @@ impl Places {
     }
 }
 
+/// Gives a machine's devices, as the bus carries them, the boot places that make `order`; `None`
+/// is the default order, for which no device keeps a place. The command line and other clients
+/// of `UpdateMachine` set a boot order with it.
+///
+/// # Errors
+///
+/// A device in `order` the machine does not have.
+pub fn set_order(
+    disks: &mut [DiskInfo],
+    cds: &mut [CdInfo],
+    cards: &mut [NetworkInfo],
+    order: Option<&[BootDevice]>,
+) -> Result<(), String> {
+    let mut places = Places {
+        disks: disks.iter().map(|disk| disk.boot).collect(),
+        cds: cds.iter().map(|cd| (cd.boot, cd.drivers)).collect(),
+        cards: cards.iter().map(|card| card.boot).collect(),
+    };
+    let order = order.map_or_else(|| places.default_order(), <[BootDevice]>::to_vec);
+    for device in &order {
+        let has = match *device {
+            BootDevice::Disk(index) => index < disks.len(),
+            BootDevice::Cd(index) => index < cds.len(),
+            BootDevice::Network(index) => index < cards.len(),
+        };
+        if !has {
+            return Err(format!("the machine has no {}", device.name()));
+        }
+    }
+    places.set(&order);
+    for (disk, place) in disks.iter_mut().zip(&places.disks) {
+        disk.boot = *place;
+    }
+    for (cd, (place, _)) in cds.iter_mut().zip(&places.cds) {
+        cd.boot = *place;
+    }
+    for (card, place) in cards.iter_mut().zip(&places.cards) {
+        card.boot = *place;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BootDevice, Places};
+    use super::{BootDevice, Places, set_order};
+    use crate::network::NetworkInfo;
+    use crate::storage::{CdInfo, DiskInfo};
+
+    #[test]
+    fn an_order_goes_onto_the_devices_as_the_bus_carries_them() {
+        let disk = DiskInfo::default;
+        let (mut disks, mut cds, mut cards) = (vec![disk(), disk()], vec![CdInfo::default()], vec![NetworkInfo::default()]);
+        let order = [BootDevice::Network(0), BootDevice::Disk(1)];
+        set_order(&mut disks, &mut cds, &mut cards, Some(&order)).unwrap();
+        assert_eq!((disks[0].boot, disks[1].boot, cds[0].boot, cards[0].boot), (0, 2, 0, 1));
+        // The default order keeps no places; a device the machine has not is refused.
+        set_order(&mut disks, &mut cds, &mut cards, None).unwrap();
+        assert_eq!((disks[1].boot, cards[0].boot), (0, 0));
+        assert_eq!(
+            set_order(&mut disks, &mut cds, &mut cards, Some(&[BootDevice::Cd(1)])),
+            Err("the machine has no cd2".to_owned())
+        );
+    }
 
     fn places(disks: &[u8], cds: &[(u8, bool)], cards: &[u8]) -> Places {
         Places { disks: disks.to_vec(), cds: cds.to_vec(), cards: cards.to_vec() }

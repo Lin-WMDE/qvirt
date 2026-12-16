@@ -228,6 +228,24 @@ pub struct GuestInfo {
     pub addresses: Vec<String>,
 }
 
+/// How a program the guest agent started stands (`GuestExecStatus`): `(bxxayaybb)`. Until it
+/// exits, `exited` is false and nothing else is filled in; the agent forgets the program once it
+/// has said that it exited.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GuestExecStatus {
+    pub exited: bool,
+    /// The exit code of a program that exited by itself; 0 otherwise.
+    pub exit_code: i64,
+    /// The signal that ended it; 0 when none did.
+    pub signal: i64,
+    /// What it wrote to its standard output and standard error, as far as the agent kept it.
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// The agent kept only the beginning of the output.
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
 /// Where the virtio-win image stands. On the bus it is the string of [`DriversState::as_str`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriversState {
@@ -398,6 +416,32 @@ pub trait Manager {
     /// What the guest agent of a running or paused machine says, see [`GuestInfo`].
     fn guest_info(&self, uuid: &str) -> zbus::Result<GuestInfo>;
 
+    /// The screen of a machine with a QEMU as it is now, in PNG.
+    fn capture_screen(&self, uuid: &str) -> zbus::Result<Vec<u8>>;
+
+    /// Presses chords on a running machine's keyboard, one after another: the keys of each in
+    /// order, let go in reverse. Keys are named as [`keymap::key`] takes them.
+    fn send_keys(&self, uuid: &str, chords: &[Vec<String>]) -> zbus::Result<()>;
+
+    /// Clicks `button` (`left`, `middle`, `right`) `count` times (1 to 3) at a point of a running
+    /// machine's screen, in its pixels as [`ManagerProxy::capture_screen`] shows them.
+    fn click(&self, uuid: &str, x: u32, y: u32, button: &str, count: u32) -> zbus::Result<()>;
+
+    /// Starts a program in the guest by its agent, with `input` on its standard input, and
+    /// returns its process id there; [`ManagerProxy::guest_exec_status`] follows it.
+    fn guest_exec(&self, uuid: &str, path: &str, args: &[String], input: &[u8]) -> zbus::Result<i64>;
+
+    /// How the program `pid` started by [`ManagerProxy::guest_exec`] stands, see [`GuestExecStatus`].
+    fn guest_exec_status(&self, uuid: &str, pid: i64) -> zbus::Result<GuestExecStatus>;
+
+    /// At most `length` bytes (16 MiB) of a file in the guest from `offset` on, and whether they
+    /// reach its end.
+    fn guest_read_file(&self, uuid: &str, path: &str, offset: u64, length: u32) -> zbus::Result<(Vec<u8>, bool)>;
+
+    /// Writes `data` (16 MiB at most) to a file in the guest, made anew or, with `append`, added
+    /// to its end.
+    fn guest_write_file(&self, uuid: &str, path: &str, data: &[u8], append: bool) -> zbus::Result<()>;
+
     /// Where the virtio-win image stands, see [`DriversStatus`].
     fn drivers_status(&self) -> zbus::Result<DriversStatus>;
 
@@ -420,6 +464,12 @@ pub trait Manager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_guest_program_s_status_crosses_the_bus_as_documented() {
+        use zbus::zvariant::Type;
+        assert_eq!(super::GuestExecStatus::SIGNATURE.to_string(), "(bxxayaybb)");
+    }
+
     use super::{BUS_NAME, DriversState, INTERFACE, ManagerProxy, OBJECT_PATH, OUTDATED, State, describe};
     use zbus::proxy::Defaults;
 

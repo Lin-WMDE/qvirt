@@ -7,11 +7,11 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use qvirt_lib::boot::{BootDevice, Places};
+use qvirt_lib::boot::{self, BootDevice, Places};
 use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
-use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, describe};
+use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, describe, keymap};
 
 const USAGE: &str = "\
 Usage: qvirt COMMAND [ARGUMENTS]
@@ -69,6 +69,20 @@ Commands:
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
                   --download fetches it if it is not there
+  screenshot NAME FILE
+                  write a machine's screen to FILE in PNG: a running one's as it is, a saved
+                  one's as it was saved
+  keys NAME CHORD..
+                  press keys on a running machine, chord after chord: Ctrl+Alt+Delete, Enter,
+                  F2; a key is a W3C code (KeyA, ControlLeft) or a short name (Ctrl, Esc, a)
+  type NAME TEXT  type TEXT on a running machine as a US keyboard layout would
+  click NAME X Y [--button left|middle|right] [--double]
+                  click a point of a running machine's screen, in the pixels screenshot shows
+  exec NAME [--timeout SECONDS] PROGRAM [ARGUMENT..]
+                  run a program in the guest by its agent, wait for it (30 s unless told
+                  otherwise), print its output and end with its exit code
+  cat NAME PATH   print a file of the guest, by its agent
+  put NAME PATH   write what comes on standard input to a file of the guest, by its agent
   ping            ask the daemon for its version; starts it if it is not running
 
 Options:
@@ -120,7 +134,30 @@ enum Command {
     Drivers {
         download: bool,
     },
+    Screenshot(String, PathBuf),
+    /// Chords as `keymap::chord` reads them.
+    Keys(String, Vec<Vec<String>>),
+    Click {
+        name: String,
+        x: u32,
+        y: u32,
+        button: String,
+        count: u32,
+    },
+    Exec {
+        name: String,
+        timeout: u64,
+        program: String,
+        args: Vec<String>,
+    },
+    Cat(String, String),
+    Put(String, String),
 }
+
+/// How long `exec` waits for the program unless told otherwise, in seconds.
+const EXEC_TIMEOUT: u64 = 30;
+/// What one guest file call carries: `GuestReadFile` and `GuestWriteFile` take 16 MiB.
+const GUEST_FILE_PIECE: u32 = 16 << 20;
 
 /// What `set` does to a machine's disks and CD drives: `UpdateMachine` takes all of either.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,36 +214,11 @@ impl BootOrder {
     ///
     /// A device the machine does not have.
     fn apply(&self, disks: &mut [DiskInfo], cds: &mut [CdInfo], cards: &mut [NetworkInfo]) -> Result<(), String> {
-        let mut places = Places {
-            disks: disks.iter().map(|disk| disk.boot).collect(),
-            cds: cds.iter().map(|cd| (cd.boot, cd.drivers)).collect(),
-            cards: cards.iter().map(|card| card.boot).collect(),
-        };
         let order = match self {
-            Self::Default => places.default_order(),
-            Self::Devices(devices) => devices.clone(),
+            Self::Default => None,
+            Self::Devices(devices) => Some(devices.as_slice()),
         };
-        for device in &order {
-            let has = match *device {
-                BootDevice::Disk(index) => index < disks.len(),
-                BootDevice::Cd(index) => index < cds.len(),
-                BootDevice::Network(index) => index < cards.len(),
-            };
-            if !has {
-                return Err(format!("the machine has no {}", device.name()));
-            }
-        }
-        places.set(&order);
-        for (disk, place) in disks.iter_mut().zip(&places.disks) {
-            disk.boot = *place;
-        }
-        for (cd, (place, _)) in cds.iter_mut().zip(&places.cds) {
-            cd.boot = *place;
-        }
-        for (card, place) in cards.iter_mut().zip(&places.cards) {
-            card.boot = *place;
-        }
-        Ok(())
+        boot::set_order(disks, cds, cards, order)
     }
 }
 
@@ -461,7 +473,7 @@ fn main() -> ExitCode {
         }
     };
     match runtime.block_on(execute(command)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("qvirt: {error}");
             ExitCode::FAILURE
@@ -469,9 +481,13 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one arm per command
 fn parse(args: Vec<String>) -> Result<Command, String> {
-    // `--help` after a command is a question, not a machine's name or an option's value.
-    if args.iter().skip(1).any(|arg| arg == "-h" || arg == "--help") {
+    // `--help` after a command is a question, not a machine's name or an option's value - but
+    // past the machine's name, keys, text and a guest program's arguments are what they say.
+    let asks = |arg: &String| arg == "-h" || arg == "--help";
+    let verbatim = matches!(args.first().map(String::as_str), Some("keys" | "type" | "exec"));
+    if if verbatim { args.get(1).is_some_and(asks) } else { args.iter().skip(1).any(asks) } {
         return Ok(Command::Help);
     }
     let mut args = args.into_iter();
@@ -534,6 +550,59 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             Some("--download") => Command::Drivers { download: true },
             Some(other) => return Err(format!("unknown option '{other}'")),
         },
+        "screenshot" => {
+            let name = args.next().ok_or("screenshot needs a machine name")?;
+            let file = args.next().ok_or("screenshot needs a file to write")?;
+            Command::Screenshot(name, PathBuf::from(file))
+        }
+        "keys" => {
+            let name = args.next().ok_or("keys needs a machine name")?;
+            let chords = args.map(|chord| keymap::chord(&chord)).collect::<Result<Vec<_>, _>>()?;
+            if chords.is_empty() {
+                return Err("keys needs a chord to press".into());
+            }
+            return Ok(Command::Keys(name, chords));
+        }
+        "type" => {
+            let name = args.next().ok_or("type needs a machine name")?;
+            let text = args.next().ok_or("type needs a text")?;
+            let chords = keymap::text_chords(&text).map_err(|c| format!("there is no key for {c:?} on a US layout"))?;
+            let chords = chords.into_iter().map(|chord| chord.into_iter().map(str::to_owned).collect()).collect();
+            Command::Keys(name, chords)
+        }
+        "click" => {
+            let name = args.next().ok_or("click needs a machine name")?;
+            let x = args.next().ok_or("click needs X and Y")?;
+            let y = args.next().ok_or("click needs X and Y")?;
+            let (x, y) = (number("X", &x)?, number("Y", &y)?);
+            let (mut button, mut count) = ("left".to_owned(), 1);
+            while let Some(option) = args.next() {
+                match option.as_str() {
+                    "--double" => count = 2,
+                    "--button" => button = args.next().ok_or("--button needs a value")?,
+                    other => return Err(format!("unknown option '{other}'")),
+                }
+            }
+            return Ok(Command::Click { name, x, y, button, count });
+        }
+        "exec" => {
+            let name = args.next().ok_or("exec needs a machine name")?;
+            let mut timeout = EXEC_TIMEOUT;
+            let program = loop {
+                let word = args.next().ok_or("exec needs a program")?;
+                if word != "--timeout" {
+                    break word;
+                }
+                let value = args.next().ok_or("--timeout needs a value")?;
+                timeout = number("--timeout", &value)?.into();
+            };
+            return Ok(Command::Exec { name, timeout, program, args: args.collect() });
+        }
+        "cat" | "put" => {
+            let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
+            let path = args.next().ok_or_else(|| format!("{word} needs a path in the guest"))?;
+            if word == "cat" { Command::Cat(name, path) } else { Command::Put(name, path) }
+        }
         "move" => {
             let name = args.next().ok_or("move needs a machine name")?;
             let group = args.next().ok_or("move needs a group")?;
@@ -746,7 +815,7 @@ fn number(option: &str, value: &str) -> Result<u32, String> {
 }
 
 #[allow(clippy::too_many_lines)] // one arm per command
-async fn execute(command: Command) -> Result<(), String> {
+async fn execute(command: Command) -> Result<ExitCode, String> {
     let connection = zbus::Connection::session()
         .await
         .map_err(|error| format!("cannot reach the session bus: {error}"))?;
@@ -869,7 +938,7 @@ async fn execute(command: Command) -> Result<(), String> {
             let guest = manager.guest_info(&uuid(&manager, &name).await?).await.map_err(call)?;
             if !guest.agent {
                 println!("agent      no answer");
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             println!("agent      answers");
             println!("hostname   {}", guest.hostname);
@@ -962,18 +1031,99 @@ async fn execute(command: Command) -> Result<(), String> {
                 Some(DriversState::Absent) | None => println!("{}", status.state),
             }
         }
+        Command::Screenshot(name, file) => {
+            let machine = machine(&manager, &name).await?;
+            // A saved machine has the screen it was saved with; a running or paused one is dumped.
+            let png = if machine.state == "saved" {
+                manager.machine_screenshot(&machine.uuid).await.map_err(call)?
+            } else {
+                manager.capture_screen(&machine.uuid).await.map_err(call)?
+            };
+            if png.is_empty() {
+                return Err(format!("{name} has no screen to show"));
+            }
+            std::fs::write(&file, png).map_err(|error| format!("cannot write {}: {error}", file.display()))?;
+        }
+        Command::Keys(name, chords) => {
+            manager.send_keys(&uuid(&manager, &name).await?, &chords).await.map_err(call)?;
+        }
+        Command::Click { name, x, y, button, count } => {
+            manager.click(&uuid(&manager, &name).await?, x, y, &button, count).await.map_err(call)?;
+        }
+        Command::Exec { name, timeout, program, args } => {
+            return exec(&manager, &uuid(&manager, &name).await?, &program, &args, timeout).await;
+        }
+        Command::Cat(name, path) => {
+            use std::io::Write;
+            let uuid = uuid(&manager, &name).await?;
+            let mut out = std::io::stdout().lock();
+            let mut offset = 0;
+            loop {
+                let (data, eof) = manager.guest_read_file(&uuid, &path, offset, GUEST_FILE_PIECE).await.map_err(call)?;
+                out.write_all(&data).map_err(|error| format!("cannot write the output: {error}"))?;
+                offset += data.len() as u64;
+                if eof || data.is_empty() {
+                    break;
+                }
+            }
+        }
+        Command::Put(name, path) => {
+            use std::io::Read;
+            let uuid = uuid(&manager, &name).await?;
+            let mut data = Vec::new();
+            std::io::stdin().read_to_end(&mut data).map_err(|error| format!("cannot read the input: {error}"))?;
+            // The first piece makes the file anew, the rest go after it; no input leaves it empty.
+            let mut pieces = data.chunks(GUEST_FILE_PIECE as usize).peekable();
+            if pieces.peek().is_none() {
+                manager.guest_write_file(&uuid, &path, &[], false).await.map_err(call)?;
+            }
+            for (index, piece) in pieces.enumerate() {
+                manager.guest_write_file(&uuid, &path, piece, index > 0).await.map_err(call)?;
+            }
+        }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs a program in the guest, waits for it at most `timeout` seconds and passes on its output;
+/// the exit code is the program's, or 128 and the signal that ended it.
+async fn exec(manager: &ManagerProxy<'_>, uuid: &str, program: &str, args: &[String], timeout: u64) -> Result<ExitCode, String> {
+    use std::io::Write;
+    let call = |error: zbus::Error| describe(&error);
+    let pid = manager.guest_exec(uuid, program, args, &[]).await.map_err(call)?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout);
+    let mut wait = std::time::Duration::from_millis(50);
+    let status = loop {
+        let status = manager.guest_exec_status(uuid, pid).await.map_err(call)?;
+        if status.exited {
+            break status;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("{program} still runs in the guest as process {pid} after {timeout} s"));
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(std::time::Duration::from_millis(500));
+    };
+    std::io::stdout().write_all(&status.stdout).map_err(|error| format!("cannot write the output: {error}"))?;
+    std::io::stderr().write_all(&status.stderr).map_err(|error| format!("cannot write the output: {error}"))?;
+    if status.stdout_truncated || status.stderr_truncated {
+        eprintln!("qvirt: the guest agent kept only the beginning of the output");
+    }
+    let code = if status.signal > 0 { 128 + status.signal } else { status.exit_code };
+    Ok(ExitCode::from(u8::try_from(code & 0xff).unwrap_or(1)))
 }
 
 async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> {
+    Ok(machine(manager, name).await?.uuid)
+}
+
+async fn machine(manager: &ManagerProxy<'_>, name: &str) -> Result<qvirt_lib::MachineInfo, String> {
     manager
         .list_machines()
         .await
         .map_err(|error| describe(&error))?
         .into_iter()
         .find(|machine| machine.name == name)
-        .map(|machine| machine.uuid)
         .ok_or_else(|| format!("no machine named '{name}'"))
 }
 
@@ -1223,6 +1373,40 @@ mod tests {
             Ok(Command::Move("alpine".into(), "Test".into()))
         );
         assert!(parse(words("move alpine")).is_err());
+    }
+
+    #[test]
+    fn screen_keys_clicks_and_the_guest_s_programs_and_files() {
+        assert_eq!(parse(words("screenshot alpine /tmp/a.png")), Ok(Command::Screenshot("alpine".into(), "/tmp/a.png".into())));
+        let chord = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            parse(words("keys alpine Ctrl+Alt+Delete Enter")),
+            Ok(Command::Keys("alpine".into(), vec![chord(&["Ctrl", "Alt", "Delete"]), chord(&["Enter"])]))
+        );
+        assert!(parse(words("keys alpine Ctrl+Hyper")).is_err());
+        assert!(parse(words("keys alpine")).is_err());
+        assert_eq!(
+            parse(vec!["type".into(), "alpine".into(), "ls -A\n".into()]),
+            Ok(Command::Keys(
+                "alpine".into(),
+                vec![chord(&["KeyL"]), chord(&["KeyS"]), chord(&["Space"]), chord(&["Minus"]), chord(&["ShiftLeft", "KeyA"]), chord(&["Enter"])]
+            ))
+        );
+        assert!(parse(vec!["type".into(), "alpine".into(), "привіт".into()]).is_err());
+        assert_eq!(
+            parse(words("click alpine 10 20 --double --button right")),
+            Ok(Command::Click { name: "alpine".into(), x: 10, y: 20, button: "right".into(), count: 2 })
+        );
+        // A guest program's own options, --help among them, are its own.
+        assert_eq!(
+            parse(words("exec alpine --timeout 5 ls --help -l")),
+            Ok(Command::Exec { name: "alpine".into(), timeout: 5, program: "ls".into(), args: vec!["--help".into(), "-l".into()] })
+        );
+        assert_eq!(parse(words("exec --help")), Ok(Command::Help));
+        assert!(parse(words("exec alpine")).is_err());
+        assert_eq!(parse(words("cat alpine /etc/hostname")), Ok(Command::Cat("alpine".into(), "/etc/hostname".into())));
+        assert_eq!(parse(words("put alpine /tmp/x")), Ok(Command::Put("alpine".into(), "/tmp/x".into())));
+        assert!(parse(words("cat alpine /a /b")).is_err());
     }
 
     #[test]

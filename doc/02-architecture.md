@@ -311,9 +311,12 @@ absent altogether, therefore:
 - first `guest-sync-delimited` with its own id (`sync_id`, a clock within 53 bits). The reply comes
   after the byte `0xFF`; bytes before it and replies with a foreign id are leftovers of past
   sessions, they are skipped. No reply within `SYNC_TIMEOUT` (1 s) - there is no agent;
-- a command waits for the reply `COMMAND_TIMEOUT` (3 s); a reply with `error` is a refusal with its
-  `desc`;
-- a reply line is not longer than `MAX_LINE` (1 MiB), otherwise a refusal: the guest writes it;
+- a command waits for the reply `COMMAND_TIMEOUT` (3 s), the sending included; a command that
+  carries data - a file's piece, a program's input or its output - `DATA_TIMEOUT` (10 s)
+  (`Agent::request`); a reply with `error` is a refusal with its `desc`;
+- a reply line is not longer than `MAX_LINE` (1 MiB), otherwise a refusal: the guest writes it.
+  The reply to `guest-exec-status` may be `STATUS_MAX_LINE` (48 MiB): the agent keeps 16 MiB of
+  each output, and base64 makes them a third larger;
 - the host name from the agent passes `qga::printable`: no control characters, not longer than 255.
 
 | What | Agent command | When |
@@ -321,6 +324,40 @@ absent altogether, therefore:
 | `GuestInfo` | `guest-get-host-name`, `guest-network-get-interfaces` | on request; a refusal of either gives an empty field |
 | `Shutdown` | `guest-shutdown` with `mode: powerdown` (`Agent::send_only`): the agent has no reply on success, it sends an error at once, so the reply is awaited for `REFUSAL_TIMEOUT` (1 s); silence or a closed channel means the command was accepted | if the agent answered the sync; otherwise, on a send error or an agent refusal - QMP `system_powerdown` |
 | clock sync | `guest-set-time` with the host time in nanoseconds (`Shared::set_guest_time`) | in the background after `Start` of a saved machine and after `Resume`; the agent is silent - the clock stays as it is |
+| `GuestExec` | `guest-exec` with `path`, `arg`, `capture-output: true` and, for input that is not empty, `input-data` in base64 | on request; an agent that does not answer is a refusal, not an empty answer |
+| `GuestExecStatus` | `guest-exec-status` with `pid`; `qga::exec_status` decodes `out-data` and `err-data` from base64 | on request |
+| `GuestReadFile` | `guest-file-open` with mode `r`, `guest-file-seek` (`whence: set`) for an offset over 0, `guest-file-read` in pieces of `GUEST_FILE_PIECE` (512 KiB) up to the length or the end of the file, `guest-file-close` | on request; a read that brings neither data nor the end stops |
+| `GuestWriteFile` | `guest-file-open` with mode `w` or, with `append`, `a`; `guest-file-write` in pieces of 512 KiB, each one checked by its `count`; `guest-file-close` | on request |
+
+A file the agent opened is closed whatever the read or write did; a close that fails is a `warn`
+line, as the data went or came already. Each of these requests holds `Live::agent` for itself
+only: a long program is started by one call and followed by others.
+
+## Screen, keys and clicks
+
+`CaptureScreen` and `Click` take the screen from QMP `screendump` with `format: png` into
+`$XDG_RUNTIME_DIR/qvirt/<uuid>/screendump-<N>.png` (`Shared::screendump`; `N` from the counter
+`Shared::next_dump`, so two dumps at once do not mix). The file is read and removed whatever
+happened; a removal that fails is an `error` line. `MachineScreenshot` stays the picture of a saved
+machine.
+
+`SendKeys` and `Click` go only to a running guest (`Shared::input`: no QEMU or a paused guest - a
+refusal) and hold `Live::input` for the whole call, so the keys and clicks of two calls do not
+interleave.
+
+- **Keys.** Every name of every chord passes `keymap::key` before anything is sent
+  (`key_numbers`): up to `MAX_CHORDS` (4096) chords of 1 to `MAX_CHORD_KEYS` (16) keys. Each chord
+  is one QMP `send-key` with the keys as `{"type": "number", "data": <qnum>}` and no hold time:
+  QEMU presses them in order and releases them in reverse, spacing the events by its default delay
+  of 10 ms (`KEY_EVENT`). The next chord waits `chord_time`: two events per key and two more.
+  QEMU's keyboard queue drops what goes past 1024 events, and `input-send-event`, which gives a
+  batch at once, would overflow the guest's PS/2 queue; `send-key` with these pauses does neither.
+- **Clicks.** The screen size is the PNG header of a fresh screen dump (`png_size`: width and height
+  of `IHDR`); a point off it is a refusal. The pointer is the machine's `usb-tablet`, absolute:
+  QMP `input-send-event` with the `abs` axes `x` and `y` scaled to 0-0x7fff (`pointer_axis`, the
+  scaling QEMU gives a display's pointer), then for each of `count` presses a `btn` event down and
+  one up, each in a call of its own after `CLICK_STEP` (20 ms): in one batch the tablet would
+  report neither.
 
 ## The virtio-win image
 

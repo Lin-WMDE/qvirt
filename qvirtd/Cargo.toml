@@ -16,6 +16,8 @@ serde_json = "1"
 # The version the rest of the stack already resolves to.
 toml = { version = "0.5", features = ["preserve_order"] }
 uuid = { version = "1", features = ["v4"] }
+# The guest agent carries file contents and program output in base64.
+base64 = "0.22"
 # sendmsg with SCM_RIGHTS (QMP's getfd takes the descriptor that way), the clock tick and the
 # monotonic clock for MachineStats.
 rustix = { version = "1", features = ["net", "param", "time"] }
