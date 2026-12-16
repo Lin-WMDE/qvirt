@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use qvirt_lib::network::{self, Forward, Mode};
 use qvirt_lib::template::{self, Family, TEMPLATES};
 use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, describe};
 
@@ -17,7 +18,7 @@ Commands:
   list            the machines, their groups and whether they run
   create NAME [--os ID] [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB]
               [--cpus N] [--firmware uefi|uefi-secure-boot|bios]
-              [--disk-bus virtio|sata|ide] [--nic virtio|e1000e|e1000|rtl8139]
+              [--disk-bus virtio|sata|ide] [--nic virtio|e1000e|e1000|rtl8139|pcnet]
               [--video virtio|vga|cirrus] [--usb xhci|uhci] [--tpm|--no-tpm]
               [--drivers|--no-drivers]
                   a new machine from a template (see templates); without --os the
@@ -26,8 +27,13 @@ Commands:
   set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--disk GIB]
            [--iso PATH | --eject] [--firmware ..] [--disk-bus ..] [--nic ..]
            [--video ..] [--usb ..] [--tpm|--no-tpm] [--drivers|--no-drivers]
-                  change a machine; a running one takes --name, --group, --icon and the image
-                  only
+           [--network nat|internal|tunnel|none] [--nat-net A.B.C.D/N|default]
+           [--forward [tcp|udp:][ADDR:]HOST:GUEST].. [--no-forward [tcp|udp:]HOST]..
+           [--no-forwards] [--internal NETWORK] [--tunnel PORT:HOST:PORT] [--mac MAC|auto]
+           [--link|--no-link] [--capture|--no-capture]
+                  change a machine; a running one takes --name, --group, --icon, the image,
+                  the forwards, the cable and the capture only; a saved one the same but the
+                  image. A forward listens on 127.0.0.1 unless ADDR says otherwise
   icons           the icons a machine may wear (see set --icon)
   move NAME GROUP put a machine in a group; \"\" takes it out of any
   delete NAME     delete a stopped or saved machine with its disk
@@ -40,6 +46,7 @@ Commands:
   discard NAME    throw away a saved state; the next start boots afresh
   stats NAME      one reading of a running machine's load: processor time, memory, disk
   guest NAME      what the guest agent of a running machine says: its host name and addresses
+  network NAME    how a machine is networked: the mode, its addresses, forwards and MAC
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
                   --download fetches it if it is not there
@@ -72,6 +79,8 @@ enum Command {
         iso: Option<PathBuf>,
         /// Boxed for the size, as `Create`'s options.
         changes: Box<MachineChanges>,
+        /// Changes to the forwards, made to the list the machine has when the command runs.
+        forwards: ForwardEdits,
     },
     Move(String, String),
     Delete(String),
@@ -84,9 +93,40 @@ enum Command {
     Discard(String),
     Stats(String),
     Guest(String),
+    Network(String),
     Drivers {
         download: bool,
     },
+}
+
+/// What `set` does to a machine's port forwards: `UpdateMachine` takes the whole list.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ForwardEdits {
+    /// `--no-forwards`: none of the old ones stay.
+    clear: bool,
+    /// `--no-forward`: protocol and host port.
+    remove: Vec<(String, u16)>,
+    add: Vec<Forward>,
+}
+
+impl ForwardEdits {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The machine's forwards after the edits; a new rule on a host port that has one replaces
+    /// it.
+    fn apply(&self, mut forwards: Vec<Forward>) -> Vec<Forward> {
+        if self.clear {
+            forwards.clear();
+        }
+        forwards.retain(|forward| {
+            !self.remove.iter().any(|(protocol, port)| forward.protocol == *protocol && forward.host_port == *port)
+                && !self.add.iter().any(|new| new.clashes(forward))
+        });
+        forwards.extend(self.add.iter().cloned());
+        forwards
+    }
 }
 
 fn main() -> ExitCode {
@@ -187,7 +227,8 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             let group = args.next().ok_or("move needs a group")?;
             Command::Move(name, group)
         }
-        "delete" | "start" | "stop" | "kill" | "pause" | "resume" | "save" | "discard" | "stats" | "guest" => {
+        "delete" | "start" | "stop" | "kill" | "pause" | "resume" | "save" | "discard" | "stats" | "guest"
+        | "network" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
             match word.as_str() {
                 "delete" => Command::Delete(name),
@@ -199,6 +240,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 "discard" => Command::Discard(name),
                 "stats" => Command::Stats(name),
                 "guest" => Command::Guest(name),
+                "network" => Command::Network(name),
                 _ => Command::Kill(name),
             }
         }
@@ -212,9 +254,21 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
 
 /// `set NAME` and what follows it.
 fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Command, String> {
-    let (mut iso, mut changes) = (None, MachineChanges::default());
+    let (mut iso, mut changes, mut forwards) = (None, MachineChanges::default(), ForwardEdits::default());
     while let Some(option) = args.next() {
         match option.as_str() {
+            "--link" | "--no-link" => {
+                changes.link = Some(option == "--link");
+                continue;
+            }
+            "--capture" | "--no-capture" => {
+                changes.capture = Some(option == "--capture");
+                continue;
+            }
+            "--no-forwards" => {
+                forwards.clear = true;
+                continue;
+            }
             "--tpm" | "--no-tpm" => {
                 changes.tpm = Some(option == "--tpm");
                 continue;
@@ -243,16 +297,42 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             "--nic" => changes.nic = Some(value),
             "--video" => changes.video = Some(value),
             "--usb" => changes.usb = Some(value),
+            "--network" => {
+                Mode::parse(&value).ok_or_else(|| format!("--network takes nat, internal, tunnel or none, not '{value}'"))?;
+                changes.network = Some(value);
+            }
+            "--nat-net" => changes.nat_net = Some(if value == "default" { String::new() } else { value }),
+            "--forward" => forwards
+                .add
+                .push(Forward::parse(&value).ok_or_else(|| format!("'{value}' is not a forward: give [tcp|udp:][ADDR:]HOST:GUEST"))?),
+            "--no-forward" => {
+                let (protocol, port) = match value.split_once(':') {
+                    Some((protocol @ ("tcp" | "udp"), port)) => (protocol, port),
+                    _ => ("tcp", value.as_str()),
+                };
+                let port = port.parse().map_err(|_| format!("'{value}' is not a forwarded port: give [tcp|udp:]HOST"))?;
+                forwards.remove.push((protocol.to_owned(), port));
+            }
+            "--internal" => changes.internal = Some(value),
+            "--tunnel" => {
+                let (port, remote) = value
+                    .split_once(':')
+                    .and_then(|(port, remote)| Some((port.parse::<u16>().ok()?, network::parse_remote(remote)?)))
+                    .ok_or_else(|| format!("'{value}' is not a tunnel: give PORT:HOST:PORT"))?;
+                changes.tunnel_port = Some(port);
+                changes.tunnel_remote = Some(format!("{}:{}", remote.0, remote.1));
+            }
+            "--mac" => changes.mac = Some(if value == "auto" { String::new() } else { value }),
             other => return Err(format!("unknown option '{other}'")),
         }
     }
     if iso.is_some() && changes.iso.is_some() {
         return Err("--iso and --eject together".into());
     }
-    if iso.is_none() && changes == MachineChanges::default() {
+    if iso.is_none() && changes == MachineChanges::default() && forwards.is_empty() {
         return Err("set needs something to change".into());
     }
-    Ok(Command::Set { name, iso, changes: Box::new(changes) })
+    Ok(Command::Set { name, iso, changes: Box::new(changes), forwards })
 }
 
 /// A template's name in English: its own, or what the generic ones stand for.
@@ -344,16 +424,18 @@ async fn execute(command: Command) -> Result<(), String> {
             let uuid = manager.create_machine(&name, &os, *options).await.map_err(call)?;
             println!("created {name} ({uuid}) from template {os}");
         }
-        Command::Set { name, iso, mut changes } => {
+        Command::Set { name, iso, mut changes, forwards } => {
             if let Some(iso) = iso {
                 // The daemon has a working directory of its own: it gets an absolute path.
                 let iso = std::fs::canonicalize(&iso).map_err(|error| format!("{}: {error}", iso.display()))?;
                 changes.iso = Some(iso.to_string_lossy().into_owned());
             }
-            manager
-                .update_machine(&uuid(&manager, &name).await?, *changes)
-                .await
-                .map_err(call)?;
+            let uuid = uuid(&manager, &name).await?;
+            if !forwards.is_empty() {
+                let now = manager.machine_network(&uuid).await.map_err(call)?;
+                changes.forwards = Some(forwards.apply(now.forwards));
+            }
+            manager.update_machine(&uuid, *changes).await.map_err(call)?;
         }
         Command::Move(name, group) => manager
             .set_group(&uuid(&manager, &name).await?, &group)
@@ -388,6 +470,35 @@ async fn execute(command: Command) -> Result<(), String> {
             println!("hostname   {}", guest.hostname);
             println!("addresses  {}", guest.addresses.join(" "));
         }
+        Command::Network(name) => {
+            let uuid = uuid(&manager, &name).await?;
+            let info = manager.machine_network(&uuid).await.map_err(call)?;
+            println!("mode       {}", info.mode);
+            match Mode::parse(&info.mode) {
+                Some(Mode::Nat) => {
+                    println!("nat-net    {}", info.nat_net);
+                    if let Some(guest) = network::guest_address(&info.nat_net) {
+                        println!("guest      {guest}");
+                    }
+                    for forward in &info.forwards {
+                        println!(
+                            "forward    {} {}:{} -> {}",
+                            forward.protocol, forward.host_addr, forward.host_port, forward.guest_port
+                        );
+                    }
+                }
+                Some(Mode::Internal) => println!("internal   {}", info.internal),
+                Some(Mode::Tunnel) => println!("tunnel     {} -> {}", info.tunnel_port, info.tunnel_remote),
+                Some(Mode::None) | None => return Ok(()),
+            }
+            println!("mac        {}", info.mac);
+            println!("link       {}", if info.link { "on" } else { "off" });
+            if info.capture {
+                println!("capture    {}", info.capture_file);
+            } else {
+                println!("capture    off");
+            }
+        }
         Command::Drivers { download } => {
             if download {
                 manager.download_drivers().await.map_err(call)?;
@@ -419,7 +530,8 @@ async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, parse};
+    use super::{Command, ForwardEdits, parse};
+    use qvirt_lib::network::Forward;
     use qvirt_lib::{CreateOptions, MachineChanges};
 
     fn words(line: &str) -> Vec<String> {
@@ -456,6 +568,7 @@ mod tests {
                 name: "win".into(),
                 iso: None,
                 changes: Box::new(MachineChanges { drivers: Some(true), ..MachineChanges::default() }),
+                forwards: ForwardEdits::default(),
             })
         );
         let Ok(Command::Create { options, .. }) = parse(words("create win --os windows10 --no-drivers")) else {
@@ -498,10 +611,54 @@ mod tests {
                     tpm: Some(false),
                     ..MachineChanges::default()
                 }),
+                forwards: ForwardEdits::default(),
             })
         );
         assert!(parse(words("set alpine")).is_err());
         assert!(parse(words("set alpine --iso a.iso --eject")).is_err());
+    }
+
+    #[test]
+    fn set_takes_the_network() {
+        let Ok(Command::Set { changes, forwards, .. }) = parse(words(
+            "set alpine --network nat --nat-net default --forward 2222:22 --forward udp:0.0.0.0:5353:53 \
+             --no-forward 8080 --no-forward udp:69 --mac auto --no-link --capture",
+        )) else {
+            panic!("set did not parse");
+        };
+        assert_eq!(changes.network.as_deref(), Some("nat"));
+        assert_eq!(changes.nat_net.as_deref(), Some(""));
+        assert_eq!(changes.mac.as_deref(), Some(""));
+        assert_eq!((changes.link, changes.capture), (Some(false), Some(true)));
+        assert_eq!(forwards.remove, [("tcp".to_owned(), 8080), ("udp".to_owned(), 69)]);
+        assert_eq!(forwards.add.len(), 2);
+
+        let Ok(Command::Set { changes, .. }) = parse(words("set lab --network tunnel --tunnel 5000:peer.lan:5001")) else {
+            panic!("set did not parse");
+        };
+        assert_eq!((changes.tunnel_port, changes.tunnel_remote.as_deref()), (Some(5000), Some("peer.lan:5001")));
+        assert!(parse(words("set lab --network bridge")).is_err());
+        assert!(parse(words("set lab --forward 2222")).is_err());
+        assert!(parse(words("set lab --tunnel 5000")).is_err());
+        assert_eq!(parse(words("network lab")), Ok(Command::Network("lab".into())));
+    }
+
+    #[test]
+    fn forward_edits_go_onto_the_list_the_machine_has() {
+        let forward = |text| Forward::parse(text).unwrap();
+        let now = vec![forward("2222:22"), forward("8080:80"), forward("udp:5353:53")];
+        let edits = ForwardEdits {
+            remove: vec![("tcp".to_owned(), 8080)],
+            add: vec![forward("0.0.0.0:2222:2200"), forward("3389:3389")],
+            ..ForwardEdits::default()
+        };
+        // The new rule on 2222 replaces the old one; 8080 goes; UDP 5353 stays.
+        assert_eq!(
+            edits.apply(now.clone()),
+            [forward("udp:5353:53"), forward("0.0.0.0:2222:2200"), forward("3389:3389")]
+        );
+        let cleared = ForwardEdits { clear: true, ..ForwardEdits::default() };
+        assert_eq!(cleared.apply(now), Vec::new());
     }
 
     #[test]

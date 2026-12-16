@@ -5,6 +5,7 @@
 
 use qvirt_lib::MachineDetails;
 use qvirt_lib::hardware::{DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::network::Mode;
 use cosmic::widget::icon;
 use qvirt_lib::template::{Family, TEMPLATES, Template};
 
@@ -103,6 +104,17 @@ pub fn nic(nic: Nic) -> &'static str {
         Nic::E1000e => "Intel e1000e",
         Nic::E1000 => "Intel e1000",
         Nic::Rtl8139 => "Realtek 8139",
+        Nic::Pcnet => "AMD PCnet",
+    }
+}
+
+/// What a network mode is called.
+pub fn network_mode(mode: Mode) -> String {
+    match mode {
+        Mode::Nat => fl!("network-nat"),
+        Mode::Internal => fl!("network-internal"),
+        Mode::Tunnel => fl!("network-tunnel"),
+        Mode::None => fl!("network-none"),
     }
 }
 

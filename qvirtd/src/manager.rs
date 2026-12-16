@@ -7,7 +7,7 @@
 //! guest agent in a guest, if there is one, answers over a channel of its own; the virtio-win
 //! image is downloaded once for every machine with the drivers drive.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qvirt_lib::hardware::{Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
+use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::{icons, template};
 use qvirt_lib::{
@@ -32,7 +33,7 @@ use zbus::object_server::SignalEmitter;
 use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
-use crate::{drivers, firmware, proc, qemu, unit};
+use crate::{drivers, firmware, hub, proc, qemu, unit};
 
 /// The only guest architecture so far.
 const ARCH: &str = "x86_64";
@@ -72,6 +73,8 @@ struct Shared {
     /// Numbers the descriptors handed to QEMU, so two displays opened at once do not mix.
     next_fd: AtomicU64,
     drivers: Mutex<DriversProgress>,
+    /// The internal networks whose switch runs.
+    hubs: Mutex<HashSet<String>>,
 }
 
 impl Manager {
@@ -84,6 +87,7 @@ impl Manager {
                 creating: Mutex::new(()),
                 next_fd: AtomicU64::new(1),
                 drivers: Mutex::new(DriversProgress::default()),
+                hubs: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -99,6 +103,12 @@ impl Manager {
                 tokio::time::timeout(Duration::from_secs(2), Qmp::connect(&path)).await
             {
                 tracing::info!("machine {} runs, taken over", machine.name);
+                // Its frames went to the switch of the daemon before; this one takes them now.
+                if machine.network.mode == Mode::Internal
+                    && let Err(error) = self.shared.start_hub(&machine.network.internal).await
+                {
+                    tracing::error!("{error}");
+                }
                 self.shared.attach(machine.uuid, qmp).await;
             } else {
                 tracing::debug!("stale monitor of {}", machine.name);
@@ -108,6 +118,19 @@ impl Manager {
 }
 
 impl Shared {
+    /// Starts the switch of the internal network `name` unless it runs.
+    async fn start_hub(&self, name: &str) -> Result<(), String> {
+        let mut hubs = self.hubs.lock().await;
+        if hubs.contains(name) {
+            return Ok(());
+        }
+        let path = self.dirs.hub(name);
+        hub::start(&path).map_err(|error| format!("the switch of network {name} did not start: {error}"))?;
+        tracing::info!("switch of network {name} at {}", path.display());
+        hubs.insert(name.to_owned());
+        Ok(())
+    }
+
     async fn attach(self: &Arc<Self>, uuid: String, qmp: Arc<Qmp>) {
         let paused = match qmp.execute("query-status", None).await {
             Ok(status) => qmp::paused(&status),
@@ -548,6 +571,23 @@ impl Manager {
         })
     }
 
+    fn machine_network(&self, uuid: &str) -> fdo::Result<NetworkInfo> {
+        let machine = self.load(uuid)?;
+        let network = &machine.network;
+        Ok(NetworkInfo {
+            mode: network.mode.as_str().to_owned(),
+            nat_net: network.nat_net().to_owned(),
+            forwards: network.forwards.clone(),
+            internal: network.internal.clone(),
+            tunnel_port: network.tunnel_port,
+            tunnel_remote: network.tunnel_remote.clone(),
+            mac: network.mac(uuid),
+            link: network.link,
+            capture: network.capture,
+            capture_file: self.shared.dirs.capture(uuid).to_string_lossy().into_owned(),
+        })
+    }
+
     async fn drive_activity(&self, uuid: String) -> fdo::Result<Vec<DriveActivity>> {
         let qmp = self.shared.qmp(&uuid).await?;
         let blockstats = qmp.execute("query-blockstats", None).await.map_err(failed)?;
@@ -691,6 +731,14 @@ impl Manager {
             }
             machine.iso = iso;
         }
+        let network = network_of(&machine.network, &uuid, &changes)?;
+        if network != machine.network {
+            if let Some(qmp) = &live {
+                let capture = self.shared.dirs.capture(&uuid);
+                apply_network(qmp, &machine.network, &network, &capture).await.map_err(failed)?;
+            }
+            machine.network = network;
+        }
         self.shared.dirs.save(&machine).map_err(failed)?;
         if drop_vars {
             let vars = dir.join(machine::EFIVARS);
@@ -791,6 +839,7 @@ impl Manager {
             os: template.id.to_owned(),
             icon: template.icon.to_owned(),
             hardware,
+            network: qvirt_lib::network::Network::default(),
             firmware: uefi.as_ref().map(|uefi| Firmware {
                 code: uefi.code.clone(),
                 code_format: uefi.code_format.clone(),
@@ -840,6 +889,20 @@ impl Manager {
         let _ = std::fs::remove_file(&qmp_path);
         let qga_path = dirs.qga(&uuid);
         let _ = std::fs::remove_file(&qga_path);
+        let net_socket = dirs.network_socket(&uuid);
+        let _ = std::fs::remove_file(&net_socket);
+        // A hand-edited machine.toml gets the checks a change gets; QEMU would say less.
+        machine.network.check().map_err(failed)?;
+        match machine.network.mode {
+            Mode::Nat => {
+                for forward in &machine.network.forwards {
+                    port_free(&forward.protocol, &forward.host_addr, forward.host_port).map_err(failed)?;
+                }
+            }
+            Mode::Internal => self.shared.start_hub(&machine.network.internal).await.map_err(failed)?,
+            Mode::Tunnel => port_free("udp", "0.0.0.0", machine.network.tunnel_port).map_err(failed)?,
+            Mode::None => {}
+        }
         // The machine does not wait for the image: its drivers drive stays empty until the
         // download puts the image in.
         let image = dirs.drivers_image();
@@ -861,6 +924,9 @@ impl Manager {
             swtpm: &swtpm,
             qga: &qga_path,
             drivers: drivers_image,
+            net_socket: &net_socket,
+            hub: &dirs.hub(&machine.network.internal),
+            capture: &dirs.capture(&uuid),
         };
         let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
         argv.extend(qemu::args(&machine, &host));
@@ -904,6 +970,13 @@ impl Manager {
             tracing::info!("machine {} restored, kvm {}", machine.name, host.kvm);
         } else {
             tracing::info!("machine {} started, kvm {}", machine.name, host.kvm);
+        }
+        // QEMU has no option for a card without its cable; the cable comes out at once.
+        if machine.network.mode != Mode::None
+            && !machine.network.link
+            && let Err(error) = qmp.execute("set_link", Some(json!({ "name": qemu::NETDEV, "up": false }))).await
+        {
+            tracing::warn!("the cable of {} stays in: {error}", machine.name);
         }
         self.shared.attach(uuid.clone(), qmp).await;
         if host.incoming {
@@ -1205,6 +1278,114 @@ fn allowed(state: State, changes: &MachineChanges) -> Result<(), &'static str> {
         }
         _ => Ok(()),
     }
+}
+
+/// The network after `changes`, checked; what a change leaves at its default is stored empty, so
+/// it follows the default.
+fn network_of(network: &Network, uuid: &str, changes: &MachineChanges) -> fdo::Result<Network> {
+    let mut network = network.clone();
+    if let Some(mode) = &changes.network {
+        network.mode = Mode::parse(mode).ok_or_else(|| failed(format!("there is no network mode {mode}")))?;
+    }
+    if let Some(net) = &changes.nat_net {
+        let net = net.trim();
+        network.nat_net = if net == network::DEFAULT_NAT_NET { String::new() } else { net.to_owned() };
+    }
+    if let Some(forwards) = &changes.forwards {
+        network.forwards.clone_from(forwards);
+    }
+    if let Some(name) = &changes.internal {
+        name.trim().clone_into(&mut network.internal);
+    }
+    if let Some(port) = changes.tunnel_port {
+        network.tunnel_port = port;
+    }
+    if let Some(remote) = &changes.tunnel_remote {
+        remote.trim().clone_into(&mut network.tunnel_remote);
+    }
+    if let Some(mac) = &changes.mac {
+        let mac = mac.trim();
+        network.mac = if mac.is_empty() {
+            String::new()
+        } else {
+            let mac = network::parse_mac(mac).ok_or_else(|| failed(format!("{mac} is not a MAC address of one card")))?;
+            if mac == network::default_mac(uuid) { String::new() } else { mac }
+        };
+    }
+    if let Some(link) = changes.link {
+        network.link = link;
+    }
+    if let Some(capture) = changes.capture {
+        network.capture = capture;
+    }
+    network.check().map_err(failed)?;
+    Ok(network)
+}
+
+/// Gives a running QEMU what of the network may change while it runs: the forwards, the cable and
+/// the recording. The mode, the addresses and the MAC address only change with the machine
+/// stopped (`allowed`).
+async fn apply_network(qmp: &Qmp, before: &Network, after: &Network, capture: &Path) -> Result<(), String> {
+    if after.mode == Mode::None {
+        return Ok(());
+    }
+    if after.mode == Mode::Nat && after.forwards != before.forwards {
+        let gone = before.forwards.iter().filter(|forward| !after.forwards.contains(forward));
+        let new: Vec<&Forward> = after.forwards.iter().filter(|forward| !before.forwards.contains(forward)).collect();
+        // Away first: a rule that only changes its guest port keeps its host port.
+        for forward in gone {
+            let said = monitor(qmp, &format!("hostfwd_remove {} {}", qemu::NETDEV, forward.host_side())).await?;
+            if said.contains("not found") {
+                tracing::warn!("{}", said.trim());
+            }
+        }
+        for forward in new {
+            port_free(&forward.protocol, &forward.host_addr, forward.host_port)?;
+            let said = monitor(qmp, &format!("hostfwd_add {} {}", qemu::NETDEV, forward.hostfwd())).await?;
+            if !said.trim().is_empty() {
+                return Err(said.trim().to_owned());
+            }
+        }
+    }
+    if after.link != before.link {
+        qmp.execute("set_link", Some(json!({ "name": qemu::NETDEV, "up": after.link }))).await?;
+    }
+    if after.capture != before.capture {
+        if after.capture {
+            qmp.execute(
+                "object-add",
+                Some(json!({
+                    "qom-type": "filter-dump",
+                    "id": qemu::CAPTURE,
+                    "netdev": qemu::NETDEV,
+                    "file": capture.to_string_lossy(),
+                })),
+            )
+            .await?;
+        } else {
+            qmp.execute("object-del", Some(json!({ "id": qemu::CAPTURE }))).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A command of QEMU's human monitor, for what QMP has no command of its own; its output is what
+/// the monitor would print.
+async fn monitor(qmp: &Qmp, line: &str) -> Result<String, String> {
+    let said = qmp.execute("human-monitor-command", Some(json!({ "command-line": line }))).await?;
+    Ok(said.as_str().unwrap_or_default().to_owned())
+}
+
+/// Whether a host port can be listened on: a taken one, or a privileged one, would leave QEMU
+/// refusing the rule with no more than a line in its journal.
+fn port_free(protocol: &str, addr: &str, port: u16) -> Result<(), String> {
+    let address = (addr, port);
+    let bound = if protocol == "udp" {
+        std::net::UdpSocket::bind(address).map(drop)
+    } else {
+        std::net::TcpListener::bind(address).map(drop)
+    };
+    bound.map_err(|error| format!("cannot listen on {protocol} port {port} of {addr}: {error}"))
 }
 
 /// The icon a machine wears: its own, or its template's for a machine made before there were

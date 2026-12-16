@@ -73,6 +73,9 @@ choice! {
         E1000 = "e1000",
         /// Realtek 8139: XP and 2000 have its driver.
         Rtl8139 = "rtl8139",
+        /// AMD PCnet-PCI II: the card of VirtualBox's older machines; NT 4, 98 and DOS
+        /// packet drivers know it.
+        Pcnet = "pcnet",
     }
 }
 

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The Settings section: the selected machine's name, group, icon, image, memory, processors,
-//! disk and hardware as fields, and what of them changed, for `UpdateMachine`.
+//! disk, hardware and network as fields, and what of them changed, for `UpdateMachine`.
 
 use std::path::PathBuf;
 
 use qvirt_lib::hardware::{Conflict, Hardware};
+use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::{MachineChanges, MachineDetails};
 
 use crate::names;
@@ -23,6 +24,139 @@ struct Machine {
     cpus: u32,
     disk_gib: u32,
     hardware: Hardware,
+    network: NetworkFields,
+}
+
+/// A port forward as typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForwardRow {
+    pub udp: bool,
+    pub host_addr: String,
+    pub host_port: String,
+    pub guest_port: String,
+}
+
+impl ForwardRow {
+    fn of(forward: &Forward) -> Self {
+        Self {
+            udp: forward.protocol == "udp",
+            host_addr: forward.host_addr.clone(),
+            host_port: forward.host_port.to_string(),
+            guest_port: forward.guest_port.to_string(),
+        }
+    }
+
+    /// The rule, or `None` while a field does not make one.
+    fn forward(&self) -> Option<Forward> {
+        let forward = Forward {
+            protocol: if self.udp { "udp" } else { "tcp" }.to_owned(),
+            host_addr: self.host_addr.trim().to_owned(),
+            host_port: self.host_port.trim().parse().ok()?,
+            guest_port: self.guest_port.trim().parse().ok()?,
+        };
+        forward.is_valid().then_some(forward)
+    }
+}
+
+/// The network as fields: the values `MachineNetwork` gives, the numbers as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkFields {
+    pub mode: Mode,
+    pub nat_net: String,
+    pub forwards: Vec<ForwardRow>,
+    pub internal: String,
+    pub tunnel_port: String,
+    pub tunnel_remote: String,
+    /// Empty for the machine's own default address.
+    pub mac: String,
+    pub link: bool,
+    pub capture: bool,
+}
+
+impl NetworkFields {
+    fn of(info: &NetworkInfo) -> Self {
+        Self {
+            mode: Mode::parse(&info.mode).unwrap_or_default(),
+            nat_net: info.nat_net.clone(),
+            forwards: info.forwards.iter().map(ForwardRow::of).collect(),
+            internal: info.internal.clone(),
+            tunnel_port: if info.tunnel_port == 0 { String::new() } else { info.tunnel_port.to_string() },
+            tunnel_remote: info.tunnel_remote.clone(),
+            mac: info.mac.clone(),
+            link: info.link,
+            capture: info.capture,
+        }
+    }
+}
+
+/// One change to the network fields.
+#[derive(Clone, Debug)]
+pub enum NetworkEdit {
+    /// A position in `Mode::ALL`.
+    Mode(usize),
+    NatNet(String),
+    Internal(String),
+    TunnelPort(String),
+    TunnelRemote(String),
+    Mac(String),
+    Link(bool),
+    Capture(bool),
+    AddForward,
+    RemoveForward(usize),
+    /// The rule's protocol: 0 is TCP, 1 UDP.
+    ForwardProtocol(usize, usize),
+    ForwardAddr(usize, String),
+    ForwardHostPort(usize, String),
+    ForwardGuestPort(usize, String),
+}
+
+impl NetworkEdit {
+    pub fn apply(self, fields: &mut NetworkFields) {
+        match self {
+            Self::Mode(index) => {
+                if let Some(mode) = Mode::ALL.get(index) {
+                    fields.mode = *mode;
+                }
+            }
+            Self::NatNet(text) => fields.nat_net = text,
+            Self::Internal(text) => fields.internal = text,
+            Self::TunnelPort(text) => fields.tunnel_port = text,
+            Self::TunnelRemote(text) => fields.tunnel_remote = text,
+            Self::Mac(text) => fields.mac = text,
+            Self::Link(on) => fields.link = on,
+            Self::Capture(on) => fields.capture = on,
+            // A new rule listens on the host alone; the ports are for the user to give.
+            Self::AddForward => fields.forwards.push(ForwardRow {
+                host_addr: "127.0.0.1".to_owned(),
+                ..ForwardRow::default()
+            }),
+            Self::RemoveForward(index) => {
+                if index < fields.forwards.len() {
+                    fields.forwards.remove(index);
+                }
+            }
+            Self::ForwardProtocol(index, protocol) => {
+                if let Some(row) = fields.forwards.get_mut(index) {
+                    row.udp = protocol == 1;
+                }
+            }
+            Self::ForwardAddr(index, text) => {
+                if let Some(row) = fields.forwards.get_mut(index) {
+                    row.host_addr = text;
+                }
+            }
+            Self::ForwardHostPort(index, text) => {
+                if let Some(row) = fields.forwards.get_mut(index) {
+                    row.host_port = text;
+                }
+            }
+            Self::ForwardGuestPort(index, text) => {
+                if let Some(row) = fields.forwards.get_mut(index) {
+                    row.guest_port = text;
+                }
+            }
+        }
+    }
 }
 
 pub struct SettingsForm {
@@ -38,6 +172,9 @@ pub struct SettingsForm {
     pub cpus: String,
     pub disk_gib: String,
     pub hardware: Hardware,
+    pub network: NetworkFields,
+    /// Where the traffic goes while it is recorded.
+    pub capture_file: String,
     /// `UpdateMachine` is under way.
     pub busy: bool,
     /// The icon popup is open.
@@ -55,11 +192,15 @@ pub enum Invalid {
     /// The group has a control character or is too long.
     Group,
     Conflict(Conflict),
+    /// A field of the network makes no value, or the values do not hold together
+    /// (`Network::check`).
+    Network,
 }
 
 impl SettingsForm {
-    /// The fields of a machine; `name` and `icon` come from the list, the rest from its details.
-    pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails) -> Self {
+    /// The fields of a machine; `name` and `icon` come from the list, the network from
+    /// `MachineNetwork`, the rest from its details.
+    pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails, network: &NetworkInfo) -> Self {
         let machine = Machine {
             name,
             group: details.group.clone(),
@@ -69,6 +210,7 @@ impl SettingsForm {
             cpus: details.cpus,
             disk_gib: u32::try_from(details.disk_bytes.div_ceil(GIB)).unwrap_or(u32::MAX),
             hardware: names::details_hardware(details),
+            network: NetworkFields::of(network),
         };
         let mut settings = Self {
             uuid,
@@ -80,6 +222,8 @@ impl SettingsForm {
             cpus: String::new(),
             disk_gib: String::new(),
             hardware: Hardware::default(),
+            network: machine.network.clone(),
+            capture_file: network.capture_file.clone(),
             busy: false,
             icon_picker: false,
             machine,
@@ -99,6 +243,7 @@ impl SettingsForm {
         self.cpus = machine.cpus.to_string();
         self.disk_gib = machine.disk_gib.to_string();
         self.hardware = machine.hardware;
+        self.network = machine.network.clone();
     }
 
     /// What differs from the machine, or why the fields cannot go as they are. Nothing that
@@ -141,7 +286,48 @@ impl SettingsForm {
         changes.usb = (new.usb != old.usb).then(|| new.usb.as_str().to_owned());
         changes.tpm = (new.tpm != old.tpm).then_some(new.tpm);
         changes.drivers = (new.drivers != old.drivers).then_some(new.drivers);
+        self.network_changes(&mut changes)?;
         Ok(changes)
+    }
+
+    /// The network's part of `changes`. The fields are checked as the daemon checks them; a MAC
+    /// address left empty is the machine's own default.
+    fn network_changes(&self, changes: &mut MachineChanges) -> Result<(), Invalid> {
+        let (new, old) = (&self.network, &self.machine.network);
+        let forwards: Vec<Forward> = new.forwards.iter().map(ForwardRow::forward).collect::<Option<_>>().ok_or(Invalid::Network)?;
+        let tunnel_port = match new.tunnel_port.trim() {
+            "" => 0,
+            port => port.parse().map_err(|_| Invalid::Network)?,
+        };
+        let mac = new.mac.trim();
+        let mac = if mac.is_empty() {
+            network::default_mac(&self.uuid)
+        } else {
+            network::parse_mac(mac).ok_or(Invalid::Network)?
+        };
+        let checked = Network {
+            mode: new.mode,
+            nat_net: new.nat_net.trim().to_owned(),
+            forwards: forwards.clone(),
+            internal: new.internal.trim().to_owned(),
+            tunnel_port,
+            tunnel_remote: new.tunnel_remote.trim().to_owned(),
+            mac: mac.clone(),
+            link: new.link,
+            capture: new.capture,
+        };
+        checked.check().map_err(|_| Invalid::Network)?;
+        let old_forwards: Vec<Forward> = old.forwards.iter().filter_map(ForwardRow::forward).collect();
+        changes.network = (new.mode != old.mode).then(|| new.mode.as_str().to_owned());
+        changes.nat_net = (checked.nat_net != old.nat_net).then(|| checked.nat_net.clone());
+        changes.forwards = (forwards != old_forwards).then_some(forwards);
+        changes.internal = (checked.internal != old.internal).then(|| checked.internal.clone());
+        changes.tunnel_port = (new.tunnel_port.trim() != old.tunnel_port).then_some(tunnel_port);
+        changes.tunnel_remote = (checked.tunnel_remote != old.tunnel_remote).then(|| checked.tunnel_remote.clone());
+        changes.mac = (mac != old.mac).then(|| if mac == network::default_mac(&self.uuid) { String::new() } else { mac });
+        changes.link = (new.link != old.link).then_some(new.link);
+        changes.capture = (new.capture != old.capture).then_some(new.capture);
+        Ok(())
     }
 
     /// Some field differs from the machine.
@@ -153,9 +339,21 @@ impl SettingsForm {
 #[cfg(test)]
 mod tests {
     use qvirt_lib::hardware::DiskBus;
+    use qvirt_lib::network::{Forward, NetworkInfo, default_mac};
     use qvirt_lib::{MachineChanges, MachineDetails};
 
-    use super::{Invalid, SettingsForm};
+    use super::{Invalid, NetworkEdit, SettingsForm};
+
+    fn network() -> NetworkInfo {
+        NetworkInfo {
+            mode: "nat".into(),
+            nat_net: "10.0.2.0/24".into(),
+            forwards: vec![Forward::parse("2222:22").unwrap()],
+            mac: default_mac("u"),
+            link: true,
+            ..NetworkInfo::default()
+        }
+    }
 
     fn details() -> MachineDetails {
         MachineDetails {
@@ -181,7 +379,7 @@ mod tests {
 
     #[test]
     fn only_what_differs_is_sent() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "distributor-logo".into(), &details());
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "distributor-logo".into(), &details(), &network());
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
         assert!(!settings.dirty());
         settings.memory_mib = "4096".into();
@@ -206,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_disk_does_not_shrink_and_uefi_needs_no_ide() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details());
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &network());
         settings.disk_gib = "10".into();
         assert_eq!(settings.changes(), Err(Invalid::Shrink));
         settings.disk_gib = "20".into();
@@ -214,5 +412,49 @@ mod tests {
         assert!(matches!(settings.changes(), Err(Invalid::Conflict(_))));
         settings.disk_gib = "lots".into();
         assert_eq!(settings.changes(), Err(Invalid::Number));
+    }
+
+    #[test]
+    fn the_network_sends_what_differs_and_checks_it() {
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &network());
+        assert_eq!(settings.changes(), Ok(MachineChanges::default()));
+        NetworkEdit::AddForward.apply(&mut settings.network);
+        // A new rule waits for its ports.
+        assert_eq!(settings.changes(), Err(Invalid::Network));
+        NetworkEdit::ForwardHostPort(1, "3389".into()).apply(&mut settings.network);
+        NetworkEdit::ForwardGuestPort(1, "3389".into()).apply(&mut settings.network);
+        NetworkEdit::ForwardProtocol(1, 1).apply(&mut settings.network);
+        NetworkEdit::Link(false).apply(&mut settings.network);
+        assert_eq!(
+            settings.changes(),
+            Ok(MachineChanges {
+                forwards: Some(vec![Forward::parse("2222:22").unwrap(), Forward::parse("udp:3389:3389").unwrap()]),
+                link: Some(false),
+                ..MachineChanges::default()
+            })
+        );
+        // A second rule on the same port is refused, as the daemon refuses it.
+        NetworkEdit::ForwardProtocol(1, 0).apply(&mut settings.network);
+        NetworkEdit::ForwardHostPort(1, "2222".into()).apply(&mut settings.network);
+        assert_eq!(settings.changes(), Err(Invalid::Network));
+        settings.reset();
+
+        // The internal network needs a name; the MAC address emptied is the machine's own again.
+        NetworkEdit::Mode(1).apply(&mut settings.network);
+        assert_eq!(settings.changes(), Err(Invalid::Network));
+        NetworkEdit::Internal(" lab ".into()).apply(&mut settings.network);
+        NetworkEdit::Mac(String::new()).apply(&mut settings.network);
+        assert_eq!(
+            settings.changes(),
+            Ok(MachineChanges {
+                network: Some("internal".into()),
+                internal: Some("lab".into()),
+                ..MachineChanges::default()
+            })
+        );
+        NetworkEdit::Mac("52:54:00:AA:BB:CC".into()).apply(&mut settings.network);
+        assert_eq!(settings.changes().map(|changes| changes.mac), Ok(Some("52:54:00:aa:bb:cc".into())));
+        NetworkEdit::RemoveForward(0).apply(&mut settings.network);
+        assert_eq!(settings.changes().map(|changes| changes.forwards), Ok(Some(Vec::new())));
     }
 }

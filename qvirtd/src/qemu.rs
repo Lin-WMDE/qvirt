@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Nic, Usb, Video};
+use qvirt_lib::network::{Mode, Network, parse_remote};
 
 use crate::machine::{DISK, EFIVARS, Machine};
 
@@ -32,6 +33,12 @@ pub struct Host<'a> {
     pub qga: &'a Path,
     /// The virtio-win image, for a machine with the drivers drive, once it is downloaded.
     pub drivers: Option<&'a Path>,
+    /// The socket QEMU sends an internal network's frames from.
+    pub net_socket: &'a Path,
+    /// The switch socket of the machine's internal network.
+    pub hub: &'a Path,
+    /// Where the card's traffic goes while it is recorded.
+    pub capture: &'a Path,
 }
 
 /// The arguments after the binary.
@@ -140,15 +147,22 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         push(&["-device", &format!("ide-cd,id={DRIVERS}{drivers_medium}{drivers_place}")]);
     }
 
-    // NAT through QEMU itself; no boot ROM, so the firmware does not try the network.
-    push(&["-netdev", "user,id=net0"]);
-    let nic = match hardware.nic {
-        Nic::Virtio => "virtio-net-pci",
-        Nic::E1000e => "e1000e",
-        Nic::E1000 => "e1000",
-        Nic::Rtl8139 => "rtl8139",
-    };
-    push(&["-device", &format!("{nic},netdev=net0,romfile=")]);
+    if let Some(netdev) = netdev(&machine.network, host) {
+        push(&["-netdev", &netdev]);
+        let nic = match hardware.nic {
+            Nic::Virtio => "virtio-net-pci",
+            Nic::E1000e => "e1000e",
+            Nic::E1000 => "e1000",
+            Nic::Rtl8139 => "rtl8139",
+            Nic::Pcnet => "pcnet",
+        };
+        // No boot ROM, so the firmware does not try the network.
+        let mac = machine.network.mac(&machine.uuid);
+        push(&["-device", &format!("{nic},netdev={NETDEV},romfile=,mac={mac}")]);
+        if machine.network.capture {
+            push(&["-object", &capture_object(host.capture)]);
+        }
+    }
     push(&[
         "-device",
         match hardware.video {
@@ -190,6 +204,47 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
 
 /// The disk's node name, which `query-blockstats` gives for it.
 pub const DISK_NODE: &str = "disk";
+/// The network card's backend, which `set_link`, `hostfwd_add` and the capture name.
+pub const NETDEV: &str = "net0";
+/// The capture filter's object id.
+pub const CAPTURE: &str = "capture";
+
+/// The card's backend by the network's mode; `None` for a machine without a network card.
+/// NAT is slirp in QEMU, its network given only when it is not slirp's own, so a machine that
+/// never changed it keeps the command line it always had. An internal network sends its frames
+/// from the machine's own socket to the network's switch in the daemon (`hub.rs`); a tunnel to
+/// its remote end over UDP.
+fn netdev(network: &Network, host: &Host) -> Option<String> {
+    match network.mode {
+        Mode::Nat => {
+            let mut options = vec![format!("user,id={NETDEV}")];
+            if !network.nat_net.is_empty() {
+                options.push(format!("net={}", network.nat_net));
+            }
+            options.extend(network.forwards.iter().map(|forward| format!("hostfwd={}", forward.hostfwd())));
+            Some(options.join(","))
+        }
+        Mode::Internal => Some(format!(
+            "dgram,id={NETDEV},local.type=unix,local.path={},remote.type=unix,remote.path={}",
+            escape(&host.net_socket.to_string_lossy()),
+            escape(&host.hub.to_string_lossy())
+        )),
+        Mode::Tunnel => {
+            let (remote, remote_port) = parse_remote(&network.tunnel_remote)?;
+            Some(format!(
+                "dgram,id={NETDEV},local.type=inet,local.host=0.0.0.0,local.port={},remote.type=inet,remote.host={remote},remote.port={remote_port}",
+                network.tunnel_port
+            ))
+        }
+        Mode::None => None,
+    }
+}
+
+/// The filter that writes the card's traffic to `file`, as `-object` takes it.
+pub fn capture_object(file: &Path) -> String {
+    format!("filter-dump,id={CAPTURE},netdev={NETDEV},file={}", escape(&file.to_string_lossy()))
+}
+
 /// The CD drive's id, which QMP's medium commands name.
 pub const CDROM: &str = "cdrom";
 /// The drivers drive's id.
@@ -251,6 +306,7 @@ mod tests {
             os: String::new(),
             icon: String::new(),
             hardware: qvirt_lib::hardware::Hardware::default(),
+            network: qvirt_lib::network::Network::default(),
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
@@ -265,6 +321,7 @@ mod tests {
             os: id.into(),
             machine_type: machine_type.into(),
             hardware: template.hardware,
+            network: qvirt_lib::network::Network::default(),
             firmware: firmware.map(|code| Firmware { code: code.into(), code_format: "raw".into() }),
             ..machine(Some("/home/u/setup.iso"))
         }
@@ -280,6 +337,9 @@ mod tests {
             swtpm: Path::new("/run/user/1000/qvirt/0f4c/swtpm.sock"),
             qga: Path::new("/run/user/1000/qvirt/0f4c/qga.sock"),
             drivers: None,
+            net_socket: Path::new("/run/user/1000/qvirt/0f4c/net.sock"),
+            hub: Path::new("/run/user/1000/qvirt/net/lab.sock"),
+            capture: Path::new("/home/u/.qvirt/machines/0f4c/network.pcap"),
         }
     }
 
@@ -319,7 +379,7 @@ mod tests {
             [
                 "virtio-blk-pci,drive=disk,bootindex=1",
                 "ide-cd,id=cdrom,drive=cd,bootindex=2",
-                "virtio-net-pci,netdev=net0,romfile=",
+                "virtio-net-pci,netdev=net0,romfile=,mac=52:54:00:45:3a:84",
                 "virtio-vga",
                 "qemu-xhci,id=usb",
                 "usb-tablet,bus=usb.0",
@@ -362,7 +422,7 @@ mod tests {
                 "ide-hd,drive=disk,bus=ide.0,bootindex=1",
                 "ide-cd,id=cdrom,drive=cd,bus=ide.1,bootindex=2",
                 "ide-cd,id=drivers,bus=ide.2",
-                "e1000e,netdev=net0,romfile=",
+                "e1000e,netdev=net0,romfile=,mac=52:54:00:45:3a:84",
                 "VGA",
                 "qemu-xhci,id=usb",
                 "usb-tablet,bus=usb.0",
@@ -409,7 +469,7 @@ mod tests {
         let args = args(&from_template("windows7", "pc-q35-11.1", None), &host(true));
         assert_eq!(values(&args, "-machine"), ["pc-q35-11.1"]);
         assert!(!args.iter().any(|arg| arg.contains("pflash") || arg.contains("fw-")));
-        assert!(values(&args, "-device").contains(&"e1000,netdev=net0,romfile="));
+        assert!(values(&args, "-device").contains(&"e1000,netdev=net0,romfile=,mac=52:54:00:45:3a:84"));
         assert!(values(&args, "-device").contains(&"piix3-usb-uhci,id=usb"));
         assert_eq!(values(&args, "-tpmdev"), [] as [&str; 0]);
     }
@@ -424,7 +484,7 @@ mod tests {
             [
                 "ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1",
                 "ide-cd,id=cdrom,drive=cd,bus=ide.1,unit=0,bootindex=2",
-                "rtl8139,netdev=net0,romfile=",
+                "rtl8139,netdev=net0,romfile=,mac=52:54:00:45:3a:84",
                 "cirrus-vga",
                 "piix3-usb-uhci,id=usb",
                 "usb-tablet,bus=usb.0",
@@ -432,6 +492,64 @@ mod tests {
                 "virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0",
             ]
         );
+    }
+
+    #[test]
+    fn the_network_card_follows_the_mode() {
+        use qvirt_lib::network::{Forward, Mode, Network};
+        let with = |network: Network| {
+            let mut machine = machine(None);
+            machine.network = network;
+            super::args(&machine, &host(true))
+        };
+        // A machine that never changed its network keeps slirp's own, with its own MAC.
+        let plain = with(Network::default());
+        assert_eq!(values(&plain, "-netdev"), ["user,id=net0"]);
+        assert!(values(&plain, "-device").contains(&"virtio-net-pci,netdev=net0,romfile=,mac=52:54:00:45:3a:84"));
+
+        let nat = with(Network {
+            nat_net: "10.0.3.0/24".into(),
+            forwards: vec![Forward::parse("2222:22").unwrap(), Forward::parse("udp:0.0.0.0:5353:53").unwrap()],
+            mac: "52:54:00:aa:bb:cc".into(),
+            capture: true,
+            ..Network::default()
+        });
+        assert_eq!(
+            values(&nat, "-netdev"),
+            ["user,id=net0,net=10.0.3.0/24,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=udp:0.0.0.0:5353-:53"]
+        );
+        assert!(values(&nat, "-device").contains(&"virtio-net-pci,netdev=net0,romfile=,mac=52:54:00:aa:bb:cc"));
+        assert_eq!(
+            values(&nat, "-object"),
+            ["filter-dump,id=capture,netdev=net0,file=/home/u/.qvirt/machines/0f4c/network.pcap"]
+        );
+
+        let internal = with(Network { mode: Mode::Internal, internal: "lab".into(), ..Network::default() });
+        assert_eq!(
+            values(&internal, "-netdev"),
+            ["dgram,id=net0,local.type=unix,local.path=/run/user/1000/qvirt/0f4c/net.sock,remote.type=unix,remote.path=/run/user/1000/qvirt/net/lab.sock"]
+        );
+
+        let tunnel = with(Network {
+            mode: Mode::Tunnel,
+            tunnel_port: 5000,
+            tunnel_remote: "10.1.1.7:5001".into(),
+            ..Network::default()
+        });
+        assert_eq!(
+            values(&tunnel, "-netdev"),
+            ["dgram,id=net0,local.type=inet,local.host=0.0.0.0,local.port=5000,remote.type=inet,remote.host=10.1.1.7,remote.port=5001"]
+        );
+
+        // No network: neither a backend nor a card, and nothing to record.
+        let none = with(Network { mode: Mode::None, capture: true, ..Network::default() });
+        assert_eq!(values(&none, "-netdev"), [] as [&str; 0]);
+        assert!(!values(&none, "-device").iter().any(|device| device.contains("netdev")));
+        assert_eq!(values(&none, "-object"), [] as [&str; 0]);
+
+        let mut pcnet = machine(None);
+        pcnet.hardware.nic = qvirt_lib::hardware::Nic::Pcnet;
+        assert!(values(&super::args(&pcnet, &host(true)), "-device").contains(&"pcnet,netdev=net0,romfile=,mac=52:54:00:45:3a:84"));
     }
 
     #[test]

@@ -32,6 +32,7 @@ use cosmic::widget::segmented_button;
 use qvirt_lib::display::Display;
 use qvirt_lib::template::{self, TEMPLATES};
 use qvirt_lib::stats::{DriveActivity, MachineStats};
+use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
 use crate::console::Console;
@@ -120,8 +121,9 @@ pub enum Message {
     Section(Section),
     /// A click on a section's tab.
     Tab(segmented_button::Entity),
-    /// Boxed: the details are four times the size of any other message.
-    Details(String, Result<Box<MachineDetails>, String>),
+    /// The details and the network, which come together. Boxed: they are many times the size of
+    /// any other message.
+    Details(String, Result<Box<(MachineDetails, NetworkInfo)>, String>),
     Log(String, Result<Vec<String>, String>),
     RefreshLog,
     /// Time for the next reading of the load the Overview shows.
@@ -177,6 +179,7 @@ pub enum Message {
     SettingsIso(Option<PathBuf>),
     SettingsEject,
     SettingsHardware(fields::HardwareField),
+    SettingsNetwork(settings::NetworkEdit),
     SettingsReset,
     SettingsApply,
     SettingsApplied(Result<(), String>),
@@ -239,6 +242,8 @@ struct App {
     /// The New dialog opens in the expert mode: the mode it was last left in, while QVirt runs.
     expert_mode: bool,
     details: Option<(String, MachineDetails)>,
+    /// The selected machine's network, loaded with its details.
+    network: Option<NetworkInfo>,
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
@@ -325,11 +330,13 @@ impl App {
             return Task::none();
         };
         cosmic::task::future(async move {
-            let details = manager
-                .machine_details(&uuid)
-                .await
-                .map(Box::new)
-                .map_err(|error| describe(&error));
+            let details = async {
+                let details = manager.machine_details(&uuid).await?;
+                let network = manager.machine_network(&uuid).await?;
+                Ok::<_, zbus::Error>(Box::new((details, network)))
+            }
+            .await
+            .map_err(|error| describe(&error));
             Message::Details(uuid, details)
         })
     }
@@ -352,6 +359,7 @@ impl App {
         self.release_keyboard();
         self.selected = uuid;
         self.details = None;
+        self.network = None;
         self.settings = None;
         self.log = None;
         Task::batch([self.load_section(), self.sync_screen(), self.sync_title()])
@@ -705,7 +713,8 @@ impl App {
                 }
                 return Task::batch([self.load_section(), self.sync_screen()]);
             }
-            Message::Details(uuid, Ok(details)) => {
+            Message::Details(uuid, Ok(loaded)) => {
+                let (details, network) = *loaded;
                 if self.selected.as_ref() == Some(&uuid) {
                     // The fields follow the machine unless someone is editing them.
                     let keep = self
@@ -717,9 +726,10 @@ impl App {
                             .selected_machine()
                             .map(|machine| (machine.name.clone(), machine.icon.clone()))
                             .unwrap_or_default();
-                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details));
+                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details, &network));
                     }
-                    self.details = Some((uuid, *details));
+                    self.details = Some((uuid, details));
+                    self.network = Some(network);
                 }
             }
             Message::Log(uuid, Ok(lines)) => {
@@ -937,6 +947,11 @@ impl App {
             Message::SettingsEject => {
                 if let Some(settings) = self.settings.as_mut() {
                     settings.iso = None;
+                }
+            }
+            Message::SettingsNetwork(edit) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    edit.apply(&mut settings.network);
                 }
             }
             Message::SettingsHardware(field) => {
@@ -1196,6 +1211,7 @@ impl cosmic::Application for App {
             form: None,
             expert_mode: false,
             details: None,
+            network: None,
             log: None,
             monitor: Monitor::default(),
             guest: Guest::default(),

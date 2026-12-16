@@ -9,6 +9,7 @@
 
 mod drivers;
 mod firmware;
+mod hub;
 mod machine;
 mod manager;
 mod proc;

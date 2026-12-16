@@ -6,10 +6,13 @@
 use std::path::{Path, PathBuf};
 
 use qvirt_lib::hardware::Hardware;
+use qvirt_lib::network::Network;
 use serde::{Deserialize, Serialize};
 
 pub const CONFIG: &str = "machine.toml";
 pub const DISK: &str = "disk.qcow2";
+/// The traffic of a machine whose network card is recorded.
+pub const CAPTURE: &str = "network.pcap";
 pub const EFIVARS: &str = "efivars.qcow2";
 /// The guest's memory of a saved machine, written by QEMU's migration to a file.
 pub const SAVED_STATE: &str = "state.sav";
@@ -48,6 +51,8 @@ pub struct Machine {
     // hardware every machine had before there was a choice.
     #[serde(default)]
     pub hardware: Hardware,
+    #[serde(default, skip_serializing_if = "Network::is_default")]
+    pub network: Network,
     /// The UEFI code; none for a BIOS machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firmware: Option<Firmware>,
@@ -116,6 +121,26 @@ impl Dirs {
     /// The socket of the guest agent's channel, which QEMU listens on.
     pub fn qga(&self, uuid: &str) -> PathBuf {
         self.runtime(uuid).join("qga.sock")
+    }
+
+    /// The socket QEMU sends an internal network's frames from and gets them on.
+    pub fn network_socket(&self, uuid: &str) -> PathBuf {
+        self.runtime(uuid).join("net.sock")
+    }
+
+    /// The directory of the internal networks' switch sockets.
+    pub fn hubs(&self) -> PathBuf {
+        self.runtime.join("net")
+    }
+
+    /// The switch socket of the internal network `name`.
+    pub fn hub(&self, name: &str) -> PathBuf {
+        self.hubs().join(format!("{name}.sock"))
+    }
+
+    /// Where a machine's recorded traffic goes.
+    pub fn capture(&self, uuid: &str) -> PathBuf {
+        self.machine(uuid).join(CAPTURE)
     }
 
     /// The virtio-win image, once downloaded.
@@ -216,6 +241,7 @@ mod tests {
             os: String::new(),
             icon: String::new(),
             hardware: Hardware::default(),
+            network: qvirt_lib::network::Network::default(),
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),

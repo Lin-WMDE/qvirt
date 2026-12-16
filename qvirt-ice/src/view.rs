@@ -14,6 +14,7 @@ use cosmic::widget;
 use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
+use qvirt_lib::network::{self, Mode};
 use qvirt_lib::stats::drive;
 use qvirt_lib::template;
 use qvirt_lib::{MachineInfo, State};
@@ -23,7 +24,7 @@ use crate::create::Form;
 use crate::fl;
 use crate::fields;
 use crate::monitor;
-use crate::settings::Invalid;
+use crate::settings::{Invalid, NetworkEdit, SettingsForm};
 use crate::names;
 use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
@@ -192,6 +193,7 @@ impl App {
     /// scrolled: the graphs take their width from `responsive`, and a `responsive` inside a
     /// `scrollable` leaves the whole window deaf to clicks. What to do with the machine is on the
     /// strip under the title; what to do with its screen, in the Screen section.
+    #[allow(clippy::too_many_lines)] // three lists of what the machine is, line after line
     fn view_overview<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         let Some((_, details)) = &self.details else {
@@ -274,11 +276,17 @@ impl App {
             facts(fl!("group-storage"), storage_lines),
             facts(
                 fl!("group-devices"),
-                texts(vec![
-                    (fl!("field-nic"), names::nic(hardware.nic).to_owned()),
-                    (fl!("field-video"), names::video(hardware.video).to_owned()),
-                    (fl!("field-usb"), names::usb(hardware.usb).to_owned()),
-                ]),
+                texts({
+                    let mut lines = vec![(fl!("field-nic"), names::nic(hardware.nic).to_owned())];
+                    if let Some(info) = &self.network {
+                        lines.extend(network_lines(info));
+                    }
+                    lines.extend([
+                        (fl!("field-video"), names::video(hardware.video).to_owned()),
+                        (fl!("field-usb"), names::usb(hardware.usb).to_owned()),
+                    ]);
+                    lines
+                }),
             ),
         ])
         .spacing(spacing.space_m);
@@ -435,8 +443,9 @@ impl App {
         .into()
     }
 
-    /// The Settings section: four cards in two columns, the general and the storage on the left,
-    /// the system and the devices on the right; one under the other when the window is narrow.
+    /// The Settings section: five cards in two columns, the general and the storage on the left,
+    /// the system, the devices and the network on the right; one under the other when the window
+    /// is narrow.
     /// What the machine's state does not let change is text, with a line above saying why.
     #[allow(clippy::too_many_lines)] // one form, field after field
     fn view_settings<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
@@ -595,7 +604,7 @@ impl App {
         content.push(
             widget::flex_row(vec![
                 column(vec![general.into(), storage.into()]),
-                column(vec![system.into(), devices.into()]),
+                column(vec![system.into(), devices.into(), network_card(settings, hardware_free, idle).into()]),
             ])
             .min_item_width(SETTINGS_COLUMN)
             .column_spacing(spacing.space_m)
@@ -620,6 +629,7 @@ impl App {
                 Err(Invalid::Shrink) => fl!("settings-disk-shrink"),
                 Err(Invalid::Group) => fl!("settings-group-bad"),
                 Err(Invalid::Conflict(_)) => fl!("conflict-uefi-ide"),
+                Err(Invalid::Network) => fl!("settings-network-bad"),
                 Err(Invalid::Number) | Ok(_) => fl!("settings-unsaved"),
             };
             let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());
@@ -1028,6 +1038,165 @@ fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<
         widget::tooltip::Position::Bottom,
     )
     .into()
+}
+
+/// The Settings card of the network. The mode, the addresses, the internal network, the tunnel
+/// and the MAC address change with the machine stopped (`stopped`); the forwards, the cable and
+/// the recording whenever nothing waits (`idle`), on a running machine at once on Apply.
+#[allow(clippy::too_many_lines)] // one card, field after field
+fn network_card(settings: &SettingsForm, stopped: bool, idle: bool) -> widget::settings::Section<'_, Message> {
+    let spacing = cosmic::theme::spacing();
+    let fields = &settings.network;
+    let edit = |edit: NetworkEdit| Message::SettingsNetwork(edit);
+    // A text field, or the value as text where it cannot change now.
+    let field = |value: &String, free: bool, placeholder: String, width: f32, make: fn(String) -> NetworkEdit| -> Element<'static, Message> {
+        if free {
+            widget::text_input(placeholder, value.clone())
+                .on_input(move |text| Message::SettingsNetwork(make(text)))
+                .width(Length::Fixed(width))
+                .into()
+        } else {
+            widget::text::body(value.clone()).into()
+        }
+    };
+    let switch = |label: String, on: bool, make: fn(bool) -> NetworkEdit| {
+        let control: Element<'_, Message> = if idle {
+            widget::toggler(on).on_toggle(move |on| Message::SettingsNetwork(make(on))).into()
+        } else {
+            widget::text::body(if on { fl!("on") } else { fl!("off") }).into()
+        };
+        widget::settings::item(label, control)
+    };
+    let modes: Vec<String> = Mode::ALL.iter().map(|mode| names::network_mode(*mode)).collect();
+    let mode: Element<'_, Message> = if stopped {
+        widget::dropdown(modes, Mode::ALL.iter().position(|mode| *mode == fields.mode), move |index| {
+            Message::SettingsNetwork(NetworkEdit::Mode(index))
+        })
+        .into()
+    } else {
+        widget::text::body(names::network_mode(fields.mode)).into()
+    };
+    let mut section = widget::settings::section()
+        .title(fl!("field-network"))
+        .add(widget::settings::item(fl!("field-network-mode"), mode));
+    match fields.mode {
+        Mode::Nat => {
+            section = section.add(widget::settings::item(
+                fl!("field-nat-net"),
+                field(&fields.nat_net, stopped, network::DEFAULT_NAT_NET.to_owned(), 160.0, NetworkEdit::NatNet),
+            ));
+            section = section.add(widget::settings::item(
+                fl!("field-forwards"),
+                widget::button::standard(fl!("forward-add")).on_press_maybe(idle.then(|| edit(NetworkEdit::AddForward))),
+            ));
+            for (index, row) in fields.forwards.iter().enumerate() {
+                let protocols = vec!["TCP", "UDP"];
+                let protocol: Element<'_, Message> = if idle {
+                    widget::dropdown(protocols, Some(usize::from(row.udp)), move |protocol| {
+                        Message::SettingsNetwork(NetworkEdit::ForwardProtocol(index, protocol))
+                    })
+                    .into()
+                } else {
+                    widget::text::body(if row.udp { "UDP" } else { "TCP" }).into()
+                };
+                let text = |value: &String, placeholder: String, width: f32, make: fn(usize, String) -> NetworkEdit| -> Element<'static, Message> {
+                    if idle {
+                        widget::text_input(placeholder, value.clone())
+                            .on_input(move |text| Message::SettingsNetwork(make(index, text)))
+                            .width(Length::Fixed(width))
+                            .into()
+                    } else {
+                        widget::text::body(value.clone()).into()
+                    }
+                };
+                section = section.add(widget::settings::item_row(vec![
+                    protocol,
+                    text(&row.host_addr, "127.0.0.1".to_owned(), 110.0, NetworkEdit::ForwardAddr),
+                    text(&row.host_port, fl!("forward-host-port"), 72.0, NetworkEdit::ForwardHostPort),
+                    widget::text::body("->").into(),
+                    text(&row.guest_port, fl!("forward-guest-port"), 72.0, NetworkEdit::ForwardGuestPort),
+                    widget::space::horizontal().width(Length::Fill).into(),
+                    widget::tooltip(
+                        widget::button::icon(widget::icon::from_name("edit-delete-symbolic"))
+                            .padding(spacing.space_xxxs)
+                            .on_press_maybe(idle.then(|| edit(NetworkEdit::RemoveForward(index)))),
+                        widget::text::body(fl!("forward-remove")),
+                        widget::tooltip::Position::Bottom,
+                    )
+                    .into(),
+                ]));
+            }
+        }
+        Mode::Internal => {
+            section = section.add(widget::settings::item(
+                fl!("field-internal"),
+                field(&fields.internal, stopped, String::new(), 160.0, NetworkEdit::Internal),
+            ));
+        }
+        Mode::Tunnel => {
+            section = section
+                .add(widget::settings::item(
+                    fl!("field-tunnel-port"),
+                    field(&fields.tunnel_port, stopped, String::new(), 100.0, NetworkEdit::TunnelPort),
+                ))
+                .add(widget::settings::item(
+                    fl!("field-tunnel-remote"),
+                    field(&fields.tunnel_remote, stopped, "HOST:PORT".to_owned(), 160.0, NetworkEdit::TunnelRemote),
+                ));
+        }
+        Mode::None => return section,
+    }
+    section = section
+        .add(widget::settings::item(
+            fl!("field-mac"),
+            field(&fields.mac, stopped, network::default_mac(&settings.uuid), 160.0, NetworkEdit::Mac),
+        ))
+        .add(switch(fl!("field-link"), fields.link, NetworkEdit::Link))
+        .add(switch(fl!("field-capture"), fields.capture, NetworkEdit::Capture));
+    if fields.capture {
+        section = section.add(widget::settings::item(
+            fl!("field-capture-file"),
+            widget::text::caption(settings.capture_file.clone()),
+        ));
+    }
+    section
+}
+
+/// The lines of the Overview's devices that tell the network: how the card is plugged in, its
+/// forwards, its MAC address and where its traffic goes.
+fn network_lines(info: &qvirt_lib::network::NetworkInfo) -> Vec<(String, String)> {
+    let mode = Mode::parse(&info.mode).unwrap_or_default();
+    let mut summary = match mode {
+        Mode::Nat => fl!("network-summary-nat", net = info.nat_net.clone()),
+        Mode::Internal => fl!("network-summary-internal", name = info.internal.clone()),
+        Mode::Tunnel => fl!("network-summary-tunnel", port = info.tunnel_port, remote = info.tunnel_remote.clone()),
+        Mode::None => return vec![(fl!("field-network"), names::network_mode(mode))],
+    };
+    if !info.link {
+        summary = format!("{summary}, {}", fl!("network-unplugged"));
+    }
+    let mut lines = vec![(fl!("field-network"), summary)];
+    if mode == Mode::Nat && !info.forwards.is_empty() {
+        let forwards: Vec<String> = info
+            .forwards
+            .iter()
+            .map(|forward| {
+                format!(
+                    "{} {}:{} -> {}",
+                    forward.protocol.to_ascii_uppercase(),
+                    forward.host_addr,
+                    forward.host_port,
+                    forward.guest_port
+                )
+            })
+            .collect();
+        lines.push((fl!("field-forwards"), forwards.join(", ")));
+    }
+    lines.push((fl!("field-mac"), info.mac.clone()));
+    if info.capture {
+        lines.push((fl!("field-capture-file"), info.capture_file.clone()));
+    }
+    lines
 }
 
 /// A small icon button at the end of a line of `facts`, its name in a tooltip; `None` greys it
