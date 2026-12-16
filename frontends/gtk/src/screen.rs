@@ -12,9 +12,9 @@ use gtk::{gdk, glib};
 
 use qvirt_lib::display::{Display, Input, button};
 use qvirt_lib::keymap;
-use qvirt_lib::stats::{DriveActivity, drive};
-
-use crate::fl;
+use qvirt_lib::stats::drive;
+use qvirt_ui::drives::Drive;
+use qvirt_ui::fl;
 
 /// The Linux input code of the right Ctrl, `KEY_RIGHTCTRL`: it gives the keyboard back to the
 /// window and never reaches the guest.
@@ -126,36 +126,6 @@ impl ScreenView {
         let inside = (0.0..f64::from(frame_width)).contains(&guest_x) && (0.0..f64::from(frame_height)).contains(&guest_y);
         inside.then_some((guest_x, guest_y))
     }
-}
-
-/// A drive of the machine and whether it served a request between the last two readings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Drive {
-    /// One of `qvirt_lib::stats::drive`.
-    pub name: String,
-    pub reads: u64,
-    pub writes: u64,
-    pub busy: bool,
-}
-
-/// The drives after a new reading: a drive is busy when its counts moved since `before`. A drive
-/// not read before, as on the first reading, is not busy: nothing says what it did.
-pub fn drives_after(before: &[Drive], readings: Vec<DriveActivity>) -> Vec<Drive> {
-    readings
-        .into_iter()
-        .map(|reading| {
-            let busy = before
-                .iter()
-                .find(|drive| drive.name == reading.drive)
-                .is_some_and(|drive| (drive.reads, drive.writes) != (reading.reads, reading.writes));
-            Drive {
-                name: reading.drive,
-                reads: reading.reads,
-                writes: reading.writes,
-                busy,
-            }
-        })
-        .collect()
 }
 
 /// A machine's open display and what the guest holds of the keyboard and the pointer.
@@ -335,28 +305,7 @@ impl DriveLights {
 
 #[cfg(test)]
 mod tests {
-    use qvirt_lib::stats::DriveActivity;
-
-    use super::{drives_after, evdev, fit};
-
-    fn reading(drive: &str, reads: u64, writes: u64) -> DriveActivity {
-        DriveActivity {
-            drive: drive.to_owned(),
-            reads,
-            writes,
-        }
-    }
-
-    #[test]
-    fn a_drive_is_busy_when_its_counts_moved() {
-        let first = drives_after(&[], vec![reading("disk", 10, 5), reading("cd", 3, 0)]);
-        assert!(first.iter().all(|drive| !drive.busy));
-        let second = drives_after(&first, vec![reading("disk", 10, 6), reading("cd", 3, 0)]);
-        assert_eq!(second.iter().map(|drive| drive.busy).collect::<Vec<_>>(), [true, false]);
-        // A drive that came after the reading before is not busy yet.
-        let third = drives_after(&second, vec![reading("disk", 10, 6), reading("cd", 3, 0), reading("drivers", 1, 0)]);
-        assert_eq!(third.iter().map(|drive| drive.busy).collect::<Vec<_>>(), [false, false, false]);
-    }
+    use super::{evdev, fit};
 
     #[test]
     fn a_frame_fits_by_its_narrower_side_and_is_centered() {

@@ -15,6 +15,8 @@ license = "GPL-3.0-only"
 [dependencies]
 # The library takes its version and dependencies from the root workspace, its own.
 qvirt-lib = { path = "../../qvirt-lib", features = ["display"] }
+# What the graphical frontends share, the interface text among it.
+qvirt-ui = { path = "../../qvirt-ui" }
 # The same versions as the root and the WMDE window.
 zbus = { version = "6.2.1", default-features = false, features = ["tokio", "proxy"] }
 # zbus and the display client run on a Tokio runtime of their own threads; GTK keeps the main
@@ -28,10 +30,10 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 # title bar from the window manager under X11. 4.10 for AlertDialog and scaled textures.
 gtk = { package = "gtk4", version = "0.11", features = ["v4_10"] }
 
-# Interface text, as in the WMDE window: Ukrainian and English only.
+# The interface text is qvirt-ui's; qvirt_ui::fl! expands to these crates' macros here, which
+# check the message ids against the files i18n.toml names.
 i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
 i18n-embed-fl = "0.10"
-rust-embed = "8.11.0"
 
 # The WMDE stack's shared release profile, as in the root.
 #  - panic = "abort" drops .eh_frame and .gcc_except_table.

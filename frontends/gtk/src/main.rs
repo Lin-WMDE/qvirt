@@ -5,19 +5,18 @@
 //! the left, the sections of the chosen machine on the right, the actions on it at the top.
 
 mod daemon;
-mod localize;
-mod names;
 mod screen;
 mod window;
 
-use gtk::prelude::*;
 use gtk::glib;
+use gtk::prelude::*;
+use qvirt_ui::fl;
 
 fn main() -> glib::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    localize::localize();
+    qvirt_ui::localize::localize();
 
     // Under X11 the window's class comes from the program's name: the application id ties
     // the window to its desktop entry there as the app id does under Wayland.

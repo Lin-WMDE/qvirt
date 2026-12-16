@@ -15,8 +15,11 @@ use qvirt_lib::display::Display;
 use qvirt_lib::{State, describe};
 
 use super::{App, ICON, SPACE, SPACE_SMALL, Section, centered, padded};
-use crate::screen::{Console, DriveLights, RIGHT_CTRL, ScreenView, drives_after, evdev};
-use crate::{daemon, fl};
+use qvirt_ui::drives::{Drive, drives_after};
+use qvirt_ui::fl;
+
+use crate::daemon;
+use crate::screen::{Console, DriveLights, RIGHT_CTRL, ScreenView, evdev};
 
 /// How often a screen takes a new frame: at most about 30 times a second.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
@@ -436,7 +439,7 @@ impl App {
         if let Some(drives) = embedded {
             self.screen_page.lights.show(&drives);
         }
-        let windows: Vec<(DriveLights, Vec<crate::screen::Drive>)> = self
+        let windows: Vec<(DriveLights, Vec<Drive>)> = self
             .windows
             .borrow_mut()
             .iter_mut()

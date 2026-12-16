@@ -927,7 +927,7 @@ dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
  "qvirt-lib",
- "rust-embed",
+ "qvirt-ui",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -943,6 +943,17 @@ dependencies = [
  "tokio",
  "tracing",
  "zbus",
+]
+
+[[package]]
+name = "qvirt-ui"
+version = "1.12.1"
+dependencies = [
+ "i18n-embed",
+ "i18n-embed-fl",
+ "qvirt-lib",
+ "rust-embed",
+ "tracing",
 ]
 
 [[package]]

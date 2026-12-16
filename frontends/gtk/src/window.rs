@@ -16,7 +16,11 @@ use gtk::{gdk, gio, glib, pango};
 
 use qvirt_lib::{MachineInfo, ManagerProxy, State};
 
-use crate::{daemon, fl, names};
+use qvirt_ui::fl;
+use qvirt_ui::sections::{Outdated, Section};
+use qvirt_ui::text;
+
+use crate::daemon;
 use screens::{ConsoleWindow, Screen, ScreenPage};
 
 /// The application id: the GTK application on the session bus, the Wayland app id, the X11
@@ -40,45 +44,14 @@ const SPACE_SMALL: i32 = 6;
 /// The icons of a machine whose own icon the icon theme lacks, in order.
 const FALLBACK_ICONS: [&str; 2] = ["computer", "computer-symbolic"];
 
-/// The sections of a machine, the tabs over the content; the names are the stack's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Section {
-    Screen,
-    Log,
-}
-
-impl Section {
-    const ALL: [Section; 2] = [Section::Screen, Section::Log];
-
-    fn id(self) -> &'static str {
-        match self {
-            Section::Screen => "screen",
-            Section::Log => "log",
-        }
-    }
-
-    fn title(self) -> String {
-        match self {
-            Section::Screen => fl!("section-screen"),
-            Section::Log => fl!("section-log"),
-        }
-    }
-}
-
-/// Which side of a window and a daemon of different builds is behind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Outdated {
-    /// An update replaced this window's program on disk.
-    Window,
-    /// The daemon still runs a program an update replaced.
-    Daemon,
-}
-
-impl Outdated {
-    /// This window when its own program was replaced on disk, else the daemon.
-    fn side() -> Self {
-        let replaced = std::fs::read_link("/proc/self/exe").is_ok_and(|path| path.to_string_lossy().ends_with(" (deleted)"));
-        if replaced { Self::Window } else { Self::Daemon }
+/// The id of a section's page in the stack of sections.
+fn section_id(section: Section) -> &'static str {
+    match section {
+        Section::Overview => "overview",
+        Section::Screen => "screen",
+        Section::Log => "log",
+        Section::Settings => "settings",
+        Section::Hardware => "hardware",
     }
 }
 
@@ -380,7 +353,7 @@ impl App {
         let name = self.sections.visible_child_name();
         Section::ALL
             .into_iter()
-            .find(|section| name.as_deref() == Some(section.id()))
+            .find(|section| name.as_deref() == Some(section_id(*section)))
             .unwrap_or(Section::Screen)
     }
 
@@ -571,7 +544,7 @@ impl App {
     /// `test [Running] - QVirt`; the application alone without a machine.
     fn sync_title(&self) {
         let title = match self.model.borrow().selected_machine() {
-            Some(machine) => fl!("window-title", name = machine.name.clone(), state = names::state(machine.state())),
+            Some(machine) => fl!("window-title", name = machine.name.clone(), state = text::state_name(machine.state())),
             None => fl!("app-title"),
         };
         if title != self.model.borrow().title {
@@ -709,9 +682,9 @@ fn body() -> (gtk::Stack, gtk::ListBox, gtk::Stack, gtk::Stack, ScreenPage, gtk:
     let sections = gtk::Stack::new();
     sections.set_vexpand(true);
     let screen_page = ScreenPage::new();
-    sections.add_titled(&screen_page.stack, Some(Section::Screen.id()), &Section::Screen.title());
+    sections.add_titled(&screen_page.stack, Some(section_id(Section::Screen)), &Section::Screen.name());
     let (log, log_text, log_refresh) = log_page();
-    sections.add_titled(&log, Some(Section::Log.id()), &Section::Log.title());
+    sections.add_titled(&log, Some(section_id(Section::Log)), &Section::Log.name());
     let switcher = gtk::StackSwitcher::builder()
         .stack(&sections)
         .halign(gtk::Align::Start)
@@ -813,7 +786,7 @@ fn machine_row(machine: &MachineInfo, theme: Option<&gtk::IconTheme>) -> gtk::Li
         .ellipsize(pango::EllipsizeMode::End)
         .css_classes(["dim-label"])
         .build();
-    summary.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&names::summary(machine))));
+    summary.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&text::summary(machine))));
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
     lines.set_valign(gtk::Align::Center);
     lines.append(&name);
