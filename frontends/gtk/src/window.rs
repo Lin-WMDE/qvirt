@@ -4,22 +4,20 @@
 //! strip at the top, the machines by group on the left, the sections of the chosen machine on
 //! the right.
 
+mod screens;
+
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-use qvirt_lib::display::Display;
-use qvirt_lib::{MachineInfo, ManagerProxy, State, describe};
+use qvirt_lib::{MachineInfo, ManagerProxy, State};
 
-use crate::screen::{Console, RIGHT_CTRL, ScreenView, evdev};
 use crate::{daemon, fl, names};
+use screens::{ConsoleWindow, Screen, ScreenPage};
 
 /// The application id: the GTK application on the session bus, the Wayland app id, the X11
 /// window class and the desktop entry's name. Not the WMDE window's `fun.wmde.QVirt`: both may
@@ -31,8 +29,6 @@ pub const ICON: &str = "fun.wmde.QVirt";
 const APP_BINARY: &str = "qvirt-gtk";
 const DAEMON_UNIT: &str = "qvirtd.service";
 
-/// How often the screen takes a new frame: at most about 30 times a second.
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// How much of a machine's journal the Log section shows.
 const LOG_LINES: u32 = 200;
 /// The machine list's width, the WMDE window's sidebar width.
@@ -86,15 +82,6 @@ impl Outdated {
     }
 }
 
-/// The screen of the selected machine.
-enum Screen {
-    /// No display is open for it.
-    Closed,
-    /// `OpenDisplay` is under way for this machine.
-    Opening(String),
-    Open(Console),
-}
-
 #[derive(Default)]
 struct Model {
     manager: Option<ManagerProxy<'static>>,
@@ -142,16 +129,6 @@ struct Actions {
     delete: gtk::Button,
 }
 
-struct ScreenPage {
-    /// `off`, `waiting` or `screen`.
-    stack: gtk::Stack,
-    off_label: gtk::Label,
-    start: gtk::Button,
-    view: ScreenView,
-    hint: gtk::Label,
-    ctrl_alt_del: gtk::Button,
-}
-
 pub struct App {
     window: gtk::ApplicationWindow,
     /// `loading`, `empty` or `machines`.
@@ -169,7 +146,12 @@ pub struct App {
     rebuilding: Cell<bool>,
     model: RefCell<Model>,
     screen: RefCell<Screen>,
+    /// The screens in windows of their own, and the key the next one gets.
+    windows: RefCell<Vec<ConsoleWindow>>,
+    next_window: Cell<u32>,
+    /// The timers of the frames and of the drive lights, while a screen is open.
     frames: RefCell<Option<glib::SourceId>>,
+    activity: RefCell<Option<glib::SourceId>>,
 }
 
 /// The application's `activate`: the window, or the one already open.
@@ -178,12 +160,14 @@ pub fn activate(application: &gtk::Application) {
         window.present();
         return;
     }
+    load_style();
     let app = App::new(application);
     // The window keeps the application's state alive: the widgets' closures hold it weakly.
     // Closing the window closes the screen first, so the guest gets its held keys back.
     let keep = Rc::clone(&app);
     app.window.connect_close_request(move |_| {
         keep.close_screen();
+        keep.close_windows();
         glib::Propagation::Proceed
     });
     app.window.present();
@@ -223,7 +207,10 @@ impl App {
             rebuilding: Cell::new(false),
             model: RefCell::new(Model::default()),
             screen: RefCell::new(Screen::Closed),
+            windows: RefCell::new(Vec::new()),
+            next_window: Cell::new(0),
             frames: RefCell::new(None),
+            activity: RefCell::new(None),
         });
         app.connect(&log_refresh);
         app
@@ -253,7 +240,6 @@ impl App {
         });
 
         self.on_click(&self.actions.start, Self::start_or_resume);
-        self.on_click(&self.screen_page.start, Self::start_or_resume);
         self.on_click(&self.actions.pause, |app| app.act(|manager, uuid| async move { manager.pause(&uuid).await }));
         self.on_click(&self.actions.save, |app| app.act(|manager, uuid| async move { manager.save_state(&uuid).await }));
         self.on_click(&self.actions.shutdown, |app| app.act(|manager, uuid| async move { manager.shutdown(&uuid).await }));
@@ -261,74 +247,7 @@ impl App {
         self.on_click(&self.actions.discard, |app| app.act(|manager, uuid| async move { manager.discard_state(&uuid).await }));
         self.on_click(&self.actions.delete, Self::confirm_delete);
         self.on_click(log_refresh, Self::load_log);
-        self.on_click(&self.screen_page.ctrl_alt_del, |app| {
-            if let Screen::Open(console) = &*app.screen.borrow() {
-                console.ctrl_alt_del();
-            }
-        });
-
-        // Keys reach the guest before the window sees them: no focus moves, no shortcut fires
-        // while the guest has the keyboard.
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, _, keycode, _| match weak.upgrade() {
-            Some(app) => app.key(keycode, true),
-            None => glib::Propagation::Proceed,
-        });
-        let weak = Rc::downgrade(self);
-        keys.connect_key_released(move |_, _, keycode, _| {
-            if let Some(app) = weak.upgrade() {
-                app.key(keycode, false);
-            }
-        });
-        self.window.add_controller(keys);
-
-        let weak = Rc::downgrade(self);
-        self.window.connect_is_active_notify(move |window| {
-            if let Some(app) = weak.upgrade().filter(|_| !window.is_active()) {
-                app.release_keyboard();
-            }
-        });
-
-        let view = &self.screen_page.view;
-        let motion = gtk::EventControllerMotion::new();
-        let weak = Rc::downgrade(self);
-        motion.connect_motion(move |_, x, y| {
-            if let Some(app) = weak.upgrade() {
-                app.pointer(x, y);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        motion.connect_leave(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            if let Screen::Open(console) = &mut *app.screen.borrow_mut() {
-                console.pointer_inside = false;
-            }
-        });
-        view.add_controller(motion);
-
-        let buttons = gtk::EventControllerLegacy::new();
-        let weak = Rc::downgrade(self);
-        buttons.connect_event(move |_, event| match weak.upgrade() {
-            Some(app) => app.button(event),
-            None => glib::Propagation::Proceed,
-        });
-        view.add_controller(buttons);
-
-        let wheel = gtk::EventControllerScroll::new(
-            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
-        );
-        let weak = Rc::downgrade(self);
-        wheel.connect_scroll(move |_, _, steps| {
-            if let Some(app) = weak.upgrade()
-                && let Screen::Open(console) = &*app.screen.borrow()
-            {
-                console.scroll(steps);
-            }
-            glib::Propagation::Stop
-        });
-        view.add_controller(wheel);
+        self.connect_screen();
     }
 
     fn on_click(self: &Rc<Self>, button: &gtk::Button, action: impl Fn(&Rc<Self>) + 'static) {
@@ -409,6 +328,7 @@ impl App {
         } else {
             self.select(next);
         }
+        self.close_stopped_windows();
     }
 
     /// The list anew from the model, the machine `selected` selected.
@@ -625,192 +545,6 @@ impl App {
         self.show_error(fl!("restart-failed", error = error.to_string()));
     }
 
-    /// Brings the screen in line with the selection, the section and the machine's state: the
-    /// screen of the selected machine is open while it has a QEMU and the Screen section is
-    /// open, and stays open on its own machine.
-    fn sync_screen(self: &Rc<Self>) {
-        let (selected, alive, manager) = {
-            let model = self.model.borrow();
-            (
-                model.selected.clone(),
-                model.selected_state().is_some_and(State::alive),
-                model.manager.clone(),
-            )
-        };
-        let Some(uuid) = selected else {
-            self.close_screen();
-            return self.sync_screen_page();
-        };
-        let current = match &*self.screen.borrow() {
-            Screen::Open(console) => Some(console.uuid.clone()),
-            Screen::Opening(opening) => Some(opening.clone()),
-            Screen::Closed => None,
-        };
-        if alive && current.as_ref() == Some(&uuid) {
-            return self.sync_screen_page();
-        }
-        self.close_screen();
-        let Some(manager) = manager.filter(|_| alive && self.section() == Section::Screen) else {
-            return self.sync_screen_page();
-        };
-        *self.screen.borrow_mut() = Screen::Opening(uuid.clone());
-        self.sync_screen_page();
-        let app = Rc::clone(self);
-        glib::spawn_future_local(async move {
-            let asked = uuid.clone();
-            let opened = daemon::run(async move {
-                let socket = manager.open_display(&asked).await?;
-                Display::connect(OwnedFd::from(socket)).await
-            })
-            .await;
-            app.display_opened(uuid, opened.map(Arc::new).map_err(|error| describe(&error)));
-        });
-    }
-
-    fn display_opened(self: &Rc<Self>, uuid: String, opened: Result<Arc<Display>, String>) {
-        let awaited = matches!(&*self.screen.borrow(), Screen::Opening(opening) if *opening == uuid);
-        match opened {
-            Ok(display) if awaited => {
-                *self.screen.borrow_mut() = Screen::Open(Console::new(uuid, display));
-                self.start_frames();
-            }
-            // Nobody waits for it any more: dropping it closes the connection.
-            Ok(_) => {}
-            Err(error) => {
-                if awaited {
-                    *self.screen.borrow_mut() = Screen::Closed;
-                }
-                self.show_error(error);
-            }
-        }
-        self.sync_screen_page();
-    }
-
-    fn start_frames(self: &Rc<Self>) {
-        if let Some(source) = self.frames.take() {
-            source.remove();
-        }
-        let weak = Rc::downgrade(self);
-        let source = glib::timeout_add_local(FRAME_INTERVAL, move || match weak.upgrade() {
-            Some(app) => app.refresh_frame(),
-            None => glib::ControlFlow::Break,
-        });
-        self.frames.replace(Some(source));
-    }
-
-    fn refresh_frame(&self) -> glib::ControlFlow {
-        let (texture, first) = {
-            let mut screen = self.screen.borrow_mut();
-            let Screen::Open(console) = &mut *screen else {
-                // The source goes away with the Break: nothing to remove later.
-                self.frames.take();
-                return glib::ControlFlow::Break;
-            };
-            let had_frame = console.has_frame;
-            (console.take_texture(), !had_frame)
-        };
-        if let Some(texture) = texture {
-            self.screen_page.view.set_texture(Some(texture));
-            if first {
-                self.sync_screen_page();
-            }
-        }
-        glib::ControlFlow::Continue
-    }
-
-    /// Drops the display, and the keyboard with it.
-    fn close_screen(&self) {
-        self.release_keyboard();
-        if let Some(source) = self.frames.take() {
-            source.remove();
-        }
-        *self.screen.borrow_mut() = Screen::Closed;
-        self.screen_page.view.set_texture(None);
-    }
-
-    /// The click that grabs the keyboard for the guest; under X11 the window grabs the keyboard,
-    /// under Wayland the compositor gives it its own shortcuts as well when it allows that.
-    fn capture(&self, event: &gdk::Event) {
-        if !matches!(*self.screen.borrow(), Screen::Open(_)) || self.model.borrow().captured {
-            return;
-        }
-        self.model.borrow_mut().captured = true;
-        self.screen_page.view.grab_focus();
-        if let Some(toplevel) = self.toplevel() {
-            toplevel.inhibit_system_shortcuts(Some(event));
-        }
-        self.sync_hint();
-    }
-
-    /// The keyboard back to the window, with every key the guest holds let go of.
-    fn release_keyboard(&self) {
-        if !std::mem::replace(&mut self.model.borrow_mut().captured, false) {
-            return;
-        }
-        if let Screen::Open(console) = &mut *self.screen.borrow_mut() {
-            console.release_keys();
-        }
-        if let Some(toplevel) = self.toplevel() {
-            toplevel.restore_system_shortcuts();
-        }
-        self.sync_hint();
-    }
-
-    fn toplevel(&self) -> Option<gdk::Toplevel> {
-        self.window.surface().and_then(|surface| surface.downcast().ok())
-    }
-
-    /// A key of the window's: the guest's while it has the keyboard. The right Ctrl gives the
-    /// keyboard back and never reaches the guest.
-    fn key(&self, keycode: u32, pressed: bool) -> glib::Propagation {
-        if !self.model.borrow().captured {
-            return glib::Propagation::Proceed;
-        }
-        let Some(code) = evdev(keycode) else {
-            return glib::Propagation::Stop;
-        };
-        if code == RIGHT_CTRL {
-            if pressed {
-                self.release_keyboard();
-            }
-            return glib::Propagation::Stop;
-        }
-        if let Screen::Open(console) = &mut *self.screen.borrow_mut() {
-            console.key(code, pressed);
-        }
-        glib::Propagation::Stop
-    }
-
-    fn pointer(&self, x: f64, y: f64) {
-        let guest = self.screen_page.view.to_guest(x, y);
-        if let Screen::Open(console) = &mut *self.screen.borrow_mut() {
-            console.pointer_inside = guest.is_some();
-            if let Some((x, y)) = guest {
-                console.pointer(x, y);
-            }
-        }
-    }
-
-    /// A mouse button on the screen: the left one grabs the keyboard, and the click goes to
-    /// the guest as well.
-    fn button(&self, event: &gdk::Event) -> glib::Propagation {
-        let pressed = match event.event_type() {
-            gdk::EventType::ButtonPress => true,
-            gdk::EventType::ButtonRelease => false,
-            _ => return glib::Propagation::Proceed,
-        };
-        let Some(button) = event.downcast_ref::<gdk::ButtonEvent>().map(gdk::ButtonEvent::button) else {
-            return glib::Propagation::Proceed;
-        };
-        if pressed && button == gdk::BUTTON_PRIMARY {
-            self.capture(event);
-        }
-        if let Screen::Open(console) = &*self.screen.borrow() {
-            console.button(button, pressed);
-        }
-        glib::Propagation::Stop
-    }
-
     fn sync_all(&self) {
         self.sync_body();
         self.sync_title();
@@ -864,30 +598,6 @@ impl App {
         self.screen_page.start.set_sensitive(allowed(&[State::Stopped, State::Saved]));
     }
 
-    fn sync_screen_page(&self) {
-        let state = self.model.borrow().selected_state();
-        let page = &self.screen_page;
-        if state.is_some_and(State::alive) {
-            let framed = matches!(&*self.screen.borrow(), Screen::Open(console) if console.has_frame);
-            page.stack.set_visible_child_name(if framed { "screen" } else { "waiting" });
-        } else {
-            page.off_label.set_text(&if state == Some(State::Saved) {
-                fl!("machine-saved")
-            } else {
-                fl!("machine-stopped")
-            });
-            page.stack.set_visible_child_name("off");
-        }
-        self.sync_hint();
-    }
-
-    fn sync_hint(&self) {
-        self.screen_page.hint.set_text(&if self.model.borrow().captured {
-            fl!("screen-hint-captured")
-        } else {
-            fl!("screen-hint-click")
-        });
-    }
 
     fn sync_log(&self) {
         let text = match &self.model.borrow().log {
@@ -998,7 +708,7 @@ fn body() -> (gtk::Stack, gtk::ListBox, gtk::Stack, gtk::Stack, ScreenPage, gtk:
 
     let sections = gtk::Stack::new();
     sections.set_vexpand(true);
-    let screen_page = screen_page();
+    let screen_page = ScreenPage::new();
     sections.add_titled(&screen_page.stack, Some(Section::Screen.id()), &Section::Screen.title());
     let (log, log_text, log_refresh) = log_page();
     sections.add_titled(&log, Some(Section::Log.id()), &Section::Log.title());
@@ -1031,49 +741,6 @@ fn body() -> (gtk::Stack, gtk::ListBox, gtk::Stack, gtk::Stack, ScreenPage, gtk:
     (body, list, right, sections, screen_page, log_text, log_refresh)
 }
 
-/// The Screen section: a word and the start button for a machine without a QEMU, a word while
-/// the screen opens, then the screen with a hint and Ctrl+Alt+Del under it.
-fn screen_page() -> ScreenPage {
-    let off_label = gtk::Label::new(None);
-    let start = gtk::Button::builder()
-        .label(fl!("start"))
-        .css_classes(["suggested-action"])
-        .halign(gtk::Align::Center)
-        .build();
-    let off = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
-    off.set_valign(gtk::Align::Center);
-    off.append(&off_label);
-    off.append(&start);
-
-    let view = ScreenView::default();
-    let hint = gtk::Label::builder()
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(pango::EllipsizeMode::End)
-        .css_classes(["dim-label"])
-        .build();
-    let ctrl_alt_del = gtk::Button::with_label(&fl!("ctrl-alt-del"));
-    let under = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-    under.append(&hint);
-    under.append(&ctrl_alt_del);
-    let screen = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL);
-    padded(&screen);
-    screen.append(&view);
-    screen.append(&under);
-
-    let stack = gtk::Stack::new();
-    stack.add_named(&off, Some("off"));
-    stack.add_named(&centered(&fl!("waiting-screen")), Some("waiting"));
-    stack.add_named(&screen, Some("screen"));
-    ScreenPage {
-        stack,
-        off_label,
-        start,
-        view,
-        hint,
-        ctrl_alt_del,
-    }
-}
 
 /// The Log section: the refresh button, and the journal's lines under it.
 fn log_page() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
@@ -1157,6 +824,17 @@ fn machine_row(machine: &MachineInfo, theme: Option<&gtk::IconTheme>) -> gtk::Li
     content.append(&image);
     content.append(&lines);
     gtk::ListBoxRow::builder().child(&content).build()
+}
+
+/// The window's own style: a busy drive's light in the theme's selection colour, which every
+/// GTK theme names.
+fn load_style() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(&format!(".{} {{ color: @theme_selected_bg_color; }}", crate::screen::BUSY_CLASS));
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
 /// Runs this window's program anew in this process; returns only when that failed.

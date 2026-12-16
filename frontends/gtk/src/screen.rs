@@ -12,6 +12,9 @@ use gtk::{gdk, glib};
 
 use qvirt_lib::display::{Display, Input, button};
 use qvirt_lib::keymap;
+use qvirt_lib::stats::{DriveActivity, drive};
+
+use crate::fl;
 
 /// The Linux input code of the right Ctrl, `KEY_RIGHTCTRL`: it gives the keyboard back to the
 /// window and never reaches the guest.
@@ -125,31 +128,78 @@ impl ScreenView {
     }
 }
 
+/// A drive of the machine and whether it served a request between the last two readings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    /// One of `qvirt_lib::stats::drive`.
+    pub name: String,
+    pub reads: u64,
+    pub writes: u64,
+    pub busy: bool,
+}
+
+/// The drives after a new reading: a drive is busy when its counts moved since `before`. A drive
+/// not read before, as on the first reading, is not busy: nothing says what it did.
+pub fn drives_after(before: &[Drive], readings: Vec<DriveActivity>) -> Vec<Drive> {
+    readings
+        .into_iter()
+        .map(|reading| {
+            let busy = before
+                .iter()
+                .find(|drive| drive.name == reading.drive)
+                .is_some_and(|drive| (drive.reads, drive.writes) != (reading.reads, reading.writes));
+            Drive {
+                name: reading.drive,
+                reads: reading.reads,
+                writes: reading.writes,
+                busy,
+            }
+        })
+        .collect()
+}
+
 /// A machine's open display and what the guest holds of the keyboard and the pointer.
 pub struct Console {
     pub uuid: String,
+    /// The machine's name, the title of its screen's own window.
+    pub name: String,
     display: Arc<Display>,
+    /// The last frame, drawn again wherever the screen moves.
+    pub texture: Option<gdk::Texture>,
     /// The pointer is over the guest's frame: buttons and the wheel go to the guest only then.
     pub pointer_inside: bool,
-    /// A frame has come: the screen shows it instead of waiting.
-    pub has_frame: bool,
+    /// The machine's drives as the last `DriveActivity` found them.
+    pub drives: Vec<Drive>,
+    /// A `DriveActivity` for this screen is under way.
+    pub drives_pending: bool,
     /// Keys the guest has seen pressed and not yet released.
     held: HashSet<u32>,
 }
 
 impl Console {
-    pub fn new(uuid: String, display: Arc<Display>) -> Self {
+    pub fn new(uuid: String, name: String, display: Arc<Display>) -> Self {
         Self {
             uuid,
+            name,
             display,
+            texture: None,
             pointer_inside: false,
-            has_frame: false,
+            drives: Vec::new(),
+            drives_pending: false,
             held: HashSet::new(),
         }
     }
 
-    /// The frame from the display as a texture, if it changed since the last call.
-    pub fn take_texture(&mut self) -> Option<gdk::Texture> {
+    /// Takes the frame from the display into `texture`; true when it changed.
+    pub fn refresh(&mut self) -> bool {
+        let Some(texture) = self.take_texture() else {
+            return false;
+        };
+        self.texture = Some(texture);
+        true
+    }
+
+    fn take_texture(&self) -> Option<gdk::Texture> {
         let frame = self.display.take_frame()?;
         let bytes = glib::Bytes::from_owned(frame.rgba);
         // reason: guest screens are a few thousand pixels wide and high.
@@ -161,7 +211,6 @@ impl Console {
             &bytes,
             frame.width as usize * 4,
         );
-        self.has_frame = true;
         Some(texture.upcast())
     }
 
@@ -244,9 +293,70 @@ impl Console {
     }
 }
 
+/// The CSS class of a light whose drive is busy; the window's style sheet colours it.
+pub const BUSY_CLASS: &str = "qvirt-drive-busy";
+
+/// A light for each drive of a machine, in the order the daemon gives them: its icon in the
+/// theme's selection colour while it serves requests, in the text colour when idle; its name in
+/// a tooltip.
+#[derive(Clone)]
+pub struct DriveLights {
+    pub widget: gtk::Box,
+}
+
+impl Default for DriveLights {
+    fn default() -> Self {
+        Self {
+            widget: gtk::Box::new(gtk::Orientation::Horizontal, 4),
+        }
+    }
+}
+
+impl DriveLights {
+    pub fn show(&self, drives: &[Drive]) {
+        while let Some(child) = self.widget.first_child() {
+            self.widget.remove(&child);
+        }
+        for drive in drives {
+            let (icon, name) = match drive.name.as_str() {
+                drive::DISK => ("drive-harddisk-symbolic", fl!("drive-disk")),
+                drive::CD => ("media-optical-symbolic", fl!("drive-cd")),
+                drive::DRIVERS => ("media-optical-symbolic", fl!("drive-drivers")),
+                other => ("drive-harddisk-symbolic", other.to_owned()),
+            };
+            let light = gtk::Image::builder().icon_name(icon).pixel_size(16).tooltip_text(name).build();
+            if drive.busy {
+                light.add_css_class(BUSY_CLASS);
+            }
+            self.widget.append(&light);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{evdev, fit};
+    use qvirt_lib::stats::DriveActivity;
+
+    use super::{drives_after, evdev, fit};
+
+    fn reading(drive: &str, reads: u64, writes: u64) -> DriveActivity {
+        DriveActivity {
+            drive: drive.to_owned(),
+            reads,
+            writes,
+        }
+    }
+
+    #[test]
+    fn a_drive_is_busy_when_its_counts_moved() {
+        let first = drives_after(&[], vec![reading("disk", 10, 5), reading("cd", 3, 0)]);
+        assert!(first.iter().all(|drive| !drive.busy));
+        let second = drives_after(&first, vec![reading("disk", 10, 6), reading("cd", 3, 0)]);
+        assert_eq!(second.iter().map(|drive| drive.busy).collect::<Vec<_>>(), [true, false]);
+        // A drive that came after the reading before is not busy yet.
+        let third = drives_after(&second, vec![reading("disk", 10, 6), reading("cd", 3, 0), reading("drivers", 1, 0)]);
+        assert_eq!(third.iter().map(|drive| drive.busy).collect::<Vec<_>>(), [false, false, false]);
+    }
 
     #[test]
     fn a_frame_fits_by_its_narrower_side_and_is_centered() {

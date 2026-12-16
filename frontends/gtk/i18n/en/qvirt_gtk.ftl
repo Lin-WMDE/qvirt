@@ -38,6 +38,12 @@ waiting-screen = Waiting for the screen...
 ctrl-alt-del = Ctrl+Alt+Del
 screen-hint-click = Click the screen to control the machine
 screen-hint-captured = The keyboard is in the machine. Right Ctrl gives it back.
+screen-detached = The screen is in a window of its own
+attach = Bring back
+detach = Detach
+drive-disk = Disk
+drive-cd = CD/DVD drive
+drive-drivers = Drivers disk
 
 ## Log
 

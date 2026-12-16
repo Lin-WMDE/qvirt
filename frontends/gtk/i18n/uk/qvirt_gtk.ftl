@@ -38,6 +38,12 @@ waiting-screen = Очікування екрана...
 ctrl-alt-del = Ctrl+Alt+Del
 screen-hint-click = Клацніть по екрану, щоб керувати машиною
 screen-hint-captured = Клавіатура в машині. Правий Ctrl - повернути.
+screen-detached = Екран в окремому вікні
+attach = Повернути
+detach = Відкріпити
+drive-disk = Диск
+drive-cd = Привід CD/DVD
+drive-drivers = Диск драйверів
 
 ## Журнал
 

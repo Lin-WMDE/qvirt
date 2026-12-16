@@ -1,0 +1,719 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The screens of the machines: the one embedded in the Screen section and those in windows of
+//! their own, their frames, their drive lights and the keyboard grab of the embedded one.
+
+use std::os::fd::OwnedFd;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gtk::prelude::*;
+use gtk::{gdk, glib, pango};
+
+use qvirt_lib::display::Display;
+use qvirt_lib::{State, describe};
+
+use super::{App, ICON, SPACE, SPACE_SMALL, Section, centered, padded};
+use crate::screen::{Console, DriveLights, RIGHT_CTRL, ScreenView, drives_after, evdev};
+use crate::{daemon, fl};
+
+/// How often a screen takes a new frame: at most about 30 times a second.
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+/// How often an open screen asks what the machine's drives did, for their lights.
+const ACTIVITY_INTERVAL: Duration = Duration::from_millis(250);
+/// The screen window's size and its least.
+const WINDOW_SIZE: (i32, i32) = (1024, 800);
+const WINDOW_MIN: (i32, i32) = (320, 240);
+
+/// The screen of the selected machine.
+pub(super) enum Screen {
+    /// No display is open for it.
+    Closed,
+    /// `OpenDisplay` is under way for this machine.
+    Opening(String),
+    Embedded(Console),
+    /// It is in the screen window with this key.
+    Detached(u32),
+}
+
+/// Where a screen is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Embedded,
+    Window(u32),
+}
+
+/// A machine's screen in a window of its own: every key that reaches the window is the guest's.
+pub(super) struct ConsoleWindow {
+    key: u32,
+    window: gtk::ApplicationWindow,
+    view: ScreenView,
+    lights: DriveLights,
+    console: Console,
+}
+
+/// The Screen section: a word and the start button for a machine without a QEMU, a word while
+/// the screen opens, the screen with its tools under it, or a word and two buttons while the
+/// screen is in its own window.
+pub(super) struct ScreenPage {
+    /// `off`, `waiting`, `screen` or `detached`.
+    pub(super) stack: gtk::Stack,
+    off_label: gtk::Label,
+    pub(super) start: gtk::Button,
+    view: ScreenView,
+    hint: gtk::Label,
+    lights: DriveLights,
+    ctrl_alt_del: gtk::Button,
+    detach: gtk::Button,
+    attach: gtk::Button,
+    detached_ctrl_alt_del: gtk::Button,
+}
+
+impl ScreenPage {
+    pub(super) fn new() -> Self {
+        let off_label = gtk::Label::new(None);
+        let start = gtk::Button::builder()
+            .label(fl!("start"))
+            .css_classes(["suggested-action"])
+            .halign(gtk::Align::Center)
+            .build();
+        let off = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+        off.set_valign(gtk::Align::Center);
+        off.append(&off_label);
+        off.append(&start);
+
+        let view = ScreenView::default();
+        let hint = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["dim-label"])
+            .build();
+        let lights = DriveLights::default();
+        let ctrl_alt_del = gtk::Button::with_label(&fl!("ctrl-alt-del"));
+        let detach = gtk::Button::with_label(&fl!("detach"));
+        // The screen's own tools sit under it, apart from the machine's buttons.
+        let tools = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        tools.append(&hint);
+        tools.append(&lights.widget);
+        tools.append(&ctrl_alt_del);
+        tools.append(&detach);
+        let screen = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL);
+        padded(&screen);
+        screen.append(&view);
+        screen.append(&tools);
+
+        let attach = gtk::Button::with_label(&fl!("attach"));
+        let detached_ctrl_alt_del = gtk::Button::with_label(&fl!("ctrl-alt-del"));
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        buttons.set_halign(gtk::Align::Center);
+        buttons.append(&attach);
+        buttons.append(&detached_ctrl_alt_del);
+        let detached = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+        detached.set_valign(gtk::Align::Center);
+        detached.append(&gtk::Label::new(Some(&fl!("screen-detached"))));
+        detached.append(&buttons);
+
+        let stack = gtk::Stack::new();
+        stack.add_named(&off, Some("off"));
+        stack.add_named(&centered(&fl!("waiting-screen")), Some("waiting"));
+        stack.add_named(&screen, Some("screen"));
+        stack.add_named(&detached, Some("detached"));
+        Self {
+            stack,
+            off_label,
+            start,
+            view,
+            hint,
+            lights,
+            ctrl_alt_del,
+            detach,
+            attach,
+            detached_ctrl_alt_del,
+        }
+    }
+}
+
+impl App {
+    /// Wires the Screen section's buttons and its screen.
+    pub(super) fn connect_screen(self: &Rc<Self>) {
+        let page = &self.screen_page;
+        self.on_click(&page.start, Self::start_or_resume);
+        self.on_click(&page.ctrl_alt_del, Self::ctrl_alt_del);
+        self.on_click(&page.detached_ctrl_alt_del, Self::ctrl_alt_del);
+        self.on_click(&page.detach, Self::detach);
+        self.on_click(&page.attach, Self::attach);
+        self.wire_screen(&page.view, Target::Embedded);
+
+        // Keys reach the guest before the window sees them: no focus moves, no shortcut fires
+        // while the guest has the keyboard.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, _, keycode, _| match weak.upgrade() {
+            Some(app) => app.key(keycode, true),
+            None => glib::Propagation::Proceed,
+        });
+        let weak = Rc::downgrade(self);
+        keys.connect_key_released(move |_, _, keycode, _| {
+            if let Some(app) = weak.upgrade() {
+                app.key(keycode, false);
+            }
+        });
+        self.window.add_controller(keys);
+
+        let weak = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |window| {
+            if let Some(app) = weak.upgrade().filter(|_| !window.is_active()) {
+                app.release_keyboard();
+            }
+        });
+    }
+
+    /// The pointer, the buttons and the wheel over a screen go to its console; a press of the
+    /// left button on the embedded one grabs the keyboard as well.
+    fn wire_screen(self: &Rc<Self>, view: &ScreenView, target: Target) {
+        let motion = gtk::EventControllerMotion::new();
+        let weak = Rc::downgrade(self);
+        let over = view.clone();
+        motion.connect_motion(move |_, x, y| {
+            let guest = over.to_guest(x, y);
+            if let Some(app) = weak.upgrade() {
+                app.with_console(target, |console| {
+                    console.pointer_inside = guest.is_some();
+                    if let Some((x, y)) = guest {
+                        console.pointer(x, y);
+                    }
+                });
+            }
+        });
+        let weak = Rc::downgrade(self);
+        motion.connect_leave(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.with_console(target, |console| console.pointer_inside = false);
+            }
+        });
+        view.add_controller(motion);
+
+        let buttons = gtk::EventControllerLegacy::new();
+        let weak = Rc::downgrade(self);
+        buttons.connect_event(move |_, event| match weak.upgrade() {
+            Some(app) => app.button(target, event),
+            None => glib::Propagation::Proceed,
+        });
+        view.add_controller(buttons);
+
+        let wheel = gtk::EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+        );
+        let weak = Rc::downgrade(self);
+        wheel.connect_scroll(move |_, _, steps| {
+            if let Some(app) = weak.upgrade() {
+                app.with_console(target, |console| console.scroll(steps));
+            }
+            glib::Propagation::Stop
+        });
+        view.add_controller(wheel);
+    }
+
+    /// Runs `act` on the console of `target`, if it is open.
+    fn with_console<R>(&self, target: Target, act: impl FnOnce(&mut Console) -> R) -> Option<R> {
+        match target {
+            Target::Embedded => match &mut *self.screen.borrow_mut() {
+                Screen::Embedded(console) => Some(act(console)),
+                _ => None,
+            },
+            Target::Window(key) => self
+                .windows
+                .borrow_mut()
+                .iter_mut()
+                .find(|window| window.key == key)
+                .map(|window| act(&mut window.console)),
+        }
+    }
+
+    /// The selected machine's screen, wherever it is.
+    fn selected_target(&self) -> Option<Target> {
+        match &*self.screen.borrow() {
+            Screen::Embedded(_) => Some(Target::Embedded),
+            Screen::Detached(key) => Some(Target::Window(*key)),
+            Screen::Closed | Screen::Opening(_) => None,
+        }
+    }
+
+    fn ctrl_alt_del(self: &Rc<Self>) {
+        if let Some(target) = self.selected_target() {
+            self.with_console(target, |console| console.ctrl_alt_del());
+        }
+    }
+
+    /// Brings the screen in line with the selection, the section and the machine's state: the
+    /// selected machine's screen is in its own window if it has one; otherwise it is open while
+    /// the machine has a QEMU and the Screen section is open, and stays open on its own machine.
+    pub(super) fn sync_screen(self: &Rc<Self>) {
+        let (selected, alive, manager) = {
+            let model = self.model.borrow();
+            (
+                model.selected.clone(),
+                model.selected_state().is_some_and(State::alive),
+                model.manager.clone(),
+            )
+        };
+        let Some(uuid) = selected else {
+            self.close_screen();
+            return self.sync_screen_page();
+        };
+        let window = self
+            .windows
+            .borrow()
+            .iter()
+            .find(|window| window.console.uuid == uuid)
+            .map(|window| window.key);
+        if let Some(key) = window {
+            self.close_screen();
+            *self.screen.borrow_mut() = Screen::Detached(key);
+            return self.sync_screen_page();
+        }
+        let current = match &*self.screen.borrow() {
+            Screen::Embedded(console) => Some(console.uuid.clone()),
+            Screen::Opening(opening) => Some(opening.clone()),
+            Screen::Closed | Screen::Detached(_) => None,
+        };
+        if alive && current.as_ref() == Some(&uuid) {
+            return self.sync_screen_page();
+        }
+        self.close_screen();
+        let Some(manager) = manager.filter(|_| alive && self.section() == Section::Screen) else {
+            return self.sync_screen_page();
+        };
+        *self.screen.borrow_mut() = Screen::Opening(uuid.clone());
+        self.sync_screen_page();
+        let app = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let asked = uuid.clone();
+            let opened = daemon::run(async move {
+                let socket = manager.open_display(&asked).await?;
+                Display::connect(OwnedFd::from(socket)).await
+            })
+            .await;
+            app.display_opened(uuid, opened.map(Arc::new).map_err(|error| describe(&error)));
+        });
+    }
+
+    fn display_opened(self: &Rc<Self>, uuid: String, opened: Result<Arc<Display>, String>) {
+        let awaited = matches!(&*self.screen.borrow(), Screen::Opening(opening) if *opening == uuid);
+        match opened {
+            Ok(display) if awaited => {
+                let name = self
+                    .model
+                    .borrow()
+                    .machines
+                    .iter()
+                    .find(|machine| machine.uuid == uuid)
+                    .map_or_else(|| uuid.clone(), |machine| machine.name.clone());
+                *self.screen.borrow_mut() = Screen::Embedded(Console::new(uuid, name, display));
+                self.screen_page.lights.show(&[]);
+                self.start_timers();
+            }
+            // Nobody waits for it any more: dropping it closes the connection.
+            Ok(_) => {}
+            Err(error) => {
+                if awaited {
+                    *self.screen.borrow_mut() = Screen::Closed;
+                }
+                self.show_error(error);
+            }
+        }
+        self.sync_screen_page();
+    }
+
+    /// Starts the frame and the drive timers unless they run; each stops itself when no screen is
+    /// open any more.
+    fn start_timers(self: &Rc<Self>) {
+        if self.frames.borrow().is_none() {
+            let weak = Rc::downgrade(self);
+            let source = glib::timeout_add_local(FRAME_INTERVAL, move || match weak.upgrade() {
+                Some(app) => app.refresh_frames(),
+                None => glib::ControlFlow::Break,
+            });
+            self.frames.replace(Some(source));
+        }
+        if self.activity.borrow().is_none() {
+            let weak = Rc::downgrade(self);
+            let source = glib::timeout_add_local(ACTIVITY_INTERVAL, move || match weak.upgrade() {
+                Some(app) => app.read_activity(),
+                None => glib::ControlFlow::Break,
+            });
+            self.activity.replace(Some(source));
+        }
+    }
+
+    fn any_console(&self) -> bool {
+        matches!(*self.screen.borrow(), Screen::Embedded(_)) || !self.windows.borrow().is_empty()
+    }
+
+    fn refresh_frames(&self) -> glib::ControlFlow {
+        if !self.any_console() {
+            // The source goes away with the Break: nothing to remove later.
+            self.frames.take();
+            return glib::ControlFlow::Break;
+        }
+        let embedded = match &mut *self.screen.borrow_mut() {
+            Screen::Embedded(console) => {
+                let first = console.texture.is_none();
+                console.refresh().then(|| (console.texture.clone(), first))
+            }
+            _ => None,
+        };
+        if let Some((texture, first)) = embedded {
+            self.screen_page.view.set_texture(texture);
+            if first {
+                self.sync_screen_page();
+            }
+        }
+        let windows: Vec<(ScreenView, Option<gdk::Texture>)> = self
+            .windows
+            .borrow_mut()
+            .iter_mut()
+            .filter_map(|window| window.console.refresh().then(|| (window.view.clone(), window.console.texture.clone())))
+            .collect();
+        for (view, texture) in windows {
+            view.set_texture(texture);
+        }
+        glib::ControlFlow::Continue
+    }
+
+    /// Asks `DriveActivity` of the machine of every open screen that has no question under way.
+    fn read_activity(self: &Rc<Self>) -> glib::ControlFlow {
+        if !self.any_console() {
+            self.activity.take();
+            return glib::ControlFlow::Break;
+        }
+        let Some(manager) = self.model.borrow().manager.clone() else {
+            return glib::ControlFlow::Continue;
+        };
+        let mut asked: Vec<String> = Vec::new();
+        let mut ask = |console: &mut Console| {
+            if !console.drives_pending {
+                console.drives_pending = true;
+                asked.push(console.uuid.clone());
+            }
+        };
+        if let Screen::Embedded(console) = &mut *self.screen.borrow_mut() {
+            ask(console);
+        }
+        for window in self.windows.borrow_mut().iter_mut() {
+            ask(&mut window.console);
+        }
+        for uuid in asked {
+            let app = Rc::clone(self);
+            let manager = manager.clone();
+            glib::spawn_future_local(async move {
+                let machine = uuid.clone();
+                let activity =
+                    daemon::call(&manager, move |manager| async move { manager.drive_activity(&machine).await }).await;
+                app.activity_read(&uuid, activity);
+            });
+        }
+        glib::ControlFlow::Continue
+    }
+
+    fn activity_read(&self, uuid: &str, activity: Result<Vec<qvirt_lib::stats::DriveActivity>, String>) {
+        let settle = |console: &mut Console| {
+            console.drives_pending = false;
+            console.drives = match &activity {
+                Ok(readings) => drives_after(&console.drives, readings.clone()),
+                // A machine that just stopped has no drives to light.
+                Err(_) => Vec::new(),
+            };
+            console.drives.clone()
+        };
+        let embedded = match &mut *self.screen.borrow_mut() {
+            Screen::Embedded(console) if console.uuid == uuid => Some(settle(console)),
+            _ => None,
+        };
+        if let Some(drives) = embedded {
+            self.screen_page.lights.show(&drives);
+        }
+        let windows: Vec<(DriveLights, Vec<crate::screen::Drive>)> = self
+            .windows
+            .borrow_mut()
+            .iter_mut()
+            .filter(|window| window.console.uuid == uuid)
+            .map(|window| (window.lights.clone(), settle(&mut window.console)))
+            .collect();
+        for (lights, drives) in windows {
+            lights.show(&drives);
+        }
+        if let Err(error) = activity {
+            tracing::debug!("no drive activity of {uuid}: {error}");
+        }
+    }
+
+    /// Drops the embedded display, and the keyboard with it; a detached one stays with its window.
+    pub(super) fn close_screen(&self) {
+        self.release_keyboard();
+        *self.screen.borrow_mut() = Screen::Closed;
+        self.screen_page.view.set_texture(None);
+        self.screen_page.lights.show(&[]);
+    }
+
+    /// Moves the embedded screen into a window of its own, on the same connection.
+    fn detach(self: &Rc<Self>) {
+        self.release_keyboard();
+        let console = match std::mem::replace(&mut *self.screen.borrow_mut(), Screen::Closed) {
+            Screen::Embedded(console) => console,
+            other => {
+                *self.screen.borrow_mut() = other;
+                return;
+            }
+        };
+        let key = self.next_window.get();
+        self.next_window.set(key + 1);
+
+        let view = ScreenView::default();
+        view.set_texture(console.texture.clone());
+        let lights = DriveLights::default();
+        lights.show(&console.drives);
+        // The window's status line: the lights of the machine's drives.
+        let status = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        status.set_margin_top(SPACE_SMALL / 2);
+        status.set_margin_bottom(SPACE_SMALL / 2);
+        status.set_margin_start(SPACE_SMALL);
+        status.set_margin_end(SPACE_SMALL);
+        status.append(&lights.widget);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&view);
+        content.append(&status);
+        let mut builder = gtk::ApplicationWindow::builder()
+            .title(&console.name)
+            .icon_name(ICON)
+            .default_width(WINDOW_SIZE.0)
+            .default_height(WINDOW_SIZE.1)
+            .child(&content);
+        if let Some(application) = self.window.application() {
+            builder = builder.application(&application);
+        }
+        let window = builder.build();
+        window.set_size_request(WINDOW_MIN.0, WINDOW_MIN.1);
+        self.wire_screen(&view, Target::Window(key));
+
+        // Every key that reaches the window is the guest's.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, _, keycode, _| {
+            if let (Some(app), Some(code)) = (weak.upgrade(), evdev(keycode)) {
+                app.with_console(Target::Window(key), |console| console.key(code, true));
+            }
+            glib::Propagation::Stop
+        });
+        let weak = Rc::downgrade(self);
+        keys.connect_key_released(move |_, _, keycode, _| {
+            if let (Some(app), Some(code)) = (weak.upgrade(), evdev(keycode)) {
+                app.with_console(Target::Window(key), |console| console.key(code, false));
+            }
+        });
+        window.add_controller(keys);
+        // A key released elsewhere would stay down in the guest.
+        let weak = Rc::downgrade(self);
+        window.connect_is_active_notify(move |window| {
+            if let Some(app) = weak.upgrade().filter(|_| !window.is_active()) {
+                app.with_console(Target::Window(key), Console::release_keys);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.connect_close_request(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.window_closed(key);
+            }
+            glib::Propagation::Proceed
+        });
+
+        self.windows.borrow_mut().push(ConsoleWindow {
+            key,
+            window: window.clone(),
+            view,
+            lights,
+            console,
+        });
+        *self.screen.borrow_mut() = Screen::Detached(key);
+        self.screen_page.view.set_texture(None);
+        self.screen_page.lights.show(&[]);
+        self.sync_screen_page();
+        window.present();
+    }
+
+    /// Closes the selected machine's screen window: its screen comes back.
+    fn attach(self: &Rc<Self>) {
+        let Screen::Detached(key) = *self.screen.borrow() else {
+            return;
+        };
+        let window = self.windows.borrow().iter().find(|window| window.key == key).map(|window| window.window.clone());
+        if let Some(window) = window {
+            window.close();
+        }
+    }
+
+    /// A screen window closed: the guest gets its held keys back. The selected machine's screen
+    /// comes back into the Screen section on the same connection if the machine runs and the
+    /// section is open; any other closes its connection.
+    fn window_closed(self: &Rc<Self>, key: u32) {
+        let closed = {
+            let mut windows = self.windows.borrow_mut();
+            windows
+                .iter()
+                .position(|window| window.key == key)
+                .map(|index| windows.remove(index))
+        };
+        let Some(mut closed) = closed else {
+            return;
+        };
+        closed.console.release_keys();
+        if !matches!(*self.screen.borrow(), Screen::Detached(detached) if detached == key) {
+            return;
+        }
+        let fits = {
+            let model = self.model.borrow();
+            model.selected.as_ref() == Some(&closed.console.uuid)
+                && model.selected_state().is_some_and(State::alive)
+        } && self.section() == Section::Screen;
+        if fits {
+            closed.console.pointer_inside = false;
+            self.screen_page.view.set_texture(closed.console.texture.clone());
+            self.screen_page.lights.show(&closed.console.drives);
+            *self.screen.borrow_mut() = Screen::Embedded(closed.console);
+        } else {
+            *self.screen.borrow_mut() = Screen::Closed;
+        }
+        self.sync_screen();
+    }
+
+    /// Closes the screen windows of machines that no longer run.
+    pub(super) fn close_stopped_windows(&self) {
+        let gone: Vec<gtk::ApplicationWindow> = {
+            let model = self.model.borrow();
+            self.windows
+                .borrow()
+                .iter()
+                .filter(|window| {
+                    !model
+                        .machines
+                        .iter()
+                        .any(|machine| machine.uuid == window.console.uuid && machine.state().is_some_and(State::alive))
+                })
+                .map(|window| window.window.clone())
+                .collect()
+        };
+        for window in gone {
+            window.close();
+        }
+    }
+
+    /// Closes every screen window: the main window is closing.
+    pub(super) fn close_windows(&self) {
+        let all: Vec<gtk::ApplicationWindow> = self.windows.borrow().iter().map(|window| window.window.clone()).collect();
+        for window in all {
+            window.close();
+        }
+    }
+
+    /// The click that grabs the keyboard for the guest; under X11 the window grabs the keyboard,
+    /// under Wayland the compositor gives it its own shortcuts as well when it allows that.
+    fn capture(&self, event: &gdk::Event) {
+        if !matches!(*self.screen.borrow(), Screen::Embedded(_)) || self.model.borrow().captured {
+            return;
+        }
+        self.model.borrow_mut().captured = true;
+        self.screen_page.view.grab_focus();
+        if let Some(toplevel) = self.toplevel() {
+            toplevel.inhibit_system_shortcuts(Some(event));
+        }
+        self.sync_hint();
+    }
+
+    /// The keyboard back to the window, with every key the guest holds let go of.
+    pub(super) fn release_keyboard(&self) {
+        if !std::mem::replace(&mut self.model.borrow_mut().captured, false) {
+            return;
+        }
+        if let Screen::Embedded(console) = &mut *self.screen.borrow_mut() {
+            console.release_keys();
+        }
+        if let Some(toplevel) = self.toplevel() {
+            toplevel.restore_system_shortcuts();
+        }
+        self.sync_hint();
+    }
+
+    fn toplevel(&self) -> Option<gdk::Toplevel> {
+        self.window.surface().and_then(|surface| surface.downcast().ok())
+    }
+
+    /// A key of the main window: the guest's while it has the keyboard. The right Ctrl gives the
+    /// keyboard back and never reaches the guest.
+    fn key(&self, keycode: u32, pressed: bool) -> glib::Propagation {
+        if !self.model.borrow().captured {
+            return glib::Propagation::Proceed;
+        }
+        let Some(code) = evdev(keycode) else {
+            return glib::Propagation::Stop;
+        };
+        if code == RIGHT_CTRL {
+            if pressed {
+                self.release_keyboard();
+            }
+            return glib::Propagation::Stop;
+        }
+        self.with_console(Target::Embedded, |console| console.key(code, pressed));
+        glib::Propagation::Stop
+    }
+
+    /// A mouse button on a screen: on the embedded one the left one grabs the keyboard, and the
+    /// click goes to the guest as well.
+    fn button(&self, target: Target, event: &gdk::Event) -> glib::Propagation {
+        let pressed = match event.event_type() {
+            gdk::EventType::ButtonPress => true,
+            gdk::EventType::ButtonRelease => false,
+            _ => return glib::Propagation::Proceed,
+        };
+        let Some(button) = event.downcast_ref::<gdk::ButtonEvent>().map(gdk::ButtonEvent::button) else {
+            return glib::Propagation::Proceed;
+        };
+        if target == Target::Embedded && pressed && button == gdk::BUTTON_PRIMARY {
+            self.capture(event);
+        }
+        self.with_console(target, |console| console.button(button, pressed));
+        glib::Propagation::Stop
+    }
+
+    pub(super) fn sync_screen_page(&self) {
+        let state = self.model.borrow().selected_state();
+        let page = &self.screen_page;
+        if state.is_some_and(State::alive) {
+            let shown = match &*self.screen.borrow() {
+                Screen::Embedded(console) if console.texture.is_some() => "screen",
+                Screen::Detached(_) => "detached",
+                _ => "waiting",
+            };
+            page.stack.set_visible_child_name(shown);
+        } else {
+            page.off_label.set_text(&if state == Some(State::Saved) {
+                fl!("machine-saved")
+            } else {
+                fl!("machine-stopped")
+            });
+            page.stack.set_visible_child_name("off");
+        }
+        self.sync_hint();
+    }
+
+    fn sync_hint(&self) {
+        self.screen_page.hint.set_text(&if self.model.borrow().captured {
+            fl!("screen-hint-captured")
+        } else {
+            fl!("screen-hint-click")
+        });
+    }
+}
