@@ -105,12 +105,16 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         push(&["-blockdev", "driver=qcow2,node-name=fw-vars,file=fw-vars-file"]);
     }
     // The first disk, the CD drives, the other disks: the order of their places on the
-    // controller (`storage::places`). A q35 machine whose first disk is on VirtIO leaves the
-    // places to QEMU, which takes them in this same order, as it always did.
+    // controller (`storage::places`). Each place is named, but the first port of a q35 machine
+    // whose first disk is on virtio: QEMU puts a device without one there, as such a machine
+    // always had its CD drive, and its saved state finds it. QEMU puts a second such device on
+    // that port's second unit, which AHCI has not.
     let (disk_places, cd_places) = storage::places(&hardware, &machine.disks, &machine.cds)
         .unwrap_or_else(|_| (vec![None; machine.disks.len()], Vec::new()));
-    let explicit = hardware.disk_bus != DiskBus::Virtio;
-    let place = |place: Option<Place>| place.filter(|_| explicit).map(Place::properties).unwrap_or_default();
+    let virtio = hardware.disk_bus == DiskBus::Virtio;
+    let place = |place: Option<Place>| {
+        place.filter(|place| !(virtio && *place == Place::Sata(0))).map(Place::properties).unwrap_or_default()
+    };
     let disk = |args: &mut Vec<String>, index: usize| {
         let disk = &machine.disks[index];
         let node = disk_node(index);
@@ -532,7 +536,8 @@ mod tests {
 
         let mut virtio = machine(None);
         virtio.cds.push(Cd { iso: None, drivers: true });
-        assert!(values(&super::args(&virtio, &host(true)), "-device").contains(&"ide-cd,id=drivers"));
+        // The second port named: QEMU on its own would take the first port's second unit.
+        assert!(values(&super::args(&virtio, &host(true)), "-device").contains(&"ide-cd,id=drivers,bus=ide.1"));
 
         // Without the drive the image is not attached even when it is there.
         let args = super::args(&machine(None), &with_image);
@@ -555,12 +560,12 @@ mod tests {
             "driver=file,node-name=disk2-file,filename=/srv/old.vdi,read-only=on",
             "driver=vdi,node-name=disk2,file=disk2-file,read-only=on",
         ]));
-        // A VirtIO first disk leaves the ports to QEMU, which takes them in this order.
+        // A virtio first disk leaves the first port to QEMU, as it always did.
         assert_eq!(values(&args, "-device")[..5], [
             "virtio-blk-pci,drive=disk,bootindex=1",
             "ide-cd,id=cdrom,drive=cd,bootindex=2",
-            "ide-cd,id=cdrom1,drive=cd1",
-            "ide-hd,drive=disk1",
+            "ide-cd,id=cdrom1,drive=cd1,bus=ide.1",
+            "ide-hd,drive=disk1,bus=ide.2",
             "virtio-blk-pci,drive=disk2",
         ]);
         // On SATA every place is named.
