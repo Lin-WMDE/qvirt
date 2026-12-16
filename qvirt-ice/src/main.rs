@@ -358,10 +358,9 @@ impl App {
         self.call(move |manager| call(manager, uuid), Message::Done)
     }
 
-    /// Changes the image in the machine's CD drive at once, a running machine's too; an empty
-    /// `iso` takes it out. The Overview follows on the daemon's `MachinesChanged`.
-    /// Puts `iso` into CD drive `index` of the machine `uuid` at once, empty for none: every
-    /// drive goes, as the Overview shows them, with that one changed.
+    /// Puts `iso` into CD drive `index` of the machine `uuid` at once, a running machine's too;
+    /// an empty `iso` takes the image out. Every drive goes, as the Overview shows them, with
+    /// that one changed; the Overview follows on the daemon's `MachinesChanged`.
     fn change_iso(&mut self, uuid: String, index: usize, iso: String) -> Task<Message> {
         let Some(mut cds) = self
             .storage

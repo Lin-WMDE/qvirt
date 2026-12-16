@@ -707,6 +707,19 @@ impl Manager {
             }
         }
 
+        // The cards are checked with the rest, before anything is done to an image.
+        let cards = match &changes.networks {
+            Some(infos) => {
+                let mut cards = cards_of(infos, &uuid)?;
+                follow_machine_model(&mut cards, machine.hardware.nic, hardware.nic);
+                if cards != machine.networks && state != State::Stopped {
+                    only_live_changes(&machine.networks, &cards).map_err(failed)?;
+                }
+                Some(cards)
+            }
+            None => None,
+        };
+
         for disk in planned.iter().flatten() {
             let path = disk.disk.path(&dir);
             if let Some(gib) = disk.make {
@@ -733,7 +746,7 @@ impl Manager {
         if hardware.tpm && !dir.join(machine::TPM_STATE).exists() {
             create_tpm_state(&dir)?;
         }
-        let old_nic = std::mem::replace(&mut machine.hardware, hardware).nic;
+        machine.hardware = hardware;
         if let Some(qmp) = &live {
             for (index, (was, cd)) in machine.cds.iter().zip(&cds).enumerate() {
                 if was.iso != cd.iso && !cd.drivers {
@@ -743,22 +756,17 @@ impl Manager {
         }
         machine.disks = disks;
         machine.cds = cds;
-        if let Some(infos) = &changes.networks {
-            let mut cards = cards_of(infos, &uuid)?;
-            follow_machine_model(&mut cards, old_nic, machine.hardware.nic);
-            if cards != machine.networks {
-                if state != State::Stopped {
-                    only_live_changes(&machine.networks, &cards).map_err(failed)?;
-                }
-                let before = std::mem::replace(&mut machine.networks, cards);
-                // A running QEMU takes the change only once the file surely takes it too: the
-                // two must not part.
-                machine.to_toml().map_err(|error| failed(format!("the machine cannot be written: {error}")))?;
-                if let Some(qmp) = &live {
-                    for (index, (old, new)) in before.iter().zip(&machine.networks).enumerate() {
-                        let capture = self.shared.dirs.capture(&uuid, index);
-                        apply_network(qmp, index, old, new, &capture).await.map_err(failed)?;
-                    }
+        if let Some(cards) = cards
+            && cards != machine.networks
+        {
+            let before = std::mem::replace(&mut machine.networks, cards);
+            // A running QEMU takes the change only once the file surely takes it too: the two
+            // must not part.
+            machine.to_toml().map_err(|error| failed(format!("the machine cannot be written: {error}")))?;
+            if let Some(qmp) = &live {
+                for (index, (old, new)) in before.iter().zip(&machine.networks).enumerate() {
+                    let capture = self.shared.dirs.capture(&uuid, index);
+                    apply_network(qmp, index, old, new, &capture).await.map_err(failed)?;
                 }
             }
         }
@@ -1470,7 +1478,8 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
         }
         let path = PathBuf::from(&info.file);
         if let Some(kept) = machine.disks.iter().find(|disk| disk.path(&dir) == path) {
-            // A size that cannot be read is no size to compare with: the disk stays as it is.
+            // A size that cannot be read is no size to compare with, and a size of 0 none to
+            // change to: the disk stays as it is.
             let (now, _) = disk_sizes(&path).await;
             let grow = if now > 0 && info.size > now {
                 if !kept.format.grows() {
@@ -1480,7 +1489,7 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
                     return Err(failed(format!("disk {number}: a disk has {MAX_GIB} GiB at most")));
                 }
                 Some(info.size)
-            } else if now > 0 && info.size < now {
+            } else if now > 0 && info.size > 0 && info.size < now {
                 return Err(failed(format!("disk {number} only grows: it has {} GiB", now / GIB)));
             } else {
                 None

@@ -24,9 +24,9 @@ pub struct MachineStats {
 
 /// The names `DriveActivity` gives a machine's drives.
 pub mod drive {
-    /// The machine's disk.
+    /// The machine's disks together.
     pub const DISK: &str = "disk";
-    /// The CD drive with the installation image.
+    /// The machine's CD drives together, the drivers drive apart.
     pub const CD: &str = "cd";
     /// The virtio-win drivers drive.
     pub const DRIVERS: &str = "drivers";

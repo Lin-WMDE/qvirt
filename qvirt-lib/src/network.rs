@@ -130,8 +130,7 @@ impl Forward {
 
 /// One network card: the `[network]` table of `machine.toml`, or one of its `[[network]]` tables
 /// when the machine has several. A machine made before it has one and reads as NAT on slirp's own
-/// network, cable in, nothing recorded. The forwards come last: TOML writes plain values before an
-/// array of tables, and a value after it fails to serialize.
+/// network, cable in, nothing recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Network {

@@ -275,7 +275,7 @@ pub struct DiskInfo {
     /// The [`DiskBus`] the disk is on.
     pub bus: String,
     pub read_only: bool,
-    /// The size the guest sees, in bytes; a larger one grows the disk.
+    /// The size the guest sees, in bytes; a larger one grows the disk, 0 leaves it as it is.
     pub size: u64,
     /// What the image takes on the host, in bytes.
     pub used: u64,
