@@ -19,6 +19,8 @@ pub struct Console {
     pub display: Arc<Display>,
     /// The last frame drawn and its size in guest pixels.
     pub image: Option<(image::Handle, u32, u32)>,
+    /// The frame before `image`, of the same size, drawn under it: see [`Console::layers`].
+    previous: Option<image::Handle>,
     /// The pointer is over the guest's frame: buttons go to the guest only then.
     pub pointer_inside: bool,
     /// Keys the guest has seen pressed and not yet released.
@@ -32,20 +34,38 @@ impl Console {
             name,
             display,
             image: None,
+            previous: None,
             pointer_inside: false,
             held: HashSet::new(),
         }
     }
 
-    /// Takes the frame from the display if it changed.
+    /// Takes the frame from the display if it changed. The frame before stays under it, unless
+    /// the guest's screen changed its size: then it would show round the new one's edges.
     pub fn refresh(&mut self) {
         if let Some(frame) = self.display.take_frame() {
+            self.previous = self
+                .image
+                .take()
+                .filter(|(_, width, height)| (*width, *height) == (frame.width, frame.height))
+                .map(|(handle, _, _)| handle);
             self.image = Some((
                 image::Handle::from_rgba(frame.width, frame.height, frame.rgba),
                 frame.width,
                 frame.height,
             ));
         }
+    }
+
+    /// The frames to draw one over the other, the one before first. iced puts a picture of more
+    /// than 2 MiB on the GPU in the background and draws nothing in its place until then; a
+    /// guest's frame is larger, and alone it would blink out at every change. Under it the frame
+    /// before shows until the new one is there.
+    pub fn layers(&self) -> Vec<image::Handle> {
+        let Some((current, _, _)) = &self.image else {
+            return Vec::new();
+        };
+        self.previous.iter().chain([current]).cloned().collect()
     }
 
     pub fn key(&mut self, physical: key::Physical, pressed: bool) {

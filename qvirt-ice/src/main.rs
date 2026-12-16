@@ -99,7 +99,7 @@ enum Screen {
     Closed,
     /// `OpenDisplay` is under way for this machine.
     Opening(String),
-    Embedded(Console),
+    Embedded(Box<Console>),
     /// It is in this window of its own.
     Detached(window::Id),
 }
@@ -552,14 +552,14 @@ impl App {
             return None;
         }
         match &mut self.screen {
-            Screen::Embedded(console) => Some(console),
+            Screen::Embedded(console) => Some(console.as_mut()),
             _ => None,
         }
     }
 
     fn embedded(&mut self) -> Option<&mut Console> {
         match &mut self.screen {
-            Screen::Embedded(console) => Some(console),
+            Screen::Embedded(console) => Some(console.as_mut()),
             _ => None,
         }
     }
@@ -567,7 +567,7 @@ impl App {
     /// The selected machine's screen, wherever it is.
     fn selected_console(&self) -> Option<&Console> {
         match &self.screen {
-            Screen::Embedded(console) => Some(console),
+            Screen::Embedded(console) => Some(console.as_ref()),
             Screen::Detached(id) => self.windows.get(id),
             _ => None,
         }
@@ -597,7 +597,7 @@ impl App {
         };
         let (id, open) = window::open(CONSOLE_WINDOW.settings(APP_ID));
         let _ = self.set_window_title(console.name.clone(), id);
-        self.windows.insert(id, console);
+        self.windows.insert(id, *console);
         self.screen = Screen::Detached(id);
         open.map(|_| cosmic::action::none())
     }
@@ -792,7 +792,7 @@ impl App {
                             .iter()
                             .find(|machine| machine.uuid == uuid)
                             .map_or_else(|| uuid.clone(), |machine| machine.name.clone());
-                        self.screen = Screen::Embedded(Console::new(uuid, name, display));
+                        self.screen = Screen::Embedded(Box::new(Console::new(uuid, name, display)));
                     }
                     // Opened for a machine no longer shown: dropping it closes the connection.
                     Ok(_) => {}
@@ -1096,7 +1096,7 @@ impl App {
                             && self.section == Section::Screen;
                         self.screen = if fits {
                             console.pointer_inside = false;
-                            Screen::Embedded(console)
+                            Screen::Embedded(Box::new(console))
                         } else {
                             Screen::Closed
                         };

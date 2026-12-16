@@ -307,21 +307,28 @@ impl App {
         let alive = state.is_some_and(State::alive);
         let frame = self
             .selected_console()
-            .and_then(|console| console.image.as_ref())
-            .filter(|_| alive);
+            .filter(|_| alive)
+            .map(Console::layers)
+            .filter(|layers| !layers.is_empty());
         let saved = self
             .screenshot
             .as_ref()
             .filter(|(of, _)| state == Some(State::Saved) && *of == machine.uuid)
-            .map(|(_, handle)| handle);
+            .map(|(_, handle)| vec![handle.clone()]);
         // The screen on black, as the guest draws it.
-        let screen: Element<'a, Message> = if let Some(handle) = frame.map(|(handle, _, _)| handle).or(saved) {
-            widget::container(
-                widget::image(handle.clone())
-                    .content_fit(ContentFit::Contain)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            )
+        let screen: Element<'a, Message> = if let Some(layers) = frame.or(saved) {
+            widget::container(layered(
+                layers
+                    .into_iter()
+                    .map(|handle| {
+                        widget::image(handle)
+                            .content_fit(ContentFit::Contain)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                    })
+                    .collect(),
+            ))
             .class(cosmic::theme::Container::custom(|_| cosmic::iced::widget::container::Style {
                 background: Some(Color::BLACK.into()),
                 ..cosmic::iced::widget::container::Style::default()
@@ -909,19 +916,27 @@ impl Target {
 
 /// The guest's frame scaled to fit with its proportions kept, and the pointer over it.
 fn frame(console: &Console, target: Target) -> Element<'_, Message> {
-    let Some((handle, width, height)) = &console.image else {
+    let Some((_, width, height)) = &console.image else {
         return centered(vec![widget::text::body(fl!("waiting-screen")).into()]);
     };
-    let (handle, width, height) = (handle.clone(), *width, *height);
+    let (layers, width, height) = (console.layers(), *width, *height);
     widget::responsive(move |size| {
         // reason: frame sizes of a few thousand pixels are exact in f32.
         #[allow(clippy::cast_precision_loss)]
         let (width, height) = (width as f32, height as f32);
         let scale = (size.width / width).min(size.height / height);
-        let image = widget::image(handle.clone())
-            .width(width * scale)
-            .height(height * scale)
-            .content_fit(ContentFit::Fill);
+        let image = layered(
+            layers
+                .iter()
+                .map(|handle| {
+                    widget::image(handle.clone())
+                        .width(width * scale)
+                        .height(height * scale)
+                        .content_fit(ContentFit::Fill)
+                        .into()
+                })
+                .collect(),
+        );
         // No `on_enter`: the move that brings the pointer in would publish only it and not the
         // position, and a click right after would land where the guest's pointer was before.
         // A move over the picture says the pointer is inside.
@@ -935,6 +950,12 @@ fn frame(console: &Console, target: Target) -> Element<'_, Message> {
         widget::container(area).center(Length::Fill).into()
     })
     .into()
+}
+
+/// Pictures one over the other, the first under the rest and giving the size: a guest's frame
+/// over the one before it (`Console::layers`).
+fn layered(layers: Vec<Element<'_, Message>>) -> Element<'_, Message> {
+    cosmic::iced::widget::Stack::with_children(layers).into()
 }
 
 fn centered(children: Vec<Element<'_, Message>>) -> Element<'_, Message> {
