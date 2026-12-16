@@ -33,12 +33,10 @@ pub struct Host<'a> {
     pub qga: &'a Path,
     /// The virtio-win image, for a machine with the drivers drive, once it is downloaded.
     pub drivers: Option<&'a Path>,
-    /// The socket QEMU sends an internal network's frames from.
-    pub net_socket: &'a Path,
-    /// The switch socket of the machine's internal network.
-    pub hub: &'a Path,
-    /// Where the card's traffic goes while it is recorded.
-    pub capture: &'a Path,
+    /// The machine's runtime directory, with its cards' internal network sockets.
+    pub runtime: &'a Path,
+    /// The directory of the internal networks' switch sockets.
+    pub hubs: &'a Path,
 }
 
 /// The arguments after the binary.
@@ -147,9 +145,12 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         push(&["-device", &format!("ide-cd,id={DRIVERS}{drivers_medium}{drivers_place}")]);
     }
 
-    if let Some(netdev) = netdev(&machine.network, host) {
+    for (index, card) in machine.networks.iter().enumerate() {
+        let Some(netdev) = netdev(card, index, host) else {
+            continue;
+        };
         push(&["-netdev", &netdev]);
-        let nic = match hardware.nic {
+        let nic = match card.nic.unwrap_or(hardware.nic) {
             Nic::Virtio => "virtio-net-pci",
             Nic::E1000e => "e1000e",
             Nic::E1000 => "e1000",
@@ -157,10 +158,10 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
             Nic::Pcnet => "pcnet",
         };
         // No boot ROM, so the firmware does not try the network.
-        let mac = machine.network.mac(&machine.uuid);
-        push(&["-device", &format!("{nic},netdev={NETDEV},romfile=,mac={mac}")]);
-        if machine.network.capture {
-            push(&["-object", &capture_object(host.capture)]);
+        let mac = card.mac_for(&machine.uuid, index);
+        push(&["-device", &format!("{nic},netdev={},romfile=,mac={mac}", netdev_id(index))]);
+        if card.capture {
+            push(&["-object", &capture_object(index, &host.dir.join(crate::machine::capture_name(index)))]);
         }
     }
     push(&[
@@ -204,20 +205,27 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
 
 /// The disk's node name, which `query-blockstats` gives for it.
 pub const DISK_NODE: &str = "disk";
-/// The network card's backend, which `set_link`, `hostfwd_add` and the capture name.
-pub const NETDEV: &str = "net0";
-/// The capture filter's object id.
-pub const CAPTURE: &str = "capture";
+/// Card `index`'s backend id, which `set_link`, `hostfwd_add` and the capture name: `net0` for the
+/// first card, as before there were several, then `net1` and on.
+pub fn netdev_id(index: usize) -> String {
+    format!("net{index}")
+}
 
-/// The card's backend by the network's mode; `None` for a machine without a network card.
+/// Card `index`'s capture filter's object id: `capture` for the first card, then `capture1` and on.
+pub fn capture_id(index: usize) -> String {
+    if index == 0 { "capture".to_owned() } else { format!("capture{index}") }
+}
+
+/// Card `index`'s backend by its mode; `None` for a card without one.
 /// NAT is slirp in QEMU, its network given only when it is not slirp's own, so a machine that
 /// never changed it keeps the command line it always had. An internal network sends its frames
 /// from the machine's own socket to the network's switch in the daemon (`hub.rs`); a tunnel to
 /// its remote end over UDP.
-fn netdev(network: &Network, host: &Host) -> Option<String> {
+fn netdev(network: &Network, index: usize, host: &Host) -> Option<String> {
+    let id = netdev_id(index);
     match network.mode {
         Mode::Nat => {
-            let mut options = vec![format!("user,id={NETDEV}")];
+            let mut options = vec![format!("user,id={id}")];
             if !network.nat_net.is_empty() {
                 options.push(format!("net={}", network.nat_net));
             }
@@ -225,14 +233,14 @@ fn netdev(network: &Network, host: &Host) -> Option<String> {
             Some(options.join(","))
         }
         Mode::Internal => Some(format!(
-            "dgram,id={NETDEV},local.type=unix,local.path={},remote.type=unix,remote.path={}",
-            escape(&host.net_socket.to_string_lossy()),
-            escape(&host.hub.to_string_lossy())
+            "dgram,id={id},local.type=unix,local.path={},remote.type=unix,remote.path={}",
+            escape(&host.runtime.join(crate::machine::net_socket_name(index)).to_string_lossy()),
+            escape(&host.hubs.join(format!("{}.sock", network.internal)).to_string_lossy())
         )),
         Mode::Tunnel => {
             let (remote, remote_port) = parse_remote(&network.tunnel_remote)?;
             Some(format!(
-                "dgram,id={NETDEV},local.type=inet,local.host=0.0.0.0,local.port={},remote.type=inet,remote.host={remote},remote.port={remote_port}",
+                "dgram,id={id},local.type=inet,local.host=0.0.0.0,local.port={},remote.type=inet,remote.host={remote},remote.port={remote_port}",
                 network.tunnel_port
             ))
         }
@@ -240,9 +248,14 @@ fn netdev(network: &Network, host: &Host) -> Option<String> {
     }
 }
 
-/// The filter that writes the card's traffic to `file`, as `-object` takes it.
-pub fn capture_object(file: &Path) -> String {
-    format!("filter-dump,id={CAPTURE},netdev={NETDEV},file={}", escape(&file.to_string_lossy()))
+/// The filter that writes card `index`'s traffic to `file`, as `-object` takes it.
+pub fn capture_object(index: usize, file: &Path) -> String {
+    format!(
+        "filter-dump,id={},netdev={},file={}",
+        capture_id(index),
+        netdev_id(index),
+        escape(&file.to_string_lossy())
+    )
 }
 
 /// The CD drive's id, which QMP's medium commands name.
@@ -306,7 +319,7 @@ mod tests {
             os: String::new(),
             icon: String::new(),
             hardware: qvirt_lib::hardware::Hardware::default(),
-            network: qvirt_lib::network::Network::default(),
+            networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
@@ -321,7 +334,7 @@ mod tests {
             os: id.into(),
             machine_type: machine_type.into(),
             hardware: template.hardware,
-            network: qvirt_lib::network::Network::default(),
+            networks: vec![qvirt_lib::network::Network::default()],
             firmware: firmware.map(|code| Firmware { code: code.into(), code_format: "raw".into() }),
             ..machine(Some("/home/u/setup.iso"))
         }
@@ -337,9 +350,8 @@ mod tests {
             swtpm: Path::new("/run/user/1000/qvirt/0f4c/swtpm.sock"),
             qga: Path::new("/run/user/1000/qvirt/0f4c/qga.sock"),
             drivers: None,
-            net_socket: Path::new("/run/user/1000/qvirt/0f4c/net.sock"),
-            hub: Path::new("/run/user/1000/qvirt/net/lab.sock"),
-            capture: Path::new("/home/u/.qvirt/machines/0f4c/network.pcap"),
+            runtime: Path::new("/run/user/1000/qvirt/0f4c"),
+            hubs: Path::new("/run/user/1000/qvirt/net"),
         }
     }
 
@@ -499,7 +511,7 @@ mod tests {
         use qvirt_lib::network::{Forward, Mode, Network};
         let with = |network: Network| {
             let mut machine = machine(None);
-            machine.network = network;
+            machine.networks = vec![network];
             super::args(&machine, &host(true))
         };
         // A machine that never changed its network keeps slirp's own, with its own MAC.
@@ -542,10 +554,37 @@ mod tests {
         );
 
         // No network: neither a backend nor a card, and nothing to record.
-        let none = with(Network { mode: Mode::None, capture: true, ..Network::default() });
+        let mut bare = machine(None);
+        bare.networks.clear();
+        let none = super::args(&bare, &host(true));
         assert_eq!(values(&none, "-netdev"), [] as [&str; 0]);
         assert!(!values(&none, "-device").iter().any(|device| device.contains("netdev")));
         assert_eq!(values(&none, "-object"), [] as [&str; 0]);
+
+        // A second card is net1 with its own model, MAC, socket and record; the first keeps net0.
+        let mut two = machine(None);
+        two.networks.push(Network {
+            mode: Mode::Internal,
+            nic: Some(qvirt_lib::hardware::Nic::E1000e),
+            internal: "lab".into(),
+            capture: true,
+            ..Network::default()
+        });
+        let args = super::args(&two, &host(true));
+        let second_mac = qvirt_lib::network::default_mac_for(&two.uuid, 1);
+        assert_eq!(
+            values(&args, "-netdev"),
+            [
+                "user,id=net0",
+                "dgram,id=net1,local.type=unix,local.path=/run/user/1000/qvirt/0f4c/net1.sock,remote.type=unix,remote.path=/run/user/1000/qvirt/net/lab.sock",
+            ]
+        );
+        assert!(values(&args, "-device").contains(&"virtio-net-pci,netdev=net0,romfile=,mac=52:54:00:45:3a:84"));
+        assert!(values(&args, "-device").contains(&format!("e1000e,netdev=net1,romfile=,mac={second_mac}").as_str()));
+        assert_eq!(
+            values(&args, "-object"),
+            ["filter-dump,id=capture1,netdev=net1,file=/home/u/.qvirt/machines/0f4c/network-2.pcap"]
+        );
 
         let mut pcnet = machine(None);
         pcnet.hardware.nic = qvirt_lib::hardware::Nic::Pcnet;

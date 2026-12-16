@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use qvirt_lib::hardware::{Conflict, Hardware};
+use qvirt_lib::hardware::{Conflict, Hardware, Nic};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::{MachineChanges, MachineDetails};
 
@@ -24,7 +24,7 @@ struct Machine {
     cpus: u32,
     disk_gib: u32,
     hardware: Hardware,
-    network: NetworkFields,
+    networks: Vec<NetworkFields>,
 }
 
 /// A port forward as typed.
@@ -58,10 +58,11 @@ impl ForwardRow {
     }
 }
 
-/// The network as fields: the values `MachineNetwork` gives, the numbers as text.
+/// One network card as fields: the values `MachineNetworks` gives, the numbers as text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkFields {
     pub mode: Mode,
+    pub nic: Nic,
     pub nat_net: String,
     pub forwards: Vec<ForwardRow>,
     pub internal: String,
@@ -77,6 +78,7 @@ impl NetworkFields {
     fn of(info: &NetworkInfo) -> Self {
         Self {
             mode: Mode::parse(&info.mode).unwrap_or_default(),
+            nic: Nic::parse(&info.nic).unwrap_or_default(),
             nat_net: info.nat_net.clone(),
             forwards: info.forwards.iter().map(ForwardRow::of).collect(),
             internal: info.internal.clone(),
@@ -87,13 +89,36 @@ impl NetworkFields {
             capture: info.capture,
         }
     }
+
+    /// The card as `UpdateMachine` takes it, or `None` while a port or a forward is not a value.
+    fn info(&self) -> Option<NetworkInfo> {
+        let tunnel_port = match self.tunnel_port.trim() {
+            "" => 0,
+            port => port.parse().ok()?,
+        };
+        Some(NetworkInfo {
+            mode: self.mode.as_str().to_owned(),
+            nic: self.nic.as_str().to_owned(),
+            nat_net: self.nat_net.trim().to_owned(),
+            forwards: self.forwards.iter().map(ForwardRow::forward).collect::<Option<_>>()?,
+            internal: self.internal.trim().to_owned(),
+            tunnel_port,
+            tunnel_remote: self.tunnel_remote.trim().to_owned(),
+            mac: self.mac.trim().to_owned(),
+            link: self.link,
+            capture: self.capture,
+            capture_file: String::new(),
+        })
+    }
 }
 
-/// One change to the network fields.
+/// One change to a card's fields.
 #[derive(Clone, Debug)]
 pub enum NetworkEdit {
     /// A position in `Mode::ALL`.
     Mode(usize),
+    /// A position in `Nic::ALL`.
+    Nic(usize),
     NatNet(String),
     Internal(String),
     TunnelPort(String),
@@ -116,6 +141,11 @@ impl NetworkEdit {
             Self::Mode(index) => {
                 if let Some(mode) = Mode::ALL.get(index) {
                     fields.mode = *mode;
+                }
+            }
+            Self::Nic(index) => {
+                if let Some(nic) = Nic::ALL.get(index) {
+                    fields.nic = *nic;
                 }
             }
             Self::NatNet(text) => fields.nat_net = text,
@@ -168,16 +198,19 @@ pub enum Device {
     Cd,
     /// The virtio-win drivers drive.
     Drivers,
-    Network,
+    /// The network card of this position, from 0.
+    Network(usize),
     Video,
     Usb,
     Tpm,
 }
 
 impl Device {
-    /// The devices a machine may have or not, in the order the Add menu lists them; it always
-    /// has the others.
-    pub const OPTIONAL: [Device; 3] = [Device::Network, Device::Drivers, Device::Tpm];
+    /// A device the machine may have or not: the network cards, the drivers drive, the TPM; it
+    /// always has the others.
+    pub fn optional(self) -> bool {
+        matches!(self, Device::Network(_) | Device::Drivers | Device::Tpm)
+    }
 }
 
 pub struct SettingsForm {
@@ -193,9 +226,10 @@ pub struct SettingsForm {
     pub cpus: String,
     pub disk_gib: String,
     pub hardware: Hardware,
-    pub network: NetworkFields,
-    /// Where the traffic goes while it is recorded.
-    pub capture_file: String,
+    /// The network cards in order.
+    pub networks: Vec<NetworkFields>,
+    /// Where each card of the machine records its traffic.
+    pub capture_files: Vec<String>,
     /// `UpdateMachine` is under way.
     pub busy: bool,
     /// The icon popup is open.
@@ -221,9 +255,9 @@ pub enum Invalid {
 }
 
 impl SettingsForm {
-    /// The fields of a machine; `name` and `icon` come from the list, the network from
-    /// `MachineNetwork`, the rest from its details.
-    pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails, network: &NetworkInfo) -> Self {
+    /// The fields of a machine; `name` and `icon` come from the list, the cards from
+    /// `MachineNetworks`, the rest from its details.
+    pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails, networks: &[NetworkInfo]) -> Self {
         let machine = Machine {
             name,
             group: details.group.clone(),
@@ -233,7 +267,7 @@ impl SettingsForm {
             cpus: details.cpus,
             disk_gib: u32::try_from(details.disk_bytes.div_ceil(GIB)).unwrap_or(u32::MAX),
             hardware: names::details_hardware(details),
-            network: NetworkFields::of(network),
+            networks: networks.iter().map(NetworkFields::of).collect(),
         };
         let mut settings = Self {
             uuid,
@@ -245,8 +279,8 @@ impl SettingsForm {
             cpus: String::new(),
             disk_gib: String::new(),
             hardware: Hardware::default(),
-            network: machine.network.clone(),
-            capture_file: network.capture_file.clone(),
+            networks: machine.networks.clone(),
+            capture_files: networks.iter().map(|info| info.capture_file.clone()).collect(),
             busy: false,
             icon_picker: false,
             device_menu: false,
@@ -267,7 +301,7 @@ impl SettingsForm {
         self.cpus = machine.cpus.to_string();
         self.disk_gib = machine.disk_gib.to_string();
         self.hardware = machine.hardware;
-        self.network = machine.network.clone();
+        self.networks.clone_from(&machine.networks);
     }
 
     /// What differs from the machine, or why the fields cannot go as they are. Nothing that
@@ -316,43 +350,21 @@ impl SettingsForm {
         Ok(changes)
     }
 
-    /// The network's part of `changes`. The fields are checked as the daemon checks them; a MAC
-    /// address left empty is the machine's own default.
+    /// The network's part of `changes`: every card, when one of them differs. The cards are
+    /// checked as the daemon checks them; a MAC address left empty is the card's own default.
     fn network_changes(&self, changes: &mut MachineChanges) -> Result<(), Invalid> {
-        let (new, old) = (&self.network, &self.machine.network);
-        let forwards: Vec<Forward> = new.forwards.iter().map(ForwardRow::forward).collect::<Option<_>>().ok_or(Invalid::Network)?;
-        let tunnel_port = match new.tunnel_port.trim() {
-            "" => 0,
-            port => port.parse().map_err(|_| Invalid::Network)?,
-        };
-        let mac = new.mac.trim();
-        let mac = if mac.is_empty() {
-            network::default_mac(&self.uuid)
-        } else {
-            network::parse_mac(mac).ok_or(Invalid::Network)?
-        };
-        let checked = Network {
-            mode: new.mode,
-            nat_net: new.nat_net.trim().to_owned(),
-            forwards: forwards.clone(),
-            internal: new.internal.trim().to_owned(),
-            tunnel_port,
-            tunnel_remote: new.tunnel_remote.trim().to_owned(),
-            mac: mac.clone(),
-            link: new.link,
-            capture: new.capture,
-        };
-        checked.check().map_err(|_| Invalid::Network)?;
-        let old_forwards: Vec<Forward> = old.forwards.iter().filter_map(ForwardRow::forward).collect();
-        changes.network = (new.mode != old.mode).then(|| new.mode.as_str().to_owned());
-        changes.nat_net = (checked.nat_net != old.nat_net).then(|| checked.nat_net.clone());
-        changes.forwards = (forwards != old_forwards).then_some(forwards);
-        changes.internal = (checked.internal != old.internal).then(|| checked.internal.clone());
-        changes.tunnel_port = (new.tunnel_port.trim() != old.tunnel_port).then_some(tunnel_port);
-        changes.tunnel_remote = (checked.tunnel_remote != old.tunnel_remote).then(|| checked.tunnel_remote.clone());
-        changes.mac = (mac != old.mac).then(|| if mac == network::default_mac(&self.uuid) { String::new() } else { mac });
-        changes.link = (new.link != old.link).then_some(new.link);
-        changes.capture = (new.capture != old.capture).then_some(new.capture);
+        let infos: Vec<NetworkInfo> = self.networks.iter().map(NetworkFields::info).collect::<Option<_>>().ok_or(Invalid::Network)?;
+        let cards: Vec<Network> = infos
+            .iter()
+            .enumerate()
+            .map(|(index, info)| info.to_card(&self.uuid, index))
+            .collect::<Result<_, _>>()
+            .map_err(|_| Invalid::Network)?;
+        network::check_cards(&cards, &self.uuid).map_err(|_| Invalid::Network)?;
+        let before: Vec<NetworkInfo> = self.machine.networks.iter().filter_map(NetworkFields::info).collect();
+        if infos != before {
+            changes.networks = Some(infos);
+        }
         Ok(())
     }
 
@@ -365,12 +377,10 @@ impl SettingsForm {
             Device::Disk,
             Device::Cd,
             Device::Drivers,
-            Device::Network,
-            Device::Video,
-            Device::Usb,
-            Device::Tpm,
         ]
         .into_iter()
+        .chain((0..self.networks.len()).map(Device::Network))
+        .chain([Device::Video, Device::Usb, Device::Tpm])
         .filter(|device| self.has(*device))
         .collect()
     }
@@ -378,27 +388,62 @@ impl SettingsForm {
     pub fn has(&self, device: Device) -> bool {
         match device {
             Device::Drivers => self.hardware.drivers,
-            Device::Network => self.network.mode != Mode::None,
+            Device::Network(index) => index < self.networks.len(),
             Device::Tpm => self.hardware.tpm,
             _ => true,
         }
     }
 
-    /// Puts an optional device in: a network card on NAT, the drivers drive, a TPM.
+    /// What the Add menu offers, in its order: another network card while there are fewer than
+    /// `MAX_CARDS`, the drivers drive and the TPM while there are none.
+    pub fn addable(&self) -> Vec<Device> {
+        let mut addable = Vec::new();
+        if self.networks.len() < network::MAX_CARDS {
+            addable.push(Device::Network(self.networks.len()));
+        }
+        addable.extend([Device::Drivers, Device::Tpm].into_iter().filter(|device| !self.has(*device)));
+        addable
+    }
+
+    /// Puts an optional device in: a network card after the others, on NAT with the machine's
+    /// model and a MAC address of its own that no other card has, so it keeps it when cards
+    /// before it go; the drivers drive; a TPM.
     pub fn add(&mut self, device: Device) {
         match device {
             Device::Drivers => self.hardware.drivers = true,
-            Device::Network if self.network.mode == Mode::None => self.network.mode = Mode::Nat,
+            Device::Network(_) if self.networks.len() < network::MAX_CARDS => {
+                let taken: Vec<String> = self.networks.iter().map(|card| card.mac.to_ascii_lowercase()).collect();
+                // Of MAX_CARDS + 1 candidates at most MAX_CARDS are taken.
+                let first = self.networks.len();
+                let mac = (first..=first + network::MAX_CARDS)
+                    .map(|index| network::default_mac_for(&self.uuid, index))
+                    .find(|mac| !taken.contains(mac))
+                    .unwrap_or_default();
+                self.networks.push(NetworkFields {
+                    mode: Mode::Nat,
+                    nic: self.hardware.nic,
+                    nat_net: network::DEFAULT_NAT_NET.to_owned(),
+                    forwards: Vec::new(),
+                    internal: String::new(),
+                    tunnel_port: String::new(),
+                    tunnel_remote: String::new(),
+                    mac,
+                    link: true,
+                    capture: false,
+                });
+            }
             Device::Tpm => self.hardware.tpm = true,
             _ => {}
         }
     }
 
-    /// Takes an optional device out; the network card's other values stay for when it comes back.
+    /// Takes an optional device out; the cards after a removed one move up a place.
     pub fn remove(&mut self, device: Device) {
         match device {
             Device::Drivers => self.hardware.drivers = false,
-            Device::Network => self.network.mode = Mode::None,
+            Device::Network(index) if index < self.networks.len() => {
+                self.networks.remove(index);
+            }
             Device::Tpm => self.hardware.tpm = false,
             _ => {}
         }
@@ -421,6 +466,7 @@ mod tests {
     fn network() -> NetworkInfo {
         NetworkInfo {
             mode: "nat".into(),
+            nic: "virtio".into(),
             nat_net: "10.0.2.0/24".into(),
             forwards: vec![Forward::parse("2222:22").unwrap()],
             mac: default_mac("u"),
@@ -455,7 +501,7 @@ mod tests {
 
     #[test]
     fn only_what_differs_is_sent() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "distributor-logo".into(), &details(), &network());
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "distributor-logo".into(), &details(), &[network()]);
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
         assert!(!settings.dirty());
         settings.memory_mib = "4096".into();
@@ -480,7 +526,7 @@ mod tests {
 
     #[test]
     fn a_disk_does_not_shrink_and_uefi_needs_no_ide() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &network());
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()]);
         settings.disk_gib = "10".into();
         assert_eq!(settings.changes(), Err(Invalid::Shrink));
         settings.disk_gib = "20".into();
@@ -492,72 +538,64 @@ mod tests {
 
     #[test]
     fn the_network_sends_what_differs_and_checks_it() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &network());
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()]);
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
-        NetworkEdit::AddForward.apply(&mut settings.network);
+        let card = |settings: &mut SettingsForm, edit: NetworkEdit| edit.apply(&mut settings.networks[0]);
+        card(&mut settings, NetworkEdit::AddForward);
         // A new rule waits for its ports.
         assert_eq!(settings.changes(), Err(Invalid::Network));
-        NetworkEdit::ForwardHostPort(1, "3389".into()).apply(&mut settings.network);
-        NetworkEdit::ForwardGuestPort(1, "3389".into()).apply(&mut settings.network);
-        NetworkEdit::ForwardProtocol(1, 1).apply(&mut settings.network);
-        NetworkEdit::Link(false).apply(&mut settings.network);
-        assert_eq!(
-            settings.changes(),
-            Ok(MachineChanges {
-                forwards: Some(vec![Forward::parse("2222:22").unwrap(), Forward::parse("udp:3389:3389").unwrap()]),
-                link: Some(false),
-                ..MachineChanges::default()
-            })
-        );
+        card(&mut settings, NetworkEdit::ForwardHostPort(1, "3389".into()));
+        card(&mut settings, NetworkEdit::ForwardGuestPort(1, "3389".into()));
+        card(&mut settings, NetworkEdit::ForwardProtocol(1, 1));
+        card(&mut settings, NetworkEdit::Link(false));
+        let sent = settings.changes().unwrap().networks.unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].forwards, [Forward::parse("2222:22").unwrap(), Forward::parse("udp:3389:3389").unwrap()]);
+        assert!(!sent[0].link);
         // A second rule on the same port is refused, as the daemon refuses it.
-        NetworkEdit::ForwardProtocol(1, 0).apply(&mut settings.network);
-        NetworkEdit::ForwardHostPort(1, "2222".into()).apply(&mut settings.network);
+        card(&mut settings, NetworkEdit::ForwardProtocol(1, 0));
+        card(&mut settings, NetworkEdit::ForwardHostPort(1, "2222".into()));
         assert_eq!(settings.changes(), Err(Invalid::Network));
         settings.reset();
 
-        // The internal network needs a name; the MAC address emptied is the machine's own again.
-        NetworkEdit::Mode(1).apply(&mut settings.network);
+        // The internal network needs a name; the model and the MAC address go as typed.
+        card(&mut settings, NetworkEdit::Mode(1));
         assert_eq!(settings.changes(), Err(Invalid::Network));
-        NetworkEdit::Internal(" lab ".into()).apply(&mut settings.network);
-        NetworkEdit::Mac(String::new()).apply(&mut settings.network);
-        assert_eq!(
-            settings.changes(),
-            Ok(MachineChanges {
-                network: Some("internal".into()),
-                internal: Some("lab".into()),
-                ..MachineChanges::default()
-            })
-        );
-        NetworkEdit::Mac("52:54:00:AA:BB:CC".into()).apply(&mut settings.network);
-        assert_eq!(settings.changes().map(|changes| changes.mac), Ok(Some("52:54:00:aa:bb:cc".into())));
-        NetworkEdit::RemoveForward(0).apply(&mut settings.network);
-        assert_eq!(settings.changes().map(|changes| changes.forwards), Ok(Some(Vec::new())));
+        card(&mut settings, NetworkEdit::Internal(" lab ".into()));
+        card(&mut settings, NetworkEdit::Nic(4));
+        card(&mut settings, NetworkEdit::Mac("52:54:00:AA:BB:CC".into()));
+        let sent = settings.changes().unwrap().networks.unwrap();
+        assert_eq!((sent[0].mode.as_str(), sent[0].internal.as_str(), sent[0].nic.as_str()), ("internal", "lab", "pcnet"));
+        assert_eq!(sent[0].mac, "52:54:00:AA:BB:CC");
+        assert_eq!(settings.changes().map(|changes| changes.tpm), Ok(None));
     }
 
     #[test]
     fn optional_devices_come_and_go_in_the_fields() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &network());
-        let all = settings.devices();
-        assert!(!all.contains(&Device::Drivers) && !all.contains(&Device::Tpm) && all.contains(&Device::Network));
-        settings.add(Device::Tpm);
-        settings.add(Device::Drivers);
-        settings.remove(Device::Network);
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()]);
         assert_eq!(
             settings.devices(),
-            [Device::Memory, Device::Cpus, Device::Disk, Device::Cd, Device::Drivers, Device::Video, Device::Usb, Device::Tpm]
+            [Device::Memory, Device::Cpus, Device::Disk, Device::Cd, Device::Network(0), Device::Video, Device::Usb]
         );
-        assert_eq!(
-            settings.changes(),
-            Ok(MachineChanges {
-                tpm: Some(true),
-                drivers: Some(true),
-                network: Some("none".into()),
-                ..MachineChanges::default()
-            })
-        );
-        // The card comes back on NAT, its forwards kept.
-        settings.add(Device::Network);
-        assert_eq!(settings.changes().map(|changes| (changes.network, changes.forwards)), Ok((None, None)));
+        assert_eq!(settings.addable(), [Device::Network(1), Device::Drivers, Device::Tpm]);
+        settings.add(Device::Tpm);
+        settings.add(Device::Drivers);
+        settings.add(Device::Network(1));
+        // The new card is NAT with the machine's model and a MAC address the first does not have.
+        let second = &settings.networks[1];
+        assert_eq!((second.mode, second.nic), (qvirt_lib::network::Mode::Nat, qvirt_lib::hardware::Nic::Virtio));
+        assert_ne!(second.mac, settings.networks[0].mac);
+        assert_eq!(settings.addable(), [Device::Network(2)]);
+        let changes = settings.changes().unwrap();
+        assert_eq!((changes.tpm, changes.drivers), (Some(true), Some(true)));
+        assert_eq!(changes.networks.map(|cards| cards.len()), Some(2));
+        // The first card goes; the second moves up and keeps its MAC address.
+        let mac = settings.networks[1].mac.clone();
+        settings.remove(Device::Network(0));
+        assert_eq!(settings.networks.len(), 1);
+        assert_eq!(settings.networks[0].mac, mac);
+        settings.remove(Device::Network(0));
+        assert_eq!(settings.changes().unwrap().networks, Some(Vec::new()));
         // A device every machine has cannot go.
         settings.remove(Device::Disk);
         assert!(settings.devices().contains(&Device::Disk));

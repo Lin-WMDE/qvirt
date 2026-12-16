@@ -14,6 +14,7 @@ use cosmic::widget;
 use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
+use qvirt_lib::hardware::Nic;
 use qvirt_lib::network::{self, Mode};
 use qvirt_lib::stats::drive;
 use qvirt_lib::template;
@@ -284,9 +285,19 @@ impl App {
             facts(
                 fl!("group-devices"),
                 texts({
-                    let mut lines = vec![(fl!("field-nic"), names::nic(hardware.nic).to_owned())];
-                    if let Some(info) = &self.network {
-                        lines.extend(network_lines(info));
+                    let mut lines = Vec::new();
+                    if let Some(cards) = &self.networks {
+                        if cards.is_empty() {
+                            lines.push((fl!("field-network"), names::network_mode(Mode::None)));
+                        }
+                        for (index, info) in cards.iter().enumerate() {
+                            let label = if cards.len() > 1 {
+                                fl!("field-network-n", number = (index + 1).to_string())
+                            } else {
+                                fl!("field-network")
+                            };
+                            lines.extend(network_lines(info, label));
+                        }
                     }
                     lines.extend([
                         (fl!("field-video"), names::video(hardware.video).to_owned()),
@@ -612,7 +623,7 @@ impl App {
             .map(|each| {
                 sidebar::entry_with_detail(
                     widget::icon::from_name(device_icon(*each)).handle(),
-                    device_name(*each),
+                    device_name(*each, settings.networks.len()),
                     self.device_detail(settings, *each),
                     *each == device,
                     Message::Device(*each),
@@ -620,7 +631,7 @@ impl App {
             })
             .collect();
         // Add offers what the machine lacks, opening upwards from the bottom of the list.
-        let addable: Vec<Device> = Device::OPTIONAL.into_iter().filter(|each| !settings.has(*each)).collect();
+        let addable = settings.addable();
         let mut add = widget::popover(
             widget::button::standard(fl!("device-add"))
                 .on_press_maybe((hardware_free && !addable.is_empty()).then_some(Message::DeviceMenu(!settings.device_menu))),
@@ -634,7 +645,7 @@ impl App {
                         widget::row::with_children(vec![
                             widget::icon::from_name(device_icon(*each)).size(LINE_ICON).into(),
                             widget::column::with_children(vec![
-                                widget::text::body(device_name(*each)).into(),
+                                widget::text::body(device_name(*each, 1)).into(),
                                 widget::text::caption(device_hint(*each)).into(),
                             ])
                             .spacing(spacing.space_xxxs)
@@ -660,7 +671,7 @@ impl App {
                 .on_close(Message::DeviceMenu(false));
         }
         let remove = widget::button::standard(fl!("device-remove"))
-            .on_press_maybe((hardware_free && Device::OPTIONAL.contains(&device)).then_some(Message::RemoveDevice));
+            .on_press_maybe((hardware_free && device.optional()).then_some(Message::RemoveDevice));
         let list = widget::column::with_children(vec![
             widget::scrollable(widget::column::with_children(rows).spacing(spacing.space_xxxs).padding(spacing.space_xs))
                 .height(Length::Fill)
@@ -702,12 +713,15 @@ impl App {
                 |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
             ),
             Device::Drivers => drivers_text(self.drivers.as_ref()),
-            Device::Network => {
-                let mode = match settings.network.mode {
-                    Mode::Internal => fl!("network-summary-internal", name = settings.network.internal.trim().to_owned()),
+            Device::Network(card) => {
+                let Some(fields) = settings.networks.get(card) else {
+                    return String::new();
+                };
+                let mode = match fields.mode {
+                    Mode::Internal => fl!("network-summary-internal", name = fields.internal.trim().to_owned()),
                     mode => names::network_mode(mode),
                 };
-                format!("{}, {mode}", names::nic(settings.hardware.nic))
+                format!("{}, {mode}", names::nic(fields.nic))
             }
             Device::Video => names::video(settings.hardware.video).to_owned(),
             Device::Usb => names::usb(settings.hardware.usb).to_owned(),
@@ -735,7 +749,7 @@ impl App {
         let head: Element<'a, Message> = widget::row::with_children(vec![
             widget::icon::from_name(device_icon(device)).size(32).into(),
             widget::column::with_children(vec![
-                widget::text::title4(device_name(device)).into(),
+                widget::text::title4(device_name(device, settings.networks.len())).into(),
                 widget::text::body(self.device_detail(settings, device)).into(),
             ])
             .spacing(spacing.space_xxxs)
@@ -746,11 +760,11 @@ impl App {
         .into();
         let card = |title: String| widget::settings::section().title(title);
         let cards: Vec<widget::settings::Section<'a, Message>> = match device {
-            Device::Memory => vec![card(device_name(device)).add(widget::settings::item(
+            Device::Memory => vec![card(device_name(device, settings.networks.len())).add(widget::settings::item(
                 fl!("field-memory"),
                 input(&settings.memory_mib, Message::SettingsMemory),
             ))],
-            Device::Cpus => vec![card(device_name(device)).add(widget::settings::item(
+            Device::Cpus => vec![card(device_name(device, settings.networks.len())).add(widget::settings::item(
                 fl!("field-cpus"),
                 input(&settings.cpus, Message::SettingsCpus),
             ))],
@@ -798,10 +812,10 @@ impl App {
                 fl!("field-drivers-image"),
                 widget::text::body(drivers_text(self.drivers.as_ref())),
             ))],
-            Device::Network => network_sections(settings, stopped, idle, hardware(fields::Part::Nic)),
-            Device::Video => vec![card(device_name(device)).add(hardware(fields::Part::Video))],
-            Device::Usb => vec![card(device_name(device)).add(hardware(fields::Part::Usb))],
-            Device::Tpm => vec![card(device_name(device)).add(widget::settings::item(
+            Device::Network(card) => network_sections(settings, card, stopped, idle),
+            Device::Video => vec![card(device_name(device, settings.networks.len())).add(hardware(fields::Part::Video))],
+            Device::Usb => vec![card(device_name(device, settings.networks.len())).add(hardware(fields::Part::Usb))],
+            Device::Tpm => vec![card(device_name(device, settings.networks.len())).add(widget::settings::item(
                 fl!("field-tpm-kind"),
                 widget::text::body(fl!("device-tpm-detail")),
             ))],
@@ -1216,54 +1230,61 @@ fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<
 /// recording whenever nothing waits (`idle`), on a running machine at once on Apply. No network
 /// is the card removed, so the mode list holds the three modes with a card.
 #[allow(clippy::too_many_lines)] // three cards, field after field
-fn network_sections<'a>(
-    settings: &'a SettingsForm,
-    stopped: bool,
-    idle: bool,
-    nic: Element<'a, Message>,
-) -> Vec<widget::settings::Section<'a, Message>> {
+fn network_sections(settings: &SettingsForm, card: usize, stopped: bool, idle: bool) -> Vec<widget::settings::Section<'_, Message>> {
     let spacing = cosmic::theme::spacing();
-    let fields = &settings.network;
-    let edit = |edit: NetworkEdit| Message::SettingsNetwork(edit);
+    let Some(fields) = settings.networks.get(card) else {
+        return Vec::new();
+    };
+    let edit = move |edit: NetworkEdit| Message::SettingsNetwork(card, edit);
     // A text field, or the value as text where it cannot change now.
-    let field = |value: &String, free: bool, placeholder: String, width: f32, make: fn(String) -> NetworkEdit| -> Element<'static, Message> {
+    let field = move |value: &String, free: bool, placeholder: String, width: f32, make: fn(String) -> NetworkEdit| -> Element<'static, Message> {
         if free {
             widget::text_input(placeholder, value.clone())
-                .on_input(move |text| Message::SettingsNetwork(make(text)))
+                .on_input(move |text| Message::SettingsNetwork(card, make(text)))
                 .width(Length::Fixed(width))
                 .into()
         } else {
             widget::text::body(value.clone()).into()
         }
     };
-    let switch = |label: String, on: bool, make: fn(bool) -> NetworkEdit| {
+    let switch = move |label: String, on: bool, make: fn(bool) -> NetworkEdit| {
         let control: Element<'_, Message> = if idle {
-            widget::toggler(on).on_toggle(move |on| Message::SettingsNetwork(make(on))).into()
+            widget::toggler(on).on_toggle(move |on| Message::SettingsNetwork(card, make(on))).into()
         } else {
             widget::text::body(if on { fl!("on") } else { fl!("off") }).into()
         };
         widget::settings::item(label, control)
     };
+    let nic: Element<'_, Message> = if stopped {
+        widget::dropdown(
+            names::list(Nic::ALL, names::nic),
+            Nic::ALL.iter().position(|nic| *nic == fields.nic),
+            move |index| Message::SettingsNetwork(card, NetworkEdit::Nic(index)),
+        )
+        .into()
+    } else {
+        widget::text::body(names::nic(fields.nic)).into()
+    };
     let mut adapter = widget::settings::section()
         .title(fl!("group-adapter"))
-        .add(nic)
+        .add(widget::settings::item(fl!("field-nic"), nic))
         .add(widget::settings::item(
             fl!("field-mac"),
-            field(&fields.mac, stopped, network::default_mac(&settings.uuid), 160.0, NetworkEdit::Mac),
+            field(&fields.mac, stopped, network::default_mac_for(&settings.uuid, card), 160.0, NetworkEdit::Mac),
         ))
         .add(switch(fl!("field-link"), fields.link, NetworkEdit::Link))
         .add(switch(fl!("field-capture"), fields.capture, NetworkEdit::Capture));
     if fields.capture {
         adapter = adapter.add(widget::settings::item(
             fl!("field-capture-file"),
-            widget::text::caption(settings.capture_file.clone()),
+            widget::text::caption(settings.capture_files.get(card).cloned().unwrap_or_default()),
         ));
     }
     let with_card = [Mode::Nat, Mode::Internal, Mode::Tunnel];
     let modes: Vec<String> = with_card.iter().map(|mode| names::network_mode(*mode)).collect();
     let mode: Element<'_, Message> = if stopped {
         widget::dropdown(modes, with_card.iter().position(|mode| *mode == fields.mode), move |index| {
-            Message::SettingsNetwork(NetworkEdit::Mode(index))
+            Message::SettingsNetwork(card, NetworkEdit::Mode(index))
         })
         .into()
     } else {
@@ -1287,7 +1308,7 @@ fn network_sections<'a>(
                 let protocols = vec!["TCP", "UDP"];
                 let protocol: Element<'_, Message> = if idle {
                     widget::dropdown(protocols, Some(usize::from(row.udp)), move |protocol| {
-                        Message::SettingsNetwork(NetworkEdit::ForwardProtocol(index, protocol))
+                        Message::SettingsNetwork(card, NetworkEdit::ForwardProtocol(index, protocol))
                     })
                     .into()
                 } else {
@@ -1298,7 +1319,7 @@ fn network_sections<'a>(
                 let text = |value: &String, placeholder: String, width: f32, make: fn(usize, String) -> NetworkEdit| -> Element<'static, Message> {
                     if idle {
                         widget::text_input(placeholder, value.clone())
-                            .on_input(move |text| Message::SettingsNetwork(make(index, text)))
+                            .on_input(move |text| Message::SettingsNetwork(card, make(index, text)))
                             .width(Length::Fixed(width))
                             .into()
                     } else {
@@ -1402,15 +1423,17 @@ fn with_changes_bar<'a>(settings: &'a SettingsForm, body: Element<'a, Message>) 
     widget::column::with_children(page).into()
 }
 
-/// What a device is called in the Hardware list and its Add menu.
-fn device_name(device: Device) -> String {
+/// What a device is called in the Hardware list and its Add menu; network cards are numbered
+/// while there are `cards` > 1 of them.
+fn device_name(device: Device, cards: usize) -> String {
     match device {
+        Device::Network(card) if cards > 1 => fl!("device-network-n", number = (card + 1).to_string()),
         Device::Memory => fl!("device-memory"),
         Device::Cpus => fl!("device-cpus"),
         Device::Disk => fl!("device-disk"),
         Device::Cd => fl!("device-cd"),
         Device::Drivers => fl!("device-drivers"),
-        Device::Network => fl!("device-network"),
+        Device::Network(_) => fl!("device-network"),
         Device::Video => fl!("device-video"),
         Device::Usb => fl!("device-usb"),
         Device::Tpm => "TPM 2.0".to_owned(),
@@ -1420,7 +1443,7 @@ fn device_name(device: Device) -> String {
 /// The line under an optional device in the Add menu.
 fn device_hint(device: Device) -> String {
     match device {
-        Device::Network => fl!("device-network-hint"),
+        Device::Network(_) => fl!("device-network-hint"),
         Device::Drivers => fl!("device-drivers-hint"),
         Device::Tpm => fl!("device-tpm-hint"),
         _ => String::new(),
@@ -1434,27 +1457,28 @@ fn device_icon(device: Device) -> &'static str {
         Device::Cpus => "computer-chip-symbolic",
         Device::Disk => "drive-harddisk-symbolic",
         Device::Cd | Device::Drivers => "media-optical-symbolic",
-        Device::Network => "network-wired-symbolic",
+        Device::Network(_) => "network-wired-symbolic",
         Device::Video => "video-display-symbolic",
         Device::Usb => "media-removable-symbolic",
         Device::Tpm => "security-high-symbolic",
     }
 }
 
-/// The lines of the Overview's devices that tell the network: how the card is plugged in, its
-/// forwards, its MAC address and where its traffic goes.
-fn network_lines(info: &qvirt_lib::network::NetworkInfo) -> Vec<(String, String)> {
+/// The lines of the Overview's devices that tell one network card under `label`: its model and
+/// how it is plugged in, its forwards, its MAC address and where its traffic goes.
+fn network_lines(info: &qvirt_lib::network::NetworkInfo, label: String) -> Vec<(String, String)> {
     let mode = Mode::parse(&info.mode).unwrap_or_default();
     let mut summary = match mode {
         Mode::Nat => fl!("network-summary-nat", net = info.nat_net.clone()),
         Mode::Internal => fl!("network-summary-internal", name = info.internal.clone()),
         Mode::Tunnel => fl!("network-summary-tunnel", port = info.tunnel_port, remote = info.tunnel_remote.clone()),
-        Mode::None => return vec![(fl!("field-network"), names::network_mode(mode))],
+        Mode::None => names::network_mode(mode),
     };
     if !info.link {
         summary = format!("{summary}, {}", fl!("network-unplugged"));
     }
-    let mut lines = vec![(fl!("field-network"), summary)];
+    let nic = Nic::parse(&info.nic).map_or_else(|| info.nic.clone(), |nic| names::nic(nic).to_owned());
+    let mut lines = vec![(label, format!("{nic}, {summary}"))];
     if mode == Mode::Nat && !info.forwards.is_empty() {
         let forwards: Vec<String> = info
             .forwards

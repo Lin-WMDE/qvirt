@@ -146,7 +146,7 @@ pub enum Message {
     Tab(segmented_button::Entity),
     /// The details and the network, which come together. Boxed: they are many times the size of
     /// any other message.
-    Details(String, Result<Box<(MachineDetails, NetworkInfo)>, String>),
+    Details(String, Result<Box<(MachineDetails, Vec<NetworkInfo>)>, String>),
     Log(String, Result<Vec<String>, String>),
     RefreshLog,
     /// Time for the next reading of the load the Overview shows.
@@ -213,7 +213,8 @@ pub enum Message {
     SettingsIso(Option<PathBuf>),
     SettingsEject,
     SettingsHardware(fields::HardwareField),
-    SettingsNetwork(settings::NetworkEdit),
+    /// A change to the network card of this position.
+    SettingsNetwork(usize, settings::NetworkEdit),
     SettingsReset,
     SettingsApply,
     SettingsApplied(Result<(), String>),
@@ -278,8 +279,8 @@ struct App {
     /// The New dialog opens in the expert mode: the mode it was last left in, while QVirt runs.
     expert_mode: bool,
     details: Option<(String, MachineDetails)>,
-    /// The selected machine's network, loaded with its details.
-    network: Option<NetworkInfo>,
+    /// The selected machine's network cards, loaded with its details.
+    networks: Option<Vec<NetworkInfo>>,
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
@@ -370,8 +371,8 @@ impl App {
         cosmic::task::future(async move {
             let details = async {
                 let details = manager.machine_details(&uuid).await?;
-                let network = manager.machine_network(&uuid).await?;
-                Ok::<_, zbus::Error>(Box::new((details, network)))
+                let networks = manager.machine_networks(&uuid).await?;
+                Ok::<_, zbus::Error>(Box::new((details, networks)))
             }
             .await
             .map_err(|error| describe(&error));
@@ -397,7 +398,7 @@ impl App {
         self.release_keyboard();
         self.selected = uuid;
         self.details = None;
-        self.network = None;
+        self.networks = None;
         self.settings = None;
         self.log = None;
         Task::batch([self.load_section(), self.sync_screen(), self.sync_title()])
@@ -806,7 +807,7 @@ impl App {
                 return Task::batch([self.load_section(), self.sync_screen()]);
             }
             Message::Details(uuid, Ok(loaded)) => {
-                let (details, network) = *loaded;
+                let (details, networks) = *loaded;
                 if self.selected.as_ref() == Some(&uuid) {
                     // The fields follow the machine unless someone is editing them.
                     let keep = self
@@ -818,10 +819,10 @@ impl App {
                             .selected_machine()
                             .map(|machine| (machine.name.clone(), machine.icon.clone()))
                             .unwrap_or_default();
-                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details, &network));
+                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details, &networks));
                     }
                     self.details = Some((uuid, details));
-                    self.network = Some(network);
+                    self.networks = Some(networks);
                 }
             }
             Message::Log(uuid, Ok(lines)) => {
@@ -1030,7 +1031,7 @@ impl App {
             }
             Message::RemoveDevice => {
                 if let Some(settings) = self.settings.as_mut()
-                    && settings::Device::OPTIONAL.contains(&self.device)
+                    && self.device.optional()
                 {
                     settings.remove(self.device);
                     self.device = settings::Device::Disk;
@@ -1067,9 +1068,9 @@ impl App {
                     settings.iso = None;
                 }
             }
-            Message::SettingsNetwork(edit) => {
-                if let Some(settings) = self.settings.as_mut() {
-                    edit.apply(&mut settings.network);
+            Message::SettingsNetwork(card, edit) => {
+                if let Some(fields) = self.settings.as_mut().and_then(|settings| settings.networks.get_mut(card)) {
+                    edit.apply(fields);
                 }
             }
             Message::SettingsHardware(field) => {
@@ -1334,7 +1335,7 @@ impl cosmic::Application for App {
             form: None,
             expert_mode: false,
             details: None,
-            network: None,
+            networks: None,
             log: None,
             monitor: Monitor::default(),
             guest: Guest::default(),

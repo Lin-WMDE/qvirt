@@ -10,12 +10,16 @@ use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 use zbus::Type;
 
+use crate::hardware::Nic;
+
 /// The NAT network slirp gives a guest when it is told nothing.
 pub const DEFAULT_NAT_NET: &str = "10.0.2.0/24";
 /// Where in the NAT network slirp's DHCP starts, and so the guest's address.
 const GUEST_OFFSET: u32 = 15;
 /// The longest name an internal network takes: it is part of a socket path.
 pub const NAME_MAX: usize = 32;
+/// The most network cards a machine has.
+pub const MAX_CARDS: usize = 8;
 
 /// What the machine's network card is plugged into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -124,13 +128,18 @@ impl Forward {
     }
 }
 
-/// The `[network]` table of `machine.toml`. A machine made before it has none and reads as NAT
-/// on slirp's own network, cable in, nothing recorded. The forwards come last: TOML writes plain
-/// values before an array of tables, and a value after it fails to serialize.
+/// One network card: the `[network]` table of `machine.toml`, or one of its `[[network]]` tables
+/// when the machine has several. A machine made before it has one and reads as NAT on slirp's own
+/// network, cable in, nothing recorded. The forwards come last: TOML writes plain values before an
+/// array of tables, and a value after it fails to serialize.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Network {
     pub mode: Mode,
+    /// The card's model; none for the `nic` of the machine's `[hardware]`, which a card made
+    /// before cards had their own model reads as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nic: Option<Nic>,
     /// The NAT network as `A.B.C.D/N`; empty for [`DEFAULT_NAT_NET`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub nat_net: String,
@@ -143,7 +152,7 @@ pub struct Network {
     /// The tunnel's remote end, `HOST:PORT`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub tunnel_remote: String,
-    /// The card's MAC address; empty for the one [`default_mac`] gives the machine.
+    /// The card's MAC address; empty for the one [`default_mac_for`] gives the card.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mac: String,
     /// The cable is in: the guest sees a link.
@@ -160,6 +169,7 @@ impl Default for Network {
     fn default() -> Self {
         Self {
             mode: Mode::Nat,
+            nic: None,
             nat_net: String::new(),
             internal: String::new(),
             tunnel_port: 0,
@@ -201,10 +211,16 @@ impl Network {
         if self.nat_net.is_empty() { DEFAULT_NAT_NET } else { &self.nat_net }
     }
 
-    /// The MAC address in effect for the machine `uuid`.
+    /// The MAC address in effect for the machine `uuid`'s first card.
     #[must_use]
     pub fn mac(&self, uuid: &str) -> String {
-        if self.mac.is_empty() { default_mac(uuid) } else { self.mac.clone() }
+        self.mac_for(uuid, 0)
+    }
+
+    /// The MAC address in effect for card `index` of the machine `uuid`.
+    #[must_use]
+    pub fn mac_for(&self, uuid: &str, index: usize) -> String {
+        if self.mac.is_empty() { default_mac_for(uuid, index) } else { self.mac.clone() }
     }
 
     /// Checks the values the mode uses and every value given at all.
@@ -285,6 +301,46 @@ pub fn default_mac(uuid: &str) -> String {
     format!("52:54:00:{a:02x}:{b:02x}:{c:02x}")
 }
 
+/// The MAC address card `index` has unless it was given one: the first card's is
+/// [`default_mac`], the others' are of the uuid and the card's number, as stable and as apart.
+#[must_use]
+pub fn default_mac_for(uuid: &str, index: usize) -> String {
+    if index == 0 { default_mac(uuid) } else { default_mac(&format!("{uuid}#{index}")) }
+}
+
+/// Checks a machine's cards together: their count, and what two of them cannot share - a forwarded
+/// host port, a tunnel port, a MAC address. Each card's own values are [`Network::check`]'s.
+///
+/// # Errors
+///
+/// What is wrong, in words for the daemon's refusal.
+pub fn check_cards(cards: &[Network], uuid: &str) -> Result<(), String> {
+    if cards.len() > MAX_CARDS {
+        return Err(format!("a machine has at most {MAX_CARDS} network cards"));
+    }
+    for (index, card) in cards.iter().enumerate() {
+        if card.mode == Mode::None {
+            return Err(format!("card {} has no mode: remove the card instead", index + 1));
+        }
+        card.check().map_err(|error| format!("card {}: {error}", index + 1))?;
+    }
+    let forwards: Vec<&Forward> = cards.iter().filter(|card| card.mode == Mode::Nat).flat_map(|card| &card.forwards).collect();
+    for (index, forward) in forwards.iter().enumerate() {
+        if forwards[..index].iter().any(|earlier| earlier.clashes(forward)) {
+            return Err(format!("port {} is forwarded by two cards", forward.host_side()));
+        }
+    }
+    let tunnels: Vec<u16> = cards.iter().filter(|card| card.mode == Mode::Tunnel).map(|card| card.tunnel_port).collect();
+    if tunnels.iter().enumerate().any(|(index, port)| tunnels[..index].contains(port)) {
+        return Err("two tunnels on one port".to_owned());
+    }
+    let macs: Vec<String> = cards.iter().enumerate().map(|(index, card)| card.mac_for(uuid, index)).collect();
+    if macs.iter().enumerate().any(|(index, mac)| macs[..index].contains(mac)) {
+        return Err("two cards with one MAC address".to_owned());
+    }
+    Ok(())
+}
+
 /// An internal network's name: 1 to [`NAME_MAX`] ASCII letters, digits, `-`, `_` and `.`, not
 /// starting with a dot.
 #[must_use]
@@ -305,11 +361,15 @@ pub fn parse_remote(text: &str) -> Option<(&str, u16)> {
     plain.then_some((host, port))
 }
 
-/// What `MachineNetwork` returns: `(ssa(ssqq)sqssbbs)`.
+/// One network card on the bus: `(sssa(ssqq)sqssbbs)`. `MachineNetworks` returns one a card with
+/// the values in effect; `UpdateMachine`'s `networks` takes the cards as they are to be, the
+/// effective values or empty ones for the defaults, and does not read `capture_file`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct NetworkInfo {
-    /// [`Mode::as_str`].
+    /// [`Mode::as_str`]: `nat`, `internal` or `tunnel`.
     pub mode: String,
+    /// The card's model, [`Nic::as_str`]; empty in a change for the machine's `[hardware]` one.
+    pub nic: String,
     /// The NAT network in effect, `A.B.C.D/N`.
     pub nat_net: String,
     pub forwards: Vec<Forward>,
@@ -325,11 +385,69 @@ pub struct NetworkInfo {
     pub capture_file: String,
 }
 
+impl NetworkInfo {
+    /// Card `index` of the machine `uuid` with the values in effect: `default_nic` is the machine's
+    /// `[hardware]` model.
+    #[must_use]
+    pub fn of(card: &Network, uuid: &str, index: usize, default_nic: Nic, capture_file: String) -> Self {
+        Self {
+            mode: card.mode.as_str().to_owned(),
+            nic: card.nic.unwrap_or(default_nic).as_str().to_owned(),
+            nat_net: card.nat_net().to_owned(),
+            forwards: card.forwards.clone(),
+            internal: card.internal.clone(),
+            tunnel_port: card.tunnel_port,
+            tunnel_remote: card.tunnel_remote.clone(),
+            mac: card.mac_for(uuid, index),
+            link: card.link,
+            capture: card.capture,
+            capture_file,
+        }
+    }
+
+    /// The card as `machine.toml` keeps it: a default value - slirp's network, the card's own
+    /// default MAC address - kept empty, so it stays a default. Checked by [`Network::check`].
+    ///
+    /// # Errors
+    ///
+    /// What is wrong, in words for the daemon's refusal.
+    pub fn to_card(&self, uuid: &str, index: usize) -> Result<Network, String> {
+        let mode = Mode::parse(&self.mode).ok_or_else(|| format!("there is no network mode {}", self.mode))?;
+        let nic = match self.nic.as_str() {
+            "" => None,
+            nic => Some(Nic::parse(nic).ok_or_else(|| format!("unknown network card '{nic}'"))?),
+        };
+        let nat_net = self.nat_net.trim();
+        let mac = self.mac.trim();
+        let mac = if mac.is_empty() {
+            String::new()
+        } else {
+            let mac = parse_mac(mac).ok_or_else(|| format!("{mac} is not a MAC address of one card"))?;
+            if mac == default_mac_for(uuid, index) { String::new() } else { mac }
+        };
+        let card = Network {
+            mode,
+            nic,
+            nat_net: if nat_net == DEFAULT_NAT_NET { String::new() } else { nat_net.to_owned() },
+            internal: self.internal.trim().to_owned(),
+            tunnel_port: self.tunnel_port,
+            tunnel_remote: self.tunnel_remote.trim().to_owned(),
+            mac,
+            link: self.link,
+            capture: self.capture,
+            forwards: self.forwards.clone(),
+        };
+        card.check()?;
+        Ok(card)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
 
-    use super::{Forward, Mode, Network, default_mac, guest_address, parse_mac, parse_net, parse_remote, valid_name};
+    use super::{Forward, Mode, Network, NetworkInfo, check_cards, default_mac, default_mac_for, guest_address, parse_mac, parse_net, parse_remote, valid_name};
+    use crate::hardware::Nic;
 
     #[test]
     fn modes_cross_the_bus_as_their_names() {
@@ -411,5 +529,32 @@ mod tests {
             ..Network::default()
         };
         assert!(tunnel.check().is_ok());
+    }
+
+    #[test]
+    fn cards_are_checked_together_and_cross_the_bus_both_ways() {
+        let uuid = "3efd2718-b2ad-4ca2-b80e-43dd5b7deb2d";
+        assert_eq!(default_mac_for(uuid, 0), default_mac(uuid));
+        assert_ne!(default_mac_for(uuid, 1), default_mac_for(uuid, 2));
+        let nat = |forward: &str| Network { forwards: vec![Forward::parse(forward).unwrap()], ..Network::default() };
+        assert!(check_cards(&[nat("2222:22"), nat("udp:2222:53")], uuid).is_ok());
+        assert!(check_cards(&[nat("2222:22"), nat("0.0.0.0:2222:80")], uuid).is_err());
+        let own_mac = Network { mac: default_mac_for(uuid, 2), ..Network::default() };
+        assert!(check_cards(&[Network::default(), own_mac], uuid).is_ok());
+        let clash = Network { mac: default_mac(uuid), ..Network::default() };
+        assert!(check_cards(&[Network::default(), clash], uuid).is_err());
+        assert!(check_cards(&vec![Network::default(); 9], uuid).is_err());
+        assert!(check_cards(&[Network { mode: Mode::None, ..Network::default() }], uuid).is_err());
+
+        // The values in effect go out; their defaults come back empty.
+        let card = Network { nic: Some(Nic::Pcnet), ..nat("2222:22") };
+        let info = NetworkInfo::of(&card, uuid, 1, Nic::E1000e, "/x.pcap".into());
+        assert_eq!((info.nic.as_str(), info.nat_net.as_str()), ("pcnet", "10.0.2.0/24"));
+        assert_eq!(info.mac, default_mac_for(uuid, 1));
+        assert_eq!(info.to_card(uuid, 1), Ok(card));
+        let first = NetworkInfo::of(&Network::default(), uuid, 0, Nic::E1000e, String::new());
+        assert_eq!(first.nic, "e1000e");
+        assert_eq!(NetworkInfo { nic: String::new(), ..first }.to_card(uuid, 0), Ok(Network::default()));
+        assert!(NetworkInfo { mode: "bridge".into(), ..NetworkInfo::default() }.to_card(uuid, 0).is_err());
     }
 }

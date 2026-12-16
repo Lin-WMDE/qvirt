@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use qvirt_lib::network::{self, Forward, Mode};
+use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
 use qvirt_lib::template::{self, Family, TEMPLATES};
 use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, describe};
 
@@ -28,13 +28,17 @@ Commands:
            [--iso PATH | --eject] [--firmware ..] [--disk-bus ..] [--nic ..]
            [--video ..] [--usb ..] [--tpm|--no-tpm] [--drivers|--no-drivers]
            [--clock utc|localtime] [--hyperv|--no-hyperv]
+           [--add-card] [--remove-card N] [--card N]
            [--network nat|internal|tunnel|none] [--nat-net A.B.C.D/N|default]
            [--forward [tcp|udp:][ADDR:]HOST:GUEST].. [--no-forward [tcp|udp:]HOST]..
            [--no-forwards] [--internal NETWORK] [--tunnel PORT:HOST:PORT] [--mac MAC|auto]
            [--link|--no-link] [--capture|--no-capture]
                   change a machine; a running one takes --name, --group, --icon, the image,
                   the forwards, the cable and the capture only; a saved one the same but the
-                  image. A forward listens on 127.0.0.1 unless ADDR says otherwise
+                  image. The network options change card N of --card, the first without it;
+                  --add-card puts a NAT card after the others first, --remove-card takes one
+                  away last, --network none takes the card away. A forward listens on
+                  127.0.0.1 unless ADDR says otherwise
   icons           the icons a machine may wear (see set --icon)
   move NAME GROUP put a machine in a group; \"\" takes it out of any
   delete NAME     delete a stopped or saved machine with its disk
@@ -47,7 +51,7 @@ Commands:
   discard NAME    throw away a saved state; the next start boots afresh
   stats NAME      one reading of a running machine's load: processor time, memory, disk
   guest NAME      what the guest agent of a running machine says: its host name and addresses
-  network NAME    how a machine is networked: the mode, its addresses, forwards and MAC
+  network NAME    a machine's network cards: each one's mode, model, addresses, forwards and MAC
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
                   --download fetches it if it is not there
@@ -80,8 +84,8 @@ enum Command {
         iso: Option<PathBuf>,
         /// Boxed for the size, as `Create`'s options.
         changes: Box<MachineChanges>,
-        /// Changes to the forwards, made to the list the machine has when the command runs.
-        forwards: ForwardEdits,
+        /// Changes to the network cards, made to the ones the machine has when the command runs.
+        network: CardEdits,
     },
     Move(String, String),
     Delete(String),
@@ -100,8 +104,91 @@ enum Command {
     },
 }
 
-/// What `set` does to a machine's port forwards: `UpdateMachine` takes the whole list.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// What `set` does to a machine's network cards: `UpdateMachine` takes all of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CardEdits {
+    /// `--card`: the card, from 1, the network options change; the first without it.
+    card: Option<usize>,
+    /// `--add-card`: a NAT card goes after the others, before the options apply.
+    add: bool,
+    /// `--remove-card`: this card, from 1, goes after the options applied.
+    remove: Option<usize>,
+    /// `--network`; `none` takes the card away.
+    mode: Option<String>,
+    nat_net: Option<String>,
+    forwards: ForwardEdits,
+    internal: Option<String>,
+    tunnel: Option<(u16, String)>,
+    mac: Option<String>,
+    link: Option<bool>,
+    capture: Option<bool>,
+}
+
+impl CardEdits {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Some option changes the card of `--card`.
+    fn changes_a_card(&self) -> bool {
+        Self { card: None, add: false, remove: None, ..self.clone() } != Self::default()
+    }
+
+    /// The machine's cards after the edits: a card added, the options on card `--card`, a card
+    /// removed, in that order.
+    fn apply(&self, mut cards: Vec<NetworkInfo>) -> Result<Vec<NetworkInfo>, String> {
+        if self.add {
+            cards.push(NetworkInfo {
+                mode: Mode::Nat.as_str().to_owned(),
+                link: true,
+                ..NetworkInfo::default()
+            });
+        }
+        let number = self.card.unwrap_or(1);
+        let mut gone = self.remove;
+        if self.changes_a_card() {
+            let card = number
+                .checked_sub(1)
+                .and_then(|index| cards.get_mut(index))
+                .ok_or_else(|| format!("the machine has no network card {number}"))?;
+            match self.mode.as_deref() {
+                Some("none") => gone = Some(number),
+                Some(mode) => mode.clone_into(&mut card.mode),
+                None => {}
+            }
+            if let Some(net) = &self.nat_net {
+                net.clone_into(&mut card.nat_net);
+            }
+            card.forwards = self.forwards.apply(std::mem::take(&mut card.forwards));
+            if let Some(name) = &self.internal {
+                name.clone_into(&mut card.internal);
+            }
+            if let Some((port, remote)) = &self.tunnel {
+                card.tunnel_port = *port;
+                remote.clone_into(&mut card.tunnel_remote);
+            }
+            if let Some(mac) = &self.mac {
+                mac.clone_into(&mut card.mac);
+            }
+            if let Some(link) = self.link {
+                card.link = link;
+            }
+            if let Some(capture) = self.capture {
+                card.capture = capture;
+            }
+        }
+        if let Some(number) = gone {
+            if number == 0 || number > cards.len() {
+                return Err(format!("the machine has no network card {number}"));
+            }
+            cards.remove(number - 1);
+        }
+        Ok(cards)
+    }
+}
+
+/// What `set` does to a card's port forwards: `UpdateMachine` takes the whole list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ForwardEdits {
     /// `--no-forwards`: none of the old ones stay.
     clear: bool,
@@ -111,10 +198,6 @@ struct ForwardEdits {
 }
 
 impl ForwardEdits {
-    fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
     /// The machine's forwards after the edits; a new rule on a host port that has one replaces
     /// it.
     fn apply(&self, mut forwards: Vec<Forward>) -> Vec<Forward> {
@@ -255,11 +338,15 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
 
 /// `set NAME` and what follows it.
 fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Command, String> {
-    let (mut iso, mut changes, mut forwards) = (None, MachineChanges::default(), ForwardEdits::default());
+    let (mut iso, mut changes, mut network) = (None, MachineChanges::default(), CardEdits::default());
     while let Some(option) = args.next() {
         match option.as_str() {
             "--link" | "--no-link" => {
-                changes.link = Some(option == "--link");
+                network.link = Some(option == "--link");
+                continue;
+            }
+            "--add-card" => {
+                network.add = true;
                 continue;
             }
             "--hyperv" | "--no-hyperv" => {
@@ -267,11 +354,11 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                 continue;
             }
             "--capture" | "--no-capture" => {
-                changes.capture = Some(option == "--capture");
+                network.capture = Some(option == "--capture");
                 continue;
             }
             "--no-forwards" => {
-                forwards.clear = true;
+                network.forwards.clear = true;
                 continue;
             }
             "--tpm" | "--no-tpm" => {
@@ -303,12 +390,25 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             "--video" => changes.video = Some(value),
             "--usb" => changes.usb = Some(value),
             "--clock" => changes.clock = Some(value),
+            "--card" | "--remove-card" => {
+                let number = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|number| *number > 0)
+                    .ok_or_else(|| format!("{option} takes a card's number from 1, not '{value}'"))?;
+                if option == "--card" {
+                    network.card = Some(number);
+                } else {
+                    network.remove = Some(number);
+                }
+            }
             "--network" => {
                 Mode::parse(&value).ok_or_else(|| format!("--network takes nat, internal, tunnel or none, not '{value}'"))?;
-                changes.network = Some(value);
+                network.mode = Some(value);
             }
-            "--nat-net" => changes.nat_net = Some(if value == "default" { String::new() } else { value }),
-            "--forward" => forwards
+            "--nat-net" => network.nat_net = Some(if value == "default" { String::new() } else { value }),
+            "--forward" => network
+                .forwards
                 .add
                 .push(Forward::parse(&value).ok_or_else(|| format!("'{value}' is not a forward: give [tcp|udp:][ADDR:]HOST:GUEST"))?),
             "--no-forward" => {
@@ -317,28 +417,27 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                     _ => ("tcp", value.as_str()),
                 };
                 let port = port.parse().map_err(|_| format!("'{value}' is not a forwarded port: give [tcp|udp:]HOST"))?;
-                forwards.remove.push((protocol.to_owned(), port));
+                network.forwards.remove.push((protocol.to_owned(), port));
             }
-            "--internal" => changes.internal = Some(value),
+            "--internal" => network.internal = Some(value),
             "--tunnel" => {
                 let (port, remote) = value
                     .split_once(':')
                     .and_then(|(port, remote)| Some((port.parse::<u16>().ok()?, network::parse_remote(remote)?)))
                     .ok_or_else(|| format!("'{value}' is not a tunnel: give PORT:HOST:PORT"))?;
-                changes.tunnel_port = Some(port);
-                changes.tunnel_remote = Some(format!("{}:{}", remote.0, remote.1));
+                network.tunnel = Some((port, format!("{}:{}", remote.0, remote.1)));
             }
-            "--mac" => changes.mac = Some(if value == "auto" { String::new() } else { value }),
+            "--mac" => network.mac = Some(if value == "auto" { String::new() } else { value }),
             other => return Err(format!("unknown option '{other}'")),
         }
     }
     if iso.is_some() && changes.iso.is_some() {
         return Err("--iso and --eject together".into());
     }
-    if iso.is_none() && changes == MachineChanges::default() && forwards.is_empty() {
+    if iso.is_none() && changes == MachineChanges::default() && network.is_empty() {
         return Err("set needs something to change".into());
     }
-    Ok(Command::Set { name, iso, changes: Box::new(changes), forwards })
+    Ok(Command::Set { name, iso, changes: Box::new(changes), network })
 }
 
 /// A template's name in English: its own, or what the generic ones stand for.
@@ -430,16 +529,16 @@ async fn execute(command: Command) -> Result<(), String> {
             let uuid = manager.create_machine(&name, &os, *options).await.map_err(call)?;
             println!("created {name} ({uuid}) from template {os}");
         }
-        Command::Set { name, iso, mut changes, forwards } => {
+        Command::Set { name, iso, mut changes, network } => {
             if let Some(iso) = iso {
                 // The daemon has a working directory of its own: it gets an absolute path.
                 let iso = std::fs::canonicalize(&iso).map_err(|error| format!("{}: {error}", iso.display()))?;
                 changes.iso = Some(iso.to_string_lossy().into_owned());
             }
             let uuid = uuid(&manager, &name).await?;
-            if !forwards.is_empty() {
-                let now = manager.machine_network(&uuid).await.map_err(call)?;
-                changes.forwards = Some(forwards.apply(now.forwards));
+            if !network.is_empty() {
+                let now = manager.machine_networks(&uuid).await.map_err(call)?;
+                changes.networks = Some(network.apply(now)?);
             }
             manager.update_machine(&uuid, *changes).await.map_err(call)?;
         }
@@ -478,31 +577,41 @@ async fn execute(command: Command) -> Result<(), String> {
         }
         Command::Network(name) => {
             let uuid = uuid(&manager, &name).await?;
-            let info = manager.machine_network(&uuid).await.map_err(call)?;
-            println!("mode       {}", info.mode);
-            match Mode::parse(&info.mode) {
-                Some(Mode::Nat) => {
-                    println!("nat-net    {}", info.nat_net);
-                    if let Some(guest) = network::guest_address(&info.nat_net) {
-                        println!("guest      {guest}");
-                    }
-                    for forward in &info.forwards {
-                        println!(
-                            "forward    {} {}:{} -> {}",
-                            forward.protocol, forward.host_addr, forward.host_port, forward.guest_port
-                        );
-                    }
-                }
-                Some(Mode::Internal) => println!("internal   {}", info.internal),
-                Some(Mode::Tunnel) => println!("tunnel     {} -> {}", info.tunnel_port, info.tunnel_remote),
-                Some(Mode::None) | None => return Ok(()),
+            let cards = manager.machine_networks(&uuid).await.map_err(call)?;
+            if cards.is_empty() {
+                println!("no network");
             }
-            println!("mac        {}", info.mac);
-            println!("link       {}", if info.link { "on" } else { "off" });
-            if info.capture {
-                println!("capture    {}", info.capture_file);
-            } else {
-                println!("capture    off");
+            for (index, info) in cards.iter().enumerate() {
+                if index > 0 {
+                    println!();
+                }
+                println!("card       {}", index + 1);
+                println!("mode       {}", info.mode);
+                println!("nic        {}", info.nic);
+                match Mode::parse(&info.mode) {
+                    Some(Mode::Nat) => {
+                        println!("nat-net    {}", info.nat_net);
+                        if let Some(guest) = network::guest_address(&info.nat_net) {
+                            println!("guest      {guest}");
+                        }
+                        for forward in &info.forwards {
+                            println!(
+                                "forward    {} {}:{} -> {}",
+                                forward.protocol, forward.host_addr, forward.host_port, forward.guest_port
+                            );
+                        }
+                    }
+                    Some(Mode::Internal) => println!("internal   {}", info.internal),
+                    Some(Mode::Tunnel) => println!("tunnel     {} -> {}", info.tunnel_port, info.tunnel_remote),
+                    Some(Mode::None) | None => {}
+                }
+                println!("mac        {}", info.mac);
+                println!("link       {}", if info.link { "on" } else { "off" });
+                if info.capture {
+                    println!("capture    {}", info.capture_file);
+                } else {
+                    println!("capture    off");
+                }
             }
         }
         Command::Drivers { download } => {
@@ -536,7 +645,8 @@ async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, ForwardEdits, parse};
+    use super::{CardEdits, Command, ForwardEdits, parse};
+    use qvirt_lib::network::NetworkInfo;
     use qvirt_lib::network::Forward;
     use qvirt_lib::{CreateOptions, MachineChanges};
 
@@ -574,7 +684,7 @@ mod tests {
                 name: "win".into(),
                 iso: None,
                 changes: Box::new(MachineChanges { drivers: Some(true), ..MachineChanges::default() }),
-                forwards: ForwardEdits::default(),
+                network: CardEdits::default(),
             })
         );
         let Ok(Command::Create { options, .. }) = parse(words("create win --os windows10 --no-drivers")) else {
@@ -617,7 +727,7 @@ mod tests {
                     tpm: Some(false),
                     ..MachineChanges::default()
                 }),
-                forwards: ForwardEdits::default(),
+                network: CardEdits::default(),
             })
         );
         assert!(parse(words("set alpine")).is_err());
@@ -626,23 +736,28 @@ mod tests {
 
     #[test]
     fn set_takes_the_network() {
-        let Ok(Command::Set { changes, forwards, .. }) = parse(words(
+        let Ok(Command::Set { network, .. }) = parse(words(
             "set alpine --network nat --nat-net default --forward 2222:22 --forward udp:0.0.0.0:5353:53 \
              --no-forward 8080 --no-forward udp:69 --mac auto --no-link --capture",
         )) else {
             panic!("set did not parse");
         };
-        assert_eq!(changes.network.as_deref(), Some("nat"));
-        assert_eq!(changes.nat_net.as_deref(), Some(""));
-        assert_eq!(changes.mac.as_deref(), Some(""));
-        assert_eq!((changes.link, changes.capture), (Some(false), Some(true)));
-        assert_eq!(forwards.remove, [("tcp".to_owned(), 8080), ("udp".to_owned(), 69)]);
-        assert_eq!(forwards.add.len(), 2);
+        assert_eq!(network.mode.as_deref(), Some("nat"));
+        assert_eq!(network.nat_net.as_deref(), Some(""));
+        assert_eq!(network.mac.as_deref(), Some(""));
+        assert_eq!((network.link, network.capture), (Some(false), Some(true)));
+        assert_eq!(network.forwards.remove, [("tcp".to_owned(), 8080), ("udp".to_owned(), 69)]);
+        assert_eq!(network.forwards.add.len(), 2);
 
-        let Ok(Command::Set { changes, .. }) = parse(words("set lab --network tunnel --tunnel 5000:peer.lan:5001")) else {
+        let Ok(Command::Set { network, .. }) = parse(words("set lab --card 2 --network tunnel --tunnel 5000:peer.lan:5001")) else {
             panic!("set did not parse");
         };
-        assert_eq!((changes.tunnel_port, changes.tunnel_remote.as_deref()), (Some(5000), Some("peer.lan:5001")));
+        assert_eq!((network.card, network.tunnel), (Some(2), Some((5000, "peer.lan:5001".to_owned()))));
+        assert!(parse(words("set lab --card 0 --no-link")).is_err());
+        let Ok(Command::Set { network, .. }) = parse(words("set lab --add-card --remove-card 1")) else {
+            panic!("set did not parse");
+        };
+        assert!(network.add && network.remove == Some(1));
         assert!(parse(words("set lab --network bridge")).is_err());
         assert!(parse(words("set lab --forward 2222")).is_err());
         assert!(parse(words("set lab --tunnel 5000")).is_err());
@@ -651,6 +766,24 @@ mod tests {
             panic!("set did not parse");
         };
         assert_eq!((changes.clock.as_deref(), changes.hyperv), (Some("localtime"), Some(false)));
+    }
+
+    #[test]
+    fn card_edits_go_onto_the_cards_the_machine_has() {
+        let nat = NetworkInfo { mode: "nat".into(), link: true, ..NetworkInfo::default() };
+        let now = vec![nat.clone()];
+        // A card added is NAT; --card 2 then changes it; the first stays.
+        let edits = CardEdits { add: true, card: Some(2), link: Some(false), ..CardEdits::default() };
+        let after = edits.apply(now.clone()).unwrap();
+        assert_eq!(after.len(), 2);
+        assert_eq!((after[0].link, after[1].link, after[1].mode.as_str()), (true, false, "nat"));
+        // --network none takes the card away; --remove-card a numbered one.
+        let none = CardEdits { mode: Some("none".into()), ..CardEdits::default() };
+        assert_eq!(none.apply(now.clone()).unwrap(), Vec::new());
+        let removed = CardEdits { remove: Some(2), ..CardEdits::default() };
+        assert!(removed.apply(now.clone()).is_err());
+        let missing = CardEdits { card: Some(3), capture: Some(true), ..CardEdits::default() };
+        assert!(missing.apply(now).is_err());
     }
 
     #[test]

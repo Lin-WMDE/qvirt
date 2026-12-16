@@ -6,13 +6,25 @@
 use std::path::{Path, PathBuf};
 
 use qvirt_lib::hardware::Hardware;
-use qvirt_lib::network::Network;
-use serde::{Deserialize, Serialize};
+use qvirt_lib::network::{Mode, Network};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub const CONFIG: &str = "machine.toml";
 pub const DISK: &str = "disk.qcow2";
-/// The traffic of a machine whose network card is recorded.
+/// The recorded traffic of a machine's first network card; card N records to `network-N.pcap`.
 pub const CAPTURE: &str = "network.pcap";
+
+/// The file card `index` records to: `network.pcap` for the first, as before there were cards,
+/// then `network-2.pcap` and on.
+pub fn capture_name(index: usize) -> String {
+    if index == 0 { CAPTURE.to_owned() } else { format!("network-{}.pcap", index + 1) }
+}
+
+/// The socket card `index` sends an internal network's frames from: `net.sock` for the first,
+/// then `net1.sock` and on.
+pub fn net_socket_name(index: usize) -> String {
+    if index == 0 { "net.sock".to_owned() } else { format!("net{index}.sock") }
+}
 pub const EFIVARS: &str = "efivars.qcow2";
 /// The guest's memory of a saved machine, written by QEMU's migration to a file.
 pub const SAVED_STATE: &str = "state.sav";
@@ -51,8 +63,17 @@ pub struct Machine {
     // hardware every machine had before there was a choice.
     #[serde(default)]
     pub hardware: Hardware,
-    #[serde(default, skip_serializing_if = "Network::is_default")]
-    pub network: Network,
+    /// The network cards in order: one is the `[network]` table, as before there were several,
+    /// several are `[[network]]` tables, none is a `[network]` with `mode = "none"`. A machine
+    /// with no key has one NAT card and writes none.
+    #[serde(
+        rename = "network",
+        default = "one_nat_card",
+        skip_serializing_if = "is_one_nat_card",
+        serialize_with = "write_cards",
+        deserialize_with = "read_cards"
+    )]
+    pub networks: Vec<Network>,
     /// The UEFI code; none for a BIOS machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firmware: Option<Firmware>,
@@ -63,6 +84,40 @@ pub struct Machine {
 pub struct Firmware {
     pub code: PathBuf,
     pub code_format: String,
+}
+
+fn one_nat_card() -> Vec<Network> {
+    vec![Network::default()]
+}
+
+// reason: serde's skip_serializing_if hands the field as it is, a `&Vec`.
+#[allow(clippy::ptr_arg)]
+fn is_one_nat_card(cards: &Vec<Network>) -> bool {
+    *cards == one_nat_card()
+}
+
+#[allow(clippy::ptr_arg)]
+fn write_cards<S: Serializer>(cards: &Vec<Network>, serializer: S) -> Result<S::Ok, S::Error> {
+    match cards.as_slice() {
+        [] => Network { mode: Mode::None, ..Network::default() }.serialize(serializer),
+        [card] => card.serialize(serializer),
+        _ => cards.serialize(serializer),
+    }
+}
+
+fn read_cards<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Network>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Cards {
+        Many(Vec<Network>),
+        One(Network),
+    }
+    let cards = match Cards::deserialize(deserializer)? {
+        Cards::Many(cards) => cards,
+        Cards::One(card) => vec![card],
+    };
+    // `mode = "none"` is a machine without cards.
+    Ok(cards.into_iter().filter(|card| card.mode != Mode::None).collect())
 }
 
 impl Machine {
@@ -123,9 +178,9 @@ impl Dirs {
         self.runtime(uuid).join("qga.sock")
     }
 
-    /// The socket QEMU sends an internal network's frames from and gets them on.
-    pub fn network_socket(&self, uuid: &str) -> PathBuf {
-        self.runtime(uuid).join("net.sock")
+    /// The socket QEMU sends card `index`'s internal network frames from and gets them on.
+    pub fn network_socket(&self, uuid: &str, index: usize) -> PathBuf {
+        self.runtime(uuid).join(net_socket_name(index))
     }
 
     /// The directory of the internal networks' switch sockets.
@@ -138,9 +193,9 @@ impl Dirs {
         self.hubs().join(format!("{name}.sock"))
     }
 
-    /// Where a machine's recorded traffic goes.
-    pub fn capture(&self, uuid: &str) -> PathBuf {
-        self.machine(uuid).join(CAPTURE)
+    /// Where card `index` of a machine records its traffic.
+    pub fn capture(&self, uuid: &str, index: usize) -> PathBuf {
+        self.machine(uuid).join(capture_name(index))
     }
 
     /// The virtio-win image, once downloaded.
@@ -241,7 +296,7 @@ mod tests {
             os: String::new(),
             icon: String::new(),
             hardware: Hardware::default(),
-            network: qvirt_lib::network::Network::default(),
+            networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
@@ -263,7 +318,7 @@ mod tests {
         use qvirt_lib::network::{Forward, Mode, Network};
         let mut machine = machine(None);
         assert!(!machine.to_toml().unwrap().contains("[network]"));
-        machine.network = Network {
+        machine.networks = vec![Network {
             mode: Mode::Tunnel,
             nat_net: "10.0.3.0/24".into(),
             internal: "lab".into(),
@@ -273,9 +328,20 @@ mod tests {
             link: false,
             capture: true,
             forwards: vec![Forward::parse("2222:22").unwrap(), Forward::parse("udp:0.0.0.0:5353:53").unwrap()],
-        };
+            ..Network::default()
+        }];
         let text = machine.to_toml().unwrap();
         assert!(text.contains("[network]") && text.contains("[[network.forwards]]"));
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+
+        // Several cards are an array of tables; none is a table that says so.
+        machine.networks.push(Network { mode: Mode::Internal, internal: "lab".into(), ..Network::default() });
+        let text = machine.to_toml().unwrap();
+        assert_eq!(text.matches("[[network]]").count(), 2);
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+        machine.networks.clear();
+        let text = machine.to_toml().unwrap();
+        assert!(text.contains("[network]") && text.contains("mode = \"none\""));
         assert_eq!(Machine::from_toml(&text).unwrap(), machine);
     }
 

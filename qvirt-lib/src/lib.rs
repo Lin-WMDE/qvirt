@@ -120,9 +120,9 @@ pub struct CreateOptions {
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
 /// daemon does not know is refused. What may change depends on the machine's state: a stopped
-/// machine takes everything, a running or paused one `name`, `group`, `icon`, `iso`, `forwards`,
-/// `link` and `capture`, a saved one the same but `iso`. The system stays what the machine was
-/// made as.
+/// machine takes everything, a running or paused one `name`, `group`, `icon`, `iso` and of
+/// `networks` the forwards, the cable and the recording of each card, a saved one the same but
+/// `iso`. The system stays what the machine was made as.
 #[derive(Clone, Debug, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}", deny_unknown_fields)]
 pub struct MachineChanges {
@@ -154,24 +154,9 @@ pub struct MachineChanges {
     pub clock: Option<String>,
     /// The Hyper-V enlightenments, see [`hardware::Hardware::hyperv`].
     pub hyperv: Option<bool>,
-    /// [`network::Mode`].
-    pub network: Option<String>,
-    /// The NAT network, `A.B.C.D/N`; empty for slirp's own.
-    pub nat_net: Option<String>,
-    /// Every port forward of the NAT, replacing the ones there were; taken while the machine
-    /// runs too.
-    pub forwards: Option<Vec<network::Forward>>,
-    /// The internal network's name.
-    pub internal: Option<String>,
-    pub tunnel_port: Option<u16>,
-    /// The tunnel's remote end, `HOST:PORT`.
-    pub tunnel_remote: Option<String>,
-    /// The card's MAC address; empty for the machine's own default.
-    pub mac: Option<String>,
-    /// The cable is in; taken while the machine runs too.
-    pub link: Option<bool>,
-    /// The card's traffic is recorded; taken while the machine runs too.
-    pub capture: Option<bool>,
+    /// Every network card as it is to be, in order, replacing the ones there are; an empty list
+    /// leaves the machine without a network. See [`network::NetworkInfo::to_card`].
+    pub networks: Option<Vec<network::NetworkInfo>>,
 }
 
 impl MachineChanges {
@@ -191,12 +176,6 @@ impl MachineChanges {
             || self.drivers.is_some()
             || self.clock.is_some()
             || self.hyperv.is_some()
-            || self.network.is_some()
-            || self.nat_net.is_some()
-            || self.internal.is_some()
-            || self.tunnel_port.is_some()
-            || self.tunnel_remote.is_some()
-            || self.mac.is_some()
     }
 }
 
@@ -356,8 +335,9 @@ pub trait Manager {
     /// A reading of a running machine's load, see [`stats`].
     fn machine_stats(&self, uuid: &str) -> zbus::Result<stats::MachineStats>;
 
-    /// How the machine is networked, see [`network::NetworkInfo`].
-    fn machine_network(&self, uuid: &str) -> zbus::Result<network::NetworkInfo>;
+    /// The machine's network cards in order, see [`network::NetworkInfo`]; none for a machine
+    /// without a network.
+    fn machine_networks(&self, uuid: &str) -> zbus::Result<Vec<network::NetworkInfo>>;
 
     /// The requests each drive of a running or paused machine served, see
     /// [`stats::DriveActivity`]: the disk, the CD drive and the drivers drive if it has one.
