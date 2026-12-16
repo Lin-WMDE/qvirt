@@ -23,7 +23,6 @@ fn main() -> glib::ExitCode {
     // the window to its desktop entry there as the app id does under Wayland.
     glib::set_prgname(Some(window::APP_ID));
     glib::set_application_name(&fl!("app-title"));
-    gtk::Window::set_default_icon_name(window::ICON);
 
     let application = gtk::Application::builder().application_id(window::APP_ID).build();
     application.connect_activate(window::activate);
