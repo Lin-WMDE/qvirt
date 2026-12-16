@@ -80,11 +80,13 @@ pub enum Section {
     Screen,
     Log,
     Settings,
+    /// The machine's devices, one at a time.
+    Hardware,
 }
 
 impl Section {
     /// Left to right.
-    pub const ALL: [Section; 4] = [Section::Overview, Section::Screen, Section::Log, Section::Settings];
+    pub const ALL: [Section; 5] = [Section::Overview, Section::Screen, Section::Log, Section::Settings, Section::Hardware];
 
     fn name(self) -> String {
         match self {
@@ -92,6 +94,7 @@ impl Section {
             Section::Screen => fl!("section-screen"),
             Section::Log => fl!("section-log"),
             Section::Settings => fl!("section-settings"),
+            Section::Hardware => fl!("section-hardware"),
         }
     }
 }
@@ -172,6 +175,13 @@ pub enum Message {
     SettingsIcon(&'static str),
     /// Opens or closes the icon popup.
     SettingsIconPicker(bool),
+    /// A device of the Hardware list is chosen; it closes the Add menu.
+    Device(settings::Device),
+    /// Opens or closes the Add menu of the Hardware section.
+    DeviceMenu(bool),
+    AddDevice(settings::Device),
+    /// The chosen device goes, if it may.
+    RemoveDevice,
     SettingsMemory(String),
     SettingsCpus(String),
     SettingsDisk(String),
@@ -255,6 +265,8 @@ struct App {
     screenshot: Option<(String, widget::image::Handle)>,
     /// The Settings section's fields, for the selected machine once its details came.
     settings: Option<SettingsForm>,
+    /// The device the Hardware section shows; one the machine lacks shows its disk.
+    device: settings::Device,
     screen: Screen,
     /// The keyboard goes to the embedded screen.
     captured: bool,
@@ -390,7 +402,8 @@ impl App {
     fn load_section(&mut self) -> Task<Message> {
         let section = match self.section {
             Section::Overview => Task::batch([self.load_details(), self.load_screenshot()]),
-            Section::Settings => self.load_details(),
+            Section::Settings => Task::batch([self.load_details(), self.ask_guest()]),
+            Section::Hardware => self.load_details(),
             Section::Log => self.load_log(),
             Section::Screen => Task::none(),
         };
@@ -451,6 +464,25 @@ impl App {
     /// `GUEST_TICKS` load ticks; one question at a time.
     fn read_guest(&mut self) -> Task<Message> {
         let (Some(uuid), Some(manager)) = (self.monitor.uuid.clone(), self.manager.clone()) else {
+            return Task::none();
+        };
+        if self.guest.pending {
+            return Task::none();
+        }
+        self.guest.pending = true;
+        cosmic::task::future(async move {
+            let guest = manager.guest_info(&uuid).await.map_err(|error| describe(&error));
+            Message::Guest(uuid, guest)
+        })
+    }
+
+    /// One question to the selected machine's guest agent, for the Settings section; a machine
+    /// without a QEMU has nobody to ask.
+    fn ask_guest(&mut self) -> Task<Message> {
+        let Some(uuid) = self.selected.clone().filter(|uuid| self.alive(uuid)) else {
+            return Task::none();
+        };
+        let Some(manager) = self.manager.clone() else {
             return Task::none();
         };
         if self.guest.pending {
@@ -748,7 +780,7 @@ impl App {
             }
             Message::Guest(uuid, guest) => {
                 self.guest.pending = false;
-                if self.monitor.uuid.as_ref() == Some(&uuid) {
+                if self.monitor.uuid.as_ref() == Some(&uuid) || self.selected.as_ref() == Some(&uuid) {
                     self.guest.info = match guest {
                         Ok(guest) => Some((uuid, guest)),
                         Err(error) => {
@@ -916,6 +948,32 @@ impl App {
                 if let Some(settings) = self.settings.as_mut() {
                     icon.clone_into(&mut settings.icon);
                     settings.icon_picker = false;
+                }
+            }
+            Message::Device(device) => {
+                self.device = device;
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.device_menu = false;
+                }
+            }
+            Message::DeviceMenu(open) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.device_menu = open;
+                }
+            }
+            Message::AddDevice(device) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.device_menu = false;
+                    settings.add(device);
+                    self.device = device;
+                }
+            }
+            Message::RemoveDevice => {
+                if let Some(settings) = self.settings.as_mut()
+                    && settings::Device::OPTIONAL.contains(&self.device)
+                {
+                    settings.remove(self.device);
+                    self.device = settings::Device::Disk;
                 }
             }
             Message::SettingsIconPicker(open) => {
@@ -1218,6 +1276,7 @@ impl cosmic::Application for App {
             drivers: None,
             screenshot: None,
             settings: None,
+            device: settings::Device::Disk,
             screen: Screen::Closed,
             captured: false,
             windows: HashMap::new(),

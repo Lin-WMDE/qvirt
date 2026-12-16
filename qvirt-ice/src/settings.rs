@@ -159,6 +159,27 @@ impl NetworkEdit {
     }
 }
 
+/// A device of the Hardware section's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    Memory,
+    Cpus,
+    Disk,
+    Cd,
+    /// The virtio-win drivers drive.
+    Drivers,
+    Network,
+    Video,
+    Usb,
+    Tpm,
+}
+
+impl Device {
+    /// The devices a machine may have or not, in the order the Add menu lists them; it always
+    /// has the others.
+    pub const OPTIONAL: [Device; 3] = [Device::Network, Device::Drivers, Device::Tpm];
+}
+
 pub struct SettingsForm {
     /// The machine the fields are of.
     pub uuid: String,
@@ -179,6 +200,8 @@ pub struct SettingsForm {
     pub busy: bool,
     /// The icon popup is open.
     pub icon_picker: bool,
+    /// The Hardware section's Add menu is open.
+    pub device_menu: bool,
     machine: Machine,
 }
 
@@ -226,6 +249,7 @@ impl SettingsForm {
             capture_file: network.capture_file.clone(),
             busy: false,
             icon_picker: false,
+            device_menu: false,
             machine,
         };
         settings.reset();
@@ -286,6 +310,8 @@ impl SettingsForm {
         changes.usb = (new.usb != old.usb).then(|| new.usb.as_str().to_owned());
         changes.tpm = (new.tpm != old.tpm).then_some(new.tpm);
         changes.drivers = (new.drivers != old.drivers).then_some(new.drivers);
+        changes.clock = (new.clock != old.clock).then(|| new.clock.as_str().to_owned());
+        changes.hyperv = (new.hyperv != old.hyperv).then_some(new.hyperv);
         self.network_changes(&mut changes)?;
         Ok(changes)
     }
@@ -330,6 +356,54 @@ impl SettingsForm {
         Ok(())
     }
 
+    /// The machine's devices as the fields have them, in the list's order: a device added or
+    /// removed in the fields shows before it is applied.
+    pub fn devices(&self) -> Vec<Device> {
+        [
+            Device::Memory,
+            Device::Cpus,
+            Device::Disk,
+            Device::Cd,
+            Device::Drivers,
+            Device::Network,
+            Device::Video,
+            Device::Usb,
+            Device::Tpm,
+        ]
+        .into_iter()
+        .filter(|device| self.has(*device))
+        .collect()
+    }
+
+    pub fn has(&self, device: Device) -> bool {
+        match device {
+            Device::Drivers => self.hardware.drivers,
+            Device::Network => self.network.mode != Mode::None,
+            Device::Tpm => self.hardware.tpm,
+            _ => true,
+        }
+    }
+
+    /// Puts an optional device in: a network card on NAT, the drivers drive, a TPM.
+    pub fn add(&mut self, device: Device) {
+        match device {
+            Device::Drivers => self.hardware.drivers = true,
+            Device::Network if self.network.mode == Mode::None => self.network.mode = Mode::Nat,
+            Device::Tpm => self.hardware.tpm = true,
+            _ => {}
+        }
+    }
+
+    /// Takes an optional device out; the network card's other values stay for when it comes back.
+    pub fn remove(&mut self, device: Device) {
+        match device {
+            Device::Drivers => self.hardware.drivers = false,
+            Device::Network => self.network.mode = Mode::None,
+            Device::Tpm => self.hardware.tpm = false,
+            _ => {}
+        }
+    }
+
     /// Some field differs from the machine.
     pub fn dirty(&self) -> bool {
         self.changes().map_or(true, |changes| changes != MachineChanges::default())
@@ -342,7 +416,7 @@ mod tests {
     use qvirt_lib::network::{Forward, NetworkInfo, default_mac};
     use qvirt_lib::{MachineChanges, MachineDetails};
 
-    use super::{Invalid, NetworkEdit, SettingsForm};
+    use super::{Device, Invalid, NetworkEdit, SettingsForm};
 
     fn network() -> NetworkInfo {
         NetworkInfo {
@@ -374,6 +448,8 @@ mod tests {
             usb: "xhci".into(),
             tpm: false,
             drivers: false,
+            clock: "utc".into(),
+            hyperv: false,
         }
     }
 
@@ -456,5 +532,34 @@ mod tests {
         assert_eq!(settings.changes().map(|changes| changes.mac), Ok(Some("52:54:00:aa:bb:cc".into())));
         NetworkEdit::RemoveForward(0).apply(&mut settings.network);
         assert_eq!(settings.changes().map(|changes| changes.forwards), Ok(Some(Vec::new())));
+    }
+
+    #[test]
+    fn optional_devices_come_and_go_in_the_fields() {
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &network());
+        let all = settings.devices();
+        assert!(!all.contains(&Device::Drivers) && !all.contains(&Device::Tpm) && all.contains(&Device::Network));
+        settings.add(Device::Tpm);
+        settings.add(Device::Drivers);
+        settings.remove(Device::Network);
+        assert_eq!(
+            settings.devices(),
+            [Device::Memory, Device::Cpus, Device::Disk, Device::Cd, Device::Drivers, Device::Video, Device::Usb, Device::Tpm]
+        );
+        assert_eq!(
+            settings.changes(),
+            Ok(MachineChanges {
+                tpm: Some(true),
+                drivers: Some(true),
+                network: Some("none".into()),
+                ..MachineChanges::default()
+            })
+        );
+        // The card comes back on NAT, its forwards kept.
+        settings.add(Device::Network);
+        assert_eq!(settings.changes().map(|changes| (changes.network, changes.forwards)), Ok((None, None)));
+        // A device every machine has cannot go.
+        settings.remove(Device::Disk);
+        assert!(settings.devices().contains(&Device::Disk));
     }
 }

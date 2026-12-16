@@ -4,7 +4,7 @@
 //! which no language translates.
 
 use qvirt_lib::MachineDetails;
-use qvirt_lib::hardware::{DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::Mode;
 use cosmic::widget::icon;
 use qvirt_lib::template::{Family, TEMPLATES, Template};
@@ -108,6 +108,14 @@ pub fn nic(nic: Nic) -> &'static str {
     }
 }
 
+/// What the guest's clock keeps, in words.
+pub fn clock(clock: Clock) -> String {
+    match clock {
+        Clock::Utc => fl!("clock-utc"),
+        Clock::Localtime => fl!("clock-localtime"),
+    }
+}
+
 /// What a network mode is called.
 pub fn network_mode(mode: Mode) -> String {
     match mode {
@@ -164,6 +172,7 @@ pub fn details_hardware(details: &MachineDetails) -> Hardware {
         usb: Usb::parse(&details.usb).unwrap_or_default(),
         tpm: details.tpm,
         drivers: details.drivers,
-        ..Hardware::default()
+        clock: Clock::parse(&details.clock).unwrap_or_default(),
+        hyperv: details.hyperv,
     }
 }

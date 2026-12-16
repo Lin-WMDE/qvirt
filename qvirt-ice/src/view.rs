@@ -24,7 +24,7 @@ use crate::create::Form;
 use crate::fl;
 use crate::fields;
 use crate::monitor;
-use crate::settings::{Invalid, NetworkEdit, SettingsForm};
+use crate::settings::{Device, Invalid, NetworkEdit, SettingsForm};
 use crate::names;
 use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
@@ -46,6 +46,10 @@ const SCREEN_HEIGHT: f32 = 270.0;
 const LINE_ICON: u16 = 16;
 /// The protocol column of a port forward in Settings: the dropdown of the wider of TCP and UDP.
 const FORWARD_PROTOCOL_WIDTH: f32 = 72.0;
+/// The Hardware section's list of devices.
+const DEVICE_LIST_WIDTH: f32 = 280.0;
+/// The Hardware section's Add menu.
+const ADD_MENU_WIDTH: f32 = 300.0;
 
 impl App {
     pub(crate) fn view_main(&self) -> Element<'_, Message> {
@@ -72,11 +76,12 @@ impl App {
             Section::Screen => self.view_screen(machine),
             Section::Log => self.view_log(),
             Section::Settings => self.view_settings(machine),
+            Section::Hardware => self.view_hardware(machine),
         };
         // Every section keeps the same margin all round. The Overview and Settings keep it inside,
         // so that their scrollbar runs in the margin and the bar of changes from edge to edge.
         let padding = match self.section {
-            Section::Overview | Section::Settings => 0,
+            Section::Overview | Section::Settings | Section::Hardware => 0,
             Section::Screen | Section::Log => spacing.space_m,
         };
         let content = widget::column::with_children(vec![
@@ -445,9 +450,9 @@ impl App {
         .into()
     }
 
-    /// The Settings section: five cards in two columns, the general and the storage on the left,
-    /// the system, the devices and the network on the right; one under the other when the window
-    /// is narrow.
+    /// The Settings section: what the machine is rather than what it has, in four cards in two
+    /// columns - the general, the clock and the guest agent on the left, the boot on the right;
+    /// one under the other when the window is narrow. The devices are in the Hardware section.
     /// What the machine's state does not let change is text, with a line above saying why.
     #[allow(clippy::too_many_lines)] // one form, field after field
     fn view_settings<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
@@ -460,7 +465,6 @@ impl App {
         let saved = state == Some(State::Saved);
         let idle = !settings.busy;
         let hardware_free = idle && !alive && !saved;
-        let iso_free = idle && !saved;
         let input = |value: &'a str, free: bool, on_input: fn(String) -> Message, width: f32| -> Element<'a, Message> {
             if free {
                 widget::text_input("", value).on_input(on_input).width(Length::Fixed(width)).into()
@@ -468,10 +472,6 @@ impl App {
                 widget::text::body(value).into()
             }
         };
-        let iso = settings.iso.as_ref().map_or_else(
-            || fl!("no-iso"),
-            |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
-        );
         // The machine's icon before its name; a click opens every icon it may wear, by group,
         // the one it wears marked as a selected row is.
         let mut icon_button = widget::popover(
@@ -546,67 +546,35 @@ impl App {
                 };
                 group
             }));
-        let storage = widget::settings::section()
-            .title(fl!("group-storage"))
-            .add(widget::settings::item(
-                fl!("field-disk"),
-                input(&settings.disk_gib, hardware_free, Message::SettingsDisk, 120.0),
-            ))
-            .add(hardware(fields::Part::DiskBus))
-            .add(widget::settings::item(
-                fl!("field-iso"),
-                // The file's name above its two buttons: in one row they do not fit a column.
-                widget::column::with_children(vec![
-                    widget::text::body(iso).into(),
-                    widget::row::with_children(vec![
-                        widget::button::standard(fl!("choose-iso"))
-                            .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso))
-                            .into(),
-                        widget::button::standard(fl!("eject"))
-                            .on_press_maybe((iso_free && settings.iso.is_some()).then_some(Message::SettingsEject))
-                            .into(),
-                    ])
-                    .spacing(spacing.space_xs)
-                    .into(),
-                ])
-                .spacing(spacing.space_xxs)
-                .align_x(Alignment::End),
-            ))
-            .add(hardware(fields::Part::Drivers));
-        let system = widget::settings::section()
-            .title(fl!("group-system"))
-            .add(widget::settings::item(
-                fl!("field-memory"),
-                input(&settings.memory_mib, hardware_free, Message::SettingsMemory, 120.0),
-            ))
-            .add(widget::settings::item(
-                fl!("field-cpus"),
-                input(&settings.cpus, hardware_free, Message::SettingsCpus, 120.0),
-            ))
+        let general = general.add(widget::settings::item(fl!("field-os"), widget::text::body(os_name(&machine.os))));
+        let boot = widget::settings::section()
+            .title(fl!("group-boot"))
             .add(hardware(fields::Part::Firmware))
-            .add(hardware(fields::Part::Tpm));
-        let devices = widget::settings::section()
-            .title(fl!("group-devices"))
-            .add(hardware(fields::Part::Nic))
-            .add(hardware(fields::Part::Video))
-            .add(hardware(fields::Part::Usb));
+            .add(hardware(fields::Part::Hyperv));
+        let clock = widget::settings::section()
+            .title(fl!("group-clock"))
+            .add(hardware(fields::Part::Clock));
+        // What the guest agent said last; the Settings section asks it once when it opens.
+        let agent_state = match self.guest.info.as_ref().filter(|(of, _)| *of == machine.uuid) {
+            _ if !alive => fl!("agent-off"),
+            Some((_, guest)) if guest.agent => fl!("agent-answers", host = guest.hostname.clone()),
+            Some(_) => fl!("agent-silent"),
+            None => fl!("agent-unknown"),
+        };
+        let agent = widget::settings::section()
+            .title(fl!("group-agent"))
+            .add(widget::settings::item(fl!("field-agent-state"), widget::text::body(agent_state)));
         let column = |cards: Vec<Element<'a, Message>>| -> Element<'a, Message> {
             widget::column::with_children(cards)
                 .spacing(spacing.space_m)
                 .width(Length::Fill)
                 .into()
         };
-
-        let mut content: Vec<Element<'a, Message>> = Vec::new();
-        if alive {
-            content.push(widget::text::body(fl!("settings-hint-running")).into());
-        } else if saved {
-            content.push(widget::text::body(fl!("settings-hint-saved")).into());
-        }
+        let mut content = state_hint(alive, saved);
         content.push(
             widget::flex_row(vec![
-                column(vec![general.into(), storage.into()]),
-                column(vec![system.into(), devices.into(), network_card(settings, hardware_free, idle).into()]),
+                column(vec![general.into(), clock.into(), agent.into()]),
+                column(vec![boot.into(), widget::text::caption(fl!("settings-devices-hint")).into()]),
             ])
             .min_item_width(SETTINGS_COLUMN)
             .column_spacing(spacing.space_m)
@@ -614,49 +582,233 @@ impl App {
             .width(Length::Fill)
             .into(),
         );
-        let mut page: Vec<Element<'a, Message>> = vec![
-            widget::scrollable(
-                widget::column::with_children(content)
-                    .spacing(spacing.space_m)
-                    .padding(spacing.space_m),
-            )
-            .height(Length::Fill)
-            .into(),
-        ];
-        // The bar of changes, from the first change until they are applied or cancelled: what is
-        // wrong with them, or that they wait.
-        if settings.dirty() || settings.busy {
-            let changes = settings.changes();
-            let text = match changes {
-                Err(Invalid::Shrink) => fl!("settings-disk-shrink"),
-                Err(Invalid::Group) => fl!("settings-group-bad"),
-                Err(Invalid::Conflict(_)) => fl!("conflict-uefi-ide"),
-                Err(Invalid::Network) => fl!("settings-network-bad"),
-                Err(Invalid::Number) | Ok(_) => fl!("settings-unsaved"),
-            };
-            let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());
-            page.push(widget::divider::horizontal::default().into());
-            page.push(
-                widget::container(
-                    widget::row::with_children(vec![
-                        widget::text::body(text).width(Length::Fill).into(),
-                        widget::button::standard(fl!("cancel"))
-                            .on_press_maybe(idle.then_some(Message::SettingsReset))
-                            .into(),
-                        widget::button::suggested(fl!("apply"))
-                            .on_press_maybe(can_apply.then_some(Message::SettingsApply))
-                            .into(),
-                    ])
-                    .spacing(spacing.space_xs)
-                    .align_y(Alignment::Center),
+        let body = widget::scrollable(
+            widget::column::with_children(content)
+                .spacing(spacing.space_m)
+                .padding(spacing.space_m),
+        )
+        .height(Length::Fill);
+        with_changes_bar(settings, body.into())
+    }
+
+    /// The Hardware section: the machine's devices as the fields have them in a list on the left,
+    /// with Add and Remove under it, and the chosen device's fields on the right. It edits the
+    /// same form as Settings and shares its bar of changes.
+    #[allow(clippy::too_many_lines)] // the list, its menu and the details
+    fn view_hardware<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let Some(settings) = self.settings.as_ref().filter(|settings| settings.uuid == machine.uuid) else {
+            return widget::container(widget::text::body(fl!("loading"))).padding(spacing.space_m).into();
+        };
+        let state = machine.state();
+        let alive = state.is_some_and(State::alive);
+        let saved = state == Some(State::Saved);
+        let idle = !settings.busy;
+        let hardware_free = idle && !alive && !saved;
+        let devices = settings.devices();
+        let device = if devices.contains(&self.device) { self.device } else { Device::Disk };
+        let rows: Vec<Element<'a, Message>> = devices
+            .iter()
+            .map(|each| {
+                sidebar::entry_with_detail(
+                    widget::icon::from_name(device_icon(*each)).handle(),
+                    device_name(*each),
+                    self.device_detail(settings, *each),
+                    *each == device,
+                    Message::Device(*each),
                 )
-                .padding([spacing.space_s, spacing.space_m])
-                .width(Length::Fill)
-                .class(cosmic::theme::Container::Primary)
-                .into(),
-            );
+            })
+            .collect();
+        // Add offers what the machine lacks, opening upwards from the bottom of the list.
+        let addable: Vec<Device> = Device::OPTIONAL.into_iter().filter(|each| !settings.has(*each)).collect();
+        let mut add = widget::popover(
+            widget::button::standard(fl!("device-add"))
+                .on_press_maybe((hardware_free && !addable.is_empty()).then_some(Message::DeviceMenu(!settings.device_menu))),
+        )
+        .position(widget::popover::Position::Top);
+        if settings.device_menu && hardware_free {
+            let items: Vec<Element<'a, Message>> = addable
+                .iter()
+                .map(|each| {
+                    widget::button::custom(
+                        widget::row::with_children(vec![
+                            widget::icon::from_name(device_icon(*each)).size(LINE_ICON).into(),
+                            widget::column::with_children(vec![
+                                widget::text::body(device_name(*each)).into(),
+                                widget::text::caption(device_hint(*each)).into(),
+                            ])
+                            .spacing(spacing.space_xxxs)
+                            .into(),
+                        ])
+                        .spacing(spacing.space_xs)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([spacing.space_xxs, spacing.space_s])
+                    .width(Length::Fill)
+                    .class(cosmic::theme::Button::MenuItem)
+                    .on_press(Message::AddDevice(*each))
+                    .into()
+                })
+                .collect();
+            add = add
+                .popup(
+                    widget::container(widget::column::with_children(items))
+                        .padding([spacing.space_xxs, 0])
+                        .width(Length::Fixed(ADD_MENU_WIDTH))
+                        .class(cosmic::theme::Container::Dropdown),
+                )
+                .on_close(Message::DeviceMenu(false));
         }
-        widget::column::with_children(page).into()
+        let remove = widget::button::standard(fl!("device-remove"))
+            .on_press_maybe((hardware_free && Device::OPTIONAL.contains(&device)).then_some(Message::RemoveDevice));
+        let list = widget::column::with_children(vec![
+            widget::scrollable(widget::column::with_children(rows).spacing(spacing.space_xxxs).padding(spacing.space_xs))
+                .height(Length::Fill)
+                .into(),
+            widget::divider::horizontal::default().into(),
+            widget::container(widget::row::with_children(vec![add.into(), remove.into()]).spacing(spacing.space_xs))
+                .padding(spacing.space_xs)
+                .into(),
+        ])
+        .width(Length::Fixed(DEVICE_LIST_WIDTH));
+        let mut content = state_hint(alive, saved);
+        content.extend(self.device_details(settings, device, hardware_free));
+        let details = widget::scrollable(
+            widget::column::with_children(content)
+                .spacing(spacing.space_m)
+                .padding(spacing.space_m),
+        )
+        .height(Length::Fill)
+        .width(Length::Fill);
+        let body = widget::row::with_children(vec![list.into(), sidebar::rule(), details.into()]).height(Length::Fill);
+        with_changes_bar(settings, body.into())
+    }
+
+    /// The line under a device's name in the Hardware list, from the fields.
+    fn device_detail(&self, settings: &SettingsForm, device: Device) -> String {
+        const MIB: u64 = 1024 * 1024;
+        let number = |text: &str| text.trim().parse::<u64>().ok();
+        match device {
+            Device::Memory => number(&settings.memory_mib)
+                .map_or_else(|| settings.memory_mib.clone(), |mib| cosmic::units::size(mib * MIB)),
+            Device::Cpus => settings.cpus.trim().to_owned(),
+            Device::Disk => {
+                let size = number(&settings.disk_gib)
+                    .map_or_else(|| settings.disk_gib.clone(), |gib| cosmic::units::size(gib * 1024 * MIB));
+                format!("{size}, {}", names::disk_bus(settings.hardware.disk_bus))
+            }
+            Device::Cd => settings.iso.as_ref().map_or_else(
+                || fl!("no-iso"),
+                |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
+            ),
+            Device::Drivers => drivers_text(self.drivers.as_ref()),
+            Device::Network => {
+                let mode = match settings.network.mode {
+                    Mode::Internal => fl!("network-summary-internal", name = settings.network.internal.trim().to_owned()),
+                    mode => names::network_mode(mode),
+                };
+                format!("{}, {mode}", names::nic(settings.hardware.nic))
+            }
+            Device::Video => names::video(settings.hardware.video).to_owned(),
+            Device::Usb => names::usb(settings.hardware.usb).to_owned(),
+            Device::Tpm => "swtpm".to_owned(),
+        }
+    }
+
+    /// The chosen device's fields: its name and line, then its cards. What the machine's state
+    /// does not let change is text, as in Settings.
+    #[allow(clippy::too_many_lines)] // one arm per device
+    fn device_details<'a>(&'a self, settings: &'a SettingsForm, device: Device, stopped: bool) -> Vec<Element<'a, Message>> {
+        let spacing = cosmic::theme::spacing();
+        let idle = !settings.busy;
+        let saved = self.selected_machine().and_then(MachineInfo::state) == Some(State::Saved);
+        let iso_free = idle && !saved;
+        let input = |value: &'a str, on_input: fn(String) -> Message| -> Element<'a, Message> {
+            if stopped {
+                widget::text_input("", value).on_input(on_input).width(Length::Fixed(120.0)).into()
+            } else {
+                widget::text::body(value).into()
+            }
+        };
+        let on_hardware = stopped.then_some(Message::SettingsHardware as fn(_) -> _);
+        let hardware = |part| fields::item(part, settings.hardware, on_hardware);
+        let head: Element<'a, Message> = widget::row::with_children(vec![
+            widget::icon::from_name(device_icon(device)).size(32).into(),
+            widget::column::with_children(vec![
+                widget::text::title4(device_name(device)).into(),
+                widget::text::body(self.device_detail(settings, device)).into(),
+            ])
+            .spacing(spacing.space_xxxs)
+            .into(),
+        ])
+        .spacing(spacing.space_s)
+        .align_y(Alignment::Center)
+        .into();
+        let card = |title: String| widget::settings::section().title(title);
+        let cards: Vec<widget::settings::Section<'a, Message>> = match device {
+            Device::Memory => vec![card(device_name(device)).add(widget::settings::item(
+                fl!("field-memory"),
+                input(&settings.memory_mib, Message::SettingsMemory),
+            ))],
+            Device::Cpus => vec![card(device_name(device)).add(widget::settings::item(
+                fl!("field-cpus"),
+                input(&settings.cpus, Message::SettingsCpus),
+            ))],
+            Device::Disk => {
+                let used = self
+                    .details
+                    .as_ref()
+                    .filter(|(of, _)| *of == settings.uuid)
+                    .map(|(_, details)| details.disk_used_bytes)
+                    .filter(|used| *used > 0)
+                    .map_or_else(|| fl!("unknown"), cosmic::units::size);
+                vec![
+                    card(fl!("group-medium"))
+                        .add(widget::settings::item(fl!("field-disk"), input(&settings.disk_gib, Message::SettingsDisk)))
+                        .add(widget::settings::item(fl!("field-disk-used"), widget::text::body(used))),
+                    card(fl!("group-connection")).add(hardware(fields::Part::DiskBus)),
+                ]
+            }
+            Device::Cd => {
+                let iso = settings.iso.as_ref().map_or_else(
+                    || fl!("no-iso"),
+                    |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
+                );
+                vec![card(fl!("group-medium")).add(widget::settings::item(
+                    fl!("field-iso"),
+                    // The file's name above its two buttons: in one row they do not fit a column.
+                    widget::column::with_children(vec![
+                        widget::text::body(iso).into(),
+                        widget::row::with_children(vec![
+                            widget::button::standard(fl!("choose-iso"))
+                                .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso))
+                                .into(),
+                            widget::button::standard(fl!("eject"))
+                                .on_press_maybe((iso_free && settings.iso.is_some()).then_some(Message::SettingsEject))
+                                .into(),
+                        ])
+                        .spacing(spacing.space_xs)
+                        .into(),
+                    ])
+                    .spacing(spacing.space_xxs)
+                    .align_x(Alignment::End),
+                ))]
+            }
+            Device::Drivers => vec![card(fl!("group-medium")).add(widget::settings::item(
+                fl!("field-drivers-image"),
+                widget::text::body(drivers_text(self.drivers.as_ref())),
+            ))],
+            Device::Network => network_sections(settings, stopped, idle, hardware(fields::Part::Nic)),
+            Device::Video => vec![card(device_name(device)).add(hardware(fields::Part::Video))],
+            Device::Usb => vec![card(device_name(device)).add(hardware(fields::Part::Usb))],
+            Device::Tpm => vec![card(device_name(device)).add(widget::settings::item(
+                fl!("field-tpm-kind"),
+                widget::text::body(fl!("device-tpm-detail")),
+            ))],
+        };
+        let mut details = vec![head];
+        details.extend(cards.into_iter().map(Into::into));
+        details
     }
 
     fn view_screen<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
@@ -1042,11 +1194,19 @@ fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<
     .into()
 }
 
-/// The Settings card of the network. The mode, the addresses, the internal network, the tunnel
-/// and the MAC address change with the machine stopped (`stopped`); the forwards, the cable and
-/// the recording whenever nothing waits (`idle`), on a running machine at once on Apply.
-#[allow(clippy::too_many_lines)] // one card, field after field
-fn network_card(settings: &SettingsForm, stopped: bool, idle: bool) -> widget::settings::Section<'_, Message> {
+/// The network card's cards in the Hardware section: the adapter (`nic`, the card's model row,
+/// then the MAC address, the cable and the recording), what it is plugged into, and for NAT the
+/// port forwards. The model, the mode, the addresses, the internal network, the tunnel and the
+/// MAC address change with the machine stopped (`stopped`); the forwards, the cable and the
+/// recording whenever nothing waits (`idle`), on a running machine at once on Apply. No network
+/// is the card removed, so the mode list holds the three modes with a card.
+#[allow(clippy::too_many_lines)] // three cards, field after field
+fn network_sections<'a>(
+    settings: &'a SettingsForm,
+    stopped: bool,
+    idle: bool,
+    nic: Element<'a, Message>,
+) -> Vec<widget::settings::Section<'a, Message>> {
     let spacing = cosmic::theme::spacing();
     let fields = &settings.network;
     let edit = |edit: NetworkEdit| Message::SettingsNetwork(edit);
@@ -1069,26 +1229,43 @@ fn network_card(settings: &SettingsForm, stopped: bool, idle: bool) -> widget::s
         };
         widget::settings::item(label, control)
     };
-    let modes: Vec<String> = Mode::ALL.iter().map(|mode| names::network_mode(*mode)).collect();
+    let mut adapter = widget::settings::section()
+        .title(fl!("group-adapter"))
+        .add(nic)
+        .add(widget::settings::item(
+            fl!("field-mac"),
+            field(&fields.mac, stopped, network::default_mac(&settings.uuid), 160.0, NetworkEdit::Mac),
+        ))
+        .add(switch(fl!("field-link"), fields.link, NetworkEdit::Link))
+        .add(switch(fl!("field-capture"), fields.capture, NetworkEdit::Capture));
+    if fields.capture {
+        adapter = adapter.add(widget::settings::item(
+            fl!("field-capture-file"),
+            widget::text::caption(settings.capture_file.clone()),
+        ));
+    }
+    let with_card = [Mode::Nat, Mode::Internal, Mode::Tunnel];
+    let modes: Vec<String> = with_card.iter().map(|mode| names::network_mode(*mode)).collect();
     let mode: Element<'_, Message> = if stopped {
-        widget::dropdown(modes, Mode::ALL.iter().position(|mode| *mode == fields.mode), move |index| {
+        widget::dropdown(modes, with_card.iter().position(|mode| *mode == fields.mode), move |index| {
             Message::SettingsNetwork(NetworkEdit::Mode(index))
         })
         .into()
     } else {
         widget::text::body(names::network_mode(fields.mode)).into()
     };
-    let mut section = widget::settings::section()
-        .title(fl!("field-network"))
+    let mut connection = widget::settings::section()
+        .title(fl!("group-connection"))
         .add(widget::settings::item(fl!("field-network-mode"), mode));
+    let mut cards = Vec::new();
     match fields.mode {
         Mode::Nat => {
-            section = section.add(widget::settings::item(
+            connection = connection.add(widget::settings::item(
                 fl!("field-nat-net"),
                 field(&fields.nat_net, stopped, network::DEFAULT_NAT_NET.to_owned(), 160.0, NetworkEdit::NatNet),
             ));
-            section = section.add(widget::settings::item(
-                fl!("field-forwards"),
+            let mut forwards = widget::settings::section().title(fl!("field-forwards")).add(widget::settings::item(
+                fl!("forward-list"),
                 widget::button::standard(fl!("forward-add")).on_press_maybe(idle.then(|| edit(NetworkEdit::AddForward))),
             ));
             for (index, row) in fields.forwards.iter().enumerate() {
@@ -1113,7 +1290,7 @@ fn network_card(settings: &SettingsForm, stopped: bool, idle: bool) -> widget::s
                         widget::text::body(value.clone()).into()
                     }
                 };
-                section = section.add(widget::settings::item_row(vec![
+                forwards = forwards.add(widget::settings::item_row(vec![
                     protocol.into(),
                     text(&row.host_addr, "127.0.0.1".to_owned(), 110.0, NetworkEdit::ForwardAddr),
                     text(&row.host_port, fl!("forward-host-port"), 72.0, NetworkEdit::ForwardHostPort),
@@ -1130,15 +1307,19 @@ fn network_card(settings: &SettingsForm, stopped: bool, idle: bool) -> widget::s
                     .into(),
                 ]));
             }
+            cards.push(adapter);
+            cards.push(connection);
+            cards.push(forwards);
+            return cards;
         }
         Mode::Internal => {
-            section = section.add(widget::settings::item(
+            connection = connection.add(widget::settings::item(
                 fl!("field-internal"),
                 field(&fields.internal, stopped, String::new(), 160.0, NetworkEdit::Internal),
             ));
         }
         Mode::Tunnel => {
-            section = section
+            connection = connection
                 .add(widget::settings::item(
                     fl!("field-tunnel-port"),
                     field(&fields.tunnel_port, stopped, String::new(), 100.0, NetworkEdit::TunnelPort),
@@ -1148,22 +1329,101 @@ fn network_card(settings: &SettingsForm, stopped: bool, idle: bool) -> widget::s
                     field(&fields.tunnel_remote, stopped, "HOST:PORT".to_owned(), 160.0, NetworkEdit::TunnelRemote),
                 ));
         }
-        Mode::None => return section,
+        Mode::None => {}
     }
-    section = section
-        .add(widget::settings::item(
-            fl!("field-mac"),
-            field(&fields.mac, stopped, network::default_mac(&settings.uuid), 160.0, NetworkEdit::Mac),
-        ))
-        .add(switch(fl!("field-link"), fields.link, NetworkEdit::Link))
-        .add(switch(fl!("field-capture"), fields.capture, NetworkEdit::Capture));
-    if fields.capture {
-        section = section.add(widget::settings::item(
-            fl!("field-capture-file"),
-            widget::text::caption(settings.capture_file.clone()),
-        ));
+    cards.push(adapter);
+    cards.push(connection);
+    cards
+}
+
+/// The line over a form that says why some of its fields are text.
+fn state_hint<'a>(alive: bool, saved: bool) -> Vec<Element<'a, Message>> {
+    if alive {
+        vec![widget::text::body(fl!("settings-hint-running")).into()]
+    } else if saved {
+        vec![widget::text::body(fl!("settings-hint-saved")).into()]
+    } else {
+        Vec::new()
     }
-    section
+}
+
+/// A form section's body with, from the first change until they are applied or cancelled, the bar
+/// of changes under it: what is wrong with them, or that they wait. Settings and Hardware share it.
+fn with_changes_bar<'a>(settings: &'a SettingsForm, body: Element<'a, Message>) -> Element<'a, Message> {
+    let spacing = cosmic::theme::spacing();
+    let idle = !settings.busy;
+    let mut page = vec![body];
+    if settings.dirty() || settings.busy {
+        let changes = settings.changes();
+        let text = match changes {
+            Err(Invalid::Shrink) => fl!("settings-disk-shrink"),
+            Err(Invalid::Group) => fl!("settings-group-bad"),
+            Err(Invalid::Conflict(_)) => fl!("conflict-uefi-ide"),
+            Err(Invalid::Network) => fl!("settings-network-bad"),
+            Err(Invalid::Number) | Ok(_) => fl!("settings-unsaved"),
+        };
+        let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());
+        page.push(widget::divider::horizontal::default().into());
+        page.push(
+            widget::container(
+                widget::row::with_children(vec![
+                    widget::text::body(text).width(Length::Fill).into(),
+                    widget::button::standard(fl!("cancel"))
+                        .on_press_maybe(idle.then_some(Message::SettingsReset))
+                        .into(),
+                    widget::button::suggested(fl!("apply"))
+                        .on_press_maybe(can_apply.then_some(Message::SettingsApply))
+                        .into(),
+                ])
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center),
+            )
+            .padding([spacing.space_s, spacing.space_m])
+            .width(Length::Fill)
+            .class(cosmic::theme::Container::Primary)
+            .into(),
+        );
+    }
+    widget::column::with_children(page).into()
+}
+
+/// What a device is called in the Hardware list and its Add menu.
+fn device_name(device: Device) -> String {
+    match device {
+        Device::Memory => fl!("device-memory"),
+        Device::Cpus => fl!("device-cpus"),
+        Device::Disk => fl!("device-disk"),
+        Device::Cd => fl!("device-cd"),
+        Device::Drivers => fl!("device-drivers"),
+        Device::Network => fl!("device-network"),
+        Device::Video => fl!("device-video"),
+        Device::Usb => fl!("device-usb"),
+        Device::Tpm => "TPM 2.0".to_owned(),
+    }
+}
+
+/// The line under an optional device in the Add menu.
+fn device_hint(device: Device) -> String {
+    match device {
+        Device::Network => fl!("device-network-hint"),
+        Device::Drivers => fl!("device-drivers-hint"),
+        Device::Tpm => fl!("device-tpm-hint"),
+        _ => String::new(),
+    }
+}
+
+/// A device's symbolic icon from the theme.
+fn device_icon(device: Device) -> &'static str {
+    match device {
+        Device::Memory => "media-memory-symbolic",
+        Device::Cpus => "computer-chip-symbolic",
+        Device::Disk => "drive-harddisk-symbolic",
+        Device::Cd | Device::Drivers => "media-optical-symbolic",
+        Device::Network => "network-wired-symbolic",
+        Device::Video => "video-display-symbolic",
+        Device::Usb => "media-removable-symbolic",
+        Device::Tpm => "security-high-symbolic",
+    }
 }
 
 /// The lines of the Overview's devices that tell the network: how the card is plugged in, its

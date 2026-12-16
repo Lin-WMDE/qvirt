@@ -150,6 +150,10 @@ pub struct MachineChanges {
     pub tpm: Option<bool>,
     /// The virtio-win drivers drive, see [`hardware::Hardware::drivers`].
     pub drivers: Option<bool>,
+    /// [`hardware::Clock`].
+    pub clock: Option<String>,
+    /// The Hyper-V enlightenments, see [`hardware::Hardware::hyperv`].
+    pub hyperv: Option<bool>,
     /// [`network::Mode`].
     pub network: Option<String>,
     /// The NAT network, `A.B.C.D/N`; empty for slirp's own.
@@ -185,6 +189,8 @@ impl MachineChanges {
             || self.usb.is_some()
             || self.tpm.is_some()
             || self.drivers.is_some()
+            || self.clock.is_some()
+            || self.hyperv.is_some()
             || self.network.is_some()
             || self.nat_net.is_some()
             || self.internal.is_some()
@@ -194,7 +200,7 @@ impl MachineChanges {
     }
 }
 
-/// What `MachineDetails` returns: `(suuttssssssssssbb)`.
+/// What `MachineDetails` returns: `(suuttssssssssssbbsb)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineDetails {
     pub group: String,
@@ -222,6 +228,10 @@ pub struct MachineDetails {
     pub tpm: bool,
     /// The machine has the virtio-win drivers drive.
     pub drivers: bool,
+    /// [`hardware::Clock`].
+    pub clock: String,
+    /// The Hyper-V enlightenments a Windows guest gets under KVM.
+    pub hyperv: bool,
 }
 
 /// What the guest agent of a running machine said: `(bsas)`. A guest without an agent, or with

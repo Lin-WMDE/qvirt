@@ -7,7 +7,7 @@
 use cosmic::prelude::*;
 use cosmic::widget;
 
-use qvirt_lib::hardware::{DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 
 use crate::{Message, fl, names};
 
@@ -21,6 +21,8 @@ pub enum HardwareField {
     Usb(usize),
     Tpm(bool),
     Drivers(bool),
+    Clock(usize),
+    Hyperv(bool),
 }
 
 impl HardwareField {
@@ -34,6 +36,8 @@ impl HardwareField {
             Self::Usb(index) => set(&mut hardware.usb, Usb::ALL, index),
             Self::Tpm(on) => hardware.tpm = on,
             Self::Drivers(on) => hardware.drivers = on,
+            Self::Clock(index) => set(&mut hardware.clock, Clock::ALL, index),
+            Self::Hyperv(on) => hardware.hyperv = on,
         }
     }
 }
@@ -54,6 +58,10 @@ pub enum Part {
     Usb,
     Tpm,
     Drivers,
+    /// Only in Settings: the New dialog takes the template's.
+    Clock,
+    /// Only in Settings, as `Clock`.
+    Hyperv,
 }
 
 impl Part {
@@ -103,6 +111,17 @@ pub fn item<'a>(part: Part, hardware: Hardware, on_change: Option<fn(HardwareFie
         ),
         Part::Tpm => switch("TPM 2.0".to_owned(), hardware.tpm, on_change, HardwareField::Tpm),
         Part::Drivers => switch(fl!("field-drivers"), hardware.drivers, on_change, HardwareField::Drivers),
+        Part::Clock => {
+            // Its names are translated, so they are not `&'static`, unlike the other choices'.
+            let names: Vec<String> = Clock::ALL.iter().map(|clock| names::clock(*clock)).collect();
+            let selected = position(Clock::ALL, hardware.clock);
+            let control: Element<'a, Message> = match on_change {
+                Some(on_change) => widget::dropdown(names, selected, move |index| on_change(HardwareField::Clock(index))).into(),
+                None => widget::text::body(names::clock(hardware.clock)).into(),
+            };
+            widget::settings::item(fl!("field-clock"), control).into()
+        }
+        Part::Hyperv => switch(fl!("field-hyperv"), hardware.hyperv, on_change, HardwareField::Hyperv),
     }
 }
 

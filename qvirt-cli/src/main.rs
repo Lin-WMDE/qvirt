@@ -27,6 +27,7 @@ Commands:
   set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--disk GIB]
            [--iso PATH | --eject] [--firmware ..] [--disk-bus ..] [--nic ..]
            [--video ..] [--usb ..] [--tpm|--no-tpm] [--drivers|--no-drivers]
+           [--clock utc|localtime] [--hyperv|--no-hyperv]
            [--network nat|internal|tunnel|none] [--nat-net A.B.C.D/N|default]
            [--forward [tcp|udp:][ADDR:]HOST:GUEST].. [--no-forward [tcp|udp:]HOST]..
            [--no-forwards] [--internal NETWORK] [--tunnel PORT:HOST:PORT] [--mac MAC|auto]
@@ -261,6 +262,10 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                 changes.link = Some(option == "--link");
                 continue;
             }
+            "--hyperv" | "--no-hyperv" => {
+                changes.hyperv = Some(option == "--hyperv");
+                continue;
+            }
             "--capture" | "--no-capture" => {
                 changes.capture = Some(option == "--capture");
                 continue;
@@ -297,6 +302,7 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             "--nic" => changes.nic = Some(value),
             "--video" => changes.video = Some(value),
             "--usb" => changes.usb = Some(value),
+            "--clock" => changes.clock = Some(value),
             "--network" => {
                 Mode::parse(&value).ok_or_else(|| format!("--network takes nat, internal, tunnel or none, not '{value}'"))?;
                 changes.network = Some(value);
@@ -641,6 +647,10 @@ mod tests {
         assert!(parse(words("set lab --forward 2222")).is_err());
         assert!(parse(words("set lab --tunnel 5000")).is_err());
         assert_eq!(parse(words("network lab")), Ok(Command::Network("lab".into())));
+        let Ok(Command::Set { changes, .. }) = parse(words("set w10 --clock localtime --no-hyperv")) else {
+            panic!("set did not parse");
+        };
+        assert_eq!((changes.clock.as_deref(), changes.hyperv), (Some("localtime"), Some(false)));
     }
 
     #[test]

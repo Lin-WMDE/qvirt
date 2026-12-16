@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qvirt_lib::hardware::{Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::{icons, template};
@@ -542,6 +542,8 @@ impl Manager {
             usb: machine.hardware.usb.as_str().to_owned(),
             tpm: machine.hardware.tpm,
             drivers: machine.hardware.drivers,
+            clock: machine.hardware.clock.as_str().to_owned(),
+            hyperv: machine.hardware.hyperv,
         })
     }
 
@@ -1211,6 +1213,8 @@ struct HardwareFields<'a> {
     usb: Option<&'a String>,
     tpm: Option<bool>,
     drivers: Option<bool>,
+    clock: Option<&'a String>,
+    hyperv: Option<bool>,
 }
 
 impl<'a> From<&'a CreateOptions> for HardwareFields<'a> {
@@ -1223,6 +1227,8 @@ impl<'a> From<&'a CreateOptions> for HardwareFields<'a> {
             usb: options.usb.as_ref(),
             tpm: options.tpm,
             drivers: options.drivers,
+            clock: None,
+            hyperv: None,
         }
     }
 }
@@ -1237,6 +1243,8 @@ impl<'a> From<&'a MachineChanges> for HardwareFields<'a> {
             usb: changes.usb.as_ref(),
             tpm: changes.tpm,
             drivers: changes.drivers,
+            clock: changes.clock.as_ref(),
+            hyperv: changes.hyperv,
         }
     }
 }
@@ -1258,7 +1266,8 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
         usb: pick(fields.usb, Usb::parse, "USB controller", base.usb)?,
         tpm: fields.tpm.unwrap_or(base.tpm),
         drivers: fields.drivers.unwrap_or(base.drivers),
-        ..base
+        clock: pick(fields.clock, Clock::parse, "clock", base.clock)?,
+        hyperv: fields.hyperv.unwrap_or(base.hyperv),
     };
     match hardware.conflict() {
         Some(Conflict::UefiWithIde) => Err(failed(
