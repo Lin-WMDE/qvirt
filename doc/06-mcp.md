@@ -105,8 +105,8 @@ What comes from inside a guest - output, file contents, what its agent reports -
 
 ## What the server checks
 
-- **Files of the host only from `--allow-dir`** (`Policy::host_file`, `create_machine` and
-  `insert_iso`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
+- **Files of the host only from `--allow-dir`** (`Policy::host_file`: `iso` and `image` of
+  `create_machine`, `iso` of `insert_iso`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
   and must be a regular file inside one of the directories, compared by whole components
   (`Path::starts_with`: `/a/bc` is not in `/a/b`). The daemon gets the canonical path. A file that is
   not there is refused in the same words as one outside: the answer does not tell which files of the
@@ -132,7 +132,10 @@ devices, and `disks`, `cds` and `networks` go together, so a boot order needs a 
 
 `create_machine` takes the template `os`; an unknown one is refused with the ids of
 `template::TEMPLATES`. Without `os` the template is the one the ISO's label names
-(`iso::volume_label`, `template::detect`), else `template::FALLBACK`, as `qvirt create` does.
+(`iso::volume_label`, `template::detect`), else the one the file name of the system image names
+(`template::detect_image`), else `template::FALLBACK`, as `qvirt create` does (`template_for`).
+`image`, a system image `.img` or `.img.xz`, goes to `CreateOptions::image`: the daemon makes the
+first disk of it.
 
 ## Connecting a client
 
@@ -170,6 +173,7 @@ makes files and links in a temporary directory.
 | `the_boot_order_reads_from_the_places` | `qvirt-mcp/src/shape.rs` | `Places::order` sorts by place |
 | `png_headers_give_the_size` | `qvirt-mcp/src/shape.rs` | width and height from IHDR; no PNG or a short one - none |
 | `long_output_is_clipped_with_a_note` | `qvirt-mcp/src/shape.rs` | the cut, the note with the bytes left out, a character split by the cut goes whole |
+| `a_new_machine_takes_its_template_as_qvirt_create_does` | `qvirt-mcp/src/server.rs` | `os` as given, an unknown one refused with the list, `rpi4` from the name of a Raspberry Pi OS image, `linux` without a hint |
 | `each_level_lists_its_own_tools_and_no_other` | `qvirt-mcp/src/server.rs` | the names of `tools` for each of the four combinations of `--guest` and `--manage` |
 | `update_machine_takes_the_guest_agent_switches` | `qvirt-mcp/src/server.rs` | `sync_time` and `agent_shutdown` reach `UpdateArgs`; a misspelt key is refused |
 | `every_tool_says_whether_it_reads_or_destroys` | `qvirt-mcp/src/server.rs` | every tool has annotations, `openWorldHint` false, a reading tool no `destructiveHint`, every other one a `destructiveHint` |
