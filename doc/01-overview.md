@@ -77,7 +77,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `res/fun.wmde.QVirtd.service` | `/usr/share/dbus-1/services/` | D-Bus activation: `SystemdService=qvirtd.service` |
 | `res/qvirtd.service` | `/usr/lib/systemd/user/` | `Type=dbus`, `BusName=fun.wmde.QVirtd`, no `[Install]` |
 | `res/fun.wmde.QVirt.desktop` | `/usr/share/applications/` | window desktop entry |
-| `res/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` | `/usr/share/icons/hicolor/scalable/apps/` | icon |
+| `res/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` | `/usr/share/icons/hicolor/scalable/apps/` | the application icon, of the package `qvirt`: every window wears it |
 
 ## Machine files
 

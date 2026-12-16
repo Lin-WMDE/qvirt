@@ -76,8 +76,8 @@ package_qvirt() {
            'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf' 'swtpm' 'curl' 'xz'
            'qemu-system-aarch64' 'edk2-aarch64' 'qemu-hw-display-virtio-gpu-pci')
   cd "$srcdir/$pkgbase"
-  # installs /usr/bin/qvirtd, /usr/bin/qvirt, /usr/bin/qvirt-mcp, the D-Bus activation file and
-  # the user unit
+  # installs /usr/bin/qvirtd, /usr/bin/qvirt, /usr/bin/qvirt-mcp, the D-Bus activation file, the
+  # user unit and the application icon, which every window of QVirt wears
   just rootdir="$pkgdir" prefix=/usr install-qvirt
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
@@ -89,7 +89,7 @@ package_wmde-qvirt() {
   depends=("qvirt=$pkgver-$pkgrel" 'glibc' 'gcc-libs' 'wayland')
   optdepends=('wmde-icons-base: WMDE icon theme')
   cd "$srcdir/$pkgbase"
-  # installs /usr/bin/wmde-qvirt, the desktop entry and its hicolor icon
+  # installs /usr/bin/wmde-qvirt and the desktop entry; its icon comes with qvirt
   just rootdir="$pkgdir" prefix=/usr install-ice
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
