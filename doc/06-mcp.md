@@ -186,8 +186,11 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
 3. Group: `--group Lab` with a machine in `Lab` and one outside: `list_machines` shows the first,
    `machine_info` of the second says there is no such machine in the group.
 4. Screen: `start`, then `screenshot` gives the PNG and its size; the picture is the guest's console.
-5. Input: `type_text` with `root` and Enter logs in on the live Alpine; a network and the agent:
-   `setup-interfaces -a`, `ifup eth0`, `apk add qemu-guest-agent`, `qemu-ga -d`.
+5. Input: `type_text` with `root` and Enter logs in on the live Alpine; a network, the repositories
+   of a mirror (the ISO has no agent) and the agent: `setup-interfaces -a`,
+   `rc-service networking start`, `setup-apkrepos -c -1`, `apk add qemu-guest-agent`,
+   `qemu-ga -d`. `send_keys` with `Ctrl+L` clears the console; a character outside ASCII in
+   `type_text` and a key name `send_keys` does not know are refused.
 6. Agent: `guest_exec` with `uname` and `-a` gives exit code 0 and the kernel line;
    `guest_write_file` and `guest_read_file` of `/tmp/probe` give the same text back;
    `machine_info` gives `guest` with the host name and addresses.
