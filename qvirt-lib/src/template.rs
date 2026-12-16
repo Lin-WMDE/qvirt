@@ -5,7 +5,7 @@
 //! `src/VBox/Main/src-all/Global.cpp`) and are raised for today's installers; the hardware is
 //! what the system has drivers for out of the box.
 
-use crate::hardware::{Arch, Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use crate::hardware::{Arch, Board, Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 
 /// How a front end groups the templates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +13,8 @@ pub enum Family {
     Linux,
     Windows,
     Other,
+    /// Single-board computers: their system comes as an image of their SD card.
+    Board,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub const FALLBACK_ARM: &str = "linux-arm64";
 
 const LINUX: Hardware = Hardware {
     arch: Arch::X86_64,
+    board: Board::Generic,
     firmware: Firmware::Uefi,
     disk_bus: DiskBus::Virtio,
     nic: Nic::Virtio,
@@ -59,6 +62,7 @@ const ARM_LINUX: Hardware = Hardware { arch: Arch::Aarch64, ..LINUX };
 /// Windows 8 and later: AHCI and the 82574L have drivers in the installer, virtio does not.
 const WINDOWS: Hardware = Hardware {
     arch: Arch::X86_64,
+    board: Board::Generic,
     firmware: Firmware::Uefi,
     disk_bus: DiskBus::Sata,
     nic: Nic::E1000e,
@@ -93,6 +97,7 @@ const WINDOWS_32: Hardware = Hardware {
 /// Vista and 7: no xHCI driver, and 7 hangs on OVMF without a legacy video BIOS.
 const WINDOWS_7: Hardware = Hardware {
     arch: Arch::X86_64,
+    board: Board::Generic,
     firmware: Firmware::Bios,
     disk_bus: DiskBus::Sata,
     nic: Nic::E1000,
@@ -108,6 +113,7 @@ const WINDOWS_7: Hardware = Hardware {
 /// machine.
 const WINDOWS_XP: Hardware = Hardware {
     arch: Arch::X86_64,
+    board: Board::Generic,
     firmware: Firmware::Bios,
     disk_bus: DiskBus::Ide,
     nic: Nic::Rtl8139,
@@ -122,6 +128,7 @@ const WINDOWS_XP: Hardware = Hardware {
 /// Devices most systems have drivers for.
 const OTHER: Hardware = Hardware {
     arch: Arch::X86_64,
+    board: Board::Generic,
     firmware: Firmware::Uefi,
     disk_bus: DiskBus::Sata,
     nic: Nic::E1000e,
@@ -139,6 +146,26 @@ const fn linux(id: &'static str, name: Option<&'static str>, icon: &'static str,
 
 const fn arm(id: &'static str, name: Option<&'static str>, icon: &'static str, memory_mib: u32, cpus: u32, disk_gib: u32) -> Template {
     Template { id, name, bits32: false, family: Family::Linux, icon, memory_mib, cpus, disk_gib, hardware: ARM_LINUX }
+}
+
+/// A board's: its memory and processors are the board's, its disk the SD card an image is
+/// written to.
+const fn board(id: &'static str, name: &'static str, board: Board, disk_gib: u32) -> Template {
+    let (memory_mib, cpus) = match board.size() {
+        Some(size) => size,
+        None => (0, 0),
+    };
+    Template {
+        id,
+        name: Some(name),
+        bits32: false,
+        family: Family::Board,
+        icon: "distributor-logo-raspbian",
+        memory_mib,
+        cpus,
+        disk_gib,
+        hardware: board.hardware(),
+    }
 }
 
 const fn windows(id: &'static str, name: &'static str, bits32: bool, memory_mib: u32, cpus: u32, disk_gib: u32, hardware: Hardware) -> Template {
@@ -160,7 +187,14 @@ pub const TEMPLATES: &[Template] = &[
     arm("fedora-arm64", Some("Fedora"), "distributor-logo-fedora", 4096, 2, 20),
     arm("opensuse-arm64", Some("openSUSE"), "distributor-logo-opensuse", 2048, 2, 20),
     arm("alpine-arm64", Some("Alpine Linux"), "distributor-logo", 1024, 1, 8),
+    // Armbian's image for UEFI machines: the system of Orange Pi, Rock, Pine and other boards
+    // QEMU does not emulate, on `virt`.
+    arm("armbian-arm64", Some("Armbian"), "distributor-logo", 2048, 2, 8),
     arm(FALLBACK_ARM, None, "distributor-logo", 2048, 2, 20),
+    board("rpi3", "Raspberry Pi 3", Board::Raspi3b, 8),
+    board("rpi4", "Raspberry Pi 4", Board::Raspi4b, 8),
+    // QEMU has no Pi 5: a system for it boots on the Pi 4, whose kernel its image carries too.
+    board("rpi5", "Raspberry Pi 5", Board::Raspi4b, 8),
     windows("windows11", "Windows 11", false, 4096, 2, 80, WINDOWS_11),
     windows("windows10", "Windows 10", false, 4096, 2, 64, WINDOWS_10),
     windows("windows10-32", "Windows 10", true, 2048, 2, 32, WINDOWS_32),
@@ -196,6 +230,23 @@ pub const TEMPLATES: &[Template] = &[
 #[must_use]
 pub fn find(id: &str) -> Option<&'static Template> {
     TEMPLATES.iter().find(|template| template.id == id)
+}
+
+/// The template a disk image (`CreateOptions::image`) is for, from its file name, as the
+/// systems name their images: `2025-11-24-raspios-trixie-arm64-lite.img.xz` is Raspberry Pi
+/// OS, which goes to the Pi 4, and `Armbian_25.11_Uefi-arm64_trixie_current_minimal.img.xz`
+/// Armbian for UEFI. An Armbian image for a board QEMU does not emulate boots nowhere.
+#[must_use]
+pub fn detect_image(file_name: &str) -> Option<&'static Template> {
+    let name = file_name.to_lowercase();
+    let id = if name.contains("raspios") || name.contains("raspbian") || name.contains("+raspi") {
+        "rpi4"
+    } else if name.contains("armbian") && name.contains("uefi-arm64") {
+        "armbian-arm64"
+    } else {
+        return None;
+    };
+    find(id)
 }
 
 /// The template an installation image is for, from its ISO 9660 volume label (see
@@ -258,8 +309,29 @@ fn detect_x86(label: &str) -> Option<&'static Template> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{FALLBACK, FALLBACK_ARM, TEMPLATES, detect, find};
-    use crate::hardware::Arch;
+    use super::{FALLBACK, FALLBACK_ARM, Family, TEMPLATES, detect, detect_image, find};
+    use crate::hardware::{Arch, Board};
+
+    #[test]
+    fn board_templates_are_the_boards_and_images_find_theirs() {
+        let rpi5 = find("rpi5").unwrap();
+        assert_eq!(rpi5.hardware.board, Board::Raspi4b);
+        assert_eq!((rpi5.memory_mib, rpi5.cpus), (2048, 4));
+        assert_eq!(find("rpi3").unwrap().memory_mib, 1024);
+        for template in TEMPLATES {
+            let board = template.hardware.board != Board::Generic;
+            assert_eq!(board, template.family == Family::Board, "{}", template.id);
+            if board {
+                assert_eq!(template.hardware.board.size(), Some((template.memory_mib, template.cpus)), "{}", template.id);
+            }
+        }
+        let id = |name| detect_image(name).map(|template| template.id);
+        assert_eq!(id("2025-11-24-raspios-trixie-arm64-lite.img.xz"), Some("rpi4"));
+        assert_eq!(id("ubuntu-24.04.3-preinstalled-server-arm64+raspi.img.xz"), Some("rpi4"));
+        assert_eq!(id("Armbian_25.11.1_Uefi-arm64_trixie_current_6.12.58_minimal.img.xz"), Some("armbian-arm64"));
+        assert_eq!(id("Armbian_25.11.1_Orangepi5_trixie_vendor_6.1.115_minimal.img.xz"), None);
+        assert_eq!(id("backup.img"), None);
+    }
 
     #[test]
     fn labels_of_arm_media_give_arm_templates() {
@@ -272,7 +344,7 @@ mod tests {
         // A system without an ARM template of its own, and an ARM image of no known system.
         assert_eq!(id("ARCH_202512_AARCH64"), Some(FALLBACK_ARM));
         assert_eq!(id("MY_ARM64_IMAGE"), Some(FALLBACK_ARM));
-        for template in TEMPLATES {
+        for template in TEMPLATES.iter().filter(|template| template.family != Family::Board) {
             assert_eq!(template.hardware.arch == Arch::Aarch64, template.id.ends_with("-arm64"), "{}", template.id);
         }
     }

@@ -17,6 +17,9 @@ pub const MAX_DISKS: usize = 8;
 pub const MAX_CDS: usize = 4;
 /// The disk a machine is created with, in its directory.
 pub const FIRST_DISK: &str = "disk.qcow2";
+/// A board's SD card, in its directory: a raw image, as the board's start reads its boot
+/// partition.
+pub const SD_CARD: &str = "disk.img";
 /// A gibibyte, the unit sizes are typed in.
 pub const GIB: u64 = 1 << 30;
 /// The ports of q35's AHCI controller.
@@ -146,14 +149,21 @@ pub fn bus_of(hardware: &Hardware, index: usize, disk: &Disk) -> DiskBus {
 
 /// The controller the CD drives and the disks not on virtio sit on: SATA on q35, IDE on i440FX.
 /// An ARM machine has neither: its disks are all on virtio, and its CD drives on a virtio-scsi
-/// controller of their own.
+/// controller of their own. A board has its SD card slot and nothing else.
 #[must_use]
 pub fn controller(hardware: &Hardware) -> DiskBus {
     match hardware.chipset() {
         Chipset::Q35 => DiskBus::Sata,
         Chipset::I440fx => DiskBus::Ide,
         Chipset::Virt => DiskBus::Virtio,
+        Chipset::Board(_) => DiskBus::Sd,
     }
+}
+
+/// The size an SD card of at least `bytes` has: QEMU takes cards of a power of two only.
+#[must_use]
+pub fn sd_size(bytes: u64) -> u64 {
+    bytes.max(GIB).checked_next_power_of_two().unwrap_or(bytes)
 }
 
 /// A place on the controller.
@@ -194,6 +204,8 @@ pub fn places(hardware: &Hardware, disks: &[Disk], cds: &[Cd]) -> Result<(Vec<Op
         DiskBus::Sata => (0..SATA_PORTS).map(Place::Sata).collect(),
         // An ARM machine's: its disks are all on virtio, and so this has the CD drives alone.
         DiskBus::Virtio => (0..u8::try_from(MAX_CDS).unwrap_or(u8::MAX)).map(Place::Scsi).collect(),
+        // A board's: its SD card has a slot of its own, and there is no other.
+        DiskBus::Sd => Vec::new(),
     };
     let count = all.len();
     let mut free = all.into_iter();
@@ -202,7 +214,7 @@ pub fn places(hardware: &Hardware, disks: &[Disk], cds: &[Cd]) -> Result<(Vec<Op
             format!("the {} controller has {count} places for the CD drives and the disks not on VirtIO", controller.as_str().to_uppercase())
         })
     };
-    let on_controller = |index: usize, disk: &Disk| bus_of(hardware, index, disk) != DiskBus::Virtio;
+    let on_controller = |index: usize, disk: &Disk| !matches!(bus_of(hardware, index, disk), DiskBus::Virtio | DiskBus::Sd);
     let mut disk_places = vec![None; disks.len()];
     if let Some(first) = disks.first()
         && on_controller(0, first)
@@ -251,6 +263,9 @@ pub fn check(hardware: &Hardware, disks: &[Disk], cds: &[Cd]) -> Result<(), Stri
         return Err(format!("a machine has at most {MAX_CDS} CD drives"));
     }
     let controller = controller(hardware);
+    if controller == DiskBus::Sd && (disks.len() != 1 || !cds.is_empty()) {
+        return Err("a board has its SD card, and no other disk and no CD drive".into());
+    }
     for (index, disk) in disks.iter().enumerate() {
         let number = index + 1;
         let bus = bus_of(hardware, index, disk);
@@ -266,6 +281,9 @@ pub fn check(hardware: &Hardware, disks: &[Disk], cds: &[Cd]) -> Result<(), Stri
         }
         if disk.read_only && bus != DiskBus::Virtio {
             return Err(format!("disk {number}: only a VirtIO disk can be read-only"));
+        }
+        if bus == DiskBus::Sd && disk.format != Format::Raw {
+            return Err("a board's SD card is a raw image, whose boot partition its start reads".into());
         }
         let plain_name = disk.file.components().count() == 1 && disk.file.file_name().is_some();
         if !(disk.file.is_absolute() || plain_name) {
@@ -372,7 +390,7 @@ pub struct Storage {
 mod tests {
     use std::path::Path;
 
-    use super::{Cd, Disk, DiskInfo, Format, Place, bus_of, check, controller, places, settle_buses};
+    use super::{Cd, Disk, DiskInfo, Format, GIB, Place, SD_CARD, bus_of, check, controller, places, sd_size, settle_buses};
     use crate::hardware::{DiskBus, Hardware};
 
     fn hardware(disk_bus: DiskBus) -> Hardware {
@@ -408,6 +426,24 @@ mod tests {
         assert!(check(&arm, &disks, &cds).is_ok());
         let sata = [Disk::first(), disk("disk-2.qcow2", Some(DiskBus::Sata))];
         assert_eq!(check(&arm, &sata, &cds), Err("disk 2 is on SATA: an ARM machine takes VirtIO disks only".to_owned()));
+    }
+
+    #[test]
+    fn a_board_has_its_sd_card_alone() {
+        let board = crate::hardware::Board::Raspi4b.hardware();
+        assert_eq!(controller(&board), DiskBus::Sd);
+        let card = [Disk { file: SD_CARD.into(), format: Format::Raw, ..Disk::first() }];
+        assert_eq!(places(&board, &card, &[]), Ok((vec![None], Vec::new())));
+        assert!(check(&board, &card, &[]).is_ok());
+        let refusal = Err("a board has its SD card, and no other disk and no CD drive".to_owned());
+        assert_eq!(check(&board, &card, &[Cd::default()]), refusal);
+        assert_eq!(check(&board, &[card[0].clone(), disk("disk-2.qcow2", None)], &[]), refusal);
+        assert_eq!(check(&board, &[], &[]), refusal);
+        assert!(check(&board, &[Disk::first()], &[]).is_err());
+        // QEMU's SD cards are a power of two in size, a gibibyte at least.
+        assert_eq!(sd_size(3_000_000_000), 4 * GIB);
+        assert_eq!(sd_size(8 * GIB), 8 * GIB);
+        assert_eq!(sd_size(1), GIB);
     }
 
     #[test]

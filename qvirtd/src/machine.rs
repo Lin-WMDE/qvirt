@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use qvirt_lib::agent::AgentUse;
-use qvirt_lib::hardware::{Arch, Hardware};
+use qvirt_lib::hardware::{Arch, Board, Hardware};
 use qvirt_lib::network::{Mode, Network};
 use qvirt_lib::storage::{Cd, Disk};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -123,6 +123,7 @@ impl TryFrom<MachineFile> for Machine {
     fn try_from(file: MachineFile) -> Result<Self, String> {
         let mut hardware = file.hardware;
         hardware.arch = Arch::parse(&file.arch).ok_or_else(|| format!("unknown arch '{}'", file.arch))?;
+        hardware.board = Board::of_machine_type(&file.machine_type);
         // Before there were several: one drive with `iso`, then the drivers drive if
         // `[hardware]` had one.
         let cds = file.cds.unwrap_or_else(|| {
@@ -627,6 +628,15 @@ mod tests {
         assert_eq!(Machine::from_toml(&text).unwrap(), arm);
         let riscv = text.replace("arch = \"aarch64\"", "arch = \"riscv64\"");
         assert!(Machine::from_toml(&riscv).unwrap_err().to_string().contains("unknown arch 'riscv64'"));
+        // A board is its machine type, and its SD card and no CD drive are written out.
+        let mut pi = arm.clone();
+        pi.machine_type = "raspi4b".into();
+        pi.hardware = qvirt_lib::hardware::Board::Raspi4b.hardware();
+        pi.disks = vec![Disk { file: qvirt_lib::storage::SD_CARD.into(), format: qvirt_lib::storage::Format::Raw, ..Disk::first() }];
+        pi.cds = Vec::new();
+        let text = pi.to_toml().unwrap();
+        assert!(text.contains("machine = \"raspi4b\"") && text.contains("disk_bus = \"sd\""), "{text}");
+        assert_eq!(Machine::from_toml(&text).unwrap(), pi);
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub const ICONS: &[MachineIcon] = &[
     system("distributor-logo-kali", "Kali Linux"),
     system("distributor-logo-gentoo", "Gentoo"),
     system("distributor-logo-centos", "CentOS"),
+    system("distributor-logo-raspbian", "Raspberry Pi OS"),
     system("distributor-logo-rhel", "Red Hat Enterprise Linux"),
     system("distributor-logo-nixos", "NixOS"),
     system("distributor-logo-void", "Void Linux"),

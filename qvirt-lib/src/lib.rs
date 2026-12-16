@@ -103,6 +103,10 @@ pub struct CreateOptions {
     pub group: Option<String>,
     /// An absolute path of an installation image.
     pub iso: Option<String>,
+    /// An absolute path of a system ready to boot, a disk image as `.img` or `.img.xz`: the
+    /// machine's first disk is made of it instead of empty, as large as `disk_gib` at least. A
+    /// board's machine is made of one alone.
+    pub image: Option<String>,
     pub disk_gib: Option<u32>,
     pub memory_mib: Option<u32>,
     pub cpus: Option<u32>,

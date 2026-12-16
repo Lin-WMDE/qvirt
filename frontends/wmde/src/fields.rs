@@ -7,7 +7,7 @@
 use cosmic::prelude::*;
 use cosmic::widget;
 
-use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Board, Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 
 use crate::{Message, fl, names};
 
@@ -87,8 +87,8 @@ pub fn item<'a>(part: Part, hardware: Hardware, on_change: Option<fn(HardwareFie
         ),
         Part::DiskBus => choice(
             fl!("field-disk-bus"),
-            names::list(DiskBus::ALL, names::disk_bus),
-            position(DiskBus::ALL, hardware.disk_bus),
+            names::list(MACHINE_BUSES, names::disk_bus),
+            position(MACHINE_BUSES, hardware.disk_bus),
             HardwareField::DiskBus,
         ),
         Part::Nic => choice(
@@ -139,8 +139,23 @@ fn switch<'a>(
     widget::settings::item(label, control).into()
 }
 
-/// Every row of `hardware` in one card, as the New dialog's expert mode shows them.
+/// The buses a machine's first disk takes: all but SD, which is a board's alone and the last of
+/// `DiskBus::ALL`, so a position here is one there.
+const MACHINE_BUSES: &[DiskBus] = &[DiskBus::Virtio, DiskBus::Sata, DiskBus::Ide];
+
+/// A board's rows: the board, and how it starts. Its hardware is its own.
+pub fn board_rows<'a>(board: Board) -> widget::settings::Section<'a, Message> {
+    widget::settings::section()
+        .add(widget::settings::item(fl!("field-board"), widget::text::body(names::board(board))))
+        .add(widget::settings::item(fl!("field-firmware"), widget::text::body(fl!("boot-from-card"))))
+}
+
+/// Every row of `hardware` in one card, as the New dialog's expert mode shows them; a board's
+/// are its own.
 pub fn rows<'a>(hardware: Hardware, on_change: Option<fn(HardwareField) -> Message>) -> widget::settings::Section<'a, Message> {
+    if hardware.board != Board::Generic {
+        return board_rows(hardware.board);
+    }
     Part::ALL
         .into_iter()
         .fold(widget::settings::section(), |section, part| section.add(item(part, hardware, on_change)))
@@ -149,4 +164,15 @@ pub fn rows<'a>(hardware: Hardware, on_change: Option<fn(HardwareField) -> Messa
 /// Where `value` stands in `all`, for a dropdown's selection.
 fn position<T: PartialEq + Copy>(all: &[T], value: T) -> Option<usize> {
     all.iter().position(|item| *item == value)
+}
+
+#[cfg(test)]
+mod tests {
+    use qvirt_lib::hardware::DiskBus;
+
+    #[test]
+    fn a_machine_s_buses_are_the_first_of_all() {
+        assert_eq!(super::MACHINE_BUSES, &DiskBus::ALL[..DiskBus::ALL.len() - 1]);
+        assert_eq!(DiskBus::ALL.last(), Some(&DiskBus::Sd));
+    }
 }

@@ -2,7 +2,9 @@
 
 //! The "New virtual machine" dialog: its fields and how they are checked. The basic mode takes
 //! a name, an image, a system and a group and leaves the rest to the system's template; the
-//! expert mode shows the template's numbers and hardware and lets them be changed.
+//! expert mode shows the template's numbers and hardware and lets them be changed. The image is
+//! an installation ISO, or a system ready to boot that the first disk is made of; a board takes
+//! the latter only, and its numbers and hardware are the board's.
 
 use std::path::PathBuf;
 
@@ -10,7 +12,7 @@ use cosmic::iced::window;
 use cosmic::widget::icon;
 
 use qvirt_lib::CreateOptions;
-use qvirt_lib::hardware::{Conflict, Hardware};
+use qvirt_lib::hardware::{Board, Conflict, Hardware};
 use qvirt_lib::template::{self, TEMPLATES, Template};
 
 use crate::names;
@@ -21,6 +23,8 @@ pub struct Form {
     /// A group path; the selected machine's group to begin with.
     pub group: String,
     pub iso: Option<PathBuf>,
+    /// A system image instead of the ISO, `.img` or `.img.xz`.
+    pub image: Option<PathBuf>,
     /// The system: an entry of `TEMPLATES`.
     pub template: &'static Template,
     pub expert: bool,
@@ -53,6 +57,7 @@ impl Form {
             name: String::new(),
             group,
             iso: None,
+            image: None,
             template: fallback,
             expert,
             disk_gib: String::new(),
@@ -82,6 +87,29 @@ impl Form {
         TEMPLATES.iter().position(|template| template.id == self.template.id)
     }
 
+    /// The system is a board's: its image is a must, its numbers are its own.
+    pub fn board(&self) -> bool {
+        self.template.hardware.board != Board::Generic
+    }
+
+    /// Takes the file chosen as the image: an ISO by its label, which names the system as
+    /// VirtualBox reads it, anything else as a system image by its name. A name that says
+    /// nothing leaves the system as it was.
+    pub fn set_image(&mut self, path: PathBuf) {
+        if let Some(label) = qvirt_lib::iso::volume_label(&path) {
+            if let Some(template) = template::detect(&label) {
+                self.set_template(template);
+            }
+            (self.iso, self.image) = (Some(path), None);
+        } else {
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(template) = template::detect_image(&name) {
+                self.set_template(template);
+            }
+            (self.iso, self.image) = (None, Some(path));
+        }
+    }
+
     /// What makes the expert mode's hardware impossible, if anything.
     pub fn conflict(&self) -> Option<Conflict> {
         if self.expert { self.hardware.conflict() } else { None }
@@ -93,12 +121,14 @@ impl Form {
     pub fn request(&self) -> Option<Request> {
         let number = |text: &str| text.trim().parse::<u32>().ok().filter(|n| *n > 0);
         let name = self.name.trim();
-        if name.is_empty() || self.conflict().is_some() {
+        if name.is_empty() || self.conflict().is_some() || (self.board() && self.image.is_none()) {
             return None;
         }
+        let path = |path: &Option<PathBuf>| path.as_ref().map(|path| path.to_string_lossy().into_owned());
         let mut options = CreateOptions {
             group: Some(self.group.clone()),
-            iso: self.iso.as_ref().map(|iso| iso.to_string_lossy().into_owned()),
+            iso: path(&self.iso),
+            image: path(&self.image),
             ..CreateOptions::default()
         };
         if self.expert {

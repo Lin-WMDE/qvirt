@@ -18,15 +18,19 @@ Usage: qvirt COMMAND [ARGUMENTS]
 
 Commands:
   list            the machines, their groups and whether they run
-  create NAME [--os ID] [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB]
-              [--cpus N] [--firmware uefi|uefi-secure-boot|bios]
+  create NAME [--os ID] [--group GROUP] [--iso PATH] [--image PATH] [--disk GIB]
+              [--memory MIB] [--cpus N] [--firmware uefi|uefi-secure-boot|bios]
               [--disk-bus virtio|sata|ide] [--nic virtio|e1000e|e1000|rtl8139|pcnet]
               [--video virtio|vga|cirrus] [--usb xhci|uhci] [--tpm|--no-tpm]
               [--drivers|--no-drivers]
                   a new machine from a template (see templates); without --os the
-                  template the ISO's label names, or linux. The rest overrides the template
+                  template the ISO's label or the image's name names, or linux. The rest
+                  overrides the template. --image makes the first disk of a system ready
+                  to boot, a disk image as .img or .img.xz, --disk GiB large at least; a
+                  board's template (rpi3, rpi4, rpi5) takes one and no ISO, and its memory,
+                  processors and hardware are the board's
   templates       the templates of guest systems and what they give a machine: the
-                  processor (x86_64, or aarch64 for ARM) and the hardware
+                  processor (x86_64, or aarch64 for ARM) and the hardware, or the board
   set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N]
            [--firmware ..] [--nic ..] [--video ..] [--usb ..] [--tpm|--no-tpm]
            [--clock utc|localtime] [--hyperv|--no-hyperv]
@@ -107,6 +111,8 @@ enum Command {
         /// The template; `None` lets the ISO's label decide.
         os: Option<String>,
         iso: Option<PathBuf>,
+        /// A system image the first disk is made of.
+        image: Option<PathBuf>,
         /// Everything else; the ISO goes in once it is an absolute path. Boxed: the dictionary
         /// is ten times the size of any other command.
         options: Box<CreateOptions>,
@@ -511,7 +517,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             if name.starts_with('-') {
                 return Err(format!("create needs a name before its options, not '{name}'"));
             }
-            let (mut os, mut iso, mut options) = (None, None, CreateOptions::default());
+            let (mut os, mut iso, mut image, mut options) = (None, None, None, CreateOptions::default());
             while let Some(option) = args.next() {
                 match option.as_str() {
                     "--tpm" => {
@@ -533,6 +539,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                     "--os" => os = Some(value),
                     "--group" => options.group = Some(value),
                     "--iso" => iso = Some(PathBuf::from(value)),
+                    "--image" => image = Some(PathBuf::from(value)),
                     "--disk" => options.disk_gib = Some(number(&option, &value)?),
                     "--memory" => options.memory_mib = Some(number(&option, &value)?),
                     "--cpus" => options.cpus = Some(number(&option, &value)?),
@@ -544,7 +551,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                     other => return Err(format!("unknown option '{other}'")),
                 }
             }
-            return Ok(Command::Create { name, os, iso, options: Box::new(options) });
+            return Ok(Command::Create { name, os, iso, image, options: Box::new(options) });
         }
         "set" => {
             let name = args.next().ok_or("set needs a machine name")?;
@@ -795,7 +802,7 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
 fn template_name(template: &template::Template) -> String {
     let name = template.name.unwrap_or(match template.family {
         Family::Linux => "Other Linux",
-        Family::Windows | Family::Other => "Other system",
+        Family::Windows | Family::Other | Family::Board => "Other system",
     });
     if template.bits32 {
         format!("{name} (32-bit)")
@@ -863,6 +870,10 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             println!("{:15}  {:28}  {:7}  HARDWARE", "ID", "NAME", "ARCH");
             for template in TEMPLATES {
                 let hardware = template.hardware;
+                if hardware.board != qvirt_lib::hardware::Board::Generic {
+                    println!("{:15}  {:28}  {:7}  board {}", template.id, template_name(template), hardware.arch.as_str(), hardware.board.as_str());
+                    continue;
+                }
                 println!(
                     "{:15}  {:28}  {:7}  {} {} {} {} {}{}{}",
                     template.id,
@@ -883,18 +894,25 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 println!("{:30}  {:9}  {}", icon.name, format!("{:?}", icon.group).to_lowercase(), icon.title.unwrap_or(""));
             }
         }
-        Command::Create { name, os, iso, mut options } => {
-            // The daemon has a working directory of its own: it gets an absolute path.
-            let iso = iso
-                .map(|iso| std::fs::canonicalize(&iso).map_err(|error| format!("{}: {error}", iso.display())))
-                .transpose()?;
+        Command::Create { name, os, iso, image, mut options } => {
+            // The daemon has a working directory of its own: it gets absolute paths.
+            let absolute = |path: Option<PathBuf>| {
+                path.map(|path| std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display())))
+                    .transpose()
+            };
+            let (iso, image) = (absolute(iso)?, absolute(image)?);
             let os = os
                 .or_else(|| {
                     let label = qvirt_lib::iso::volume_label(iso.as_deref()?)?;
                     Some(template::detect(&label)?.id.to_owned())
                 })
+                .or_else(|| {
+                    let name = image.as_deref()?.file_name()?.to_string_lossy().into_owned();
+                    Some(template::detect_image(&name)?.id.to_owned())
+                })
                 .unwrap_or_else(|| template::FALLBACK.to_owned());
             options.iso = iso.map(|iso| iso.to_string_lossy().into_owned());
+            options.image = image.map(|image| image.to_string_lossy().into_owned());
             let uuid = manager.create_machine(&name, &os, *options).await.map_err(call)?;
             println!("created {name} ({uuid}) from template {os}");
         }
@@ -1170,6 +1188,7 @@ mod tests {
                 name: "alpine".into(),
                 os: None,
                 iso: Some("a.iso".into()),
+                image: None,
                 options: Box::new(CreateOptions {
                     group: Some("Servers".into()),
                     disk_gib: Some(2),
@@ -1196,6 +1215,10 @@ mod tests {
                 boot: None,
             })
         );
+        let Ok(Command::Create { image, .. }) = parse(words("create pi --image /srv/raspios.img.xz")) else {
+            panic!("create did not parse");
+        };
+        assert_eq!(image, Some("/srv/raspios.img.xz".into()));
         let Ok(Command::Create { options, .. }) = parse(words("create win --os windows10 --no-drivers")) else {
             panic!("create did not parse");
         };
@@ -1210,6 +1233,7 @@ mod tests {
                 name: "xp".into(),
                 os: Some("windowsxp".into()),
                 iso: None,
+                image: None,
                 options: Box::new(CreateOptions {
                     nic: Some("e1000".into()),
                     disk_bus: Some("sata".into()),

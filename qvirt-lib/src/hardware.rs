@@ -49,6 +49,59 @@ choice! {
 }
 
 choice! {
+    /// The board QEMU emulates: a PC on x86 and `virt` on ARM, which take the devices
+    /// `[hardware]` chooses, or a single-board computer, which has its own. `machine.toml` keeps
+    /// it as the machine type, a board's being its name.
+    Board {
+        #[default]
+        Generic = "generic",
+        /// Raspberry Pi 3 Model B: BCM2837, four Cortex-A53, 1 GiB.
+        Raspi3b = "raspi3b",
+        /// Raspberry Pi 4 Model B: BCM2711, four Cortex-A72, 2 GiB.
+        Raspi4b = "raspi4b",
+    }
+}
+
+impl Board {
+    /// The board of QEMU's machine type `machine`: generic for every type but a board's.
+    #[must_use]
+    pub fn of_machine_type(machine: &str) -> Self {
+        Self::parse(machine).unwrap_or_default()
+    }
+
+    /// The memory and the processors the board has, which QEMU takes and no other; none for
+    /// the generic machines.
+    #[must_use]
+    pub const fn size(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Generic => None,
+            Self::Raspi3b => Some((1024, 4)),
+            Self::Raspi4b => Some((2048, 4)),
+        }
+    }
+
+    /// The hardware a board has: an SD card, a screen, USB and USB Ethernet of its own. Its
+    /// `[hardware]` keeps every other choice at the default, as nothing reads them; the clock
+    /// alone can change.
+    #[must_use]
+    pub const fn hardware(self) -> Hardware {
+        Hardware {
+            arch: Arch::Aarch64,
+            board: self,
+            firmware: Firmware::Uefi,
+            disk_bus: DiskBus::Sd,
+            nic: Nic::Virtio,
+            video: Video::Virtio,
+            usb: Usb::Xhci,
+            tpm: false,
+            drivers: false,
+            clock: Clock::Utc,
+            hyperv: false,
+        }
+    }
+}
+
+choice! {
     /// What the machine boots.
     Firmware {
         /// OVMF.
@@ -70,6 +123,8 @@ choice! {
         Sata = "sata",
         /// PIIX IDE: an i440FX machine, for systems older than AHCI.
         Ide = "ide",
+        /// A board's SD card, its one disk.
+        Sd = "sd",
     }
 }
 
@@ -123,12 +178,13 @@ choice! {
     }
 }
 
-/// The machine types: q35 and i440FX for x86, `virt` for ARM.
+/// The machine types: q35 and i440FX for x86, `virt` for ARM, and the boards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chipset {
     Q35,
     I440fx,
     Virt,
+    Board(Board),
 }
 
 impl Chipset {
@@ -139,6 +195,8 @@ impl Chipset {
             Self::Q35 => "q35",
             Self::I440fx => "pc",
             Self::Virt => "virt",
+            // A board's machine type has no versions: QEMU's board is the board.
+            Self::Board(board) => board.as_str(),
         }
     }
 }
@@ -152,6 +210,8 @@ pub enum Conflict {
     /// What an ARM machine has not: it boots UEFI without Secure Boot and takes virtio disks and
     /// video, USB 3, no TPM and no Hyper-V. The edk2 build for it stops at its start with a TPM.
     NotOnArm,
+    /// A board's devices are its own, an SD card is a board's alone: see [`Board::hardware`].
+    Board,
 }
 
 /// The machine's hardware: the `[hardware]` table of `machine.toml`. A missing key is the
@@ -163,6 +223,9 @@ pub struct Hardware {
     /// `[hardware]`, and it does not change after the machine is made.
     #[serde(skip)]
     pub arch: Arch,
+    /// The board; `machine.toml` keeps it as the machine type.
+    #[serde(skip)]
+    pub board: Board,
     pub firmware: Firmware,
     pub disk_bus: DiskBus,
     pub nic: Nic,
@@ -180,6 +243,9 @@ pub struct Hardware {
 impl Hardware {
     #[must_use]
     pub fn chipset(&self) -> Chipset {
+        if self.board != Board::Generic {
+            return Chipset::Board(self.board);
+        }
         match (self.arch, self.disk_bus) {
             (Arch::Aarch64, _) => Chipset::Virt,
             (Arch::X86_64, DiskBus::Ide) => Chipset::I440fx,
@@ -190,6 +256,13 @@ impl Hardware {
     /// What makes this hardware impossible, if anything.
     #[must_use]
     pub fn conflict(&self) -> Option<Conflict> {
+        if self.board != Board::Generic {
+            let own = Hardware { clock: self.clock, ..self.board.hardware() };
+            return (*self != own).then_some(Conflict::Board);
+        }
+        if self.disk_bus == DiskBus::Sd {
+            return Some(Conflict::Board);
+        }
         if self.arch == Arch::Aarch64 {
             let arm = self.firmware == Firmware::Uefi
                 && self.disk_bus == DiskBus::Virtio
@@ -205,7 +278,36 @@ impl Hardware {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arch, Chipset, Conflict, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+    use super::{Arch, Board, Chipset, Clock, Conflict, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+
+    #[test]
+    fn a_board_has_its_own_hardware_and_the_clock_alone_changes() {
+        for board in [Board::Raspi3b, Board::Raspi4b] {
+            let own = board.hardware();
+            assert_eq!(own.chipset(), Chipset::Board(board));
+            assert_eq!(Chipset::Board(board).alias(), board.as_str());
+            assert_eq!(Board::of_machine_type(board.as_str()), board);
+            assert_eq!(own.conflict(), None);
+            assert_eq!(Hardware { clock: Clock::Localtime, ..own }.conflict(), None);
+            for other in [
+                Hardware { disk_bus: DiskBus::Virtio, ..own },
+                Hardware { firmware: Firmware::Bios, ..own },
+                Hardware { nic: Nic::E1000, ..own },
+                Hardware { tpm: true, ..own },
+                Hardware { arch: Arch::X86_64, ..own },
+            ] {
+                assert_eq!(other.conflict(), Some(Conflict::Board), "{other:?}");
+            }
+        }
+        assert_eq!(Board::Raspi4b.size(), Some((2048, 4)));
+        assert_eq!(Board::Generic.size(), None);
+        assert_eq!(Board::of_machine_type("virt-11.1"), Board::Generic);
+        assert_eq!(Board::of_machine_type("pc-q35-11.1"), Board::Generic);
+        // An SD card is a board's alone.
+        let arm = Hardware { arch: Arch::Aarch64, ..Hardware::default() };
+        assert_eq!(Hardware { disk_bus: DiskBus::Sd, ..arm }.conflict(), Some(Conflict::Board));
+        assert_eq!(Hardware { disk_bus: DiskBus::Sd, ..Hardware::default() }.conflict(), Some(Conflict::Board));
+    }
 
     #[test]
     fn an_arm_machine_is_virt_with_uefi_and_virtio() {

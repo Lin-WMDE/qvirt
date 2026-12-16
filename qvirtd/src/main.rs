@@ -16,6 +16,7 @@ mod proc;
 mod qemu;
 mod qga;
 mod qmp;
+mod raspi;
 mod unit;
 
 use std::process::ExitCode;

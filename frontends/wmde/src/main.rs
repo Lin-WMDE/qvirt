@@ -31,7 +31,7 @@ use cosmic::widget;
 use cosmic::widget::segmented_button;
 
 use qvirt_lib::display::Display;
-use qvirt_lib::template::{self, TEMPLATES};
+use qvirt_lib::template::TEMPLATES;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::Storage;
@@ -1172,15 +1172,10 @@ impl App {
                 }
                 self.show_error(error);
             }
-            Message::FormChooseIso => return choose_iso(Message::FormIso),
-            Message::FormIso(Some(iso)) => {
+            Message::FormChooseIso => return choose_file(fl!("choose-system-image-title"), Message::FormIso),
+            Message::FormIso(Some(path)) => {
                 if let Some(form) = self.form.as_mut() {
-                    // The image's label names the system, as VirtualBox reads it; an unknown
-                    // label leaves the choice as it was.
-                    if let Some(template) = qvirt_lib::iso::volume_label(&iso).and_then(|label| template::detect(&label)) {
-                        form.set_template(template);
-                    }
-                    form.iso = Some(iso);
+                    form.set_image(path);
                 }
             }
             Message::ChooseIso(index) => {

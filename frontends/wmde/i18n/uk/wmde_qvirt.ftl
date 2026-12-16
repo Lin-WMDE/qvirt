@@ -78,9 +78,12 @@ field-memory-size = Памʼять
 field-disk-size = Диск
 disk-usage = { $size } (зайнято { $used })
 field-iso = Образ ISO
+field-image = Образ
 no-iso = Не вибрано
 field-machine-type = Тип машини
 field-firmware = Прошивка
+field-board = Плата
+boot-from-card = Ядро з SD-карти
 field-os = Операційна система
 field-hardware = Обладнання
 load-cpu = Процесор
@@ -113,6 +116,8 @@ create-title = Нова віртуальна машина
 field-name = Назва
 choose-iso = Вибрати...
 choose-iso-title = Виберіть образ ISO
+choose-system-image-title = Виберіть образ ISO або образ системи (.img, .img.xz)
+board-needs-image = Платі потрібен образ її системи, .img або .img.xz: наприклад, Raspberry Pi OS.
 iso-choose = Вибрати образ
 iso-eject = Вийняти диск
 drive-disk = Диск
@@ -230,6 +235,7 @@ template-summary = { $memory } памʼяті, { $cpus ->
    *[many] { $cpus } процесорів
 }, диск { $disk }
 conflict-uefi-ide = UEFI не працює з диском IDE: такий диск дає старий чипсет i440FX, який тут завантажується лише з BIOS.
+conflict-board = Плата має власне обладнання: SD-карту, екран, USB і USB Ethernet. Змінюється лише годинник, а SD-карта буває тільки в плати.
 conflict-arm = Машина ARM завантажується лише з UEFI без Secure Boot і має диски й відеокарту VirtIO, USB 3, без TPM і Hyper-V.
 
 ## Помилки

@@ -5,12 +5,13 @@
 
 use std::path::Path;
 
-use qvirt_lib::hardware::{Arch, Clock, DiskBus, Firmware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Arch, Board, Clock, DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::network::{Mode, Network, parse_remote};
 use qvirt_lib::boot::{self, BootDevice};
 use qvirt_lib::storage::{self, Cd, Place};
 
 use crate::machine::{EFIVARS, Machine};
+use crate::raspi::Boot;
 
 /// The emulator of a guest architecture.
 pub fn binary(arch: &str) -> String {
@@ -39,6 +40,8 @@ pub struct Host<'a> {
     pub runtime: &'a Path,
     /// The directory of the internal networks' switch sockets.
     pub hubs: &'a Path,
+    /// What a board starts, from its SD card's boot partition.
+    pub boot: Option<&'a Boot>,
 }
 
 /// The arguments after the binary.
@@ -57,6 +60,9 @@ pub struct Host<'a> {
 #[allow(clippy::too_many_lines)] // one device after another, in the order QEMU gets them
 pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     let hardware = machine.hardware;
+    if hardware.board != Board::Generic {
+        return board_args(machine, host);
+    }
     let arm = hardware.arch == Arch::Aarch64;
     let secure_boot = hardware.firmware == Firmware::UefiSecureBoot;
     let mut args: Vec<String> = Vec::new();
@@ -243,6 +249,56 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         "-qmp",
         &format!("unix:{},server=on,wait=off", escape(&host.qmp.to_string_lossy())),
     ]);
+    push(&["-pidfile", &host.pidfile.to_string_lossy()]);
+    if host.incoming {
+        push(&["-incoming", "defer"]);
+    }
+    args
+}
+
+/// A board's command line. The board has its devices, `-nodefaults` or not, and its own
+/// processor, which no `-cpu` names and KVM does not run; it starts the kernel, the initramfs
+/// and the device tree its SD card's boot partition names (`raspi.rs`). Its card is the SD
+/// card, a USB keyboard and tablet go on its USB, and each network card is a USB Ethernet
+/// adapter: QEMU's boards have no network chip of their own. No guest agent channel: the boards
+/// have no PCI for virtio.
+fn board_args(machine: &Machine, host: &Host) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| args.extend(items.iter().map(|item| (*item).to_owned()));
+    push(&["-nodefaults", "-no-user-config"]);
+    push(&["-name", &format!("guest={}", escape(&machine.name))]);
+    push(&["-uuid", &machine.uuid]);
+    push(&["-machine", &machine.machine_type]);
+    push(&["-accel", "tcg"]);
+    push(&["-smp", &machine.cpus.to_string()]);
+    push(&["-m", &format!("{}M", machine.memory_mib)]);
+    if let Some(boot) = host.boot {
+        push(&["-kernel", &boot.kernel.to_string_lossy()]);
+        if let Some(initrd) = &boot.initrd {
+            push(&["-initrd", &initrd.to_string_lossy()]);
+        }
+        push(&["-dtb", &boot.dtb.to_string_lossy()]);
+        push(&["-append", &boot.cmdline]);
+    }
+    if let Some(card) = machine.disks.first() {
+        let file = escape(&card.path(host.dir).to_string_lossy());
+        push(&["-drive", &format!("if=sd,index=0,format={},file={file},node-name={DISK_NODE}", card.format.as_str())]);
+    }
+    push(&["-device", "usb-kbd"]);
+    push(&["-device", "usb-tablet"]);
+    for (index, card) in machine.networks.iter().enumerate() {
+        let Some(netdev) = netdev(card, index, host) else {
+            continue;
+        };
+        push(&["-netdev", &netdev]);
+        let mac = card.mac_for(&machine.uuid, index);
+        push(&["-device", &format!("usb-net,netdev={},mac={mac}", netdev_id(index))]);
+        if card.capture {
+            push(&["-object", &capture_object(index, &host.dir.join(crate::machine::capture_name(index)))]);
+        }
+    }
+    push(&["-display", "dbus,p2p=yes"]);
+    push(&["-qmp", &format!("unix:{},server=on,wait=off", escape(&host.qmp.to_string_lossy()))]);
     push(&["-pidfile", &host.pidfile.to_string_lossy()]);
     if host.incoming {
         push(&["-incoming", "defer"]);
@@ -449,6 +505,7 @@ mod tests {
             drivers: None,
             runtime: Path::new("/run/user/1000/qvirt/0f4c"),
             hubs: Path::new("/run/user/1000/qvirt/net"),
+            boot: None,
         }
     }
 
@@ -488,6 +545,33 @@ mod tests {
         // No CD drive, no controller for one.
         arm.cds.clear();
         assert!(!args(&arm, &host(false)).iter().any(|arg| arg.starts_with("virtio-scsi-pci")));
+    }
+
+    #[test]
+    fn a_board_starts_its_card_s_kernel_with_its_own_devices() {
+        let mut pi = from_template("rpi4", "raspi4b", None);
+        pi.arch = "aarch64".into();
+        (pi.memory_mib, pi.cpus) = (2048, 4);
+        pi.cds.clear();
+        pi.disks = vec![Disk { file: "disk.img".into(), format: qvirt_lib::storage::Format::Raw, ..Disk::first() }];
+        let boot = crate::raspi::Boot {
+            kernel: "/run/user/1000/qvirt/0f4c/boot/kernel".into(),
+            initrd: Some("/run/user/1000/qvirt/0f4c/boot/initrd".into()),
+            dtb: "/run/user/1000/qvirt/0f4c/boot/board.dtb".into(),
+            cmdline: "console=tty1 root=PARTUUID=1234-02 rootwait".into(),
+        };
+        // The board's own processor, which KVM does not run, whatever the host has.
+        let line = args(&pi, &Host { boot: Some(&boot), ..host(true) });
+        assert_eq!(values(&line, "-machine"), ["raspi4b"]);
+        assert_eq!((values(&line, "-accel"), values(&line, "-cpu")), (vec!["tcg"], Vec::new()));
+        assert_eq!((values(&line, "-smp"), values(&line, "-m")), (vec!["4"], vec!["2048M"]));
+        assert_eq!(values(&line, "-kernel"), ["/run/user/1000/qvirt/0f4c/boot/kernel"]);
+        assert_eq!(values(&line, "-initrd"), ["/run/user/1000/qvirt/0f4c/boot/initrd"]);
+        assert_eq!(values(&line, "-dtb"), ["/run/user/1000/qvirt/0f4c/boot/board.dtb"]);
+        assert_eq!(values(&line, "-append"), ["console=tty1 root=PARTUUID=1234-02 rootwait"]);
+        assert_eq!(values(&line, "-drive"), ["if=sd,index=0,format=raw,file=/home/u/.qvirt/machines/0f4c/disk.img,node-name=disk"]);
+        assert_eq!(values(&line, "-device"), ["usb-kbd", "usb-tablet", "usb-net,netdev=net0,mac=52:54:00:45:3a:84"]);
+        assert!(values(&line, "-blockdev").is_empty() && values(&line, "-chardev").is_empty());
     }
 
     #[test]

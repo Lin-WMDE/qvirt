@@ -78,9 +78,12 @@ field-memory-size = Memory
 field-disk-size = Disk
 disk-usage = { $size } ({ $used } used)
 field-iso = ISO image
+field-image = Image
 no-iso = None
 field-machine-type = Machine type
 field-firmware = Firmware
+field-board = Board
+boot-from-card = Kernel from the SD card
 field-os = Operating system
 field-hardware = Hardware
 load-cpu = Processor
@@ -113,6 +116,8 @@ create-title = New virtual machine
 field-name = Name
 choose-iso = Choose...
 choose-iso-title = Choose an ISO image
+choose-system-image-title = Choose an ISO image or a system image (.img, .img.xz)
+board-needs-image = A board needs an image of its system, .img or .img.xz: Raspberry Pi OS, for one.
 iso-choose = Choose an image
 iso-eject = Eject the disk
 drive-disk = Disk
@@ -229,6 +234,7 @@ template-summary = { $memory } of memory, { $cpus ->
    *[other] { $cpus } processors
 }, { $disk } disk
 conflict-uefi-ide = UEFI does not work with an IDE disk: such a disk makes an old i440FX chipset, which boots BIOS only here.
+conflict-board = A board has its own hardware: an SD card, a screen, USB and USB Ethernet. Only the clock changes, and an SD card is a board's alone.
 conflict-arm = An ARM machine boots UEFI without Secure Boot only and has VirtIO disks and video, USB 3, no TPM and no Hyper-V.
 
 ## Errors

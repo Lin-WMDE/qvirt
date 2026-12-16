@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use qvirt_lib::agent::AgentUse;
 use qvirt_lib::boot::{BootDevice, Places};
-use qvirt_lib::hardware::{Arch, Conflict, DiskBus, Hardware, Nic};
+use qvirt_lib::hardware::{Arch, Board, Conflict, DiskBus, Hardware, Nic};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::{MachineChanges, MachineDetails};
@@ -543,10 +543,11 @@ impl SettingsForm {
     /// virtio or the controller the machine has. An ARM machine's disks are all on virtio.
     pub fn bus_choices(&self, index: usize) -> Vec<DiskBus> {
         let controller = storage::controller(&self.effective_hardware());
-        if controller == DiskBus::Virtio {
-            vec![DiskBus::Virtio]
+        if matches!(controller, DiskBus::Virtio | DiskBus::Sd) {
+            vec![controller]
         } else if index == 0 {
-            DiskBus::ALL.to_vec()
+            // SD is a board's alone.
+            DiskBus::ALL.iter().copied().filter(|bus| *bus != DiskBus::Sd).collect()
         } else {
             vec![DiskBus::Virtio, controller]
         }
@@ -733,6 +734,8 @@ impl SettingsForm {
             Device::Cd(index) => index < self.cds.len(),
             Device::Network(index) => index < self.networks.len(),
             Device::Tpm => self.hardware.tpm,
+            // A board's screen and USB are its own, nothing to choose.
+            Device::Video | Device::Usb => self.hardware.board == Board::Generic,
             _ => true,
         }
     }
@@ -741,6 +744,13 @@ impl SettingsForm {
     /// disks than `MAX_DISKS`, a CD drive, a network card, the TPM while there is none.
     pub fn addable(&self) -> Vec<NewDevice> {
         let mut addable = Vec::new();
+        // A board has its SD card and no other drive, and no TPM.
+        if self.hardware.board != Board::Generic {
+            if self.networks.len() < network::MAX_CARDS {
+                addable.push(NewDevice::Network);
+            }
+            return addable;
+        }
         if self.disks.len() < storage::MAX_DISKS {
             addable.extend([NewDevice::Disk, NewDevice::Image]);
         }
@@ -960,7 +970,34 @@ mod tests {
         settings.hardware.video = qvirt_lib::hardware::Video::Vga;
         assert_eq!(settings.changes(), Err(Invalid::Conflict(qvirt_lib::hardware::Conflict::NotOnArm)));
         // An x86 machine's first disk takes every bus.
-        assert_eq!(form().bus_choices(0).len(), DiskBus::ALL.len());
+        assert_eq!(form().bus_choices(0).len(), DiskBus::ALL.len() - 1);
+    }
+
+    #[test]
+    fn a_board_has_its_own_devices() {
+        let pi = MachineDetails {
+            arch: "aarch64".into(),
+            machine_type: "raspi4b".into(),
+            disk_bus: "sd".into(),
+            memory_mib: 2048,
+            cpus: 4,
+            ..details()
+        };
+        let card = DiskInfo {
+            file: "/home/u/.qvirt/machines/u/disk.img".into(),
+            format: "raw".into(),
+            bus: "sd".into(),
+            size: 8 * GIB,
+            own: true,
+            ..DiskInfo::default()
+        };
+        let settings = SettingsForm::new("u".into(), "pi".into(), "distributor-logo-raspbian".into(), &pi, &[network()], &Storage { disks: vec![card], cds: Vec::new() });
+        assert_eq!(settings.hardware.board, qvirt_lib::hardware::Board::Raspi4b);
+        assert_eq!(settings.bus_choices(0), [DiskBus::Sd]);
+        // The board's SD card is all the drives it has, and its screen and USB are no choice.
+        assert_eq!(settings.addable(), [NewDevice::Network]);
+        assert!(!settings.has(Device::Video) && !settings.has(Device::Usb));
+        assert_eq!(settings.changes(), Ok(MachineChanges::default()));
     }
 
     #[test]

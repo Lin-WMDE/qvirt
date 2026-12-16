@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qvirt_lib::hardware::{Arch, Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Arch, Board, Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::boot;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
@@ -35,7 +35,7 @@ use zbus::object_server::SignalEmitter;
 use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
-use crate::{drivers, firmware, hub, proc, qemu, unit};
+use crate::{drivers, firmware, hub, proc, qemu, raspi, unit};
 
 /// How long a starting QEMU gets to open its monitor.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -502,15 +502,20 @@ impl Shared {
         }
     }
 
-    /// Creates the machine's files; the caller removes the directory on failure.
+    /// Creates the machine's files, its first disk empty or of the system `image`; the caller
+    /// removes the directory on failure.
     async fn build(
         &self,
         machine: &Machine,
         dir: &Path,
         disk_gib: u32,
+        image: Option<&Path>,
         uefi: Option<&firmware::Uefi>,
     ) -> fdo::Result<()> {
-        make_disk(&dir.join(storage::FIRST_DISK), u64::from(disk_gib)).await?;
+        match (image, machine.disks.first()) {
+            (Some(image), Some(first)) => import_image(image, &first.path(dir), first.format, u64::from(disk_gib)).await?,
+            _ => make_disk(&dir.join(storage::FIRST_DISK), u64::from(disk_gib)).await?,
+        }
         if machine.hardware.tpm {
             create_tpm_state(dir)?;
         }
@@ -567,7 +572,13 @@ async fn machine_type_of(arch: &str, chipset: qvirt_lib::hardware::Chipset) -> f
     let emulator = which(&qemu::binary(arch))?;
     let help = run(&emulator, &[OsStr::new("-machine"), OsStr::new("help")]).await?;
     let alias = chipset.alias();
-    qemu::resolve_alias(&help, alias).ok_or_else(|| failed(format!("this QEMU has no {alias} machine")))
+    // A board's type has no versions: QEMU has it or not.
+    let found = if matches!(chipset, qvirt_lib::hardware::Chipset::Board(_)) {
+        help.lines().any(|line| line.split_whitespace().next() == Some(alias)).then(|| alias.to_owned())
+    } else {
+        qemu::resolve_alias(&help, alias)
+    };
+    found.ok_or_else(|| failed(format!("this QEMU has no {alias} machine")))
 }
 
 #[zbus::interface(name = "fun.wmde.QVirt.Manager1")]
@@ -753,6 +764,10 @@ impl Manager {
             }
             machine.cpus = cpus;
         }
+        let board = machine.hardware.board;
+        if board.size().is_some_and(|size| size != (machine.memory_mib, machine.cpus)) {
+            return Err(failed(board_size(board)));
+        }
         // The disks as they are to be; nothing is done to the images yet. The first disk's bus
         // is the machine's.
         let planned = match &changes.disks {
@@ -819,6 +834,7 @@ impl Manager {
             Some(infos) => {
                 let mut cards = cards_of(infos, &uuid)?;
                 follow_machine_model(&mut cards, machine.hardware.nic, hardware.nic);
+                board_cards(hardware.board, &cards)?;
                 if cards != machine.networks && state != State::Stopped {
                     only_live_changes(&machine.networks, &cards).map_err(failed)?;
                 }
@@ -914,16 +930,32 @@ impl Manager {
             return Err(failed("disk, memory or processors out of range"));
         }
         let hardware = hardware_of(template.hardware, (&options).into())?;
-        let iso = match options.iso.filter(|iso| !iso.is_empty()) {
-            None => None,
-            Some(iso) => {
-                let iso = PathBuf::from(iso);
-                if !iso.is_absolute() || !iso.is_file() {
-                    return Err(failed(format!("{} is not a file", iso.display())));
+        let file = |path: Option<String>| -> fdo::Result<Option<PathBuf>> {
+            match path.filter(|path| !path.is_empty()) {
+                None => Ok(None),
+                Some(path) => {
+                    let path = PathBuf::from(path);
+                    if !path.is_absolute() || !path.is_file() {
+                        return Err(failed(format!("{} is not a file", path.display())));
+                    }
+                    Ok(Some(path))
                 }
-                Some(iso)
             }
         };
+        let iso = file(options.iso)?;
+        let image = file(options.image)?;
+        let board = hardware.board;
+        if let Some((board_memory, board_cpus)) = board.size() {
+            if image.is_none() {
+                return Err(failed("a board starts from an image of its system: give one"));
+            }
+            if iso.is_some() {
+                return Err(failed("a board has no CD drive"));
+            }
+            if memory_mib != board_memory || cpus != board_cpus {
+                return Err(failed(board_size(board)));
+            }
+        }
         if hardware.tpm {
             // Found now rather than at the first start.
             which("swtpm")?;
@@ -932,7 +964,11 @@ impl Manager {
         // The template's architecture: an ARM template makes an ARM machine.
         let arch = hardware.arch.as_str();
         let machine_type = machine_type_of(arch, hardware.chipset()).await?;
-        let uefi = find_firmware(arch, &machine_type, hardware.firmware)?;
+        // A board starts the kernel on its card, not a firmware of QVirt's choosing.
+        let uefi = if board == Board::Generic { find_firmware(arch, &machine_type, hardware.firmware)? } else { None };
+        if image.as_deref().is_some_and(|image| image.extension() == Some(OsStr::new("xz"))) {
+            which("xz")?;
+        }
 
         let machine = Machine {
             name,
@@ -944,11 +980,19 @@ impl Manager {
             memory_mib,
             os: template.id.to_owned(),
             icon: template.icon.to_owned(),
-            disks: vec![Disk::first()],
-            // The installation image first, the drivers after it.
-            cds: std::iter::once(Cd { iso, drivers: false, boot: 0 })
-                .chain(hardware.drivers.then_some(Cd { iso: None, drivers: true, boot: 0 }))
-                .collect(),
+            disks: vec![if board == Board::Generic {
+                Disk::first()
+            } else {
+                Disk { file: storage::SD_CARD.into(), format: Format::Raw, ..Disk::first() }
+            }],
+            // The installation image first, the drivers after it; a board has no drive.
+            cds: if board == Board::Generic {
+                std::iter::once(Cd { iso, drivers: false, boot: 0 })
+                    .chain(hardware.drivers.then_some(Cd { iso: None, drivers: true, boot: 0 }))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             hardware,
             agent: qvirt_lib::agent::AgentUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
@@ -960,7 +1004,7 @@ impl Manager {
         let dir = self.shared.dirs.machine(&machine.uuid);
         std::fs::create_dir_all(&dir)
             .map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
-        if let Err(error) = self.shared.build(&machine, &dir, disk_gib, uefi.as_ref()).await {
+        if let Err(error) = self.shared.build(&machine, &dir, disk_gib, image.as_deref(), uefi.as_ref()).await {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
         }
@@ -1016,6 +1060,7 @@ impl Manager {
         // A hand-edited machine.toml gets the checks a change gets; QEMU would say less.
         storage::check(&machine.hardware, &machine.disks, &machine.cds).map_err(failed)?;
         network::check_cards(&machine.networks, &uuid).map_err(failed)?;
+        board_cards(machine.hardware.board, &machine.networks)?;
         for card in &machine.networks {
             match card.mode {
                 Mode::Nat => {
@@ -1050,6 +1095,18 @@ impl Manager {
         let pidfile = dirs.pidfile(&uuid);
         let saved = dirs.saved_state(&uuid);
         let swtpm = dirs.swtpm_socket(&uuid);
+        // A board starts what its card's boot partition names, read afresh each time.
+        let board = machine.hardware.board;
+        let boot = match machine.disks.first() {
+            Some(card) if board != Board::Generic => {
+                let (card, into) = (card.path(&dir), dirs.runtime(&uuid).join("boot"));
+                let prepared = tokio::task::spawn_blocking(move || raspi::prepare(&card, board, &into))
+                    .await
+                    .map_err(|error| failed(format!("the start of the board failed: {error}")))?;
+                Some(prepared.map_err(failed)?)
+            }
+            _ => None,
+        };
         let host = qemu::Host {
             dir: &dir,
             qmp: &qmp_path,
@@ -1062,6 +1119,7 @@ impl Manager {
             drivers: drivers_image,
             runtime: &dirs.runtime(&uuid),
             hubs: &dirs.hubs(),
+            boot: boot.as_ref(),
         };
         let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
         argv.extend(qemu::args(&machine, &host));
@@ -1234,8 +1292,13 @@ impl Manager {
             return Err(failed("the machine is paused"));
         }
         // The guest agent powers off a guest that does not listen to ACPI; without one, or for a
-        // machine that keeps the agent out of it, the power button is all there is.
-        if self.shared.dirs.load(&uuid).map_or(true, |machine| machine.agent.shutdown) {
+        // machine that keeps the agent out of it, the power button is all there is. A board has
+        // neither.
+        let machine = self.shared.dirs.load(&uuid).ok();
+        if machine.as_ref().is_some_and(|machine| machine.hardware.board != Board::Generic) {
+            return Err(failed("a board has no power button: shut its system down from inside, or turn the machine off"));
+        }
+        if machine.is_none_or(|machine| machine.agent.shutdown) {
             let (_guard, agent) = self.shared.agent(&uuid).await?;
             if let Ok(mut agent) = agent {
                 match agent.send_only("guest-shutdown", Some(json!({ "mode": "powerdown" }))).await {
@@ -1636,6 +1699,7 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
     }
     let hardware = Hardware {
         arch: base.arch,
+        board: base.board,
         firmware: pick(fields.firmware, Boot::parse, "firmware", base.firmware)?,
         disk_bus: pick(fields.disk_bus, DiskBus::parse, "disk bus", base.disk_bus)?,
         nic: pick(fields.nic, Nic::parse, "network card", base.nic)?,
@@ -1652,6 +1716,9 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
         )),
         Some(Conflict::NotOnArm) => Err(failed(
             "an ARM machine boots UEFI without Secure Boot and takes VirtIO disks and video, USB 3, no TPM and no Hyper-V",
+        )),
+        Some(Conflict::Board) => Err(failed(
+            "a board has its own hardware, an SD card, its screen, USB and USB Ethernet: of it only the clock changes, and an SD card is a board's alone",
         )),
         None => Ok(hardware),
     }
@@ -1898,7 +1965,7 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
                 if info.size > MAX_GIB * GIB {
                     return Err(failed(format!("disk {number}: a disk has {MAX_GIB} GiB at most")));
                 }
-                Some(info.size)
+                Some(if bus == DiskBus::Sd { storage::sd_size(info.size) } else { info.size })
             } else if now > 0 && info.size > 0 && info.size < now {
                 return Err(failed(format!("disk {number} only grows: it has {} GiB", now / GIB)));
             } else {
@@ -1985,6 +2052,94 @@ async fn make_disk(path: &Path, gib: u64) -> fdo::Result<()> {
         OsStr::new("qcow2"),
         path.as_os_str(),
         OsStr::new(&size),
+    ])
+    .await
+    .map(|_| ())
+}
+
+/// A board's network cards are its USB Ethernet adapters: none has a model of its own.
+fn board_cards(board: Board, cards: &[Network]) -> fdo::Result<()> {
+    if board != Board::Generic && cards.iter().any(|card| card.nic.is_some()) {
+        return Err(failed("a board's network cards are USB Ethernet adapters, of no model to choose"));
+    }
+    Ok(())
+}
+
+/// What a board has and nothing else, for a refusal.
+fn board_size(board: Board) -> String {
+    let (memory_mib, cpus) = board.size().unwrap_or_default();
+    format!("a {} has {} GiB of memory and {cpus} processors, and no other", board.as_str(), memory_mib / 1024)
+}
+
+/// Makes the disk `to` of `format` out of the system image `image`, a disk image as `.img` or
+/// `.img.xz`, at least `gib` GiB large: a board's SD card raw and a power of two in size, as
+/// QEMU takes it, another disk qcow2.
+async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo::Result<()> {
+    let part = to.with_extension("part");
+    let made = async {
+        if image.extension() == Some(OsStr::new("xz")) {
+            let target = std::fs::File::create(&part).map_err(|error| failed(format!("cannot create {}: {error}", part.display())))?;
+            let output = Command::new(which("xz")?)
+                .args([OsStr::new("-dc"), OsStr::new("--"), image.as_os_str()])
+                .stdout(target)
+                .output()
+                .await
+                .map_err(|error| failed(format!("cannot run xz: {error}")))?;
+            if !output.status.success() {
+                return Err(failed(format!(
+                    "xz did not unpack {}: {}",
+                    image.display(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+        } else {
+            let (from, into) = (image.to_path_buf(), part.clone());
+            tokio::task::spawn_blocking(move || std::fs::copy(from, into))
+                .await
+                .map_err(|error| failed(format!("cannot copy {}: {error}", image.display())))?
+                .map_err(|error| failed(format!("cannot copy {}: {error}", image.display())))?;
+        }
+        if qvirt_lib::iso::volume_label(&part).is_some() {
+            return Err(failed(format!("{} is an ISO image: give it as the installation image", image.display())));
+        }
+        let source = image_format(&part).await?;
+        let qemu_img = which("qemu-img")?;
+        let size = gib * GIB;
+        if format == Format::Raw {
+            if source == Format::Raw {
+                std::fs::rename(&part, to).map_err(|error| failed(format!("cannot rename {}: {error}", part.display())))?;
+            } else {
+                convert(&qemu_img, &part, source, to, Format::Raw).await?;
+            }
+            let file = std::fs::OpenOptions::new().write(true).open(to).map_err(|error| failed(format!("cannot open {}: {error}", to.display())))?;
+            let len = file.metadata().map_err(|error| failed(format!("cannot read {}: {error}", to.display())))?.len();
+            file.set_len(storage::sd_size(len.max(size))).map_err(|error| failed(format!("cannot grow {}: {error}", to.display())))?;
+        } else {
+            convert(&qemu_img, &part, source, to, Format::Qcow2).await?;
+            let (now, _) = disk_sizes(to, Format::Qcow2).await;
+            if now > 0 && size > now {
+                let size = format!("{gib}G");
+                run(&qemu_img, &[OsStr::new("resize"), OsStr::new("-q"), OsStr::new("-f"), OsStr::new("qcow2"), to.as_os_str(), OsStr::new(&size)]).await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let _ = std::fs::remove_file(&part);
+    made
+}
+
+/// Converts the image `from` of format `source` into `to` of format `target`.
+async fn convert(qemu_img: &Path, from: &Path, source: Format, to: &Path, target: Format) -> fdo::Result<()> {
+    run(qemu_img, &[
+        OsStr::new("convert"),
+        OsStr::new("-q"),
+        OsStr::new("-f"),
+        OsStr::new(source.as_str()),
+        OsStr::new("-O"),
+        OsStr::new(target.as_str()),
+        from.as_os_str(),
+        to.as_os_str(),
     ])
     .await
     .map(|_| ())

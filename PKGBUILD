@@ -68,10 +68,12 @@ package_qvirt() {
   # swtpm: the TPM 2.0 of machines that have one, Windows 11 among them.
   # curl: downloads the virtio-win image for Windows machines.
   # ARM machines (aarch64, QEMU's virt machine): the aarch64 emulator, the edk2 build for it, and
-  # the virtio GPU on PCI for their screen, a module of its own.
+  # the virtio GPU on PCI for their screen, a module of its own. The aarch64 emulator runs the
+  # Raspberry Pi boards too.
+  # xz: unpacks the system images (.img.xz) a machine's first disk is made of.
   depends=('glibc' 'gcc-libs' 'dbus' 'systemd'
            'qemu-system-x86' 'qemu-img' 'qemu-ui-dbus' 'qemu-ui-opengl'
-           'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf' 'swtpm' 'curl'
+           'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf' 'swtpm' 'curl' 'xz'
            'qemu-system-aarch64' 'edk2-aarch64' 'qemu-hw-display-virtio-gpu-pci')
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/qvirtd, /usr/bin/qvirt, /usr/bin/qvirt-mcp, the D-Bus activation file and

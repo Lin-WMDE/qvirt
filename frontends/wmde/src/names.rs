@@ -4,7 +4,7 @@
 //! which no language translates.
 
 use qvirt_lib::MachineDetails;
-use qvirt_lib::hardware::{Arch, Clock, Conflict, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Arch, Board, Clock, Conflict, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::Mode;
 use qvirt_lib::storage::Format;
 use cosmic::widget::icon;
@@ -18,11 +18,11 @@ pub fn template(template: &Template) -> String {
     let name = match (template.name, template.family) {
         (Some(name), _) => name.to_owned(),
         (None, Family::Linux) => fl!("os-other-linux"),
-        (None, Family::Windows | Family::Other) => fl!("os-other"),
+        (None, Family::Windows | Family::Other | Family::Board) => fl!("os-other"),
     };
     if template.bits32 {
         fl!("os-32-bit", name = name)
-    } else if template.hardware.arch == Arch::Aarch64 {
+    } else if template.hardware.arch == Arch::Aarch64 && template.hardware.board == Board::Generic {
         fl!("os-arm64", name = name)
     } else {
         name
@@ -34,6 +34,7 @@ pub fn conflict(conflict: Conflict) -> String {
     match conflict {
         Conflict::UefiWithIde => fl!("conflict-uefi-ide"),
         Conflict::NotOnArm => fl!("conflict-arm"),
+        Conflict::Board => fl!("conflict-board"),
     }
 }
 
@@ -106,8 +107,21 @@ pub fn disk_bus(bus: DiskBus) -> &'static str {
         DiskBus::Virtio => "VirtIO",
         DiskBus::Sata => "SATA",
         DiskBus::Ide => "IDE",
+        DiskBus::Sd => "SD",
     }
 }
+
+/// A board by its maker's name.
+pub fn board(board: Board) -> &'static str {
+    match board {
+        Board::Generic => "",
+        Board::Raspi3b => "Raspberry Pi 3 Model B",
+        Board::Raspi4b => "Raspberry Pi 4 Model B",
+    }
+}
+
+/// A board's network card: QEMU gives a board a USB Ethernet adapter.
+pub const BOARD_NIC: &str = "USB Ethernet";
 
 /// The bus CD drives are on, by the controller the machine has: an ARM machine's is virtio-scsi.
 pub fn cd_bus(controller: DiskBus) -> &'static str {
@@ -177,8 +191,12 @@ pub fn list<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> Vec<&'static str
     all.iter().map(|choice| name(*choice)).collect()
 }
 
-/// The hardware in one line: "UEFI + Secure Boot, SATA, Intel e1000e, VGA, USB 3, TPM 2.0".
+/// The hardware in one line: "UEFI + Secure Boot, SATA, Intel e1000e, VGA, USB 3, TPM 2.0", a
+/// board's by the board.
 pub fn hardware(hardware: Hardware) -> String {
+    if hardware.board != Board::Generic {
+        return format!("{}, SD, USB, {BOARD_NIC}", board(hardware.board));
+    }
     let mut parts = vec![
         firmware(hardware.firmware),
         disk_bus(hardware.disk_bus),
@@ -197,6 +215,7 @@ pub fn hardware(hardware: Hardware) -> String {
 pub fn details_hardware(details: &MachineDetails) -> Hardware {
     Hardware {
         arch: Arch::parse(&details.arch).unwrap_or_default(),
+        board: Board::of_machine_type(&details.machine_type),
         firmware: Firmware::parse(&details.boot).unwrap_or_default(),
         disk_bus: DiskBus::parse(&details.disk_bus).unwrap_or_default(),
         nic: Nic::parse(&details.nic).unwrap_or_default(),

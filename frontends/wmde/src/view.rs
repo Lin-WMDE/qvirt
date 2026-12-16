@@ -15,7 +15,7 @@ use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
 use qvirt_lib::boot::BootDevice;
-use qvirt_lib::hardware::{DiskBus, Nic};
+use qvirt_lib::hardware::{Board, DiskBus, Nic};
 use qvirt_lib::network::{self, Mode};
 use qvirt_lib::stats::drive;
 use qvirt_lib::storage::{self, DiskInfo};
@@ -224,19 +224,21 @@ impl App {
         if let Some((_, guest)) = self.guest.info.as_ref().filter(|(of, guest)| *of == machine.uuid && !guest.addresses.is_empty()) {
             system_lines.push((fl!("field-addresses"), guest.addresses.join(", ")));
         }
-        system_lines.extend([
-            (fl!("field-cpus"), details.cpus.to_string()),
-            (fl!("field-memory-size"), cosmic::units::size(mib)),
-            (
-                fl!("field-firmware"),
-                format!("{}, {firmware_file}", names::firmware(hardware.firmware)),
-            ),
-            (
-                fl!("field-machine-type"),
-                format!("{} {}", details.arch, details.machine_type),
-            ),
-            ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
-        ]);
+        let board = hardware.board != Board::Generic;
+        system_lines.extend([(fl!("field-cpus"), details.cpus.to_string()), (fl!("field-memory-size"), cosmic::units::size(mib))]);
+        if board {
+            // A board starts the kernel on its card and has no TPM.
+            system_lines.extend([
+                (fl!("field-board"), names::board(hardware.board).to_owned()),
+                (fl!("field-firmware"), fl!("boot-from-card")),
+            ]);
+        } else {
+            system_lines.extend([
+                (fl!("field-firmware"), format!("{}, {firmware_file}", names::firmware(hardware.firmware))),
+                (fl!("field-machine-type"), format!("{} {}", details.arch, details.machine_type)),
+                ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
+            ]);
+        }
         // An image changes here at once, as in a real drive, a running machine's too; a saved
         // machine keeps the ones it was saved with.
         let iso_free = !self.busy && matches!(machine.state(), Some(State::Stopped | State::Running | State::Paused));
@@ -299,13 +301,15 @@ impl App {
                             } else {
                                 fl!("field-network")
                             };
-                            lines.extend(network_lines(info, label));
+                            lines.extend(network_lines(info, label, board));
                         }
                     }
-                    lines.extend([
-                        (fl!("field-video"), names::video(hardware.video).to_owned()),
-                        (fl!("field-usb"), names::usb(hardware.usb).to_owned()),
-                    ]);
+                    if !board {
+                        lines.extend([
+                            (fl!("field-video"), names::video(hardware.video).to_owned()),
+                            (fl!("field-usb"), names::usb(hardware.usb).to_owned()),
+                        ]);
+                    }
                     lines
                 }),
             ),
@@ -561,10 +565,15 @@ impl App {
                 group
             }));
         let general = general.add(widget::settings::item(fl!("field-os"), widget::text::body(os_name(&machine.os))));
-        let boot = widget::settings::section()
-            .title(fl!("group-boot"))
-            .add(hardware(fields::Part::Firmware))
-            .add(hardware(fields::Part::Hyperv));
+        let board = settings.hardware.board;
+        let boot = if board == Board::Generic {
+            widget::settings::section()
+                .title(fl!("group-boot"))
+                .add(hardware(fields::Part::Firmware))
+                .add(hardware(fields::Part::Hyperv))
+        } else {
+            fields::board_rows(board).title(fl!("group-boot"))
+        };
         // The agent's switches change in any state: they are not hardware.
         let switch = |label: String, on: bool, message: fn(bool) -> Message| -> Element<'a, Message> {
             let control: Element<'a, Message> = if idle {
@@ -600,7 +609,12 @@ impl App {
         content.push(
             widget::flex_row(vec![
                 column(vec![general.into(), clock.into(), agent.into()]),
-                column(vec![boot.into(), boot_order.into(), widget::text::caption(fl!("settings-devices-hint")).into()]),
+                column(if board == Board::Generic {
+                    vec![boot.into(), boot_order.into(), widget::text::caption(fl!("settings-devices-hint")).into()]
+                } else {
+                    // A board starts its card and nothing else.
+                    vec![boot.into(), widget::text::caption(fl!("settings-devices-hint")).into()]
+                }),
             ])
             .min_item_width(SETTINGS_COLUMN)
             .column_spacing(spacing.space_m)
@@ -816,6 +830,7 @@ impl App {
         };
         let on_hardware = stopped.then_some(Message::SettingsHardware as fn(_) -> _);
         let hardware = |part| fields::item(part, settings.hardware, on_hardware);
+        let fixed_size = settings.hardware.board != Board::Generic;
         let head: Element<'a, Message> = widget::row::with_children(vec![
             widget::icon::from_name(device_icon(device)).size(32).into(),
             widget::column::with_children(vec![
@@ -830,13 +845,14 @@ impl App {
         .into();
         let card = |title: String| widget::settings::section().title(title);
         let cards: Vec<widget::settings::Section<'a, Message>> = match device {
+            // A board's are the board's.
             Device::Memory => vec![card(device_name(device, settings)).add(widget::settings::item(
                 fl!("field-memory"),
-                input(&settings.memory_mib, Message::SettingsMemory),
+                if fixed_size { widget::text::body(settings.memory_mib.as_str()).into() } else { input(&settings.memory_mib, Message::SettingsMemory) },
             ))],
             Device::Cpus => vec![card(device_name(device, settings)).add(widget::settings::item(
                 fl!("field-cpus"),
-                input(&settings.cpus, Message::SettingsCpus),
+                if fixed_size { widget::text::body(settings.cpus.as_str()).into() } else { input(&settings.cpus, Message::SettingsCpus) },
             ))],
             Device::Disk(index) => disk_sections(settings, index, stopped),
             Device::Cd(index) => cd_sections(settings, index, stopped, iso_free, self.drivers.as_ref()),
@@ -987,7 +1003,7 @@ impl App {
                     .width(Length::Fixed(120.0)),
             )
         };
-        let iso = form.iso.as_ref().map_or_else(
+        let iso = form.iso.as_ref().or(form.image.as_ref()).map_or_else(
             || fl!("no-iso"),
             |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
         );
@@ -999,7 +1015,7 @@ impl App {
                     .width(Length::Fixed(240.0)),
             ))
             .add(widget::settings::item(
-                fl!("field-iso"),
+                fl!("field-image"),
                 widget::row::with_children(vec![
                     widget::text::body(iso).into(),
                     widget::button::standard(fl!("choose-iso"))
@@ -1021,12 +1037,22 @@ impl App {
                     .width(Length::Fixed(240.0)),
             ));
         let mut content: Vec<Element<'a, Message>> = vec![system.into()];
+        if form.board() && form.image.is_none() {
+            content.push(widget::text::body(fl!("board-needs-image")).into());
+        }
         if form.expert {
             let hardware = form.hardware;
+            // A board's memory and processors are the board's.
+            let fixed = |label: String, value: &'a str| widget::settings::item(label, widget::text::body(value));
+            let (memory, cpus) = if form.board() {
+                (fixed(fl!("field-memory"), &form.memory_mib), fixed(fl!("field-cpus"), &form.cpus))
+            } else {
+                (field(fl!("field-memory"), &form.memory_mib, Message::FormMemory), field(fl!("field-cpus"), &form.cpus, Message::FormCpus))
+            };
             content.push(
                 widget::settings::section()
-                    .add(field(fl!("field-memory"), &form.memory_mib, Message::FormMemory))
-                    .add(field(fl!("field-cpus"), &form.cpus, Message::FormCpus))
+                    .add(memory)
+                    .add(cpus)
                     .add(field(fl!("field-disk"), &form.disk_gib, Message::FormDisk))
                     .into(),
             );
@@ -1283,7 +1309,9 @@ fn network_sections(settings: &SettingsForm, card: usize, stopped: bool, idle: b
         };
         widget::settings::item(label, control)
     };
-    let nic: Element<'_, Message> = if stopped {
+    let nic: Element<'_, Message> = if settings.hardware.board != Board::Generic {
+        widget::text::body(names::BOARD_NIC).into()
+    } else if stopped {
         widget::dropdown(
             names::list(Nic::ALL, names::nic),
             Nic::ALL.iter().position(|nic| *nic == fields.nic),
@@ -1641,7 +1669,7 @@ fn cd_sections<'a>(
 
 /// The lines of the Overview's devices that tell one network card under `label`: its model and
 /// how it is plugged in, its forwards, its MAC address and where its traffic goes.
-fn network_lines(info: &qvirt_lib::network::NetworkInfo, label: String) -> Vec<(String, String)> {
+fn network_lines(info: &qvirt_lib::network::NetworkInfo, label: String, board: bool) -> Vec<(String, String)> {
     let mode = Mode::parse(&info.mode).unwrap_or_default();
     let mut summary = match mode {
         Mode::Nat => fl!("network-summary-nat", net = info.nat_net.clone()),
@@ -1652,7 +1680,11 @@ fn network_lines(info: &qvirt_lib::network::NetworkInfo, label: String) -> Vec<(
     if !info.link {
         summary = format!("{summary}, {}", fl!("network-unplugged"));
     }
-    let nic = Nic::parse(&info.nic).map_or_else(|| info.nic.clone(), |nic| names::nic(nic).to_owned());
+    let nic = if board {
+        names::BOARD_NIC.to_owned()
+    } else {
+        Nic::parse(&info.nic).map_or_else(|| info.nic.clone(), |nic| names::nic(nic).to_owned())
+    };
     let mut lines = vec![(label, format!("{nic}, {summary}"))];
     if mode == Mode::Nat && !info.forwards.is_empty() {
         let forwards: Vec<String> = info
