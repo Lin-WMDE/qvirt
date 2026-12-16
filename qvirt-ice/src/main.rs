@@ -177,6 +177,12 @@ pub enum Message {
     SettingsApplied(Result<(), String>),
     FormChooseIso,
     FormIso(Option<PathBuf>),
+    /// The Overview's button: an image for the selected machine's CD drive, put in at once.
+    ChooseIso,
+    /// The image chosen for the machine with this uuid; `None` when nothing was chosen.
+    IsoChosen(String, Option<PathBuf>),
+    /// The Overview's button: the selected machine's CD drive is emptied at once.
+    EjectIso,
     FormSubmit,
     Created(Result<String, String>),
 
@@ -290,6 +296,20 @@ impl App {
         };
         self.busy = true;
         self.call(move |manager| call(manager, uuid), Message::Done)
+    }
+
+    /// Changes the image in the machine's CD drive at once, a running machine's too; an empty
+    /// `iso` takes it out. The Overview follows on the daemon's `MachinesChanged`.
+    fn change_iso(&mut self, uuid: String, iso: String) -> Task<Message> {
+        self.busy = true;
+        let changes = qvirt_lib::MachineChanges {
+            iso: Some(iso),
+            ..Default::default()
+        };
+        self.call(
+            move |manager| async move { manager.update_machine(&uuid, changes).await },
+            Message::Done,
+        )
     }
 
     fn load_details(&self) -> Task<Message> {
@@ -934,8 +954,24 @@ impl App {
                     form.iso = Some(iso);
                 }
             }
+            Message::ChooseIso => {
+                // The image goes to the machine the chooser was opened for, whichever is
+                // selected when it closes.
+                let Some(uuid) = self.selected.clone() else {
+                    return Task::none();
+                };
+                return choose_iso(move |iso| Message::IsoChosen(uuid, iso));
+            }
+            Message::IsoChosen(uuid, Some(iso)) => {
+                return self.change_iso(uuid, iso.to_string_lossy().into_owned());
+            }
+            Message::EjectIso => {
+                if let Some(uuid) = self.selected.clone() {
+                    return self.change_iso(uuid, String::new());
+                }
+            }
             // Nothing chosen in the file chooser.
-            Message::FormIso(None) | Message::SettingsIso(None) => {}
+            Message::FormIso(None) | Message::SettingsIso(None) | Message::IsoChosen(_, None) => {}
             Message::FormSubmit => {
                 let Some(form) = self.form.as_mut() else {
                     return Task::none();
@@ -1197,7 +1233,7 @@ impl cosmic::Application for App {
 
 /// Asks for an installation image through the file chooser portal; `done` gets the path, or
 /// `None` when nothing was chosen.
-fn choose_iso(done: fn(Option<PathBuf>) -> Message) -> Task<Message> {
+fn choose_iso(done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
     cosmic::task::future(async move {
         let chosen = cosmic::dialog::file_chooser::open::Dialog::new()
             .title(fl!("choose-iso-title"))

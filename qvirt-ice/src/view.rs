@@ -40,6 +40,8 @@ const ICON_POPUP_WIDTH: f32 = 300.0;
 /// The guest's screen in the Overview's right column, 16:9.
 const SCREEN_WIDTH: f32 = 480.0;
 const SCREEN_HEIGHT: f32 = 270.0;
+/// The size of a symbolic icon in an icon button, libcosmic's for them.
+const LINE_ICON: u16 = 16;
 
 impl App {
     pub(crate) fn view_main(&self) -> Element<'_, Message> {
@@ -236,23 +238,46 @@ impl App {
             ),
             ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
         ]);
-        let mut storage_lines = vec![
-            (fl!("field-disk-size"), format!("{disk}, {}", names::disk_bus(hardware.disk_bus))),
-            (fl!("field-iso"), iso),
-        ];
+        // The image changes here at once, as in a real drive, a running machine's too; a saved
+        // machine keeps the one it was saved with.
+        let iso_free = !self.busy && matches!(machine.state(), Some(State::Stopped | State::Running | State::Paused));
+        let iso_line = widget::row::with_children(vec![
+            widget::text::body(iso).into(),
+            widget::row::with_children(vec![
+                line_tool(
+                    "media-optical-symbolic",
+                    fl!("iso-choose"),
+                    iso_free.then_some(Message::ChooseIso),
+                ),
+                line_tool(
+                    "media-eject-symbolic",
+                    fl!("iso-eject"),
+                    (iso_free && !details.iso.is_empty()).then_some(Message::EjectIso),
+                ),
+            ])
+            .into(),
+        ])
+        .spacing(spacing.space_xxs)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+        let mut storage_lines = texts(vec![(
+            fl!("field-disk-size"),
+            format!("{disk}, {}", names::disk_bus(hardware.disk_bus)),
+        )]);
+        storage_lines.push((fl!("field-iso"), iso_line.into()));
         if details.drivers {
-            storage_lines.push((fl!("field-drivers-image"), drivers_text(self.drivers.as_ref())));
+            storage_lines.extend(texts(vec![(fl!("field-drivers-image"), drivers_text(self.drivers.as_ref()))]));
         }
         let groups = widget::column::with_children(vec![
-            facts(fl!("group-system"), system_lines),
+            facts(fl!("group-system"), texts(system_lines)),
             facts(fl!("group-storage"), storage_lines),
             facts(
                 fl!("group-devices"),
-                vec![
+                texts(vec![
                     (fl!("field-nic"), names::nic(hardware.nic).to_owned()),
                     (fl!("field-video"), names::video(hardware.video).to_owned()),
                     (fl!("field-usb"), names::usb(hardware.usb).to_owned()),
-                ],
+                ]),
             ),
         ])
         .spacing(spacing.space_m);
@@ -951,6 +976,19 @@ fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<
     .into()
 }
 
+/// A small icon button at the end of a line of `facts`, its name in a tooltip; `None` greys it
+/// out. It is as tall as the line.
+fn line_tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
+    widget::tooltip(
+        widget::button::icon(widget::icon::from_name(icon))
+            .on_press_maybe(on_press)
+            .padding(cosmic::theme::spacing().space_xxxs),
+        widget::text::body(name),
+        widget::tooltip::Position::Bottom,
+    )
+    .into()
+}
+
 /// The machine's own icon, its system's logo unless the user chose another.
 fn machine_icon(machine: &MachineInfo) -> &str {
     if machine.icon.is_empty() {
@@ -1008,22 +1046,35 @@ fn drivers_text(status: Option<&qvirt_lib::DriversStatus>) -> String {
 }
 
 /// A titled list of what the machine is: a name and its value a line, the names in a column of
-/// their own.
-fn facts(title: String, lines: Vec<(String, String)>) -> Element<'static, Message> {
+/// their own. A line is at least as tall as a [`line_tool`], so a line with buttons stands
+/// like the others.
+fn facts(title: String, lines: Vec<(String, Element<'static, Message>)>) -> Element<'static, Message> {
     let spacing = cosmic::theme::spacing();
+    let height = f32::from(LINE_ICON + 2 * spacing.space_xxxs);
     let mut column = widget::column::with_capacity(lines.len() + 1)
         .push(widget::container(widget::text::heading(title)).padding([0, 0, spacing.space_xxxs, 0]));
     for (name, value) in lines {
+        let name = widget::row::with_children(vec![
+            widget::space::vertical().height(Length::Fixed(height)).into(),
+            widget::text::body(name).into(),
+        ])
+        .align_y(Alignment::Center)
+        .width(Length::Fixed(KEY_WIDTH));
         column = column.push(
-            widget::row::with_children(vec![
-                widget::text::body(name).width(Length::Fixed(KEY_WIDTH)).into(),
-                widget::text::body(value).width(Length::Fill).into(),
-            ])
-            .spacing(spacing.space_s)
-            .padding([spacing.space_xxxs, 0]),
+            widget::row::with_children(vec![name.into(), value])
+                .spacing(spacing.space_s)
+                .align_y(Alignment::Center),
         );
     }
     column.into()
+}
+
+/// Lines of `facts` whose values are words.
+fn texts(lines: Vec<(String, String)>) -> Vec<(String, Element<'static, Message>)> {
+    lines
+        .into_iter()
+        .map(|(name, value)| (name, widget::text::body(value).width(Length::Fill).into()))
+        .collect()
 }
 
 /// The name of the system a template id stands for.
