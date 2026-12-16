@@ -378,12 +378,25 @@ impl Dirs {
     ///
     /// The file cannot be written.
     pub fn save(&self, machine: &Machine) -> Result<(), String> {
+        use std::io::Write;
         let text = machine.to_toml().map_err(|error| error.to_string())?;
         let dir = self.machine(&machine.uuid);
         let fresh = dir.join(format!(".{CONFIG}.new"));
-        std::fs::write(&fresh, text)
-            .and_then(|()| std::fs::rename(&fresh, dir.join(CONFIG)))
-            .map_err(|error| format!("cannot write {}: {error}", dir.join(CONFIG).display()))
+        // The file reaches the disk before it takes the old one's name, and the names after it:
+        // a power cut left an empty machine.toml, or none, where a rename had gone ahead of the
+        // data. The parent holds a new machine's directory, written with the first save.
+        let durable = || -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&fresh)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&fresh, dir.join(CONFIG))?;
+            std::fs::File::open(&dir)?.sync_all()?;
+            if let Some(parent) = dir.parent() {
+                std::fs::File::open(parent)?.sync_all()?;
+            }
+            Ok(())
+        };
+        durable().map_err(|error| format!("cannot write {}: {error}", dir.join(CONFIG).display()))
     }
 
     /// Every machine that loads, sorted by name. One that does not load is logged and left out.
