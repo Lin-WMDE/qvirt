@@ -228,6 +228,53 @@ an x86 machine's command line is the same as before there was ARM.
 | `-pidfile <qemu.pid>` | the PID of QEMU for `MachineStats` |
 | `-incoming defer` | only for `saved` (`Host::incoming`): QEMU waits for the state to load instead of booting the guest |
 
+A board ([05-templates.md](05-templates.md)) has a command line of its own (`board_args`): it has
+its devices whatever `-nodefaults` says, and its own processor, which no `-cpu` names and KVM does
+not run.
+
+| Arguments | What |
+|---|---|
+| `-nodefaults -no-user-config`, `-name`, `-uuid` | as above |
+| `-machine raspi3b` or `raspi4b` | the board, `machine.toml`'s machine type |
+| `-accel tcg`, `-smp 4`, `-m <memory_mib>M` | the board's processors and memory, `Board::size` |
+| `-kernel`, `-initrd`, `-dtb`, `-append` | what the card's boot partition names, see "Start of a board" below; `-initrd` only with an initramfs |
+| `-drive if=sd,index=0,format=raw,file=<disk.img>,node-name=disk` | the SD card; the node is `disk` as the first disk's, for `query-blockstats` |
+| `-device usb-kbd`, `-device usb-tablet` | on the board's USB (a hub on its DWC2 controller) |
+| `-netdev <by mode>,id=net<N>`, `-device usb-net,netdev=net<N>,mac=<MAC>` | each card is a USB Ethernet adapter: QEMU's boards have no network chip of their own (the Pi 4's GENET comes after QEMU 11.1); the recording as above |
+| `-display`, `-qmp`, `-pidfile`, `-incoming defer` | as above |
+
+No video device, no USB controller, no TPM, no CD drive and no guest agent channel: the board's
+framebuffer is its screen, and it has no PCI for virtio.
+
+### Start of a board
+
+On the board its firmware reads `config.txt` on the SD card's first FAT partition and loads what
+it names. QEMU's `raspi` machines have no such firmware, so before each start the daemon reads the
+same (`raspi::prepare` in `qvirtd/src/raspi.rs`, on a blocking thread) and hands it to QEMU; a
+kernel the guest updates boots the next time. The partition is found in the card's MBR (the types
+of FAT: `0x01`, `0x04`, `0x06`, `0x0b`, `0x0c`, `0x0e`) and read with the `fatfs` crate through a
+read-only window on the file: the start writes nothing to the card.
+
+Of `config.txt` it takes `kernel` (`kernel8.img` when none), `initramfs FILE followkernel` and
+`ramfsfile` (the first of its list), `auto_initramfs=1` (`initramfs8` with `kernel8.img`),
+`device_tree`, `cmdline` (`cmdline.txt` when none), `os_prefix` and `upstream_kernel`. A
+conditional section of a model (`[pi3]`, `[pi4]`, `[cm4]`, `[none]` and the others of the list)
+holds until another model's or `[all]`; `[pi3]` is the Pi 3 board's, `[pi4]` the Pi 4's. Any other
+condition (`[tryboot]`, a GPIO, a display, a serial number) is not met until `[all]`. Overlays are
+not applied: the kernel finds the framebuffer of the base device tree. `os_prefix` goes before
+every name, and a file it does not have is taken without it. The device tree is the one
+`device_tree` names, or the board's: the Raspberry Pi kernel's name (`bcm2710-rpi-3-b.dtb`,
+`bcm2711-rpi-4-b.dtb`), the mainline one (`bcm2837-rpi-3-b.dtb`), then `broadcom/` with it;
+`upstream_kernel=1` puts the mainline name first. The command line is the first line of
+`cmdline.txt`.
+
+The kernel, the initramfs and the device tree are copied to `$XDG_RUNTIME_DIR/qvirt/<uuid>/boot/`
+(`kernel`, `initrd`, `board.dtb`), 256 MiB at most a file. What stops the start, in the refusal of
+`Start`: `the SD card has no partition table`, `the SD card has no FAT boot partition`, `the boot
+partition of the SD card does not read as FAT`, `the SD card has no kernel kernel8.img: QVirt boots
+a Raspberry Pi system's 64-bit kernel` (a 32-bit system's card), `the SD card has no initramfs
+<name>`, `the SD card has no device tree of the board, <name>`.
+
 The boot order is `boot::Places::of` by the `boot` keys of disks, drives and cards, `order`: every
 device in the order gets `bootindex` by its place starting from 1, the others get none. Without
 places - the default order: the first disk boots first, the first drive, if it is not the drivers

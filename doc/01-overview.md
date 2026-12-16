@@ -59,6 +59,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirtd/src/qmp.rs` | QMP client |
 | `qvirtd/src/qga.rs` | guest agent client `Agent`, guest address parsing `addresses` |
 | `qvirtd/src/drivers.rs` | virtio-win image download through curl: `URL`, `Download`, `content_length` |
+| `qvirtd/src/raspi.rs` | the start of a Raspberry Pi board: its SD card's boot partition read as its firmware reads it, `config.txt`, the kernel, the initramfs, the device tree and `cmdline.txt` (`prepare`, `Boot`) |
 | `qvirtd/src/hub.rs` | internal network switch: `start` |
 | `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DriveActivity`), monotonic clock |
 | `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
@@ -192,7 +193,7 @@ for a person.
 | `Resume` | `uuid s` | - | QMP `cont`: a paused guest runs on |
 | `SaveState` | `uuid s` | - | writes the guest memory to `state.sav` and terminates QEMU; the machine becomes `saved` |
 | `DiscardState` | `uuid s` | - | removes `state.sav`; the machine becomes `stopped`, the next `Start` boots the guest anew |
-| `Shutdown` | `uuid s` | - | if the guest agent answered and did not refuse within a second - its `guest-shutdown` with `powerdown`, otherwise QMP `system_powerdown`: a press of the power button |
+| `Shutdown` | `uuid s` | - | if the guest agent answered and did not refuse within a second - its `guest-shutdown` with `powerdown`, otherwise QMP `system_powerdown`: a press of the power button. A board has neither and refuses |
 | `PowerOff` | `uuid s` | - | QMP `quit`: QEMU exits at once |
 | `OpenDisplay` | `uuid s` | `h` | D-Bus display socket of a machine with QEMU |
 | `MachineScreenshot` | `uuid s` | `ay` | `screen.png` of a saved machine as PNG; an empty array if there is no picture |
@@ -216,6 +217,7 @@ strings from `qvirt_lib::hardware`, `Hardware::parse` / `as_str` ([05-templates.
 |---|---|---|
 | `group` | `s` | group name in any form, empty or no key - no group |
 | `iso` | `s` | absolute path to the ISO for the first CD drive; an empty string or no key - the drive is empty |
+| `image` | `s` | absolute path to a system ready to boot, a disk image as `.img` or `.img.xz` (unpacked by `xz`): the first disk is made of it, as large as `disk_gib` at least, instead of empty; a board's template takes one and no `iso` |
 | `disk_gib` | `u` | first disk `disk.qcow2`, GiB |
 | `memory_mib` | `u` | memory, MiB |
 | `cpus` | `u` | processors |
@@ -229,7 +231,11 @@ strings from `qvirt_lib::hardware`, `Hardware::parse` / `as_str` ([05-templates.
 
 A new machine gets one disk `disk.qcow2`, a CD drive with the image `iso` or empty, with `drivers`
 a drivers drive after it, and the default network; `CreateOptions` has no keys for disks, drives
-and network.
+and network. With `image` the disk is the image converted to qcow2 (`qemu-img convert`) and grown
+to `disk_gib` when it is smaller; an image that reads another file is refused as an attached one
+is. A board's machine ([05-templates.md](05-templates.md)) gets its SD card `disk.img` instead:
+the image raw, grown to the next power of two of the larger of its size and `disk_gib`, and no CD
+drive.
 
 `MachineChanges` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys are optional: a key
 that is absent leaves the value as it is; an unknown key is rejected (`deny_unknown_fields`).
@@ -396,7 +402,7 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 
 | Method | Refuses when |
 |---|---|
-| `CreateMachine` | the name does not pass `valid_name` or is taken; there is no template `os`; a group name with a control character or longer than 64 characters; a disk outside 1-65536 GiB, memory outside 64-1048576 MiB, processors outside 1-256; a key in `options` the daemon does not know; a hardware value not from the list (`unknown firmware 'x'`, `unknown disk bus`, `unknown network card`, `unknown video`, `unknown USB controller`); firmware other than `bios` with the disk `ide` (`Conflict::UefiWithIde`); for an ARM template anything but `uefi`, `virtio` disk and video, `xhci`, no TPM and no Hyper-V (`Conflict::NotOnArm`); `iso` is not an absolute path to a file; for a machine with a TPM there is no `swtpm` in `PATH`; there is no `qemu-system-<arch>` (`qemu-system-x86_64`, for an ARM template `qemu-system-aarch64`) or `qemu-img` in `PATH`; QEMU has no `q35` type (`pc` with the disk `ide`); there is no suitable UEFI firmware for the architecture, with `uefi-secure-boot` - one with Secure Boot (the refusal names `edk2-ovmf`, for ARM `edk2-aarch64`); `qemu-img` ended with an error |
+| `CreateMachine` | the name does not pass `valid_name` or is taken; there is no template `os`; a group name with a control character or longer than 64 characters; a disk outside 1-65536 GiB, memory outside 64-1048576 MiB, processors outside 1-256; a key in `options` the daemon does not know; a hardware value not from the list (`unknown firmware 'x'`, `unknown disk bus`, `unknown network card`, `unknown video`, `unknown USB controller`); firmware other than `bios` with the disk `ide` (`Conflict::UefiWithIde`); for an ARM template anything but `uefi`, `virtio` disk and video, `xhci`, no TPM and no Hyper-V (`Conflict::NotOnArm`); a board's template with other memory or processors than the board's, without `image` or with `iso`, other hardware than the board's (`Conflict::Board`); `iso` or `image` is not an absolute path to a file; `xz` does not unpack the image or is not in `PATH`; the image is an ISO, of a format a machine does not take, or reads another file; for a machine with a TPM there is no `swtpm` in `PATH`; there is no `qemu-system-<arch>` (`qemu-system-x86_64`, for an ARM template `qemu-system-aarch64`) or `qemu-img` in `PATH`; QEMU has no `q35` type (`pc` with the disk `ide`); there is no suitable UEFI firmware for the architecture, with `uefi-secure-boot` - one with Secure Boot (the refusal names `edk2-ovmf`, for ARM `edk2-aarch64`); `qemu-img` ended with an error |
 | `UpdateMachine` | the uuid does not parse as a UUID or there is no machine; a key in `changes` the daemon does not know; for a machine with QEMU memory, processors, disks or hardware are set (`the machine is running: stop it to change its memory, processors, disk or hardware`); for `saved` the same are set or `cds` differs from the current one (`the machine has a saved state: start it or discard the state first`); for a machine with QEMU `cds` has another number of drives or another drivers drive (`stop the machine to add or remove a CD drive or to make one the drivers drive`); the name does not pass `valid_name` or is taken by another machine; the icon is not in `icons::ICONS` (`there is no machine icon ...`); memory outside 64-1048576 MiB, processors outside 1-256; an image in a drive is not an absolute path or, when new for its drive, not a file; the disk bus is not from the list (`unknown disk bus`); a new disk outside 1-65536 GiB; a machine disk smaller than the current one (`disk N only grows: it has M GiB`), larger than 65536 GiB or growing in a format that does not grow (`a vdi image does not grow`); a given image is not an absolute path to a file, is a disk of another machine (`... is a disk of <name>`), `qemu-img info` refused on it (without `-U`: an image that another program holds open for writing), its format is not from `storage::Format`, it reads another file - a backing file (`it reads another file`) or a data file (`its data is in another file`), or a part of a VMware image does not lie beside it (`its part ... is not beside it`); `storage::check` rejects disks and drives: more than 8 disks or more than 4 drives, a disk neither on virtio nor on a chipset controller, `read_only` not on virtio, two disks on one file, more than one drivers drive, a drivers drive with `iso`, not enough places on the controller for drives and non-virtio disks (6 SATA ports on q35, 4 IDE places on i440FX); a hardware value not from the list; firmware other than `bios` with the bus `ide`; a TPM is turned on and there is no `swtpm` in `PATH`; QEMU has no needed machine type; there is no suitable UEFI firmware; there is no `qemu-img` or it ended with an error; QMP refused a medium change or a card change; for a machine without QEMU in the daemon table the QEMU unit is active and did not go away within 3 s (`the machine's QEMU runs, though the daemon has lost hold of it: ...`) |
 | `MachineDetails`, `MachineStorage`, `MachineScreenshot`, `SetGroup`, `Log`, `DeleteMachine`, `Start` | the uuid does not parse as a UUID or there is no machine |
 | `MachineScreenshot` | `screen.png` exists but is not readable |
@@ -445,7 +451,7 @@ machine unit.
 | Call | What it does |
 |---|---|
 | `qvirt list` | `ListMachines`: columns `NAME`, `GROUP`, `STATE`, `UUID` |
-| `qvirt create NAME [--os ID] [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N] [--firmware F] [--disk-bus B] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--drivers\|--no-drivers]` | `CreateMachine`; options in any order, omitted ones are taken from the template, there is no default group; the ISO path is made absolute before the call. Template: `--os`; without it, the template by the ISO label (`template::detect`); if there is no ISO or the label is unknown, `linux` (`FALLBACK`). Prints `created NAME (UUID) from template ID` |
+| `qvirt create NAME [--os ID] [--group GROUP] [--iso PATH] [--image PATH] [--disk GIB] [--memory MIB] [--cpus N] [--firmware F] [--disk-bus B] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--drivers\|--no-drivers]` | `CreateMachine`; options in any order, omitted ones are taken from the template, there is no default group; the ISO and image paths are made absolute before the call. Template: `--os`; without it, the template by the ISO label (`template::detect`), then by the image's name (`template::detect_image`); if neither says, `linux` (`FALLBACK`). Prints `created NAME (UUID) from template ID` |
 | `qvirt set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--firmware F] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--clock utc\|localtime] [--hyperv\|--no-hyperv] [--sync-time\|--no-sync-time] [--agent-shutdown\|--no-agent-shutdown] [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N] [--disk GIB] [--disk-bus B] [--read-only\|--writable] [--add-cd] [--remove-cd N] [--cd N] [--iso PATH \| --eject] [--drivers\|--no-drivers] [--boot DEVICE,..\|default] [--add-card] [--card N] [--network M] [--nat-net NET\|default] [--forward SPEC].. [--no-forward [tcp\|udp:]PORT].. [--no-forwards] [--internal NAME] [--tunnel PORT:HOST:PORT] [--mac MAC\|auto] [--link\|--no-link] [--capture\|--no-capture] [--remove-card N]` | `UpdateMachine`; options in any order, only the named ones are sent; ISO paths and disk image paths are made absolute before the call. The disk options (`DriveEdits`) edit the list that `MachineStorage` returns at the moment of the call and are sent as a whole `disks`: first `--add-disk` (a new disk, GiB) and then `--attach-disk` (an image handed to the machine) append disks to the end, on the machine bus (`disk_bus` from `MachineDetails`); then `--disk` (the new size, GiB), `--disk-bus` and `--read-only` or `--writable` change the disk `--disk-number` (a number from 1, default 1); then `--remove-disk` removes the disk by number, its image stays. `--disk-bus` without other disk options is the machine bus (`disk_bus`), with them it is the bus of the disk `--disk-number`. `--boot` (`BootOrder`) is the boot order after all other edits: the names `diskN`, `cdN`, `netN` separated by commas, or `default`; a device that does not exist is a refusal; with it all three lists are sent - `disks`, `cds` and `networks` - with the `boot` places. The drive options edit the drives the same way and are sent as a whole `cds`: first `--add-cd` appends an empty drive to the end, then `--iso` or `--eject` change the image of the drive `--cd` (a number from 1, default 1; the drivers drive is a refusal), then `--drivers` appends the drivers drive to the end if there is none, and `--no-drivers` removes it, then `--remove-cd` removes the drive by number. A disk or drive number that the machine does not have is a refusal. The network options (`CardEdits`) edit the list of cards that `MachineNetworks` returns at the moment of the call and are sent as a whole `networks`: first `--add-card` appends a NAT card to the end with the MAC address `network::free_mac`, then the network options change the card `--card` (a number from 1, default 1; `--network none` removes it), then `--remove-card` removes the card by number; a number that does not exist is a refusal. The forward edits (`ForwardEdits`) are applied to the forwards of the card: `--no-forwards` clears them, `--no-forward` removes a rule by protocol and host port, a new rule on a busy port replaces the old one. `--forward` is `[tcp\|udp:][ADDR:]HOST:GUEST`, by default TCP on `127.0.0.1` (`Forward::parse`). `default` and `auto` are an empty `nat_net` and `mac`. Parsing refuses (exit code 2) when nothing is named, when `--iso` is given together with `--eject`, on a number not from 1 in `--disk-number`, `--remove-disk`, `--cd`, `--remove-cd`, on an unknown mode, and on an unparsable forward or tunnel (`parse_set`). Prints nothing |
 | `qvirt templates` | columns `ID`, `NAME`, `ARCH`, `HARDWARE` from `TEMPLATES`: the name (with `(32-bit)` for 32-bit templates; `Other Linux` and `Other system` for templates without a name), the architecture (`x86_64`, `aarch64`) and the firmware, disk bus, card, video, USB, the word `tpm` with TPM, the word `drivers` with a drivers drive |
 | `qvirt icons` | the icons `icons::ICONS`: the theme name, the group (`system`, `service`, `software`, `other`) and, for logos, the system name |
@@ -598,7 +604,10 @@ column, not along the text.
 | details | three `facts` lists separated by `space_m`: a header `text::heading` with a `space_xxxs` padding at the bottom, under it the rows - the name in a column of `KEY_WIDTH` = 150 and the value after `space_s`, vertically centered. A row is no lower than the `line_tool` button: `LINE_ICON` (16) plus `space_xxxs` on top and bottom, 24 px - so a row with buttons stands level with the others. The value is `text::body` (`texts`) or a row with buttons. There are no panels and no frames |
 
 A hardware value that the window does not know is read as the default value
-(`names::details_hardware`).
+(`names::details_hardware`). A board's machine (`Board::of_machine_type` of its machine type) has
+"Плата" (`field-board`, `names::board`) and "Прошивка" `boot-from-card` "Ядро з SD-карти" in place
+of the firmware, the machine type and TPM, its cards are `names::BOARD_NIC` "USB Ethernet", and it
+has no video and USB rows.
 
 The storage rows are built from `MachineStorage`, which the window keeps in `App::storage` together
 with the details. The image buttons change the image immediately, without "Застосувати", like in a
@@ -716,7 +725,11 @@ on all sides: a row with the reason, if there is one (`state_hint`), and four pa
 with a header in two columns `flex_row` with `min_item_width` = `SETTINGS_COLUMN` (380); between the
 columns and the panels `space_m`. On the left "Загальне", "Годинник" and "Гостьовий агент", on the
 right "Завантаження" and under it the label `settings-devices-hint` "Пристрої машини - на вкладці
-"Обладнання"."; when narrower than two columns, one under the other.
+"Обладнання"."; when narrower than two columns, one under the other. A board's "Завантаження" is
+`fields::board_rows`, the board and `boot-from-card` as text, and it has no boot order; in
+"Обладнання" its memory and processors are text, it has no video and USB devices, its card has
+"USB Ethernet" for a model, its disk the bus `sd` alone, and the Add menu offers a network card
+only (`SettingsForm::addable`).
 
 | Panel | Fields |
 |---|---|
@@ -884,15 +897,17 @@ Basic mode:
 | Field | uk string | Initial value |
 |---|---|---|
 | `field-name` | "Назва" | empty |
-| `field-iso` | "Образ ISO" | `no-iso`; the button `choose-iso` opens a modal file chooser dialog with the title `choose-iso-title`, the field shows the file name |
+| `field-image` | "Образ" | `no-iso`; the button `choose-iso` opens a modal file chooser dialog with the title `choose-system-image-title`, the field shows the file name. An ISO 9660 file goes as `iso`, any other as `image` (`Form::set_image`) |
 | `field-os` | "Операційна система" | a dropdown of all `TEMPLATES` in their order, each row with a 16 px template icon; the initial choice is `FALLBACK` (`linux`, "Інший Linux") |
 | `field-group` | "Група" | the group of the selected machine; hint `no-group` |
 
 Under the fields are two `text::caption` rows: `template-summary` (the memory, processors and
 disk of the template, "{ memory } памʼяті, { N } процесор/процесори/процесорів, диск { size }", the
 sizes through `cosmic::units::size`) and the template hardware in one line `names::hardware`. Basic
-mode sends neither numbers nor hardware: `CreateOptions` carries `group` and `iso`, the rest the
-daemon takes from the template.
+mode sends neither numbers nor hardware: `CreateOptions` carries `group`, `iso` and `image`, the
+rest the daemon takes from the template. A board's template without a system image shows
+`board-needs-image` under the fields and does not let the machine be created; its summary line is
+the board, "Raspberry Pi 4 Model B, SD, USB, USB Ethernet".
 
 Expert mode adds to the same fields:
 

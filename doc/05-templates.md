@@ -4,9 +4,10 @@ A machine is created from a guest system template: the template sets memory, pro
 the first disk and the hardware that the system has out of the box. What is set explicitly in the
 call overrides the template. Templates and hardware live in `qvirt-lib`, so that the daemon and the
 frontends take them from one place: `qvirt-lib/src/template.rs` (`TEMPLATES`, `find`, `detect`,
-`FALLBACK`, `FALLBACK_ARM`), `qvirt-lib/src/hardware.rs` (`Hardware` and its enums), `qvirt-lib/src/iso.rs`
-(`volume_label`). A template's hardware carries its architecture (`Hardware::arch`): an ARM
-template makes an ARM machine.
+`FALLBACK`, `FALLBACK_ARM`, `detect_image`), `qvirt-lib/src/hardware.rs` (`Hardware` and its enums),
+`qvirt-lib/src/iso.rs` (`volume_label`). A template's hardware carries its architecture
+(`Hardware::arch`) and its board (`Hardware::board`): an ARM template makes an ARM machine, a
+board's template a machine of that board.
 
 ## Where the numbers come from
 
@@ -34,7 +35,11 @@ system has drivers for without installing additional ones.
 | `fedora-arm64` | Fedora (ARM 64) | 4096 | 2 | 20 | ARM Linux |
 | `opensuse-arm64` | openSUSE (ARM 64) | 2048 | 2 | 20 | ARM Linux |
 | `alpine-arm64` | Alpine Linux (ARM 64) | 1024 | 1 | 8 | ARM Linux |
+| `armbian-arm64` | Armbian (ARM 64) | 2048 | 2 | 8 | ARM Linux |
 | `linux-arm64` | no name, "Інший Linux (ARM 64)" | 2048 | 2 | 20 | ARM Linux |
+| `rpi3` | Raspberry Pi 3 | 1024 | 4 | 8 | board `raspi3b` |
+| `rpi4` | Raspberry Pi 4 | 2048 | 4 | 8 | board `raspi4b` |
+| `rpi5` | Raspberry Pi 5 | 2048 | 4 | 8 | board `raspi4b` |
 | `windows11` | Windows 11 | 4096 | 2 | 80 | Windows 11 |
 | `windows10` | Windows 10 | 4096 | 2 | 64 | Windows 10 |
 | `windows10-32` | Windows 10, 32-bit | 2048 | 2 | 32 | Windows 32-bit |
@@ -61,7 +66,13 @@ system has drivers for without installing additional ones.
 name; `linux`, `linux-arm64` and `other` have none, and the frontend names them in its own language
 by id. The `bits32` flag is shown by the frontend after the name: in the window `os-32-bit`,
 "{ $name } (32-біт)"; an ARM template the same way, `os-arm64`, "{ $name } (ARM 64)". The id of
-every ARM template ends with `-arm64`, and only theirs.
+every ARM template ends with `-arm64`, and only theirs; the boards' templates are ARM too, but of
+the family `Family::Board`, and carry no suffix: their names are the boards'.
+
+`armbian-arm64` is Armbian's image for UEFI machines, the system of the Orange Pi, Rock, Pine and
+other boards QEMU does not emulate, on `virt`. `rpi5` runs on the Pi 4 board: QEMU has no Pi 5,
+and a system for it carries the Pi 4's kernel too. A board's memory and processors are the
+board's (`Board::size`), its disk is the SD card a system image is written to.
 
 The template icon (`Template::icon`) is a name from the icon theme; a new machine gets it as its icon
 (`icon` in `machine.toml`), later the icon is changed from the list `qvirt_lib::icons::ICONS`
@@ -71,7 +82,8 @@ The template icon (`Template::icon`) is a name from the icon theme; a new machin
 |---|---|
 | `arch`, `debian`, `ubuntu`, `fedora`, `opensuse` | `distributor-logo-archlinux`, `-debian`, `-ubuntu`, `-fedora`, `-opensuse` |
 | `mint` | `distributor-logo-linux-mint` |
-| `alpine`, `linux`, `alpine-arm64`, `linux-arm64` | `distributor-logo` |
+| `alpine`, `linux`, `alpine-arm64`, `armbian-arm64`, `linux-arm64` | `distributor-logo` |
+| `rpi3`, `rpi4`, `rpi5` | `distributor-logo-raspbian` |
 | `debian-arm64`, `ubuntu-arm64`, `fedora-arm64`, `opensuse-arm64` | as their x86 templates |
 | all Windows and Server | `windows` |
 | `other` | `computer` |
@@ -167,9 +179,32 @@ string `conflict-arm`; "Обладнання" does not offer an ARM machine a TP
 Every template passes the check without a conflict (the test
 `every_template_is_one_a_daemon_can_build`).
 
+### Boards
+
+`Hardware::board` (`Board`) is `generic` for a PC and `virt`, whose devices `[hardware]` chooses,
+or a single-board computer QEMU emulates with devices of its own: `raspi3b` (Raspberry Pi 3 Model
+B: BCM2837, four Cortex-A53, 1 GiB) and `raspi4b` (Raspberry Pi 4 Model B: BCM2711, four
+Cortex-A72, 2 GiB). `machine.toml` keeps it as the machine type, a board's being its name
+(`machine = "raspi4b"`), read into `Hardware::board` (`Board::of_machine_type`), as `arch` is. The
+board's memory and processors are fixed (`Board::size`): QEMU takes no others, `CreateMachine`
+and `UpdateMachine` refuse others with `a raspi4b has 2 GiB of memory and 4 processors, and no
+other`.
+
+A board's hardware is `Board::hardware`: `aarch64`, the disk bus `sd`, every other choice at its
+default, which nothing reads; only the clock changes. Anything else, and the bus `sd` on a machine
+that is no board, gives `Conflict::Board`, refused with `a board has its own hardware, an SD card,
+its screen, USB and USB Ethernet: of it only the clock changes, and an SD card is a board's
+alone`, the window's string `conflict-board`. A board has one disk, its SD card, a raw image
+(`storage::SD_CARD`, `disk.img`), and no CD drive; QEMU takes SD cards of a power of two in size,
+so the card grows to the next one (`storage::sd_size`). Its network cards are USB Ethernet
+adapters with no model to choose; it has no TPM, no guest agent channel and no power button:
+`Shutdown` refuses with `a board has no power button: shut its system down from inside, or turn
+the machine off`. How a board starts is in [02-architecture.md](02-architecture.md).
+
 The machine type follows the architecture and the disk bus (`Hardware::chipset`): `virt` for ARM
 (`Chipset::Virt`, its alias resolved by `qemu-system-aarch64 -machine help` to `virt-<version>`),
-i440FX for an x86 IDE disk, q35 otherwise. The UEFI firmware is looked up for the machine's
+a board's own name for a board (`Chipset::Board`: QEMU's boards have no versions, and the help
+has the name or not), i440FX for an x86 IDE disk, q35 otherwise. The UEFI firmware is looked up for the machine's
 architecture: an ARM machine takes a descriptor of `edk2-aarch64`, and without one the refusal
 names that package.
 
@@ -213,10 +248,23 @@ system's ARM template (`<id>-arm64`), or `linux-arm64` when it has none or the t
 `alpine-virt 3.25.0 aarch64` is `alpine-arm64`, `Debian 13.2.0 arm64 n` `debian-arm64`, an Arch
 Linux ARM label `linux-arm64`.
 
-Who applies `detect`:
+`template::detect_image(file_name)` gives the template of a system image (`CreateOptions::image`)
+by its file name, as the systems name their images, in lower case:
+
+| File name | Template |
+|---|---|
+| contains `raspios`, `raspbian` or `+raspi` | `rpi4` |
+| contains `armbian` and `uefi-arm64` | `armbian-arm64` |
+
+`2025-11-24-raspios-trixie-arm64-lite.img.xz` is Raspberry Pi OS, Ubuntu's
+`ubuntu-24.04.3-preinstalled-server-arm64+raspi.img.xz` too; both go to the Pi 4. An Armbian image
+for a board QEMU does not emulate (`Armbian_..._Orangepi5_...`) boots nowhere and gives no
+template.
+
+Who applies `detect` and `detect_image`:
 
 | Who | How |
 |---|---|
-| `qvirt create` without `--os` | the label of the given ISO; if it is not determined or there is no ISO - `FALLBACK` |
-| the "Нова віртуальна машина" window | choosing an ISO file with a known label switches the system in the list and fills in the numbers and hardware of the template; an unknown label leaves the choice as it was |
+| `qvirt create` without `--os` | the label of the given ISO, then the name of the `--image`; if neither says - `FALLBACK` |
+| the "Нова віртуальна машина" window | the "Образ" field takes an ISO or a system image: an ISO by its label, any other file as a system image by its name; a known one switches the system in the list and fills in the numbers and hardware of the template, an unknown one leaves the choice as it was |
 | the daemon | does not apply it: `CreateMachine` takes `os` from the call as is |
