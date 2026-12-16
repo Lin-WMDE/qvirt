@@ -221,7 +221,7 @@ an x86 machine's command line is the same as before there was ARM.
 | `-device <video>` | the screen by `video`: `virtio-vga`, `VGA`, `cirrus-vga`; an ARM machine's `virtio` is `virtio-gpu-pci` |
 | `-device <controller>,id=usb`, `-device usb-tablet,bus=usb.0` | the controller by `usb`: `qemu-xhci`, `piix3-usb-uhci`; the tablet is an absolute pointer: the window sends positions, the mouse is not grabbed |
 | `-device usb-kbd,bus=usb.0` | ARM only: `virt` has no PS/2 keyboard |
-| `-chardev socket,id=tpm-chr,path=<swtpm.sock>`, `-tpmdev emulator,id=tpm,chardev=tpm-chr`, `-device tpm-crb,tpmdev=tpm` | only for a machine with TPM; on ARM `tpm-tis-device,tpmdev=tpm` |
+| `-chardev socket,id=tpm-chr,path=<swtpm.sock>`, `-tpmdev emulator,id=tpm,chardev=tpm-chr`, `-device tpm-crb,tpmdev=tpm` | only for a machine with TPM; on ARM `tpm-tis-device,tpmdev=tpm`, which only a hand-written `machine.toml` reaches: `Conflict::NotOnArm` refuses a TPM to an ARM machine |
 | `-device virtio-serial-pci,id=serial`, `-chardev socket,id=qga,path=<qga.sock>,server=on,wait=off`, `-device virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0` | the guest agent channel, on every machine: the agent in the guest finds it by name, a guest without an agent does not open it. A command line with the channel differs from the earlier one, and a state saved without it may fail to load |
 | `-display dbus,p2p=yes` | D-Bus display without a bus; clients are added by QMP |
 | `-qmp unix:<qmp.sock>,server=on,wait=off` | the monitor for the daemon |

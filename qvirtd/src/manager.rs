@@ -1651,7 +1651,7 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
             "UEFI needs a SATA or VirtIO disk: an IDE disk makes an i440FX machine, which boots BIOS",
         )),
         Some(Conflict::NotOnArm) => Err(failed(
-            "an ARM machine boots UEFI without Secure Boot and takes VirtIO disks and video, USB 3 and no Hyper-V",
+            "an ARM machine boots UEFI without Secure Boot and takes VirtIO disks and video, USB 3, no TPM and no Hyper-V",
         )),
         None => Ok(hardware),
     }

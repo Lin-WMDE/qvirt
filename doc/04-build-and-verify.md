@@ -92,7 +92,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `sixteen_and_twenty_four_bit_frames_become_rgba` | `qvirt-lib/src/framebuffer.rs` | `r5g6b5`, `x1r5g5b5` and `r8g8b8` (rows with alignment) give RGBA, the full scale stays full |
 | `choices_go_by_their_strings` | `qvirt-lib/src/hardware.rs` | `parse` inverts `as_str` of `Firmware` and `Nic`, a foreign string gives `None` |
 | `the_disk_bus_decides_the_chipset` | `qvirt-lib/src/hardware.rs` | a disk on `ide` gives i440FX, anything else q35; UEFI with `ide` gives `Conflict::UefiWithIde`, BIOS with `ide` gives no conflict |
-| `an_arm_machine_is_virt_with_uefi_and_virtio` | `qvirt-lib/src/hardware.rs` | an `aarch64` machine is `Chipset::Virt` (alias `virt`) and without a conflict on the default hardware; `bios`, `uefi-secure-boot`, a SATA disk, VGA, UHCI and Hyper-V each give `Conflict::NotOnArm`; `Arch::parse` knows `aarch64`, not `riscv64` |
+| `an_arm_machine_is_virt_with_uefi_and_virtio` | `qvirt-lib/src/hardware.rs` | an `aarch64` machine is `Chipset::Virt` (alias `virt`) and without a conflict on the default hardware; `bios`, `uefi-secure-boot`, a SATA disk, VGA, UHCI, a TPM and Hyper-V each give `Conflict::NotOnArm`; `Arch::parse` knows `aarch64`, not `riscv64` |
 | `every_group_has_icons_and_only_logos_have_titles` | `qvirt-lib/src/icons.rs` | every group has icons; only the system logos have a title |
 | `every_template_wears_an_icon_of_the_list` | `qvirt-lib/src/icons.rs` | the icon of every template and `FALLBACK` are in `ICONS`, no foreign name |
 | `every_template_is_one_a_daemon_can_build` | `qvirt-lib/src/template.rs` | template ids do not repeat, none has a conflict, numbers are within the limits of `CreateMachine`; `FALLBACK` and `other` exist |
@@ -130,7 +130,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
 | `a_card_on_the_machine_model_follows_it_when_it_changes` | `qvirtd/src/manager.rs` | `follow_machine_model`: a card with the old or the new machine model loses its own model, a card with its own model keeps it |
 | `the_agent_switches_go_alone` | `frontends/wmde/src/settings.rs` | either agent switch changed alone gives `MachineChanges` with only `agent_shutdown` or `sync_time`; `reset` leaves the form clean |
-| `an_arm_machine_keeps_its_disks_on_virtio` | `frontends/wmde/src/settings.rs` | the form of an `aarch64` machine offers only VirtIO for the first disk and makes no changes untouched; VGA gives `Invalid::Conflict(NotOnArm)`; an x86 machine's first disk takes every bus |
+| `an_arm_machine_keeps_its_disks_on_virtio` | `frontends/wmde/src/settings.rs` | the form of an `aarch64` machine offers only VirtIO for the first disk and makes no changes untouched; VGA gives `Invalid::Conflict(NotOnArm)`, the Add menu has no TPM; an x86 machine's first disk takes every bus |
 | `only_what_differs_is_sent` | `frontends/wmde/src/settings.rs` | a form without edits gives an empty `MachineChanges`; edits of the name (trimmed), group, icon, memory and image go alone, the image as `cds` with all CD drives; `reset` returns the form |
 | `a_disk_does_not_shrink_and_uefi_needs_no_ide` | `frontends/wmde/src/settings.rs` | a disk smaller than the current one gives `Invalid::Shrink`, a larger one gives `disks` with the new size in bytes; IDE on the first disk with UEFI gives `Invalid::Conflict`; a non-number gives `Invalid::Number` |
 | `disks_and_drives_come_and_go_in_the_fields` | `frontends/wmde/src/settings.rs` | `addable` - disk, image, CD drive, card, TPM; a new disk goes without a file, with 16 GiB on the machine's bus, a given image with a path, without a size, read-only; a CD drive becomes a drivers drive; `bus_choices` of a second disk - virtio and SATA; a first disk on SATA does not take "read-only"; BIOS and IDE on the first disk move a SATA disk to IDE; two IDE disks and three CD drives give `Invalid::Storage`; without disks and CD drives empty `disks` and `cds` go, the machine's bus stays |
@@ -521,12 +521,27 @@ needed; the path to it below is `$ISO`.
     In the window "Налаштування" shows "Звіряти час після відновлення" under "Годинник" and
     "Вимикати через агента" under "Гостьовий агент" as the machine has them; both stay switches
     while the machine runs, a change brings up the changes bar, and "Застосувати" writes it.
-35. Window and daemon of different builds. Install the new packages without restarting the daemon
+35. ARM. With `alpine-virt-3.25.0-aarch64.iso` (label `alpine-virt 3.25.0 aarch64`): `qvirt
+    templates` lists the six `-arm64` templates with `aarch64` in `ARCH`; `qvirt create aarm --iso
+    <it> --disk 2` picks `alpine-arm64`, `machine.toml` has `arch = "aarch64"` and
+    `machine = "virt-11.1"`, and the machine directory has `efivars.qcow2`. Started, its
+    `/proc/<pid>/cmdline` has `-machine virt-11.1,pflash0=fw-code,pflash1=fw-vars`, `-accel tcg
+    -cpu max`, `virtio-scsi-pci` with `scsi-cd` on `scsi-id=0`, `virtio-gpu-pci`, `usb-kbd`.
+    In about a minute and a half the guest shows its login on the screen; typed in by `qvirt
+    type`, `uname -m` is `aarch64`, `/sys/firmware/efi` is there, `/sys/block` has `sr0` (QEMU
+    CD-ROM) and `vda`, the input devices are the USB tablet and keyboard, `udhcpc` gets
+    10.0.2.15. The ISO goes out and in again while it runs (`--cd 1 --eject`, `--iso`); `qvirt
+    save` and `start` bring it back where it was. `qvirt create` of an ARM template with
+    `--firmware bios`, `--disk-bus sata` or `--firmware uefi-secure-boot`, and `qvirt set aarm
+    --tpm`, are refused with the NotOnArm text. In the window "Огляд" says "Alpine Linux (ARM
+    64)", "aarch64 virt-11.1" and "QEMU_EFI.fd", the system list of the new machine form has the
+    "(ARM 64)" templates after "Інший Linux", and "Екран" shows the guest.
+36. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`.
-36. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+37. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

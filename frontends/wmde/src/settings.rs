@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use qvirt_lib::agent::AgentUse;
 use qvirt_lib::boot::{BootDevice, Places};
-use qvirt_lib::hardware::{Conflict, DiskBus, Hardware, Nic};
+use qvirt_lib::hardware::{Arch, Conflict, DiskBus, Hardware, Nic};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::{MachineChanges, MachineDetails};
@@ -750,7 +750,8 @@ impl SettingsForm {
         if self.networks.len() < network::MAX_CARDS {
             addable.push(NewDevice::Network);
         }
-        if !self.hardware.tpm {
+        // An ARM machine takes no TPM: its firmware does not start with one.
+        if !self.hardware.tpm && self.hardware.arch != Arch::Aarch64 {
             addable.push(NewDevice::Tpm);
         }
         addable
@@ -954,6 +955,7 @@ mod tests {
         let arm = MachineDetails { arch: "aarch64".into(), machine_type: "virt-11.1".into(), ..details() };
         let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &arm, &[network()], &storage());
         assert_eq!(settings.bus_choices(0), [DiskBus::Virtio]);
+        assert!(!settings.addable().contains(&NewDevice::Tpm));
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
         settings.hardware.video = qvirt_lib::hardware::Video::Vga;
         assert_eq!(settings.changes(), Err(Invalid::Conflict(qvirt_lib::hardware::Conflict::NotOnArm)));

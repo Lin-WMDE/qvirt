@@ -159,9 +159,11 @@ applied. The hardware with which the disk bus changes is checked as a whole: cha
 `bios` or another disk bus.
 
 An ARM machine (`aarch64`) gives `Conflict::NotOnArm` for anything but `uefi`, a `virtio` disk,
-`virtio` video, `xhci` and no Hyper-V: `virt` has no SeaBIOS, AHCI, IDE, VGA or UHCI, and
-`edk2-aarch64` has no Secure Boot build. The refusal is `an ARM machine boots UEFI without Secure
-Boot and takes VirtIO disks and video, USB 3 and no Hyper-V`, the window's string `conflict-arm`.
+`virtio` video, `xhci`, no TPM and no Hyper-V: `virt` has no SeaBIOS, AHCI, IDE, VGA or UHCI,
+`edk2-aarch64` has no Secure Boot build, and with a `tpm-tis-device` it stops at its start
+(`Synchronous Exception`) before it shows anything. The refusal is `an ARM machine boots UEFI
+without Secure Boot and takes VirtIO disks and video, USB 3, no TPM and no Hyper-V`, the window's
+string `conflict-arm`; "Обладнання" does not offer an ARM machine a TPM.
 Every template passes the check without a conflict (the test
 `every_template_is_one_a_daemon_can_build`).
 

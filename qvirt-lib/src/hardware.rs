@@ -150,7 +150,7 @@ pub enum Conflict {
     /// SeaBIOS here.
     UefiWithIde,
     /// What an ARM machine has not: it boots UEFI without Secure Boot and takes virtio disks and
-    /// video, USB 3 and no Hyper-V.
+    /// video, USB 3, no TPM and no Hyper-V. The edk2 build for it stops at its start with a TPM.
     NotOnArm,
 }
 
@@ -195,6 +195,7 @@ impl Hardware {
                 && self.disk_bus == DiskBus::Virtio
                 && self.video == Video::Virtio
                 && self.usb == Usb::Xhci
+                && !self.tpm
                 && !self.hyperv;
             return (!arm).then_some(Conflict::NotOnArm);
         }
@@ -218,6 +219,7 @@ mod tests {
             Hardware { disk_bus: DiskBus::Sata, ..arm },
             Hardware { video: Video::Vga, ..arm },
             Hardware { usb: Usb::Uhci, ..arm },
+            Hardware { tpm: true, ..arm },
             Hardware { hyperv: true, ..arm },
         ] {
             assert_eq!(other.conflict(), Some(Conflict::NotOnArm), "{other:?}");

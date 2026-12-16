@@ -229,7 +229,7 @@ template-summary = { $memory } of memory, { $cpus ->
    *[other] { $cpus } processors
 }, { $disk } disk
 conflict-uefi-ide = UEFI does not work with an IDE disk: such a disk makes an old i440FX chipset, which boots BIOS only here.
-conflict-arm = An ARM machine boots UEFI without Secure Boot only and has VirtIO disks and video, USB 3 and no Hyper-V.
+conflict-arm = An ARM machine boots UEFI without Secure Boot only and has VirtIO disks and video, USB 3, no TPM and no Hyper-V.
 
 ## Errors
 
