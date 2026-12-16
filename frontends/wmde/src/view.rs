@@ -121,7 +121,7 @@ impl App {
             }
             for machine in members {
                 column = column.push(sidebar::entry_with_detail(
-                    names::icon_handle(machine_icon(machine)),
+                    names::machine_icon_handle(machine_icon(machine)),
                     machine.name.clone(),
                     summary(machine),
                     self.selected.as_ref() == Some(&machine.uuid),
@@ -1265,8 +1265,12 @@ fn action(icon: &'static str, name: String, on_press: Option<Message>) -> Elemen
         .into()
 }
 
-/// An icon button of the strip under the title, its name in a tooltip; `None` greys it out.
+/// An icon button of the strip under the title, its name in a tooltip; `None` greys it out. An
+/// icon the theme has not gives the button its name instead, as a text button of the strip.
 fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
+    if !names::has_icon(icon) {
+        return widget::button::text(name).on_press_maybe(on_press).class(cosmic::theme::Button::Icon).into();
+    }
     widget::tooltip(
         widget::button::icon(widget::icon::from_name(icon))
             .on_press_maybe(on_press)
@@ -1710,8 +1714,11 @@ fn network_lines(info: &qvirt_lib::network::NetworkInfo, label: String, board: b
 }
 
 /// A small icon button at the end of a line of `facts`, its name in a tooltip; `None` greys it
-/// out. It is as tall as the line.
+/// out. It is as tall as the line. An icon the theme has not gives it its name instead.
 fn line_tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
+    if !names::has_icon(icon) {
+        return widget::button::text(name).on_press_maybe(on_press).class(cosmic::theme::Button::Icon).into();
+    }
     widget::tooltip(
         widget::button::icon(widget::icon::from_name(icon))
             .on_press_maybe(on_press)
@@ -1745,7 +1752,7 @@ fn summary(machine: &MachineInfo) -> String {
 fn header(machine: &MachineInfo) -> Element<'_, Message> {
     let spacing = cosmic::theme::spacing();
     widget::row::with_children(vec![
-        widget::icon(names::icon_handle(machine_icon(machine))).size(48).into(),
+        widget::icon(names::machine_icon_handle(machine_icon(machine))).size(48).into(),
         widget::column::with_children(vec![
             widget::text::title3(machine.name.as_str()).into(),
             widget::text::body(summary(machine)).into(),

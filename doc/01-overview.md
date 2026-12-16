@@ -536,7 +536,7 @@ The list goes in the order of `group::arrange`:
 |---|---|
 | machines without a group | at the top, without a header |
 | group header | `wmde_sidebar::header`: the group name in bold (`text::heading`), without an icon, with a padding on top; not clickable |
-| machine | `wmde_sidebar::entry_with_detail`: the colored machine icon `MachineInfo::icon` 24 px (`names::icon_handle`, `prefer_svg`; empty is `computer`), to the right the name and under it the label `machine-summary` - the state (`state_name`) and the system (`names::template`) separated by a comma: "Працює, Alpine Linux"; for a machine without a template, the state only; both lines in one line each with an ellipsis at the end. A click is `Message::Select` with the uuid |
+| machine | `wmde_sidebar::entry_with_detail`: the colored machine icon `MachineInfo::icon` 24 px (`names::machine_icon_handle`, `prefer_svg`; empty is `computer`; an icon the theme has not falls back to `computer`, then `computer-symbolic`, then none), to the right the name and under it the label `machine-summary` - the state (`state_name`) and the system (`names::template`) separated by a comma: "Працює, Alpine Linux"; for a machine without a template, the state only; both lines in one line each with an ellipsis at the end. A click is `Message::Select` with the uuid |
 
 The selected row has the background `primary.component.hover` of the theme, the text and icon
 `on_bg_color`, radius 2, the same on hover and on press; the other rows are `Button::ListItem` with
@@ -554,7 +554,9 @@ there is no selected machine or it has disappeared, the first machine of the lis
 The strip under the title bar consists of `button::text` buttons with an icon on the left and the
 action name in the color of the strip, not the accent (class `Button::Icon`, function `action` in
 `view.rs`); `power-off` and `discard-state` are `button::icon` icons with a padding of 8, the name
-is in a tooltip below (`tooltip`, `Position::Bottom`, function `tool`). An unavailable button is
+is in a tooltip below (`tooltip`, `Position::Bottom`, function `tool`). An icon the icon theme
+has not (`names::has_icon`: by its own name, without libcosmic's shorter fallbacks) gives the
+button its name as text instead, as on a desktop without the WMDE theme. An unavailable button is
 gray. Order from left to right: `new-machine`, a separator, `start` or `resume`, `pause`,
 `save-state`, `shutdown`, a separator, the icons `power-off` and `discard-state`, a spacer across
 the full width, `delete` at the right edge. The separator is `divider::vertical::default` of height
@@ -614,7 +616,7 @@ with the details. The image buttons change the image immediately, without "За�
 real drive: `UpdateMachine` with the key `cds` - all drives from `App::storage`, with the image of
 one changed (`App::change_iso` with the drive number), for a running machine too - the daemon
 changes the medium on the fly. `line_tool` is a `button::icon` with a `space_xxxs` padding and the
-name in a tooltip below. "Вибрати образ" (`Message::ChooseIso` with the drive number) opens the same
+name in a tooltip below; without its icon in the theme, a text button of its name. "Вибрати образ" (`Message::ChooseIso` with the drive number) opens the same
 dialog `choose_iso` as "Обладнання" and remembers the machine and the drive it is opened for
 (`Message::IsoChosen` with the uuid and the number): the image is sent only if that machine is still
 selected when the dialog closes, otherwise nothing changes. "Вийняти диск" (`Message::EjectIso`)

@@ -81,6 +81,19 @@ pub fn icon_handle(name: &str) -> icon::Handle {
     icon::from_name(name.to_owned()).prefer_svg(true).size(16).handle()
 }
 
+/// The icon theme has `name`, by that name alone, without the shorter names libcosmic falls
+/// back to: a button whose icon the theme has not shows its name instead of nothing.
+pub fn has_icon(name: &str) -> bool {
+    icon::from_name(name.to_owned()).fallback(None).path().is_some()
+}
+
+/// A machine's icon as the theme has it: `name`, else `computer`, else `computer-symbolic`; a
+/// theme with none of them leaves the place empty, as libcosmic draws an icon it does not find.
+pub fn machine_icon_handle(name: &str) -> icon::Handle {
+    let found = [name, "computer", "computer-symbolic"].into_iter().find(|each| has_icon(each)).unwrap_or(name);
+    icon_handle(found)
+}
+
 /// Every template's name, in the order of `TEMPLATES`, for a dropdown.
 pub fn template_labels() -> Vec<String> {
     TEMPLATES.iter().map(template).collect()
