@@ -2,10 +2,11 @@
 
 ## Build
 
-One PKGBUILD yields both packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt')`, source
+One PKGBUILD yields all three packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk')`, source
 `git+https://github.com/Lin-WMDE/qvirt.git#branch=master`. `build()` runs `just build-release`,
 `check()` runs `just test`. The packages are built by the WMDE build: it substitutes the local
-QVirt tree and sets `QVIRT_LIBCOSMIC_PATH` to its own libcosmic.
+QVirt tree and sets `QVIRT_LIBCOSMIC_PATH` to its own libcosmic. The GTK window needs GTK 4,
+`gtk4` in `makedepends` and in the WMDE build image.
 
 The version is QVirt's own, started at 1.12.1 (the version at which QVirt left the WMDE stack), so
 that pacman does not consider the new packages older than the installed ones:
@@ -14,21 +15,25 @@ equals the version in the root `Cargo.toml`.
 
 | `just` recipe | What it does |
 |---|---|
-| `build-debug` | `build-core`, then `build-window` |
+| `build-debug` | `build-core`, `build-window`, then `build-gtk` |
 | `build-release` | the same with `--release`; the default recipe |
 | `build-core` | `cargo build -p qvirtd -p qvirt -p qvirt-mcp` |
 | `build-window` | `patch-libcosmic`, then `cargo build --manifest-path frontends/wmde/Cargo.toml --config <table>` |
+| `build-gtk` | `cargo build --manifest-path frontends/gtk/Cargo.toml` |
 | `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp -p qvirt-ui`: without the window, so as not to build the whole toolkit in the debug profile; the Settings form's tests are `qvirt-ui`'s |
 | `test-window` | the window built with its tests, libcosmic substituted |
+| `test-gtk` | GTK window tests (the frame's fit, the key code, the load graph's scale and points) |
 | `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
 | `check-window` | the same for the window, with libcosmic substituted |
+| `check-gtk` | the same for the GTK window |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
 | `install-qvirt` | `qvirtd`, `qvirt`, the activation file, the unit |
-| `install-ice` | `wmde-qvirt`, the desktop entry, the icon |
-| `clean` | `cargo clean` in both workspaces |
+| `install-ice` | `wmde-qvirt`, the desktop entry |
+| `install-gtk` | `qvirt-gtk`, its desktop entry |
+| `clean` | `cargo clean` in every workspace |
 
-The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/` and the window uses
-`frontends/wmde/target/`.
+The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, the window
+`frontends/wmde/target/` and the GTK window `frontends/gtk/target/`.
 
 ## Package contents
 
@@ -36,6 +41,7 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/` an
 |---|---|
 | `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` |
 | `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop` |
+| `qvirt-gtk` | `usr/bin/qvirt-gtk`, `usr/share/applications/fun.wmde.QVirt.Gtk.desktop` |
 
 The application icon is `qvirt`'s: every graphical frontend wears it and depends on `qvirt`, and a
 file has one package.
@@ -44,6 +50,7 @@ file has one package.
 |---|---|
 | `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
 | `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `wayland`; optional `wmde-icons-base` |
+| `qvirt-gtk` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `glib2`, `gtk4` |
 
 WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
 
@@ -52,6 +59,9 @@ WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
 - the dependencies of `qvirt` on `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`,
   `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`;
 - the dependency of `wmde-qvirt` on `qvirt=`.
+
+Its section `qvirt-gtk` checks the files of `qvirt-gtk` and its dependencies on `qvirt=` and `gtk4`,
+and that the icon `fun.wmde.QVirt.svg` is in exactly one of the three packages.
 
 The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check verifies `Name` and
 `Name[uk]` of the desktop entry, the absence of the brand in the names, and `WMDE;` in `Keywords`.
@@ -62,7 +72,8 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 `a_new_disk_takes_a_free_name` writes a file into a temporary directory. What the graphical
 frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
-lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests.
+lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
+window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
 
 | Test | Where | What it holds |
 |---|---|---|

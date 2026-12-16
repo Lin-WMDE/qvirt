@@ -2,24 +2,26 @@
 #
 # Builds QVirt, Lin-WMDE/qvirt (branch master), for the WMDE package repository.
 #
-# QVirt manages virtual machines on QEMU, without libvirt. One repository, two packages:
+# QVirt manages virtual machines on QEMU, without libvirt. One repository, three packages:
 #   qvirt       the daemon qvirtd, which owns every machine, the command line qvirt and the
 #               MCP server qvirt-mcp for AI assistants
 #   wmde-qvirt  the window for WMDE on libcosmic, a client of the daemon
-# Only the WMDE front end carries the wmde- prefix: the daemon and the command line are meant
-# for any desktop, and so are the front ends to come.
+#   qvirt-gtk   the window on GTK 4 for other desktops, under X11 or Wayland, a client of the
+#               daemon too
+# Only the WMDE front end carries the wmde- prefix: the daemon, the command line and the GTK
+# window are meant for any desktop.
 #
-# The window builds only in the WMDE stack: against WMDE's local libcosmic, whose path comes
-# in QVIRT_LIBCOSMIC_PATH (build-packages.sh sets it; see the justfile). The core needs nothing
-# of WMDE.
+# The WMDE window builds only in the WMDE stack: against WMDE's local libcosmic, whose path
+# comes in QVIRT_LIBCOSMIC_PATH (build-packages.sh sets it; see the justfile). The core needs
+# nothing of WMDE, the GTK window GTK 4 alone.
 pkgbase=wmde-qvirt
-pkgname=('qvirt' 'wmde-qvirt')
+pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk')
 pkgver=0.1.0
 pkgrel=1
 arch=('x86_64')
 url="https://github.com/Lin-WMDE/qvirt"
 license=('GPL-3.0-only')
-makedepends=('rust' 'cargo' 'just' 'git' 'wayland' 'clang' 'lld' 'pkgconf')
+makedepends=('rust' 'cargo' 'just' 'git' 'wayland' 'clang' 'lld' 'pkgconf' 'gtk4')
 source=("$pkgbase::git+https://github.com/Lin-WMDE/qvirt.git#branch=master")
 sha256sums=('SKIP')
 
@@ -44,13 +46,13 @@ build() {
   # The build both qvirtd and the window carry (qvirt_lib::BUILD): a window tells a daemon of
   # another build by it.
   export QVIRT_BUILD="$pkgver"
-  # The core, then the window against QVIRT_LIBCOSMIC_PATH.
+  # The core, then the WMDE window against QVIRT_LIBCOSMIC_PATH, then the GTK window.
   just build-release
 }
 
 check() {
   cd "$srcdir/$pkgbase"
-  # Everything but the window: the QEMU command line, the firmware choice, the machine file,
+  # Everything but the windows: the QEMU command line, the firmware choice, the machine file,
   # groups and the order the list shows them in, the frame buffer, the key table, the command
   # line's arguments, the MCP server's tools and limits, that the daemon and its clients agree
   # on the bus name, the object path and the interface, and what the graphical frontends share
@@ -92,5 +94,15 @@ package_wmde-qvirt() {
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/wmde-qvirt and the desktop entry; its icon comes with qvirt
   just rootdir="$pkgdir" prefix=/usr install-ice
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+package_qvirt-gtk() {
+  pkgdesc="QVirt window on GTK 4, for desktops other than WMDE"
+  # runtime: GTK 4, under X11 or Wayland; it draws the guest's screen itself, through GTK.
+  depends=("qvirt=$pkgver-$pkgrel" 'glibc' 'gcc-libs' 'glib2' 'gtk4')
+  cd "$srcdir/$pkgbase"
+  # installs /usr/bin/qvirt-gtk and the desktop entry; its icon comes with qvirt
+  just rootdir="$pkgdir" prefix=/usr install-gtk
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

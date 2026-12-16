@@ -1,0 +1,943 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The main window, laid out as the WMDE window is: the actions on the chosen machine in a
+//! strip at the top, the machines by group on the left, the sections of the chosen machine on
+//! the right.
+
+mod form;
+mod hardware;
+mod overview;
+mod rows;
+mod screens;
+mod settings;
+
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::os::unix::process::CommandExt;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib, pango};
+
+use qvirt_lib::network::NetworkInfo;
+use qvirt_lib::storage::Storage;
+use qvirt_lib::{DriversStatus, MachineDetails, MachineInfo, ManagerProxy, State};
+
+use qvirt_ui::fl;
+use qvirt_ui::sections::{Outdated, Section};
+use qvirt_ui::text;
+
+use crate::daemon;
+use form::FormSlot;
+use hardware::HardwarePage;
+use overview::{Guest, Monitor, OverviewPage};
+use qvirt_ui::settings::{Device, SettingsForm};
+use settings::{Built, SettingsPage};
+use screens::{ConsoleWindow, Screen, ScreenPage};
+
+/// The application id: the GTK application on the session bus, the Wayland app id, the X11
+/// window class and the desktop entry's name. Not the WMDE window's `fun.wmde.QVirt`: both may
+/// be installed, and an application holds its id on the bus.
+pub const APP_ID: &str = "fun.wmde.QVirt.Gtk";
+/// The icon both windows wear, from the `qvirt` package.
+pub const ICON: &str = "fun.wmde.QVirt";
+/// The window's program, for a restart that finds no name of its own in `argv`.
+const APP_BINARY: &str = "qvirt-gtk";
+const DAEMON_UNIT: &str = "qvirtd.service";
+
+/// How much of a machine's journal the Log section shows.
+const LOG_LINES: u32 = 200;
+/// The machine list's width, the WMDE window's sidebar width.
+const LIST_WIDTH: i32 = 208;
+const MACHINE_ICON_SIZE: i32 = 24;
+/// The padding round a page and between its parts.
+const SPACE: i32 = 12;
+const SPACE_SMALL: i32 = 6;
+/// The icons of a machine whose own icon the icon theme lacks, in order.
+const FALLBACK_ICONS: [&str; 2] = ["computer", "computer-symbolic"];
+
+/// The id of a section's page in the stack of sections.
+fn section_id(section: Section) -> &'static str {
+    match section {
+        Section::Overview => "overview",
+        Section::Screen => "screen",
+        Section::Log => "log",
+        Section::Settings => "settings",
+        Section::Hardware => "hardware",
+    }
+}
+
+#[derive(Default)]
+struct Model {
+    manager: Option<ManagerProxy<'static>>,
+    /// The first list has come: until then the window says it is loading.
+    listed: bool,
+    machines: Vec<MachineInfo>,
+    selected: Option<String>,
+    /// A call on a machine is under way: its actions wait.
+    busy: bool,
+    log: Option<Vec<String>>,
+    /// The selected machine's details, cards and drives, as the daemon gave them last.
+    details: Option<(String, MachineDetails)>,
+    networks: Option<Vec<NetworkInfo>>,
+    storage: Option<Storage>,
+    /// Where the virtio-win image stands.
+    drivers: Option<DriversStatus>,
+    /// The screen of the selected machine as it was saved.
+    screenshot: Option<(String, gdk::Texture)>,
+    monitor: Monitor,
+    guest: Guest,
+    /// The fields of the Settings and Hardware sections, of the selected machine.
+    settings: Option<SettingsForm>,
+    /// What those pages were built for.
+    built: Option<Built>,
+    /// The keyboard goes to the guest.
+    captured: bool,
+    dialogs: Dialogs,
+    title: String,
+}
+
+/// The dialogs that are open: one of each at a time.
+#[derive(Default)]
+struct Dialogs {
+    error: bool,
+    outdated: bool,
+}
+
+impl Model {
+    fn selected_machine(&self) -> Option<&MachineInfo> {
+        let uuid = self.selected.as_ref()?;
+        self.machines.iter().find(|machine| &machine.uuid == uuid)
+    }
+
+    fn selected_state(&self) -> Option<State> {
+        self.selected_machine().and_then(MachineInfo::state)
+    }
+}
+
+/// The strip's buttons.
+struct Actions {
+    new_machine: gtk::Button,
+    /// `start` or `resume`, by the state.
+    start: gtk::Button,
+    start_label: gtk::Label,
+    pause: gtk::Button,
+    save: gtk::Button,
+    shutdown: gtk::Button,
+    power_off: gtk::Button,
+    discard: gtk::Button,
+    delete: gtk::Button,
+}
+
+pub struct App {
+    window: gtk::ApplicationWindow,
+    /// `loading`, `empty` or `machines`.
+    body: gtk::Stack,
+    list: gtk::ListBox,
+    /// `choose` or `machine`.
+    right: gtk::Stack,
+    sections: gtk::Stack,
+    actions: Actions,
+    overview: OverviewPage,
+    screen_page: ScreenPage,
+    log_text: gtk::TextBuffer,
+    settings_page: SettingsPage,
+    hardware_page: HardwarePage,
+    /// The device the Hardware section shows; at start the first disk.
+    device: Cell<Device>,
+    /// The New dialog while it is open, the mode it opens in, and the machine it made, to be
+    /// selected once the list has it.
+    form: FormSlot,
+    expert_mode: Cell<bool>,
+    select_after_list: RefCell<Option<String>>,
+    /// New machine in place of the list while there are no machines.
+    empty_new: gtk::Button,
+    /// The machine rows of the list and their machines.
+    rows: RefCell<Vec<(gtk::ListBoxRow, String)>>,
+    /// The list is being rebuilt: the row it selects is not a person's choice.
+    rebuilding: Cell<bool>,
+    model: RefCell<Model>,
+    screen: RefCell<Screen>,
+    /// The screens in windows of their own, and the key the next one gets.
+    windows: RefCell<Vec<ConsoleWindow>>,
+    next_window: Cell<u32>,
+    /// The timers of the frames and of the drive lights, while a screen is open.
+    frames: RefCell<Option<glib::SourceId>>,
+    activity: RefCell<Option<glib::SourceId>>,
+    /// The timer of the load readings, while the Overview shows a machine with a QEMU.
+    load_timer: RefCell<Option<glib::SourceId>>,
+}
+
+/// The application's `activate`: the window, or the one already open.
+pub fn activate(application: &gtk::Application) {
+    if let Some(window) = application.active_window() {
+        window.present();
+        return;
+    }
+    load_style();
+    let app = App::new(application);
+    // The window keeps the application's state alive: the widgets' closures hold it weakly.
+    // Closing the window closes the screen first, so the guest gets its held keys back.
+    let keep = Rc::clone(&app);
+    app.window.connect_close_request(move |_| {
+        keep.close_screen();
+        keep.close_windows();
+        glib::Propagation::Proceed
+    });
+    app.window.present();
+    app.start();
+}
+
+impl App {
+    fn new(application: &gtk::Application) -> Rc<Self> {
+        let (strip, actions) = strip();
+        let overview = OverviewPage::new();
+        let screen_page = ScreenPage::new();
+        let (log, log_text, log_refresh) = log_page();
+        let settings_page = SettingsPage::new();
+        let hardware_page = HardwarePage::new();
+        let pages = [
+            (Section::Overview, overview.stack.clone().upcast()),
+            (Section::Screen, screen_page.stack.clone().upcast()),
+            (Section::Log, log.upcast()),
+            (Section::Settings, settings_page.root.clone().upcast()),
+            (Section::Hardware, hardware_page.root.clone().upcast()),
+        ];
+        let (body, list, right, sections, empty_new) = body(&pages);
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&strip);
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        content.append(&body);
+
+        let window = gtk::ApplicationWindow::builder()
+            .application(application)
+            .title(fl!("app-title"))
+            .icon_name(ICON)
+            .default_width(1280)
+            .default_height(800)
+            .child(&content)
+            .build();
+        window.set_size_request(900, 560);
+
+        let app = Rc::new(Self {
+            window,
+            body,
+            list,
+            right,
+            sections,
+            actions,
+            overview,
+            screen_page,
+            log_text,
+            settings_page,
+            hardware_page,
+            device: Cell::new(Device::Disk(0)),
+            form: RefCell::new(None),
+            expert_mode: Cell::new(false),
+            select_after_list: RefCell::new(None),
+            empty_new,
+            rows: RefCell::new(Vec::new()),
+            rebuilding: Cell::new(false),
+            model: RefCell::new(Model::default()),
+            screen: RefCell::new(Screen::Closed),
+            windows: RefCell::new(Vec::new()),
+            next_window: Cell::new(0),
+            frames: RefCell::new(None),
+            activity: RefCell::new(None),
+            load_timer: RefCell::new(None),
+        });
+        app.connect(&log_refresh);
+        app
+    }
+
+    /// Wires the widgets to the window; the closures hold it weakly, the widgets being its own.
+    fn connect(self: &Rc<Self>, log_refresh: &gtk::Button) {
+        let weak = Rc::downgrade(self);
+        self.list.connect_row_selected(move |_, row| {
+            let (Some(app), Some(row)) = (weak.upgrade(), row) else { return };
+            if app.rebuilding.get() {
+                return;
+            }
+            let uuid = app.rows.borrow().iter().find(|(known, _)| known == row).map(|(_, uuid)| uuid.clone());
+            if uuid.is_some() {
+                app.select(uuid);
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.sections.connect_visible_child_name_notify(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.release_keyboard();
+                app.load_section();
+                app.sync_screen();
+                app.sync_overview();
+            }
+        });
+
+        self.on_click(&self.actions.new_machine, Self::open_form);
+        self.on_click(&self.empty_new, Self::open_form);
+        self.on_click(&self.actions.start, Self::start_or_resume);
+        self.on_click(&self.actions.pause, |app| app.act(|manager, uuid| async move { manager.pause(&uuid).await }));
+        self.on_click(&self.actions.save, |app| app.act(|manager, uuid| async move { manager.save_state(&uuid).await }));
+        self.on_click(&self.actions.shutdown, |app| app.act(|manager, uuid| async move { manager.shutdown(&uuid).await }));
+        self.on_click(&self.actions.power_off, |app| app.act(|manager, uuid| async move { manager.power_off(&uuid).await }));
+        self.on_click(&self.actions.discard, |app| app.act(|manager, uuid| async move { manager.discard_state(&uuid).await }));
+        self.on_click(&self.actions.delete, Self::confirm_delete);
+        self.on_click(log_refresh, Self::load_log);
+        self.connect_screen();
+        self.connect_overview();
+        self.connect_settings();
+        self.connect_hardware();
+    }
+
+    fn on_click(self: &Rc<Self>, button: &gtk::Button, action: impl Fn(&Rc<Self>) + 'static) {
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                action(&app);
+            }
+        });
+    }
+
+    /// Connects to the daemon, checks its build, lists the machines, and lists them again on
+    /// every change the daemon reports.
+    fn start(self: &Rc<Self>) {
+        self.sync_all();
+        let app = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let manager = match daemon::connect().await {
+                Ok(manager) => manager,
+                Err(error) => return app.show_error(error),
+            };
+            app.model.borrow_mut().manager = Some(manager.clone());
+            app.list();
+            app.read_drivers();
+            match daemon::call(&manager, |manager| async move { manager.version().await }).await {
+                Ok(build) if build != qvirt_lib::BUILD => {
+                    tracing::warn!("the daemon is of build {build}, this window of {}", qvirt_lib::BUILD);
+                    app.show_outdated(Outdated::side());
+                }
+                Ok(_) => {}
+                Err(error) => app.show_error(error),
+            }
+        });
+        let mut changes = daemon::changes();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Some(change) = changes.recv().await {
+                let Some(app) = weak.upgrade() else { break };
+                match change {
+                    daemon::Change::Machines => app.list(),
+                    daemon::Change::Drivers => app.read_drivers(),
+                }
+            }
+        });
+    }
+
+    fn list(self: &Rc<Self>) {
+        let Some(manager) = self.model.borrow().manager.clone() else {
+            return;
+        };
+        let app = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            match daemon::call(&manager, |manager| async move { manager.list_machines().await }).await {
+                Ok(machines) => app.listed(machines),
+                Err(error) => app.show_error(error),
+            }
+        });
+    }
+
+    /// A new list: the selection stays on its machine, or goes to the first one of the list.
+    fn listed(self: &Rc<Self>, machines: Vec<MachineInfo>) {
+        let next = {
+            let mut model = self.model.borrow_mut();
+            model.machines = machines;
+            model.listed = true;
+            let wanted = self.select_after_list.borrow_mut().take().or_else(|| model.selected.clone());
+            let keep = wanted.filter(|uuid| model.machines.iter().any(|machine| &machine.uuid == uuid));
+            keep.or_else(|| {
+                qvirt_lib::group::arrange(&model.machines)
+                    .first()
+                    .and_then(|(_, members)| members.first())
+                    .map(|machine| machine.uuid.clone())
+            })
+        };
+        self.rebuild_list(next.as_deref());
+        if next == self.model.borrow().selected {
+            self.load_section();
+            self.sync_screen();
+            self.sync_all();
+        } else {
+            self.select(next);
+        }
+        self.close_stopped_windows();
+    }
+
+    /// The list anew from the model, the machine `selected` selected.
+    fn rebuild_list(&self, selected: Option<&str>) {
+        let groups: Vec<(String, Vec<MachineInfo>)> = qvirt_lib::group::arrange(&self.model.borrow().machines)
+            .into_iter()
+            .map(|(name, members)| (name.to_owned(), members.into_iter().cloned().collect()))
+            .collect();
+        self.rebuilding.set(true);
+        while let Some(row) = self.list.row_at_index(0) {
+            self.list.remove(&row);
+        }
+        let mut rows = Vec::new();
+        for (name, members) in groups {
+            if !name.is_empty() {
+                self.list.append(&group_row(&name));
+            }
+            for machine in members {
+                let row = machine_row(&machine);
+                self.list.append(&row);
+                if selected == Some(machine.uuid.as_str()) {
+                    self.list.select_row(Some(&row));
+                }
+                rows.push((row, machine.uuid));
+            }
+        }
+        *self.rows.borrow_mut() = rows;
+        self.rebuilding.set(false);
+    }
+
+    /// Makes `uuid` the selected machine and loads what its sections show.
+    fn select(self: &Rc<Self>, uuid: Option<String>) {
+        if self.model.borrow().selected == uuid {
+            return;
+        }
+        self.release_keyboard();
+        {
+            let mut model = self.model.borrow_mut();
+            model.selected = uuid;
+            model.log = None;
+            model.details = None;
+            model.networks = None;
+            model.storage = None;
+            model.screenshot = None;
+            model.settings = None;
+            model.built = None;
+        }
+        self.load_section();
+        self.sync_screen();
+        self.sync_all();
+    }
+
+    fn section(&self) -> Section {
+        let name = self.sections.visible_child_name();
+        Section::ALL
+            .into_iter()
+            .find(|section| name.as_deref() == Some(section_id(*section)))
+            .unwrap_or(Section::Overview)
+    }
+
+    /// What the current section needs from the daemon.
+    fn load_section(self: &Rc<Self>) {
+        match self.section() {
+            Section::Overview => {
+                self.load_details();
+                self.load_screenshot();
+            }
+            Section::Settings => {
+                self.load_details();
+                self.ask_guest();
+            }
+            Section::Hardware => self.load_details(),
+            Section::Log => self.load_log(),
+            Section::Screen => {}
+        }
+        self.sync_load();
+    }
+
+    fn load_log(self: &Rc<Self>) {
+        let (Some(manager), Some(uuid)) = ({
+            let model = self.model.borrow();
+            (model.manager.clone(), model.selected.clone())
+        }) else {
+            return;
+        };
+        let app = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let asked = uuid.clone();
+            let log = daemon::call(&manager, move |manager| async move { manager.log(&asked, LOG_LINES).await }).await;
+            match log {
+                Ok(lines) => {
+                    if app.model.borrow().selected.as_ref() == Some(&uuid) {
+                        app.model.borrow_mut().log = Some(lines);
+                        app.sync_log();
+                    }
+                }
+                Err(error) => app.show_error(error),
+            }
+        });
+    }
+
+    /// Runs a call on the selected machine; its actions wait for it.
+    fn act<F, Fut>(self: &Rc<Self>, call: F)
+    where
+        F: FnOnce(ManagerProxy<'static>, String) -> Fut + Send + 'static,
+        Fut: Future<Output = zbus::Result<()>> + Send + 'static,
+    {
+        let Some(uuid) = self.model.borrow().selected.clone() else {
+            return;
+        };
+        self.act_on(uuid, call);
+    }
+
+    fn act_on<F, Fut>(self: &Rc<Self>, uuid: String, call: F)
+    where
+        F: FnOnce(ManagerProxy<'static>, String) -> Fut + Send + 'static,
+        Fut: Future<Output = zbus::Result<()>> + Send + 'static,
+    {
+        let Some(manager) = self.model.borrow().manager.clone() else {
+            return;
+        };
+        self.model.borrow_mut().busy = true;
+        self.sync_actions();
+        let app = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let done = daemon::call(&manager, move |manager| call(manager, uuid)).await;
+            app.model.borrow_mut().busy = false;
+            app.sync_actions();
+            if let Err(error) = done {
+                app.show_error(error);
+            }
+        });
+    }
+
+    fn start_or_resume(self: &Rc<Self>) {
+        if self.model.borrow().selected_state() == Some(State::Paused) {
+            self.act(|manager, uuid| async move { manager.resume(&uuid).await });
+        } else {
+            self.act(|manager, uuid| async move { manager.start(&uuid).await });
+        }
+    }
+
+    fn confirm_delete(self: &Rc<Self>) {
+        let Some((uuid, name)) = self
+            .model
+            .borrow()
+            .selected_machine()
+            .map(|machine| (machine.uuid.clone(), machine.name.clone()))
+        else {
+            return;
+        };
+        let dialog = gtk::AlertDialog::builder()
+            .modal(true)
+            .message(fl!("delete-title", name = name))
+            .detail(fl!("delete-body"))
+            .buttons([fl!("cancel"), fl!("delete")])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let app = Rc::clone(self);
+        dialog.choose(Some(&self.window), gio::Cancellable::NONE, move |answer| {
+            if answer == Ok(1) {
+                app.act_on(uuid, |manager, uuid| async move { manager.delete_machine(&uuid).await });
+            }
+        });
+    }
+
+    /// A refusal or a failure, in a dialog; a daemon of another build asks for a restart.
+    fn show_error(self: &Rc<Self>, error: String) {
+        if error == qvirt_lib::OUTDATED {
+            self.show_outdated(Outdated::side());
+            return;
+        }
+        if self.model.borrow().dialogs.error {
+            tracing::warn!("{error}");
+            return;
+        }
+        self.model.borrow_mut().dialogs.error = true;
+        let dialog = gtk::AlertDialog::builder()
+            .modal(true)
+            .message(fl!("error-title"))
+            .detail(error)
+            .buttons([fl!("ok")])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let app = Rc::clone(self);
+        dialog.choose(Some(&self.window), gio::Cancellable::NONE, move |_| {
+            app.model.borrow_mut().dialogs.error = false;
+            // A screen that failed to open gets another try once the error is read.
+            app.sync_screen();
+        });
+    }
+
+    /// The window and the daemon are of different builds: restarting is the only way on, so
+    /// the dialog has no other button.
+    fn show_outdated(self: &Rc<Self>, side: Outdated) {
+        if std::mem::replace(&mut self.model.borrow_mut().dialogs.outdated, true) {
+            return;
+        }
+        let detail = match side {
+            Outdated::Window => fl!("outdated-window"),
+            Outdated::Daemon => fl!("outdated-daemon"),
+        };
+        let dialog = gtk::AlertDialog::builder()
+            .modal(true)
+            .message(fl!("outdated-title"))
+            .detail(detail)
+            .buttons([fl!("restart")])
+            .default_button(0)
+            .build();
+        let app = Rc::clone(self);
+        dialog.choose(Some(&self.window), gio::Cancellable::NONE, move |_| app.restart(side));
+    }
+
+    fn restart(self: &Rc<Self>, side: Outdated) {
+        if side == Outdated::Daemon {
+            // The machines run on: the new daemon takes them over.
+            let restarted = std::process::Command::new("systemctl")
+                .args(["--user", "restart", DAEMON_UNIT])
+                .status();
+            match restarted {
+                Ok(status) if status.success() => {}
+                Ok(status) => tracing::error!("systemctl restart {DAEMON_UNIT}: {status}"),
+                Err(error) => tracing::error!("systemctl restart {DAEMON_UNIT}: {error}"),
+            }
+        }
+        let error = restart_window();
+        self.model.borrow_mut().dialogs.outdated = false;
+        self.show_error(fl!("restart-failed", error = error.to_string()));
+    }
+
+    fn sync_all(self: &Rc<Self>) {
+        self.sync_body();
+        self.sync_title();
+        self.sync_actions();
+        self.sync_screen_page();
+        self.sync_log();
+        self.sync_form_pages();
+    }
+
+    fn sync_body(&self) {
+        let model = self.model.borrow();
+        let body = if !model.listed {
+            "loading"
+        } else if model.machines.is_empty() {
+            "empty"
+        } else {
+            "machines"
+        };
+        self.body.set_visible_child_name(body);
+        self.right
+            .set_visible_child_name(if model.selected_machine().is_some() { "machine" } else { "choose" });
+    }
+
+    /// The window's title: the selected machine and its state, then the application, as
+    /// `test [Running] - QVirt`; the application alone without a machine.
+    fn sync_title(&self) {
+        let title = match self.model.borrow().selected_machine() {
+            Some(machine) => fl!("window-title", name = machine.name.clone(), state = text::state_name(machine.state())),
+            None => fl!("app-title"),
+        };
+        if title != self.model.borrow().title {
+            self.window.set_title(Some(&title));
+            self.model.borrow_mut().title = title;
+        }
+    }
+
+    /// The actions a machine's state allows, none while a call is under way.
+    fn sync_actions(&self) {
+        let model = self.model.borrow();
+        let ready = model.manager.is_some() && !model.busy;
+        self.actions.new_machine.set_sensitive(model.manager.is_some());
+        self.empty_new.set_sensitive(model.manager.is_some());
+        let state = model.selected_state();
+        let allowed = |states: &[State]| ready && state.is_some_and(|state| states.contains(&state));
+        let actions = &self.actions;
+        actions.start.set_sensitive(allowed(&[State::Stopped, State::Saved, State::Paused]));
+        actions.start_label.set_text(&if state == Some(State::Paused) { fl!("resume") } else { fl!("start") });
+        actions.pause.set_sensitive(allowed(&[State::Running]));
+        actions.save.set_sensitive(allowed(&[State::Running, State::Paused]));
+        actions.shutdown.set_sensitive(allowed(&[State::Running]));
+        actions.power_off.set_sensitive(allowed(&[State::Running, State::Paused]));
+        actions.discard.set_sensitive(allowed(&[State::Saved]));
+        actions.delete.set_sensitive(allowed(&[State::Stopped, State::Saved]));
+        self.screen_page.start.set_sensitive(allowed(&[State::Stopped, State::Saved]));
+    }
+
+
+    fn sync_log(&self) {
+        let text = match &self.model.borrow().log {
+            None => fl!("loading"),
+            Some(lines) if lines.is_empty() => fl!("log-empty"),
+            Some(lines) => lines.join("\n"),
+        };
+        self.log_text.set_text(&text);
+    }
+}
+
+/// The strip of actions above the list and the page.
+fn strip() -> (gtk::Box, Actions) {
+    let strip = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+    strip.set_margin_top(SPACE_SMALL);
+    strip.set_margin_bottom(SPACE_SMALL);
+    strip.set_margin_start(SPACE_SMALL);
+    strip.set_margin_end(SPACE_SMALL);
+
+    let (new_machine, _) = action("list-add-symbolic", &fl!("new-machine"));
+    let (start, start_label) = action("media-playback-start-symbolic", &fl!("start"));
+    let (pause, _) = action("media-playback-pause-symbolic", &fl!("pause"));
+    let (save, _) = action("document-save-symbolic", &fl!("save-state"));
+    let (shutdown, _) = action("system-shutdown-symbolic", &fl!("shutdown"));
+    let power_off = tool("process-stop-symbolic", &fl!("power-off"));
+    let discard = tool("edit-clear-symbolic", &fl!("discard-state"));
+    let (delete, _) = action("edit-delete-symbolic", &fl!("delete"));
+
+    strip.append(&new_machine);
+    strip.append(&separator());
+    for button in [&start, &pause, &save, &shutdown] {
+        strip.append(button);
+    }
+    strip.append(&separator());
+    strip.append(&power_off);
+    strip.append(&discard);
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    strip.append(&spacer);
+    strip.append(&delete);
+
+    let actions = Actions {
+        new_machine,
+        start,
+        start_label,
+        pause,
+        save,
+        shutdown,
+        power_off,
+        discard,
+        delete,
+    };
+    (strip, actions)
+}
+
+/// The icon theme of the default display.
+fn icon_theme() -> Option<gtk::IconTheme> {
+    gdk::Display::default().map(|display| gtk::IconTheme::for_display(&display))
+}
+
+/// Whether the icon theme draws `name`, or for a symbolic name its full-colour form, which
+/// GTK falls back to. An icon it does not draw would come out as GTK's missing image.
+fn drawable(theme: Option<&gtk::IconTheme>, name: &str) -> bool {
+    theme.is_some_and(|theme| {
+        theme.has_icon(name) || name.strip_suffix("-symbolic").is_some_and(|plain| theme.has_icon(plain))
+    })
+}
+
+/// A strip button: an icon and the action's name; the name alone when the theme lacks the
+/// icon.
+fn action(icon: &str, name: &str) -> (gtk::Button, gtk::Label) {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+    if drawable(icon_theme().as_ref(), icon) {
+        content.append(&gtk::Image::from_icon_name(icon));
+    }
+    let label = gtk::Label::new(Some(name));
+    content.append(&label);
+    let button = gtk::Button::builder().child(&content).css_classes(["flat"]).build();
+    (button, label)
+}
+
+/// A strip button of an icon alone, its name in a tooltip; the name in place of the icon when
+/// the theme lacks it, so that the button is never blank.
+fn tool(icon: &str, name: &str) -> gtk::Button {
+    let button = gtk::Button::builder().tooltip_text(name).css_classes(["flat"]).build();
+    if drawable(icon_theme().as_ref(), icon) {
+        button.set_icon_name(icon);
+    } else {
+        button.set_label(name);
+    }
+    button
+}
+
+fn separator() -> gtk::Separator {
+    let separator = gtk::Separator::new(gtk::Orientation::Vertical);
+    separator.set_margin_top(SPACE_SMALL);
+    separator.set_margin_bottom(SPACE_SMALL);
+    separator
+}
+
+/// Everything under the strip: the list and the sections, or a word in their place. `pages`
+/// are the sections' pages, in the order of their tabs; the first is open at start.
+fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Stack, gtk::Stack, gtk::Button) {
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    list.add_css_class("navigation-sidebar");
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&list)
+        .width_request(LIST_WIDTH)
+        .build();
+
+    let sections = gtk::Stack::new();
+    sections.set_vexpand(true);
+    for (section, page) in pages {
+        sections.add_titled(page, Some(section_id(*section)), &section.name());
+    }
+    let switcher = gtk::StackSwitcher::builder()
+        .stack(&sections)
+        .halign(gtk::Align::Start)
+        .margin_top(SPACE)
+        .margin_start(SPACE)
+        .margin_end(SPACE)
+        .build();
+    let machine = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    machine.append(&switcher);
+    machine.append(&sections);
+
+    let right = gtk::Stack::new();
+    right.set_hexpand(true);
+    right.add_named(&centered(&fl!("choose-machine")), Some("choose"));
+    right.add_named(&machine, Some("machine"));
+
+    let machines = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    machines.append(&scroll);
+    machines.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    machines.append(&right);
+
+    let body = gtk::Stack::new();
+    body.set_vexpand(true);
+    body.add_named(&centered(&fl!("loading")), Some("loading"));
+    // No machines: the whole window says so, with New machine under it.
+    let empty_new = gtk::Button::builder().label(fl!("new-machine")).halign(gtk::Align::Center).build();
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+    empty.set_valign(gtk::Align::Center);
+    empty.append(&centered(&fl!("no-machines")));
+    empty.append(&empty_new);
+    body.add_named(&empty, Some("empty"));
+    body.add_named(&machines, Some("machines"));
+    (body, list, right, sections, empty_new)
+}
+
+
+/// The Log section: the refresh button, and the journal's lines under it.
+fn log_page() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
+    let refresh = gtk::Button::builder().label(fl!("refresh")).halign(gtk::Align::End).build();
+    let text = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .monospace(true)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder().child(&text).vexpand(true).build();
+    let page = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL);
+    padded(&page);
+    page.append(&refresh);
+    page.append(&scroll);
+    (page, text.buffer(), refresh)
+}
+
+fn padded(widget: &impl IsA<gtk::Widget>) {
+    widget.set_margin_top(SPACE);
+    widget.set_margin_bottom(SPACE);
+    widget.set_margin_start(SPACE);
+    widget.set_margin_end(SPACE);
+}
+
+fn centered(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
+        .build()
+}
+
+/// A group's heading in the list: its name in bold; it selects nothing.
+fn group_row(name: &str) -> gtk::ListBoxRow {
+    let label = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(pango::EllipsizeMode::End)
+        .margin_top(SPACE)
+        .margin_start(SPACE_SMALL)
+        .build();
+    label.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(name)));
+    gtk::ListBoxRow::builder()
+        .child(&label)
+        .selectable(false)
+        .activatable(false)
+        .focusable(false)
+        .build()
+}
+
+/// A machine's icon of `size`: its own, else the first of `FALLBACK_ICONS` the theme has; with
+/// none of them the place stays empty rather than show GTK's missing image.
+fn machine_image(icon: &str, size: i32) -> gtk::Image {
+    let image = gtk::Image::builder().pixel_size(size).build();
+    let theme = icon_theme();
+    let icon = std::iter::once(icon)
+        .chain(FALLBACK_ICONS)
+        .find(|icon| !icon.is_empty() && drawable(theme.as_ref(), icon));
+    if let Some(icon) = icon {
+        image.set_icon_name(Some(icon));
+    }
+    image
+}
+
+/// A theme icon of `size`; empty where the theme lacks it, as the WMDE window draws one, rather
+/// than GTK's missing image.
+pub(crate) fn theme_image(icon: &str, size: i32) -> gtk::Image {
+    let image = gtk::Image::builder().pixel_size(size).build();
+    if drawable(icon_theme().as_ref(), icon) {
+        image.set_icon_name(Some(icon));
+    }
+    image
+}
+
+/// A small button of a list's line: an icon, its name in a tooltip; the name in place of the
+/// icon when the theme lacks it.
+fn line_tool(icon: &str, name: &str) -> gtk::Button {
+    tool(icon, name)
+}
+
+/// A machine in the list: its icon, its name and under it its state and system.
+fn machine_row(machine: &MachineInfo) -> gtk::ListBoxRow {
+    let image = machine_image(&machine.icon, MACHINE_ICON_SIZE);
+    let name = gtk::Label::builder()
+        .label(&machine.name)
+        .xalign(0.0)
+        .ellipsize(pango::EllipsizeMode::End)
+        .build();
+    let summary = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(pango::EllipsizeMode::End)
+        .css_classes(["dim-label"])
+        .build();
+    summary.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&text::summary(machine))));
+    let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    lines.set_valign(gtk::Align::Center);
+    lines.append(&name);
+    lines.append(&summary);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+    content.set_margin_top(SPACE_SMALL / 2);
+    content.set_margin_bottom(SPACE_SMALL / 2);
+    content.append(&image);
+    content.append(&lines);
+    gtk::ListBoxRow::builder().child(&content).build()
+}
+
+/// The window's own style: a busy drive's light and the load graphs in the theme's selection
+/// colour, which every GTK theme names.
+fn load_style() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(&format!(
+        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }}",
+        crate::screen::BUSY_CLASS,
+        crate::graph::CLASS
+    ));
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+/// Runs this window's program anew in this process; returns only when that failed.
+fn restart_window() -> std::io::Error {
+    let mut args = std::env::args_os();
+    let program = args.next().unwrap_or_else(|| APP_BINARY.into());
+    tracing::info!("restarting {}", program.to_string_lossy());
+    std::process::Command::new(program).args(args).exec()
+}

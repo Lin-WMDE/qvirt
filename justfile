@@ -13,6 +13,11 @@ window-manifest := 'frontends/wmde/Cargo.toml'
 window-target-dir := env('CARGO_TARGET_DIR', 'frontends/wmde/target')
 libcosmic-patch := window-target-dir / 'libcosmic-patch.toml'
 
+# The GTK window is a workspace of its own too, frontends/gtk; it needs GTK 4, not libcosmic.
+gtk-appid := 'fun.wmde.QVirt.Gtk'
+gtk-manifest := 'frontends/gtk/Cargo.toml'
+gtk-target-dir := env('CARGO_TARGET_DIR', 'frontends/gtk/target')
+
 base-dir := absolute_path(clean(rootdir / prefix))
 bin-dir := base-dir / 'bin'
 data-dir := base-dir / 'share'
@@ -22,8 +27,8 @@ lib-dir := base-dir / 'lib'
 [private]
 default: build-release
 
-# Compiles with debug profile: the core, then the window
-build-debug *args: (build-core args) (build-window args)
+# Compiles with debug profile: the core, then the windows
+build-debug *args: (build-core args) (build-window args) (build-gtk args)
 
 # Compiles the daemon, the command line and the MCP server
 build-core *args:
@@ -33,13 +38,18 @@ build-core *args:
 build-window *args: patch-libcosmic
     cargo build --manifest-path {{window-manifest}} --config {{libcosmic-patch}} {{args}}
 
+# Compiles the GTK window
+build-gtk *args:
+    cargo build --manifest-path {{gtk-manifest}} {{args}}
+
 # Compiles with release profile
 build-release *args: (build-debug '--release' args)
 
-# Runs `cargo clean` in both workspaces
+# Runs `cargo clean` in every workspace
 clean:
     cargo clean
     cargo clean --manifest-path {{window-manifest}}
+    cargo clean --manifest-path {{gtk-manifest}}
 
 # Runs a clippy check of the core
 check *args:
@@ -48,6 +58,10 @@ check *args:
 # Runs a clippy check of the window
 check-window *args: patch-libcosmic
     cargo clippy --manifest-path {{window-manifest}} --config {{libcosmic-patch}} --all-targets {{args}} -- -W clippy::pedantic
+
+# Runs a clippy check of the GTK window
+check-gtk *args:
+    cargo clippy --manifest-path {{gtk-manifest}} --all-targets {{args}} -- -W clippy::pedantic
 
 # Runs the test suite of the daemon, the command line, the MCP server, the library and what the
 # graphical frontends share (qvirt-ui: the Settings form, the hardware rows, sizes). The WMDE
@@ -58,6 +72,10 @@ test *args:
 # The window's tests.
 test-window *args: patch-libcosmic
     cargo test --manifest-path {{window-manifest}} --config {{libcosmic-patch}} {{args}}
+
+# The GTK window's tests: the screen's fit and key codes.
+test-gtk *args:
+    cargo test --manifest-path {{gtk-manifest}} {{args}}
 
 # Writes the cargo configuration that takes libcosmic and iced from QVIRT_LIBCOSMIC_PATH in
 # place of the git branch the window's manifest names: every crate of that source, or part of
@@ -97,3 +115,8 @@ install-qvirt:
 install-ice:
     install -Dm0755 {{ window-target-dir / 'release' / 'wmde-qvirt' }} {{ bin-dir / 'wmde-qvirt' }}
     install -Dm0644 res/{{appid}}.desktop {{ data-dir / 'applications' / appid + '.desktop' }}
+
+# Installs the GTK window and its desktop entry: package qvirt-gtk
+install-gtk:
+    install -Dm0755 {{ gtk-target-dir / 'release' / 'qvirt-gtk' }} {{ bin-dir / 'qvirt-gtk' }}
+    install -Dm0644 frontends/gtk/res/{{gtk-appid}}.desktop {{ data-dir / 'applications' / gtk-appid + '.desktop' }}

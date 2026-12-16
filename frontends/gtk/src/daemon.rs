@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The daemon on the session bus. zbus and the display client need a Tokio runtime; GTK owns
+//! the main thread, so the calls run on a runtime of their own threads and the window awaits
+//! their results on its own loop.
+
+use std::future::Future;
+use std::sync::LazyLock;
+
+use futures_util::StreamExt;
+use futures_util::stream;
+use qvirt_lib::{ManagerProxy, describe};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc;
+
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("qvirt-bus")
+        .enable_all()
+        .build()
+        .expect("a Tokio runtime for the bus")
+});
+
+/// Runs `future` on the bus runtime; the result can be awaited on the GTK loop.
+pub async fn run<T, F>(future: F) -> T
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    match RUNTIME.spawn(future).await {
+        Ok(value) => value,
+        // reason: the runtime never cancels its tasks, and a panic aborts the process.
+        Err(error) => panic!("a bus task ended: {error}"),
+    }
+}
+
+/// A call to the daemon, its refusal in words for a person.
+pub async fn call<T, F, Fut>(manager: &ManagerProxy<'static>, call: F) -> Result<T, String>
+where
+    F: FnOnce(ManagerProxy<'static>) -> Fut + Send + 'static,
+    Fut: Future<Output = zbus::Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    let manager = manager.clone();
+    run(async move { call(manager).await.map_err(|error| describe(&error)) }).await
+}
+
+/// The daemon's proxy on a session bus connection; the bus starts the daemon on the first call.
+pub async fn connect() -> Result<ManagerProxy<'static>, String> {
+    run(async {
+        let connection = zbus::Connection::session().await?;
+        ManagerProxy::new(&connection).await
+    })
+    .await
+    .map_err(|error| describe(&error))
+}
+
+/// What the daemon said changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// `StateChanged` or `MachinesChanged`: the list is to be read again.
+    Machines,
+    /// `DriversChanged`: the virtio-win image's download moved on.
+    Drivers,
+}
+
+/// One message per `StateChanged`, `MachinesChanged` and `DriversChanged` of the daemon, on a
+/// connection of its own. Nothing comes when the subscription failed; the failure goes to the
+/// log.
+pub fn changes() -> mpsc::UnboundedReceiver<Change> {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    RUNTIME.spawn(async move {
+        let subscribed = async {
+            let connection = zbus::Connection::session().await?;
+            let manager = ManagerProxy::new(&connection).await?;
+            let states = manager.receive_state_changed().await?;
+            let sets = manager.receive_machines_changed().await?;
+            let drivers = manager.receive_drivers_changed().await?;
+            let machines = stream::select(states.map(|_| Change::Machines), sets.map(|_| Change::Machines));
+            Ok::<_, zbus::Error>((connection, stream::select(machines, drivers.map(|_| Change::Drivers))))
+        };
+        let (_connection, mut changes) = match subscribed.await {
+            Ok(subscribed) => subscribed,
+            Err(error) => {
+                tracing::error!("no signals from the daemon: {error}");
+                return;
+            }
+        };
+        while let Some(change) = changes.next().await {
+            if sender.send(change).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}

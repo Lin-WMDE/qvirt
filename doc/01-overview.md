@@ -5,6 +5,7 @@
 | What | Value |
 |---|---|
 | Application id: all windows, desktop entry, icon | `fun.wmde.QVirt` (`APP_ID` in `frontends/wmde/src/main.rs`) |
+| Application id of the GTK window, its desktop entry | `fun.wmde.QVirt.Gtk` ([07-gtk.md](07-gtk.md)); its icon is `fun.wmde.QVirt` |
 | Daemon name on the session bus | `fun.wmde.QVirtd` (`qvirt_lib::BUS_NAME`) |
 | Object | `/fun/wmde/QVirtd` (`qvirt_lib::OBJECT_PATH`) |
 | Interface | `fun.wmde.QVirt.Manager1` (`qvirt_lib::INTERFACE`) |
@@ -18,13 +19,15 @@ libcosmic application id is taken on the bus by an application with the `single-
 
 ## Crates and packages
 
-Two Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-cli`,
+Three Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-cli`,
 `qvirt-mcp` and `qvirt-ui`, what the graphical frontends share without a toolkit; it builds
-anywhere and has no libcosmic in its graph. The window for WMDE is its own workspace in
+anywhere and has neither libcosmic nor GTK in its graph. The window for WMDE is its own workspace in
 `frontends/wmde/Cargo.toml` (listed in `exclude` of the root one) with its own `Cargo.lock`; it
 takes `qvirt-lib` and `qvirt-ui` by the paths `../../qvirt-lib` and `../../qvirt-ui` and libcosmic from git `Lin-WMDE/libcosmic`, branch
 `wmde`, and builds only with the override to the local libcosmic WMDE (`QVIRT_LIBCOSMIC_PATH`,
-[04-build-and-verify.md](04-build-and-verify.md)).
+[04-build-and-verify.md](04-build-and-verify.md)). The GTK window is its own workspace in
+`frontends/gtk/Cargo.toml` (also in `exclude`) with its own `Cargo.lock`: `qvirt-lib` and `qvirt-ui` by path and
+gtk4-rs from crates.io ([07-gtk.md](07-gtk.md)).
 
 | Directory | Crate | Binary | Package |
 |---|---|---|---|
@@ -32,9 +35,11 @@ takes `qvirt-lib` and `qvirt-ui` by the paths `../../qvirt-lib` and `../../qvirt
 | `qvirtd/` | `qvirtd` | `qvirtd` | `qvirt` |
 | `qvirt-cli/` | `qvirt` | `qvirt` | `qvirt` |
 | `frontends/wmde/` | `wmde-qvirt` | `wmde-qvirt` | `wmde-qvirt` |
+| `frontends/gtk/` | `qvirt-gtk` | `qvirt-gtk` | `qvirt-gtk` |
 
 The interface lives in `frontends/<environment>`; the crate and binary of the WMDE interface are
-`wmde-qvirt`.
+`wmde-qvirt`, of the GTK one `qvirt-gtk`. The modules of `frontends/gtk/` are in
+[07-gtk.md](07-gtk.md).
 
 | Module | Contents |
 |---|---|
@@ -50,7 +55,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-lib/src/framebuffer.rs` | `Framebuffer`: the guest screen in RGBA from five pixman formats |
 | `qvirt-lib/src/keymap.rs` | `qnum`: physical key -> QEMU key number; `qnum_of_evdev`: a Linux input key code (`KEY_*`) -> QEMU key number, for toolkits that give hardware codes; `key`: the number of a key by its W3C code in any case or a short name (`Ctrl`, `Shift`, `Alt`, `AltGr`, `Meta`/`Super`/`Win`, `Esc`, `Del`, `Ins`, `Return`, `Space`, `Up`, `Down`, `Left`, `Right`, `PgUp`, `PgDn`, a letter, a digit; modifiers are their left keys); `chord`: the keys of `Ctrl+Alt+Delete`; `text_chords`: the chords that type a text on a US layout, `ShiftLeft` with capitals and shifted signs, `Enter` for a line feed, `Tab` for a tab |
 | `qvirt-lib/src/keymap_table.rs` | the tables `TABLE` for `qnum` and `EVDEV_TABLE` for `qnum_of_evdev`; generates `qvirt-lib/keymap.py` |
-| `qvirt-lib/src/display.rs` | the QEMU display client `Display`; only with the `display` feature, which `wmde-qvirt` enables |
+| `qvirt-lib/src/display.rs` | the QEMU display client `Display`; only with the `display` feature, which the windows enable |
 | `qvirtd/src/main.rs` | log, bus connection, taking over machines, object and name |
 | `qvirtd/src/manager.rs` | the `Manager1` interface, the table of running machines, machine creation and change (`hardware_of`, `allowed`, disks `plan_disks`, `make_disk`, drives `only_media_changes`, `change_medium`), machine swtpm (`Shared::start_tpm`, `Shared::stop_units`), guest agent requests (`Shared::agent`, `Shared::set_guest_time`), virtio-win image download (`Shared::fetch_drivers`, `Shared::insert_drivers`) |
 | `qvirtd/src/machine.rs` | directories, `machine.toml` (`Machine`, reading `MachineFile`), new disk name `new_disk_file`, `valid_name` |
@@ -86,6 +91,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `res/fun.wmde.QVirtd.service` | `/usr/share/dbus-1/services/` | D-Bus activation: `SystemdService=qvirtd.service` |
 | `res/qvirtd.service` | `/usr/lib/systemd/user/` | `Type=dbus`, `BusName=fun.wmde.QVirtd`, no `[Install]` |
 | `res/fun.wmde.QVirt.desktop` | `/usr/share/applications/` | window desktop entry |
+| `frontends/gtk/res/fun.wmde.QVirt.Gtk.desktop` | `/usr/share/applications/` | GTK window desktop entry |
 | `res/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` | `/usr/share/icons/hicolor/scalable/apps/` | the application icon, of the package `qvirt`: every window wears it |
 
 ## Machine files

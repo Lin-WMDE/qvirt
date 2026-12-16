@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The pieces the Settings and Hardware sections and the New dialog are made of, as GTK draws
+//! libcosmic's settings cards: a titled card of rows, a row of a name and its control, the
+//! controls, and the hardware rows the expert New dialog and Settings share.
+
+use gtk::prelude::*;
+use gtk::{glib, pango};
+
+use qvirt_lib::hardware::{Board, Clock, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_ui::fields::{HardwareField, MACHINE_BUSES, Part};
+use qvirt_ui::{fl, names};
+
+use super::SPACE_SMALL;
+
+/// A card of rows under its title.
+pub(super) struct Card {
+    pub(super) root: gtk::Box,
+    list: gtk::ListBox,
+}
+
+impl Card {
+    pub(super) fn new(title: Option<&str>) -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL);
+        if let Some(title) = title {
+            let heading = gtk::Label::builder().xalign(0.0).build();
+            heading.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(title)));
+            root.append(&heading);
+        }
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["rich-list"])
+            .build();
+        root.append(&gtk::Frame::builder().child(&list).build());
+        Self { root, list }
+    }
+
+    /// A row of `name` and its `control` at the right.
+    pub(super) fn add(&self, name: &str, control: &impl IsA<gtk::Widget>) {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL * 2);
+        let label = gtk::Label::builder()
+            .label(name)
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .wrap_mode(pango::WrapMode::WordChar)
+            .build();
+        control.set_valign(gtk::Align::Center);
+        row.append(&label);
+        row.append(control);
+        self.add_widget(&row);
+    }
+
+    /// A row of a widget of its own.
+    pub(super) fn add_widget(&self, widget: &impl IsA<gtk::Widget>) {
+        let row = gtk::ListBoxRow::builder().activatable(false).child(widget).build();
+        self.list.append(&row);
+    }
+}
+
+/// A value as words, where it cannot change now.
+pub(super) fn text(value: &str) -> gtk::Label {
+    gtk::Label::builder().label(value).xalign(1.0).wrap(true).selectable(true).build()
+}
+
+/// `on` or `off` in words.
+pub(super) fn on_off(on: bool) -> String {
+    if on { fl!("on") } else { fl!("off") }
+}
+
+/// A text field of `width` holding `value`, `hint` while empty; `changed` gets every edit.
+pub(super) fn entry(value: &str, hint: Option<&str>, width: i32, changed: impl Fn(String) + 'static) -> gtk::Entry {
+    let entry = gtk::Entry::builder().text(value).width_request(width).build();
+    if let Some(hint) = hint {
+        entry.set_placeholder_text(Some(hint));
+    }
+    entry.connect_changed(move |entry| changed(entry.text().to_string()));
+    entry
+}
+
+/// A switch; `toggled` gets every change.
+pub(super) fn switch(on: bool, toggled: impl Fn(bool) + 'static) -> gtk::Switch {
+    let switch = gtk::Switch::builder().active(on).valign(gtk::Align::Center).build();
+    switch.connect_active_notify(move |switch| toggled(switch.is_active()));
+    switch
+}
+
+/// A dropdown of `names` with `selected` chosen; `chosen` gets the position of every choice.
+pub(super) fn dropdown<S: AsRef<str>>(names: &[S], selected: Option<usize>, chosen: impl Fn(usize) + 'static) -> gtk::DropDown {
+    let strings: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    let dropdown = gtk::DropDown::from_strings(&strings);
+    if let Some(selected) = selected.and_then(|selected| u32::try_from(selected).ok()) {
+        dropdown.set_selected(selected);
+    }
+    dropdown.connect_selected_notify(move |dropdown| {
+        if let Ok(selected) = usize::try_from(dropdown.selected())
+            && dropdown.selected() != gtk::INVALID_LIST_POSITION
+        {
+            chosen(selected);
+        }
+    });
+    dropdown
+}
+
+/// Where `value` stands in `all`, for a dropdown's selection.
+pub(super) fn position<T: PartialEq + Copy>(all: &[T], value: T) -> Option<usize> {
+    all.iter().position(|item| *item == value)
+}
+
+/// The row of `part` in `card`; with `changed` it can be changed, without it it is words.
+pub(super) fn hardware_item(card: &Card, part: Part, hardware: Hardware, changed: Option<&std::rc::Rc<dyn Fn(HardwareField)>>) {
+    let choice = |label: String, names: Vec<&'static str>, selected: Option<usize>, field: fn(usize) -> HardwareField| {
+        match &changed {
+            Some(changed) => {
+                let changed = std::rc::Rc::clone(changed);
+                card.add(&label, &dropdown(&names, selected, move |index| changed(field(index))));
+            }
+            None => card.add(&label, &text(selected.and_then(|index| names.get(index).copied()).unwrap_or_default())),
+        }
+    };
+    let toggle = |label: String, on: bool, field: fn(bool) -> HardwareField| match &changed {
+        Some(changed) => {
+            let changed = std::rc::Rc::clone(changed);
+            card.add(&label, &switch(on, move |on| changed(field(on))));
+        }
+        None => card.add(&label, &text(&on_off(on))),
+    };
+    match part {
+        Part::Firmware => choice(
+            fl!("field-firmware"),
+            names::list(Firmware::ALL, names::firmware),
+            position(Firmware::ALL, hardware.firmware),
+            HardwareField::Firmware,
+        ),
+        Part::DiskBus => choice(
+            fl!("field-disk-bus"),
+            names::list(MACHINE_BUSES, names::disk_bus),
+            position(MACHINE_BUSES, hardware.disk_bus),
+            HardwareField::DiskBus,
+        ),
+        Part::Nic => choice(fl!("field-nic"), names::list(Nic::ALL, names::nic), position(Nic::ALL, hardware.nic), HardwareField::Nic),
+        Part::Video => choice(
+            fl!("field-video"),
+            names::list(Video::ALL, names::video),
+            position(Video::ALL, hardware.video),
+            HardwareField::Video,
+        ),
+        Part::Usb => choice(fl!("field-usb"), names::list(Usb::ALL, names::usb), position(Usb::ALL, hardware.usb), HardwareField::Usb),
+        Part::Tpm => toggle("TPM 2.0".to_owned(), hardware.tpm, HardwareField::Tpm),
+        Part::Drivers => toggle(fl!("field-drivers"), hardware.drivers, HardwareField::Drivers),
+        Part::Clock => {
+            // Its names are translated, so they are not `&'static`, unlike the other choices'.
+            let names: Vec<String> = Clock::ALL.iter().map(|clock| names::clock(*clock)).collect();
+            match &changed {
+                Some(changed) => {
+                    let changed = std::rc::Rc::clone(changed);
+                    card.add(
+                        &fl!("field-clock"),
+                        &dropdown(&names, position(Clock::ALL, hardware.clock), move |index| changed(HardwareField::Clock(index))),
+                    );
+                }
+                None => card.add(&fl!("field-clock"), &text(&names::clock(hardware.clock))),
+            }
+        }
+        Part::Hyperv => toggle(fl!("field-hyperv"), hardware.hyperv, HardwareField::Hyperv),
+    }
+}
+
+/// A board's rows: the board, and how it starts. Its hardware is its own.
+pub(super) fn board_rows(card: &Card, board: Board) {
+    card.add(&fl!("field-board"), &text(names::board(board)));
+    card.add(&fl!("field-firmware"), &text(&fl!("boot-from-card")));
+}
+
+/// Every row of `hardware` in one card, as the New dialog's expert mode shows them; a board's
+/// are its own.
+pub(super) fn hardware_rows(card: &Card, hardware: Hardware, changed: Option<&std::rc::Rc<dyn Fn(HardwareField)>>) {
+    if hardware.board != Board::Generic {
+        board_rows(card, hardware.board);
+        return;
+    }
+    for part in Part::ALL {
+        hardware_item(card, part, hardware, changed);
+    }
+}
