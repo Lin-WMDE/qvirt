@@ -22,7 +22,7 @@ equals the version in the root `Cargo.toml`.
 | `build-gtk` | `cargo build --manifest-path frontends/gtk/Cargo.toml` |
 | `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp -p qvirt-ui`: without the window, so as not to build the whole toolkit in the debug profile; the Settings form's tests are `qvirt-ui`'s |
 | `test-window` | the window built with its tests, libcosmic substituted |
-| `test-gtk` | GTK window tests (the frame's fit, the key code) |
+| `test-gtk` | GTK window tests (the frame's fit, the key code, the load graph's scale and points) |
 | `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
@@ -73,7 +73,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
 lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
-window's own (`frontends/gtk/src/screen.rs`).
+window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
 
 | Test | Where | What it holds |
 |---|---|---|
