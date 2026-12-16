@@ -2079,12 +2079,17 @@ async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo:
     let made = async {
         if image.extension() == Some(OsStr::new("xz")) {
             let target = std::fs::File::create(&part).map_err(|error| failed(format!("cannot create {}: {error}", part.display())))?;
+            // spawn, not output: output would take the unpacked image into a pipe, and memory.
             let output = Command::new(which("xz")?)
                 .args([OsStr::new("-dc"), OsStr::new("--"), image.as_os_str()])
+                .stdin(std::process::Stdio::null())
                 .stdout(target)
-                .output()
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|error| failed(format!("cannot run xz: {error}")))?
+                .wait_with_output()
                 .await
-                .map_err(|error| failed(format!("cannot run xz: {error}")))?;
+                .map_err(|error| failed(format!("xz did not end: {error}")))?;
             if !output.status.success() {
                 return Err(failed(format!(
                     "xz did not unpack {}: {}",
@@ -2098,6 +2103,9 @@ async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo:
                 .await
                 .map_err(|error| failed(format!("cannot copy {}: {error}", image.display())))?
                 .map_err(|error| failed(format!("cannot copy {}: {error}", image.display())))?;
+        }
+        if std::fs::metadata(&part).map_or(0, |meta| meta.len()) == 0 {
+            return Err(failed(format!("{} holds no image", image.display())));
         }
         if qvirt_lib::iso::volume_label(&part).is_some() {
             return Err(failed(format!("{} is an ISO image: give it as the installation image", image.display())));
