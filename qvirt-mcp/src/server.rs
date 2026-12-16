@@ -205,6 +205,10 @@ pub struct UpdateArgs {
     cpus: Option<u32>,
     /// Memory in MiB; a stopped machine only.
     memory_mib: Option<u32>,
+    /// Whether the guest agent sets the guest's clock after a restore and a resume.
+    sync_time: Option<bool>,
+    /// Whether shutdown asks the guest agent first, before the power button.
+    agent_shutdown: Option<bool>,
     /// The devices to boot from, in order: disk1, cd1, net1 (numbered from 1 as `machine_info`
     /// lists them), or `["default"]`. A stopped machine only.
     boot_order: Option<Vec<String>>,
@@ -466,7 +470,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Changes a machine. A running, paused or saved machine takes name, group and, of networks, the forwards and the cable of each card; everything else wants it stopped. networks replaces every card: read them from machine_info, change them, send them all back. A new forward listens on 127.0.0.1 only; a tunnel card stays only as it is.",
+        description = "Changes a machine. A running, paused or saved machine takes name, group, sync_time, agent_shutdown and, of networks, the forwards and the cable of each card; everything else wants it stopped. networks replaces every card: read them from machine_info, change them, send them all back. A new forward listens on 127.0.0.1 only; a tunnel card stays only as it is.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn update_machine(&self, Parameters(args): Parameters<UpdateArgs>) -> Answer {
@@ -654,6 +658,8 @@ impl Server {
             name: args.name,
             cpus: args.cpus,
             memory_mib: args.memory_mib,
+            sync_time: args.sync_time,
+            agent_shutdown: args.agent_shutdown,
             ..MachineChanges::default()
         };
         if let Some(group) = args.group {
@@ -677,7 +683,7 @@ impl Server {
             changes.networks = Some(cards);
         }
         if changes == MachineChanges::default() {
-            return Err("nothing to change: give name, group, cpus, memory_mib, boot_order or networks".into());
+            return Err("nothing to change: give name, group, cpus, memory_mib, sync_time, agent_shutdown, boot_order or networks".into());
         }
         self.manager.update_machine(uuid, changes).await.map_err(call)?;
         Ok(format!("{}: changed", machine.name))
@@ -776,6 +782,14 @@ mod tests {
         assert_eq!(names(&Policy { guest: true, ..Policy::default() }), sorted(&[&ALWAYS, &GUEST]));
         assert_eq!(names(&Policy { manage: true, ..Policy::default() }), sorted(&[&ALWAYS, &MANAGE]));
         assert_eq!(names(&Policy { guest: true, manage: true, ..Policy::default() }), sorted(&[&ALWAYS, &GUEST, &MANAGE]));
+    }
+
+    #[test]
+    fn update_machine_takes_the_guest_agent_switches() {
+        let args: super::UpdateArgs =
+            serde_json::from_str(r#"{"machine": "m", "sync_time": false, "agent_shutdown": true}"#).unwrap();
+        assert_eq!((args.sync_time, args.agent_shutdown), (Some(false), Some(true)));
+        assert!(serde_json::from_str::<super::UpdateArgs>(r#"{"machine": "m", "sync_clock": false}"#).is_err());
     }
 
     #[test]

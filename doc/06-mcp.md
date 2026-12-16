@@ -121,7 +121,8 @@ What comes from inside a guest - output, file contents, what its agent reports -
   `create_machine` puts the machine into it, a `group` that is another one is refused; `update_machine`
   refuses a `group` that is another one.
 
-`update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib` as they are;
+`update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib`, `sync_time`,
+`agent_shutdown` as they are;
 `networks` replaces every card (`Card::to_info`), and what `Card` lacks - the recording and the
 boot place - is that of the card in the same place before. `boot_order` is device names or
 `["default"]` (`shape::boot_order`, `None` for the default); `boot::set_order` puts it on the
@@ -170,6 +171,7 @@ makes files and links in a temporary directory.
 | `png_headers_give_the_size` | `qvirt-mcp/src/shape.rs` | width and height from IHDR; no PNG or a short one - none |
 | `long_output_is_clipped_with_a_note` | `qvirt-mcp/src/shape.rs` | the cut, the note with the bytes left out, a character split by the cut goes whole |
 | `each_level_lists_its_own_tools_and_no_other` | `qvirt-mcp/src/server.rs` | the names of `tools` for each of the four combinations of `--guest` and `--manage` |
+| `update_machine_takes_the_guest_agent_switches` | `qvirt-mcp/src/server.rs` | `sync_time` and `agent_shutdown` reach `UpdateArgs`; a misspelt key is refused |
 | `every_tool_says_whether_it_reads_or_destroys` | `qvirt-mcp/src/server.rs` | every tool has annotations, `openWorldHint` false, a reading tool no `destructiveHint`, every other one a `destructiveHint` |
 
 ## Verification on the VM
