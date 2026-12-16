@@ -733,11 +733,14 @@ impl Manager {
         }
         let network = network_of(&machine.network, &uuid, &changes)?;
         if network != machine.network {
+            let before = std::mem::replace(&mut machine.network, network);
+            // A running QEMU takes the change only once the file surely takes it too: the two
+            // must not part.
+            machine.to_toml().map_err(|error| failed(format!("the machine cannot be written: {error}")))?;
             if let Some(qmp) = &live {
                 let capture = self.shared.dirs.capture(&uuid);
-                apply_network(qmp, &machine.network, &network, &capture).await.map_err(failed)?;
+                apply_network(qmp, &before, &machine.network, &capture).await.map_err(failed)?;
             }
-            machine.network = network;
         }
         self.shared.dirs.save(&machine).map_err(failed)?;
         if drop_vars {

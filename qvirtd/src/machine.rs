@@ -259,6 +259,27 @@ mod tests {
     }
 
     #[test]
+    fn a_network_with_every_value_survives_its_file() {
+        use qvirt_lib::network::{Forward, Mode, Network};
+        let mut machine = machine(None);
+        assert!(!machine.to_toml().unwrap().contains("[network]"));
+        machine.network = Network {
+            mode: Mode::Tunnel,
+            nat_net: "10.0.3.0/24".into(),
+            internal: "lab".into(),
+            tunnel_port: 5000,
+            tunnel_remote: "peer.lan:5001".into(),
+            mac: "52:54:00:aa:bb:cc".into(),
+            link: false,
+            capture: true,
+            forwards: vec![Forward::parse("2222:22").unwrap(), Forward::parse("udp:0.0.0.0:5353:53").unwrap()],
+        };
+        let text = machine.to_toml().unwrap();
+        assert!(text.contains("[network]") && text.contains("[[network.forwards]]"));
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+    }
+
+    #[test]
     fn a_group_is_written_only_when_there_is_one() {
         let mut machine = machine(None);
         assert!(!machine.to_toml().unwrap().contains("group"));

@@ -125,7 +125,8 @@ impl Forward {
 }
 
 /// The `[network]` table of `machine.toml`. A machine made before it has none and reads as NAT
-/// on slirp's own network, cable in, nothing recorded.
+/// on slirp's own network, cable in, nothing recorded. The forwards come last: TOML writes plain
+/// values before an array of tables, and a value after it fails to serialize.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Network {
@@ -133,8 +134,6 @@ pub struct Network {
     /// The NAT network as `A.B.C.D/N`; empty for [`DEFAULT_NAT_NET`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub nat_net: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub forwards: Vec<Forward>,
     /// The internal network's name, see [`valid_name`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub internal: String,
@@ -153,6 +152,8 @@ pub struct Network {
     /// The card's traffic goes to `network.pcap` in the machine's directory.
     #[serde(skip_serializing_if = "is_false")]
     pub capture: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<Forward>,
 }
 
 impl Default for Network {
@@ -160,13 +161,13 @@ impl Default for Network {
         Self {
             mode: Mode::Nat,
             nat_net: String::new(),
-            forwards: Vec::new(),
             internal: String::new(),
             tunnel_port: 0,
             tunnel_remote: String::new(),
             mac: String::new(),
             link: true,
             capture: false,
+            forwards: Vec::new(),
         }
     }
 }
