@@ -134,7 +134,8 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `the_file_reads_as_written_by_hand` | `qvirtd/src/machine.rs` | a file written by hand, without `group`, `iso`, `os`, `disk`, `cd` and `[hardware]`, reads with default hardware, one `disk.qcow2` and one empty CD drive |
 | `the_arch_of_the_file_is_the_hardware_s` | `qvirtd/src/machine.rs` | an `aarch64` machine writes `arch = "aarch64"` and no `arch` in `[hardware]`, and reads back with `Hardware::arch` = `Aarch64`; `riscv64` is refused with `unknown arch 'riscv64'`; a Pi 4 machine writes `machine = "raspi4b"`, `disk_bus = "sd"`, its card and no CD drive, and reads back with its board |
 | `config_txt_names_what_the_firmware_loads` | `qvirtd/src/raspi.rs` | Raspberry Pi OS's `config.txt` gives `kernel8.img` with `auto_initramfs`, Ubuntu's `vmlinuz` with `initrd.img`; sections of another model and `[gpio4=1]` until `[all]` are not the board's, `[pi3]` and `[pi4]` are the boards'; an empty file gives the defaults; `initramfs_2712` goes with `kernel_2712.img` |
-| `the_start_loads_what_the_card_names` | `qvirtd/src/raspi.rs` | on an SD card made in the test (an MBR and a FAT partition), Raspberry Pi OS's files give the kernel, `initramfs8`, the Pi 3's or the Pi 4's device tree by the board, and the first line of `cmdline.txt`; `os_prefix`, an initramfs `config.txt` names and a mainline device tree in `broadcom/` are found; a card with `kernel7.img` alone is refused |
+| `the_start_loads_what_the_card_names` | `qvirtd/src/raspi.rs` | on an SD card made in the test (an MBR and a FAT partition), Raspberry Pi OS's files give the kernel, `initramfs8`, the Pi 3's or the Pi 4's device tree by the board, and the first line of `cmdline.txt` after `FIRMWARE_CMDLINE`; `os_prefix`, an initramfs `config.txt` names and a mainline device tree in `broadcom/` are found; a card with `kernel7.img` alone is refused |
+| `the_pi_4_s_usb_is_turned_on` | `qvirtd/src/raspi.rs` | in a device tree made in the test, `/soc/usb@7e980000` with `status = "disabled"` gets `okay` and four NULs, the tree keeping its length; a node that is on, another path and bytes that are no tree change nothing; the Pi 4 turns that node on |
 | `a_card_without_a_fat_partition_does_not_start` | `qvirtd/src/raspi.rs` | a card without an MBR is refused with `the SD card has no partition table` |
 | `disks_and_cd_drives_survive_their_file` | `qvirtd/src/machine.rs` | a machine with one `disk.qcow2` and one empty CD drive has neither `[[disk]]` nor `[[cd]]`; a given VDI image on SATA and two CD drives (an ISO and a drivers drive) give two `[[disk]]` and two `[[cd]]`; without disks and CD drives - `disk = []` and `cd = []`; everything reads back |
 | `a_file_of_before_gets_its_drives` | `qvirtd/src/machine.rs` | a file with `iso` at the root and `[hardware] drivers = true` reads with one `disk.qcow2`, a CD drive with this ISO and a drivers drive after it; with `cd = []` there are no CD drives and `drivers` is false |
@@ -558,12 +559,36 @@ needed; the path to it below is `$ISO`.
     --tpm`, are refused with the NotOnArm text. In the window "Огляд" says "Alpine Linux (ARM
     64)", "aarch64 virt-11.1" and "QEMU_EFI.fd", the system list of the new machine form has the
     "(ARM 64)" templates after "Інший Linux", and "Екран" shows the guest.
-36. Window and daemon of different builds. Install the new packages without restarting the daemon
+36. Boards and system images. With `2026-12-16-raspios-trixie-arm64-lite.img.xz`: `qvirt
+    templates` lists `rpi3`, `rpi4` and `rpi5` with `board raspi3b` or `raspi4b` and
+    `armbian-arm64`. `qvirt create pi --os rpi4` is refused with `a board starts from an image of
+    its system: give one`, with the Alpine ISO as `--image` with `... is an ISO image`, with
+    `--memory 4096` with `a raspi4b has 2 GiB of memory and 4 processors, and no other`. `qvirt
+    create pi4 --image <it>` picks `rpi4` by the name and writes `machine = "raspi4b"`, `disk_bus
+    = "sd"`, `cd = []` and a raw `disk.img` of 8 GiB with the image's two partitions (`fdisk -l`).
+    Started, `$XDG_RUNTIME_DIR/qvirt/<uuid>/boot/` has `kernel`, `initrd` and `board.dtb`, and the
+    command line `-machine raspi4b`, `-append` with `8250.nr_uarts=1 watchdog_disarm=0
+    systemd.watchdog_sec=off` before `cmdline.txt`. The guest grows its root partition, reboots
+    once and in about five minutes asks the keyboard layout and a user: typed in by `qvirt keys` and
+    `qvirt type`, it logs in; `uname -m` is `aarch64`, `/proc/device-tree/model` "Raspberry Pi 4
+    Model B", the input devices are QEMU's USB keyboard and tablet, the card `eth0` or `usb0` by
+    its address (`cdc_ether`) with a 169.254 address, and with a connection of its own (`nmcli con
+    add type ethernet ifname eth0`) 10.0.2.15 and a ping of 10.0.2.2. The same image as `--os rpi3
+    --disk 4` gives a 4 GiB card, `-machine raspi3b -m 1024M` and `bcm2710-rpi-3-b.dtb`, and the
+    same first start. `qvirt save` of a board is refused by QEMU (`State blocked by
+    non-migratable device '1.3/usb-net'`) and the machine runs on; `qvirt stop` with `a board has
+    no power button`. In the window "Огляд" has "Плата" "Raspberry Pi 3 Model B", "Прошивка" "Ядро
+    з SD-карти", the disk on SD and the card "USB Ethernet". With
+    `Armbian_26.11.3_Uefi-arm64_trixie_current_6.18.65_minimal.img.xz`, `qvirt create arm
+    --image <it>` picks `armbian-arm64`, makes a qcow2 of 8 GiB and `efivars.qcow2`; started, the
+    guest boots UEFI to its first login setup in about two and a half minutes and takes the
+    keyboard. A board's SD card takes up to its whole size on the host.
+37. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`.
-37. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+38. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

@@ -197,7 +197,14 @@ its screen, USB and USB Ethernet: of it only the clock changes, and an SD card i
 alone`, the window's string `conflict-board`. A board has one disk, its SD card, a raw image
 (`storage::SD_CARD`, `disk.img`), and no CD drive; QEMU takes SD cards of a power of two in size,
 so the card grows to the next one (`storage::sd_size`). Its network cards are USB Ethernet
-adapters with no model to choose; it has no TPM, no guest agent channel and no power button:
+adapters with no model to choose. QEMU's `usb-net` shows the USB ids of Linux's Ethernet gadget
+(`0525:a4a2`), and systemd and NetworkManager give such a link a default connection of link-local
+addresses alone: Raspberry Pi OS gets 169.254.x.x, not NAT's 10.0.2.15. A connection of its own
+gets DHCP, `sudo nmcli con add type ethernet ifname eth0 con-name lan` (`usb0` for an address
+whose first byte has the local bit, as QVirt's `52:54:00` has). An SD card takes up to its whole
+size on the host: the guest writes it through as it grows its file system to the card. A board with a network card does not save its state: QEMU's
+`usb-net` does not migrate, and `SaveState` gets QEMU's refusal (`State blocked by non-migratable
+device`), the machine running on. It has no TPM, no guest agent channel and no power button:
 `Shutdown` refuses with `a board has no power button: shut its system down from inside, or turn
 the machine off`. How a board starts is in [02-architecture.md](02-architecture.md).
 

@@ -266,7 +266,22 @@ every name, and a file it does not have is taken without it. The device tree is 
 `device_tree` names, or the board's: the Raspberry Pi kernel's name (`bcm2710-rpi-3-b.dtb`,
 `bcm2711-rpi-4-b.dtb`), the mainline one (`bcm2837-rpi-3-b.dtb`), then `broadcom/` with it;
 `upstream_kernel=1` puts the mainline name first. The command line is the first line of
-`cmdline.txt`.
+`cmdline.txt` after what the start puts before it, as the board's firmware puts its own there
+(`FIRMWARE_CMDLINE`): `8250.nr_uarts=1`, the mini UART of the `serial0` console, and
+`watchdog_disarm=0 systemd.watchdog_sec=off`. QEMU's BCM2835 watchdog resets the board the moment
+it is started instead of when it runs out, and Raspberry Pi OS starts it twice: its initramfs
+(`scripts/init-top/rpi_wd`) opens it to disarm it unless `watchdog_disarm=0` is given, and systemd
+arms it with the `RuntimeWatchdogSec=1m` the system sets
+(`/usr/lib/systemd/system.conf.d/40-rpi-enable-watchdog.conf`). Without them the board reset
+right after udev started, at every boot. A program in the guest that opens `/dev/watchdog`
+resets the board all the same.
+
+The device tree is copied with the nodes `enabled_nodes` names turned on, as an overlay would
+(`enable_node`: `status = "disabled"` becomes "okay" in place, the value keeping its length with
+NULs after the word). The Pi 4's USB ports are on PCI Express through a VL805, which QEMU 11.1 has
+not; its DWC2 OTG port `/soc/usb@7e980000` is off unless the `dwc2` overlay turns it on, and it is
+the USB QEMU gives the board: without it the guest had no keyboard, tablet or network card. The
+Pi 3's tree has its USB on.
 
 The kernel, the initramfs and the device tree are copied to `$XDG_RUNTIME_DIR/qvirt/<uuid>/boot/`
 (`kernel`, `initrd`, `board.dtb`), 256 MiB at most a file. What stops the start, in the refusal of
