@@ -11,6 +11,7 @@ use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde_json::{Value, json};
@@ -20,6 +21,14 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot, watch};
 
 type Answer = Result<Value, String>;
+
+/// How long QEMU gets to greet a new client: a QEMU stuck in its start (an image on a network
+/// share that does not answer) greets never.
+const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long QEMU gets to answer a command. Every command the daemon sends returns at once,
+/// migrations included (they go on in the background): a QEMU that says nothing for this long
+/// hangs, and the request waiting for it gives up instead of hanging with it.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Qmp {
     writer: tokio::sync::Mutex<OwnedWriteHalf>,
@@ -43,9 +52,9 @@ impl Qmp {
         let (reader, writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
         let mut greeting = String::new();
-        reader
-            .read_line(&mut greeting)
+        tokio::time::timeout(GREETING_TIMEOUT, reader.read_line(&mut greeting))
             .await
+            .map_err(|_| "QEMU does not greet on its monitor".to_owned())?
             .map_err(|error| format!("no QMP greeting: {error}"))?;
         if !greeting.contains("\"QMP\"") {
             return Err(format!("not a QMP greeting: {}", greeting.trim()));
@@ -72,8 +81,11 @@ impl Qmp {
     /// QEMU answered with an error, or the connection is gone.
     pub async fn execute(&self, command: &str, arguments: Option<Value>) -> Answer {
         let (id, line, answer) = self.prepare(command, arguments);
-        let written = self.writer.lock().await.write_all(line.as_bytes()).await;
-        self.finish(id, written, answer).await
+        let exchanged = async {
+            let written = self.writer.lock().await.write_all(line.as_bytes()).await;
+            self.finish(id, written, answer).await
+        };
+        self.within(id, command, exchanged).await
     }
 
     /// Runs a command with a file descriptor passed alongside, as `getfd` wants it.
@@ -88,11 +100,23 @@ impl Qmp {
         fd: BorrowedFd<'_>,
     ) -> Answer {
         let (id, line, answer) = self.prepare(command, arguments);
-        let writer = self.writer.lock().await;
-        let stream: &UnixStream = AsRef::<UnixStream>::as_ref(&*writer);
-        let written = send_with_fd(stream, line.as_bytes(), fd).await;
-        drop(writer);
-        self.finish(id, written, answer).await
+        let exchanged = async {
+            let writer = self.writer.lock().await;
+            let stream: &UnixStream = AsRef::<UnixStream>::as_ref(&*writer);
+            let written = send_with_fd(stream, line.as_bytes(), fd).await;
+            drop(writer);
+            self.finish(id, written, answer).await
+        };
+        self.within(id, command, exchanged).await
+    }
+
+    /// The command's exchange, given up after [`COMMAND_TIMEOUT`]. An answer that comes later
+    /// finds nobody waiting and is dropped.
+    async fn within(&self, id: u64, command: &str, exchanged: impl Future<Output = Answer>) -> Answer {
+        tokio::time::timeout(COMMAND_TIMEOUT, exchanged).await.unwrap_or_else(|_| {
+            lock(&self.pending).remove(&id);
+            Err(format!("QEMU did not answer {command} in {} s", COMMAND_TIMEOUT.as_secs()))
+        })
     }
 
     /// The names of QEMU's events (`STOP`, `RESUME`, ...), every one since the connection was

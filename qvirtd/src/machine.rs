@@ -232,6 +232,34 @@ pub struct Dirs {
 }
 
 impl Dirs {
+    /// Makes `~/.qvirt` readable by its owner alone: it holds the guests' disks, memory and
+    /// recorded traffic. A directory made before, with the umask's mode, is narrowed too.
+    ///
+    /// # Errors
+    ///
+    /// The directory cannot be made or its mode changed.
+    pub fn prepare(&self) -> Result<(), String> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let Some(root) = self.machines.parent() else {
+            return Ok(());
+        };
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)
+            .map_err(|error| format!("cannot create {}: {error}", root.display()))?;
+        let mode = std::fs::metadata(root)
+            .map_err(|error| format!("cannot read {}: {error}", root.display()))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode & 0o700))
+                .map_err(|error| format!("cannot narrow the mode of {}: {error}", root.display()))?;
+            tracing::info!("{} is readable by its owner alone now", root.display());
+        }
+        Ok(())
+    }
+
     /// # Errors
     ///
     /// `HOME` or `XDG_RUNTIME_DIR` is not set.
@@ -312,14 +340,22 @@ impl Dirs {
         self.runtime(uuid).join("swtpm.sock")
     }
 
+    /// The machine in the directory `uuid`. Its directory's name is its uuid: a file that says
+    /// another one - a directory copied by hand - is no machine, as every request to it would go
+    /// to the machine it was copied from.
+    ///
     /// # Errors
     ///
-    /// The file cannot be read or is not a machine.
+    /// The file cannot be read, is not a machine, or names another uuid.
     pub fn load(&self, uuid: &str) -> Result<Machine, String> {
         let path = self.machine(uuid).join(CONFIG);
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        Machine::from_toml(&text).map_err(|error| format!("{}: {error}", path.display()))
+        let machine = Machine::from_toml(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        if machine.uuid != uuid {
+            return Err(format!("{}: the file is of machine {}, not of the directory it is in", path.display(), machine.uuid));
+        }
+        Ok(machine)
     }
 
     /// Writes the machine's `machine.toml` whole: a new file renamed over the old one, so a
@@ -346,6 +382,8 @@ impl Dirs {
             .filter_map(Result::ok)
             .filter_map(|entry| {
                 let uuid = entry.file_name().into_string().ok()?;
+                // A directory that is not named by a uuid is nothing of QVirt's.
+                uuid::Uuid::parse_str(&uuid).ok()?;
                 self.load(&uuid)
                     .inspect_err(|error| tracing::warn!("machine left out: {error}"))
                     .ok()
@@ -366,7 +404,7 @@ mod tests {
     use qvirt_lib::hardware::{DiskBus, Firmware as Boot, Hardware, Nic};
     use qvirt_lib::storage::{Cd, Disk, Format};
 
-    use super::{Firmware, Machine, new_disk_file, valid_name};
+    use super::{CONFIG, Dirs, Firmware, Machine, new_disk_file, valid_name};
 
     fn machine(iso: Option<&str>) -> Machine {
         Machine {
@@ -476,6 +514,26 @@ mod tests {
         let text = text.replace("iso = \"/home/u/w10.iso\"", "cd = []");
         let machine = Machine::from_toml(&text).unwrap();
         assert!(machine.cds.is_empty() && !machine.hardware.drivers);
+    }
+
+    #[test]
+    fn a_machine_is_the_directory_it_is_in() {
+        let root = std::env::temp_dir().join(format!("qvirt-dirs-{}", std::process::id()));
+        let dirs = Dirs { machines: root.join("machines"), runtime: root.join("run"), drivers: root.join("drivers") };
+        let original = machine(None);
+        std::fs::create_dir_all(dirs.machine(&original.uuid)).unwrap();
+        dirs.save(&original).unwrap();
+        // A copy by hand carries the original's uuid; a stray directory is no machine at all.
+        let copy = "6b1d2c3e-0000-4000-8000-000000000001";
+        std::fs::create_dir_all(dirs.machine(copy)).unwrap();
+        std::fs::copy(dirs.machine(&original.uuid).join(CONFIG), dirs.machine(copy).join(CONFIG)).unwrap();
+        std::fs::create_dir_all(dirs.machines.join("backup")).unwrap();
+        std::fs::copy(dirs.machine(&original.uuid).join(CONFIG), dirs.machines.join("backup").join(CONFIG)).unwrap();
+
+        assert_eq!(dirs.load_all(), std::slice::from_ref(&original));
+        assert_eq!(dirs.load(&original.uuid), Ok(original));
+        assert!(dirs.load(copy).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

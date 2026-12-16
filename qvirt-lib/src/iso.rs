@@ -21,12 +21,14 @@ pub fn volume_label(path: &Path) -> Option<String> {
 }
 
 /// The label in the first bytes of a volume descriptor: type 1 (primary), `CD001`, and the
-/// volume identifier at 40..72, padded with spaces.
+/// volume identifier at 40..72, padded with spaces. Control characters are dropped: the image's
+/// maker wrote them, and a terminal the label is printed to would act on them.
 fn label_of(descriptor: &[u8; 72]) -> Option<String> {
     if descriptor[0] != 1 || &descriptor[1..6] != b"CD001" {
         return None;
     }
-    let label = String::from_utf8_lossy(&descriptor[40..72]).trim().to_owned();
+    let label: String = String::from_utf8_lossy(&descriptor[40..72]).chars().filter(|c| !c.is_control()).collect();
+    let label = label.trim().to_owned();
     (!label.is_empty()).then_some(label)
 }
 
@@ -50,6 +52,11 @@ mod tests {
         image[at + 40..at + 72].copy_from_slice(&label);
         std::fs::File::create(&path).unwrap().write_all(&image).unwrap();
         assert_eq!(volume_label(&path).as_deref(), Some("ARCH_202512"));
+
+        // A label with an escape sequence in it.
+        image[at + 40..at + 72].copy_from_slice(b"WIN\x1b[2JDOWS                     ");
+        std::fs::write(&path, &image).unwrap();
+        assert_eq!(volume_label(&path).as_deref(), Some("WIN[2JDOWS"));
 
         // Not ISO 9660, and too short.
         image[at + 1] = b'X';

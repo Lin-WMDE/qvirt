@@ -19,6 +19,10 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a command gets once the agent answered the sync.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the agent gets to refuse a command it does not answer when it takes it.
+const REFUSAL_TIMEOUT: Duration = Duration::from_secs(1);
+/// The longest answer taken: the guest writes it, and the daemon's memory is not the guest's.
+const MAX_LINE: u64 = 1 << 20;
 /// What the agent writes before its answer to `guest-sync-delimited`.
 const DELIMITER: u8 = 0xFF;
 
@@ -78,13 +82,19 @@ impl Agent {
         answer(&line)
     }
 
-    /// Sends a command the agent does not answer when it succeeds: `guest-shutdown`.
+    /// Sends a command the agent does not answer when it succeeds: `guest-shutdown`. An agent
+    /// that refuses it - a guest that keeps the command from it - says so at once; silence, or the
+    /// channel closing as the guest goes down, is the command taken.
     ///
     /// # Errors
     ///
-    /// The channel is gone.
+    /// The channel is gone, or the agent refused the command.
     pub async fn send_only(&mut self, command: &str, arguments: Option<Value>) -> Result<(), String> {
-        self.send(&request(command, arguments)).await
+        self.send(&request(command, arguments)).await?;
+        match tokio::time::timeout(REFUSAL_TIMEOUT, self.read_line()).await {
+            Ok(Ok(line)) => answer(&line).map(drop),
+            Ok(Err(_)) | Err(_) => Ok(()),
+        }
     }
 
     async fn send(&mut self, request: &Value) -> Result<(), String> {
@@ -98,8 +108,9 @@ impl Agent {
 
     async fn read_line(&mut self) -> Result<String, String> {
         let mut line = String::new();
-        match self.reader.read_line(&mut line).await {
+        match (&mut self.reader).take(MAX_LINE).read_line(&mut line).await {
             Ok(0) => Err("the guest agent's channel closed".to_owned()),
+            Ok(_) if !line.ends_with('\n') => Err("the guest agent's answer is too long".to_owned()),
             Ok(_) => Ok(line),
             Err(error) => Err(format!("guest agent: {error}")),
         }
@@ -142,6 +153,12 @@ fn answer(line: &str) -> Result<Value, String> {
     Err(format!("guest agent: {description}"))
 }
 
+/// Text the guest wrote, fit to show: no control characters, which a terminal would act on, and
+/// no more than `max` characters.
+pub fn printable(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
 /// The guest's addresses from `guest-network-get-interfaces`: IPv4 first, then IPv6, each once,
 /// without loopback and link-local ones, which say nothing about where the guest is.
 pub fn addresses(interfaces: &Value) -> Vec<String> {
@@ -172,7 +189,13 @@ pub fn addresses(interfaces: &Value) -> Vec<String> {
 mod tests {
     use serde_json::json;
 
-    use super::{addresses, answer, synced};
+    use super::{addresses, answer, printable, synced};
+
+    #[test]
+    fn what_the_guest_wrote_loses_its_control_characters() {
+        assert_eq!(printable("alp\u{1b}]0;owned\u{7}ine\n", 255), "alp]0;ownedine");
+        assert_eq!(printable("abcdef", 3), "abc");
+    }
 
     #[test]
     fn only_the_answer_to_this_sync_counts() {

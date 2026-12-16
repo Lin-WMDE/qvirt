@@ -46,6 +46,10 @@ async fn main() -> ExitCode {
 
 async fn serve() -> Result<(), String> {
     let dirs = machine::Dirs::from_env()?;
+    // The machines go on without it; a disk or a state readable by others is only logged.
+    if let Err(error) = dirs.prepare() {
+        tracing::warn!("{error}");
+    }
     let conn = zbus::connection::Builder::session()
         .build()
         .await
