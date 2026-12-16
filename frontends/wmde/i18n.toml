@@ -1,8 +1,7 @@
 fallback_language = "en"
 
 [fluent]
-assets_dir = "./i18n"
-# Named outright: the macros take the domain from the crate's manifest, cannot read one whose
-# version comes from the workspace, and fall back to the hyphenated package name, wmde-qvirt.
-# The stack names its files wmde_<crate>.ftl.
-domain = "wmde_qvirt"
+# The interface text is qvirt-ui's, one for every frontend. qvirt_ui::fl! is expanded here, and
+# the macro checks the message ids against the files this names.
+assets_dir = "../../qvirt-ui/i18n"
+domain = "qvirt_ui"

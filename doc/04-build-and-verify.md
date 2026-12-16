@@ -18,8 +18,8 @@ equals the version in the root `Cargo.toml`.
 | `build-release` | the same with `--release`; the default recipe |
 | `build-core` | `cargo build -p qvirtd -p qvirt -p qvirt-mcp` |
 | `build-window` | `patch-libcosmic`, then `cargo build --manifest-path frontends/wmde/Cargo.toml --config <table>` |
-| `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp`: without the window, so as not to build the whole toolkit in the debug profile |
-| `test-window` | window tests (the "Налаштування" form) with libcosmic substituted |
+| `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp -p qvirt-ui`: without the window, so as not to build the whole toolkit in the debug profile; the Settings form's tests are `qvirt-ui`'s |
+| `test-window` | the window built with its tests, libcosmic substituted |
 | `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
 | `check-window` | the same for the window, with libcosmic substituted |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
@@ -59,9 +59,10 @@ The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check 
 ## Tests
 
 The tests need neither the bus nor QEMU; the switch test binds sockets in a temporary directory,
-`a_new_disk_takes_a_free_name` writes a file into a temporary directory. The window tests
-(`frontends/wmde/src/settings.rs`, `frontends/wmde/src/console.rs`) are not run by `just test`;
-`just test-window` runs them.
+`a_new_disk_takes_a_free_name` writes a file into a temporary directory. What the graphical
+frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
+the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
+lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests.
 
 | Test | Where | What it holds |
 |---|---|---|
@@ -140,13 +141,13 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
 | `a_card_on_the_machine_model_follows_it_when_it_changes` | `qvirtd/src/manager.rs` | `follow_machine_model`: a card with the old or the new machine model loses its own model, a card with its own model keeps it |
-| `the_agent_switches_go_alone` | `frontends/wmde/src/settings.rs` | either agent switch changed alone gives `MachineChanges` with only `agent_shutdown` or `sync_time`; `reset` leaves the form clean |
-| `a_board_has_its_own_devices` | `frontends/wmde/src/settings.rs` | the form of a `raspi4b` machine has the board, its first disk the bus `sd` alone, an Add menu of a network card only, no video and USB devices, and no changes untouched |
-| `an_arm_machine_keeps_its_disks_on_virtio` | `frontends/wmde/src/settings.rs` | the form of an `aarch64` machine offers only VirtIO for the first disk and makes no changes untouched; VGA gives `Invalid::Conflict(NotOnArm)`, the Add menu has no TPM; an x86 machine's first disk takes every bus |
-| `only_what_differs_is_sent` | `frontends/wmde/src/settings.rs` | a form without edits gives an empty `MachineChanges`; edits of the name (trimmed), group, icon, memory and image go alone, the image as `cds` with all CD drives; `reset` returns the form |
-| `a_disk_does_not_shrink_and_uefi_needs_no_ide` | `frontends/wmde/src/settings.rs` | a disk smaller than the current one gives `Invalid::Shrink`, a larger one gives `disks` with the new size in bytes; IDE on the first disk with UEFI gives `Invalid::Conflict`; a non-number gives `Invalid::Number` |
-| `disks_and_drives_come_and_go_in_the_fields` | `frontends/wmde/src/settings.rs` | `addable` - disk, image, CD drive, card, TPM; a new disk goes without a file, with 16 GiB on the machine's bus, a given image with a path, without a size, read-only; a CD drive becomes a drivers drive; `bus_choices` of a second disk - virtio and SATA; a first disk on SATA does not take "read-only"; BIOS and IDE on the first disk move a SATA disk to IDE; two IDE disks and three CD drives give `Invalid::Storage`; without disks and CD drives empty `disks` and `cds` go, the machine's bus stays |
-| `the_boot_order_goes_with_the_devices` | `frontends/wmde/src/settings.rs` | default rows: the disk and the CD drive boot, the card does not; the card up, the disk cleared - `cds` and `networks` go with places 2 and 1, no `disks`; the default order - nothing changes; no devices at all - `Invalid::Boot` and rows without checkboxes; the first disk removed - the order shifts and is the default again |
+| `the_agent_switches_go_alone` | `qvirt-ui/src/settings.rs` | either agent switch changed alone gives `MachineChanges` with only `agent_shutdown` or `sync_time`; `reset` leaves the form clean |
+| `a_board_has_its_own_devices` | `qvirt-ui/src/settings.rs` | the form of a `raspi4b` machine has the board, its first disk the bus `sd` alone, an Add menu of a network card only, no video and USB devices, and no changes untouched |
+| `an_arm_machine_keeps_its_disks_on_virtio` | `qvirt-ui/src/settings.rs` | the form of an `aarch64` machine offers only VirtIO for the first disk and makes no changes untouched; VGA gives `Invalid::Conflict(NotOnArm)`, the Add menu has no TPM; an x86 machine's first disk takes every bus |
+| `only_what_differs_is_sent` | `qvirt-ui/src/settings.rs` | a form without edits gives an empty `MachineChanges`; edits of the name (trimmed), group, icon, memory and image go alone, the image as `cds` with all CD drives; `reset` returns the form |
+| `a_disk_does_not_shrink_and_uefi_needs_no_ide` | `qvirt-ui/src/settings.rs` | a disk smaller than the current one gives `Invalid::Shrink`, a larger one gives `disks` with the new size in bytes; IDE on the first disk with UEFI gives `Invalid::Conflict`; a non-number gives `Invalid::Number` |
+| `disks_and_drives_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | `addable` - disk, image, CD drive, card, TPM; a new disk goes without a file, with 16 GiB on the machine's bus, a given image with a path, without a size, read-only; a CD drive becomes a drivers drive; `bus_choices` of a second disk - virtio and SATA; a first disk on SATA does not take "read-only"; BIOS and IDE on the first disk move a SATA disk to IDE; two IDE disks and three CD drives give `Invalid::Storage`; without disks and CD drives empty `disks` and `cds` go, the machine's bus stays |
+| `the_boot_order_goes_with_the_devices` | `qvirt-ui/src/settings.rs` | default rows: the disk and the CD drive boot, the card does not; the card up, the disk cleared - `cds` and `networks` go with places 2 and 1, no `disks`; the default order - nothing changes; no devices at all - `Invalid::Boot` and rows without checkboxes; the first disk removed - the order shifts and is the default again |
 | `a_machine_with_an_iso_under_kvm` | `qvirtd/src/qemu.rs` | the whole QEMU command line for default hardware: KVM, firmware, disk, ISO, CD drive `id=cdrom`, devices, guest agent channel, display, QMP, `-pidfile`, no `-incoming` |
 | `a_board_starts_its_card_s_kernel_with_its_own_devices` | `qvirtd/src/qemu.rs` | a `rpi4` machine on a host with KVM: `-machine raspi4b`, `-accel tcg` and no `-cpu`, `-smp 4 -m 2048M`, `-kernel`, `-initrd`, `-dtb` and `-append` from `raspi::Boot`, the card as `-drive if=sd,...,node-name=disk`, and `usb-kbd`, `usb-tablet` and `usb-net` alone: no `-blockdev`, no `-chardev` |
 | `an_arm_machine_is_virt_with_its_own_devices` | `qvirtd/src/qemu.rs` | an `alpine-arm64` machine with TPM: `-machine virt-11.1` with the firmware, `-accel tcg -cpu max`, and the whole device list: `virtio-blk-pci`, `virtio-scsi-pci`, `scsi-cd` on `scsi-id=0`, `virtio-net-pci`, `virtio-gpu-pci`, `qemu-xhci`, `usb-tablet`, `usb-kbd`, `tpm-tis-device`, the agent's channel; without CD drives no `virtio-scsi-pci` |
@@ -164,7 +165,10 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `resident_memory_is_read_in_kib` | `qvirtd/src/proc.rs` | `resident_bytes` converts `VmRSS` from KiB to bytes, without the line - `None` |
 | `disk_totals_sum_every_drive` | `qvirtd/src/proc.rs` | `disk_totals` sums all devices, without `stats` - skipped, not an array - zeros |
 | `drives_are_told_apart_by_node_name_and_device_id` | `qvirtd/src/proc.rs` | `drive_activity`: a disk by node name, CD drives by `qdev` and with a foreign node name, firmware dropped, order `disk`, `cd`, `drivers`; disks `disk` and `disk2` are summed into `disk`, CD drives `cdrom` and `cdrom1` into `cd`, the node `disk-file` is not counted; an empty CD drive without `stats` gives zeros; not an array gives empty |
-| `a_drive_is_busy_when_its_counts_moved` | `frontends/wmde/src/console.rs` | `drives_after`: the first reading lights nothing, a shift in `writes` lights the drive, a drive without a previous reading does not light |
+| `a_machine_s_buses_are_the_first_of_all` | `qvirt-ui/src/fields.rs` | `MACHINE_BUSES` is `DiskBus::ALL` without its last, `sd`, so a position in it is one in `DiskBus::ALL` |
+| `sizes_scale_as_the_stack_prints_them` | `qvirt-ui/src/units.rs` | bytes below 1000 whole, then KB in tenths; 999.5 KB is 1.0 MB, no "1000 KB"; 100 KB whole; the last unit is TB; a comma when the locale says so |
+| `the_numeric_locale_names_the_decimal_sign` | `qvirt-ui/src/units.rs` | `uk_UA.UTF-8` and `de_DE@euro` write a comma, `en_US.UTF-8`, `C` and `POSIX` a point |
+| `a_drive_is_busy_when_its_counts_moved` | `qvirt-ui/src/drives.rs` | `drives_after`: the first reading lights nothing, a shift in `writes` lights the drive, a drive without a previous reading does not light |
 | `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
 | `forwards_read_as_the_command_line_writes_them` | `qvirt-lib/src/network.rs` | `Forward::parse`: TCP and `127.0.0.1` by default, `hostfwd` and `host_side`, refusal without a port, with a foreign protocol, a zero port or a name instead of an address; `clashes` - the same protocol and port |
 | `a_nat_network_leaves_room_for_the_dhcp_addresses` | `qvirt-lib/src/network.rs` | `parse_net`: N from 8 to 27, host bits zero; `guest_address` is `.15` |
@@ -178,8 +182,8 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `a_frame_goes_to_every_other_member_and_a_gone_one_leaves` | `qvirtd/src/hub.rs` | the switch on real sockets: a member joins with its first frame, a frame goes to all the others and does not return, a member with a removed socket leaves, the rest keep receiving |
 | `set_takes_the_network` | `qvirt-cli/src/main.rs` | the network keys of `set`: `--network`, `default` and `auto`, `--forward`, `--no-forward` with and without a protocol, `--tunnel`; refusal on an unknown mode and on an unparsable forward and tunnel; the `network` command; `--no-sync-time` with `--agent-shutdown`, `--clock localtime` with `--no-hyperv` |
 | `forward_edits_go_onto_the_list_the_machine_has` | `qvirt-cli/src/main.rs` | `ForwardEdits::apply`: a new rule on a taken port replaces the old one, `--no-forward` removes its own, a rule of another protocol stays, `--no-forwards` clears |
-| `optional_devices_come_and_go_in_the_fields` | `frontends/wmde/src/settings.rs` | `devices`: memory, processors, `Disk(0)`, `Cd(0)`, card, video, USB; `add` of TPM and a second card (NAT, machine model, its own MAC address) gives `tpm` and two cards in `networks`, TPM disappears from `addable`; the first card goes - the second moves up with its old address; without cards `networks` is empty; the video card is not removable |
-| `the_network_sends_what_differs_and_checks_it` | `frontends/wmde/src/settings.rs` | the card form: a new rule without ports gives `Invalid::Network`; a rule and the cable go into `networks` as a whole list; a second rule on a port is rejected; an internal network without a name is rejected, with a name the mode, name, model and MAC address go as typed |
+| `optional_devices_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | `devices`: memory, processors, `Disk(0)`, `Cd(0)`, card, video, USB; `add` of TPM and a second card (NAT, machine model, its own MAC address) gives `tpm` and two cards in `networks`, TPM disappears from `addable`; the first card goes - the second moves up with its old address; without cards `networks` is empty; the video card is not removable |
+| `the_network_sends_what_differs_and_checks_it` | `qvirt-ui/src/settings.rs` | the card form: a new rule without ports gives `Invalid::Network`; a rule and the cable go into `networks` as a whole list; a second rule on a port is rejected; an internal network without a name is rejected, with a name the mode, name, model and MAC address go as typed |
 | `without_kvm_and_without_an_iso` | `qvirtd/src/qemu.rs` | without KVM - `tcg` and `-cpu max`; without an ISO the CD drive `ide-cd,id=cdrom,bootindex=2` exists and is empty, the nodes `cd-file` and `drive=cd` are absent |
 | `commas_in_values_are_doubled` | `qvirtd/src/qemu.rs` | `escape` doubles a comma |
 | `aliases_resolve_to_versioned_types` | `qvirtd/src/qemu.rs` | `resolve_alias` finds the versioned type in the output of `-machine help` |

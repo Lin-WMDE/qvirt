@@ -103,6 +103,7 @@ impl DiskFields {
     }
 
     /// The image's file name; none for a disk to be made.
+    #[must_use]
     pub fn file_name(&self) -> Option<String> {
         (!self.file.is_empty()).then(|| Path::new(&self.file).file_name().map_or_else(|| self.file.clone(), |name| name.to_string_lossy().into_owned()))
     }
@@ -320,6 +321,7 @@ pub enum Device {
 impl Device {
     /// A device the machine may have or not: the disks, the CD drives, the network cards, the
     /// TPM; it always has the others.
+    #[must_use]
     pub fn optional(self) -> bool {
         matches!(self, Device::Disk(_) | Device::Cd(_) | Device::Network(_) | Device::Tpm)
     }
@@ -464,6 +466,7 @@ impl SettingsForm {
 
     /// The devices the machine boots from, in order, as the fields have them; none while every
     /// switch is off.
+    #[must_use]
     pub fn boot_order(&self) -> Vec<BootDevice> {
         match &self.boot {
             Some(order) => order.clone(),
@@ -531,6 +534,7 @@ impl SettingsForm {
 
     /// The hardware as the fields have it: the machine's bus is the first disk's, `drivers` says
     /// whether a CD drive is the drivers drive.
+    #[must_use]
     pub fn effective_hardware(&self) -> Hardware {
         Hardware {
             disk_bus: self.disks.first().map_or(self.hardware.disk_bus, |disk| disk.bus),
@@ -541,6 +545,7 @@ impl SettingsForm {
 
     /// The buses disk `index` may be on: the first any, as the machine's bus is its; another
     /// virtio or the controller the machine has. An ARM machine's disks are all on virtio.
+    #[must_use]
     pub fn bus_choices(&self, index: usize) -> Vec<DiskBus> {
         let controller = storage::controller(&self.effective_hardware());
         if matches!(controller, DiskBus::Virtio | DiskBus::Sd) {
@@ -598,6 +603,10 @@ impl SettingsForm {
 
     /// What differs from the machine, or why the fields cannot go as they are. Nothing that
     /// differs is an empty set of changes.
+    ///
+    /// # Errors
+    ///
+    /// The [`Invalid`] that keeps the fields from going to the daemon.
     pub fn changes(&self) -> Result<MachineChanges, Invalid> {
         let number = |text: &str| text.trim().parse::<u32>().ok().filter(|n| *n > 0).ok_or(Invalid::Number);
         let machine = &self.machine;
@@ -728,6 +737,7 @@ impl SettingsForm {
             .collect()
     }
 
+    #[must_use]
     pub fn has(&self, device: Device) -> bool {
         match device {
             Device::Disk(index) => index < self.disks.len(),
@@ -742,6 +752,7 @@ impl SettingsForm {
 
     /// What the Add menu offers, in its order: a new disk and an image while there are fewer
     /// disks than `MAX_DISKS`, a CD drive, a network card, the TPM while there is none.
+    #[must_use]
     pub fn addable(&self) -> Vec<NewDevice> {
         let mut addable = Vec::new();
         // A board has its SD card and no other drive, and no TPM.
@@ -861,6 +872,7 @@ impl SettingsForm {
     }
 
     /// Some field differs from the machine.
+    #[must_use]
     pub fn dirty(&self) -> bool {
         self.changes().map_or(true, |changes| changes != MachineChanges::default())
     }

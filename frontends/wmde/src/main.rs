@@ -9,11 +9,13 @@
 mod console;
 mod create;
 mod fields;
-mod localize;
 mod monitor;
 mod names;
-mod settings;
 mod view;
+
+// The interface text and the settings form are the frontends' shared ones.
+use qvirt_ui::sections::{Outdated, Section};
+use qvirt_ui::{fl, settings};
 
 use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
@@ -40,7 +42,7 @@ use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerPr
 use crate::console::Console;
 use crate::create::Form;
 use crate::monitor::Monitor;
-use crate::settings::SettingsForm;
+use qvirt_ui::settings::SettingsForm;
 
 /// Matches the basename of `res/fun.wmde.QVirt.desktop` and its `Icon=`: the toolkit hands
 /// this out as the Wayland app id, and that is the only thing tying a window to its entry and
@@ -74,49 +76,6 @@ pub struct Opened(Arc<Display>);
 impl std::fmt::Debug for Opened {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Display")
-    }
-}
-
-/// The sections of a machine, the tabs over the content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
-    Overview,
-    Screen,
-    Log,
-    Settings,
-    /// The machine's devices, one at a time.
-    Hardware,
-}
-
-impl Section {
-    /// Left to right.
-    pub const ALL: [Section; 5] = [Section::Overview, Section::Screen, Section::Log, Section::Settings, Section::Hardware];
-
-    fn name(self) -> String {
-        match self {
-            Section::Overview => fl!("section-overview"),
-            Section::Screen => fl!("section-screen"),
-            Section::Log => fl!("section-log"),
-            Section::Settings => fl!("section-settings"),
-            Section::Hardware => fl!("section-hardware"),
-        }
-    }
-}
-
-/// Which side of a window and a daemon of different builds is behind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outdated {
-    /// An update replaced this window's program on disk.
-    Window,
-    /// The daemon still runs a program an update replaced.
-    Daemon,
-}
-
-impl Outdated {
-    /// This window when its own program was replaced on disk, else the daemon.
-    fn side() -> Self {
-        let replaced = std::fs::read_link("/proc/self/exe").is_ok_and(|path| path.to_string_lossy().ends_with(" (deleted)"));
-        if replaced { Self::Window } else { Self::Daemon }
     }
 }
 
@@ -443,7 +402,7 @@ impl App {
             Some(machine) => fl!(
                 "window-title",
                 name = machine.name.clone(),
-                state = state_name(machine.state())
+                state = qvirt_ui::text::state_name(machine.state())
             ),
             None => fl!("app-title"),
         };
@@ -1515,17 +1474,6 @@ fn choose_file(title: String, done: impl FnOnce(Option<PathBuf>) -> Message + Se
     })
 }
 
-/// The name of a state as the window shows it; a state this window does not know yet is
-/// `unknown`.
-pub(crate) fn state_name(state: Option<State>) -> String {
-    match state {
-        Some(State::Running) => fl!("state-running"),
-        Some(State::Paused) => fl!("state-paused"),
-        Some(State::Saved) => fl!("state-saved"),
-        Some(State::Stopped) => fl!("state-stopped"),
-        None => fl!("unknown"),
-    }
-}
 
 /// `Changed` on every `StateChanged` and `MachinesChanged` of the daemon, `DriversChanged` on its
 /// `DriversChanged`.
@@ -1559,7 +1507,7 @@ fn main() -> cosmic::iced::Result {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    localize::localize();
+    qvirt_ui::localize::localize();
 
     let settings = Settings::default()
         .size(Size::new(1280.0, 800.0))

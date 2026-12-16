@@ -52,8 +52,9 @@ check() {
   cd "$srcdir/$pkgbase"
   # Everything but the window: the QEMU command line, the firmware choice, the machine file,
   # groups and the order the list shows them in, the frame buffer, the key table, the command
-  # line's arguments, the MCP server's tools and limits, and that the daemon and its clients
-  # agree on the bus name, the object path and the interface.
+  # line's arguments, the MCP server's tools and limits, that the daemon and its clients agree
+  # on the bus name, the object path and the interface, and what the graphical frontends share
+  # (qvirt-ui): the settings form, the hardware rows, sizes and the drive lights.
   just test
 }
 

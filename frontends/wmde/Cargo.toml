@@ -17,17 +17,18 @@ license = "GPL-3.0-only"
 [dependencies]
 # The library takes its version and dependencies from the root workspace, its own.
 qvirt-lib = { path = "../../qvirt-lib", features = ["display"] }
+# What the graphical frontends share: the interface text, names, sizes, the forms.
+qvirt-ui = { path = "../../qvirt-ui" }
 # The versions the rest of the WMDE stack already resolves to, so its shared target cache is
 # reused; the same as the root's.
 zbus = { version = "6.2.1", default-features = false, features = ["tokio", "proxy"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
-# Interface text. Ukrainian and English only - the stack has no Russian locale, and the
-# build gate in build-packages.sh fails if an i18n/ru* directory appears.
+# The interface text is qvirt-ui's; qvirt_ui::fl! expands to these crates' macros here, which
+# check the message ids against the files i18n.toml names.
 i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
 i18n-embed-fl = "0.10"
-rust-embed = "8.11.0"
 # The saved machine's screenshot comes as PNG; the toolkit already builds this crate with it.
 image = { version = "0.25", default-features = false, features = ["png"] }
 
