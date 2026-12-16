@@ -100,9 +100,7 @@ The grab (`App::capture`) gives the screen the focus and calls `gdk::Toplevel::i
 with the press: under X11 GDK grabs the keyboard, so the window manager's shortcuts (Alt+Tab,
 Alt+F4) go to the guest too; under Wayland it asks the compositor through
 `keyboard-shortcuts-inhibit`, and a compositor without it keeps its own shortcuts while every other
-key still goes to the guest. Under XWayland the X11 grab holds the X server's keys only: the Wayland
-compositor's shortcuts stay the compositor's. The hint under the screen is then
-`screen-hint-captured`.
+key still goes to the guest. The hint under the screen is then `screen-hint-captured`.
 
 A key controller of the whole window, in the capture phase, takes every key while the keyboard is
 grabbed and stops it there: no focus moves and no shortcut of the window fires. GDK's hardware key
@@ -129,11 +127,11 @@ carries; it needs no libcosmic.
 
 On the VM, with the packages installed and the machines of the general verification
 ([04-build-and-verify.md](04-build-and-verify.md)) made, run once in the user's Wayland session and
-once on an X server of its own, as a desktop on X11 has: `Xvfb :5` with a window manager
-(`openbox`), `DISPLAY=:5 GDK_BACKEND=x11 qvirt-gtk`, input through `xdotool` and pictures through
-`import -window root`. `GDK_BACKEND=x11` in the WMDE session goes through XWayland, which there
-gives the X11 window a pointer leave right after every enter, so its clicks are lost: no test of
-X11 there.
+once under X11: with `GDK_BACKEND=x11` in the same session, through XWayland, or on an X server of
+its own as a desktop on X11 has - `Xvfb :5` with a window manager (`openbox`),
+`DISPLAY=:5 GDK_BACKEND=x11 qvirt-gtk`, input through `xdotool` and pictures through
+`import -window root`. A pointer driven by `ydotool` goes by relative steps: `mousemove -a` jumps
+to a corner and back, and the window takes it for a leave and loses the click.
 
 1. `qvirt-gtk`: the list as in the WMDE window - `solo` at the top without a heading, then "Тест"
    with `alpine` and "Тест/Linux" with `spare`; the title follows the selection,
