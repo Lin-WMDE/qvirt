@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Arch, Clock, DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::network::{Mode, Network, parse_remote};
 use qvirt_lib::boot::{self, BootDevice};
 use qvirt_lib::storage::{self, Cd, Place};
@@ -50,9 +50,14 @@ pub struct Host<'a> {
 /// with no image too, empty, so that an image can go in while the machine runs; so is the
 /// drivers drive until the image is downloaded. Every machine has the guest agent's channel: a guest with an agent finds it, a
 /// guest without one never opens it.
+///
+/// An ARM machine (`virt`) has neither AHCI nor IDE nor PS/2: its CD drives are `scsi-cd` on a
+/// virtio-scsi controller, its screen `virtio-gpu-pci`, and a USB keyboard joins the tablet; its
+/// TPM is `tpm-tis-device`. An x86 machine's command line is the same as before there was ARM.
 #[allow(clippy::too_many_lines)] // one device after another, in the order QEMU gets them
 pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     let hardware = machine.hardware;
+    let arm = hardware.arch == Arch::Aarch64;
     let secure_boot = hardware.firmware == Firmware::UefiSecureBoot;
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|item| (*item).to_owned()));
@@ -148,6 +153,10 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     if !machine.disks.is_empty() {
         disk(&mut args, 0);
     }
+    if arm && !machine.cds.is_empty() {
+        args.extend(["-device".to_owned(), "virtio-scsi-pci,id=scsi".to_owned()]);
+    }
+    let cd_device = if arm { "scsi-cd" } else { "ide-cd" };
     for (index, cd) in machine.cds.iter().enumerate() {
         let id = cd_id(&machine.cds, index);
         let (file_node, medium) = cd_nodes(&machine.cds, index);
@@ -167,7 +176,7 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         }
         let boot = boot_index(BootDevice::Cd(index));
         let at = place(cd_places.get(index).copied());
-        args.extend(["-device".to_owned(), format!("ide-cd,id={id}{drive}{at}{boot}")]);
+        args.extend(["-device".to_owned(), format!("{cd_device},id={id}{drive}{at}{boot}")]);
     }
     for index in 1..machine.disks.len() {
         disk(&mut args, index);
@@ -199,6 +208,8 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     push(&[
         "-device",
         match hardware.video {
+            // ARM has no VGA: the plain virtio GPU.
+            Video::Virtio if arm => "virtio-gpu-pci",
             Video::Virtio => "virtio-vga",
             Video::Vga => "VGA",
             Video::Cirrus => "cirrus-vga",
@@ -213,11 +224,15 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         },
     ]);
     push(&["-device", "usb-tablet,bus=usb.0"]);
+    if arm {
+        // `virt` has no PS/2 keyboard.
+        push(&["-device", "usb-kbd,bus=usb.0"]);
+    }
     if hardware.tpm {
         let socket = escape(&host.swtpm.to_string_lossy());
         push(&["-chardev", &format!("socket,id=tpm-chr,path={socket}")]);
         push(&["-tpmdev", "emulator,id=tpm,chardev=tpm-chr"]);
-        push(&["-device", "tpm-crb,tpmdev=tpm"]);
+        push(&["-device", if arm { "tpm-tis-device,tpmdev=tpm" } else { "tpm-crb,tpmdev=tpm" }]);
     }
     let qga = escape(&host.qga.to_string_lossy());
     push(&["-device", "virtio-serial-pci,id=serial"]);
@@ -443,6 +458,36 @@ mod tests {
             .filter(|pair| pair[0] == option)
             .map(|pair| pair[1].as_str())
             .collect()
+    }
+
+    #[test]
+    fn an_arm_machine_is_virt_with_its_own_devices() {
+        let mut arm = from_template("alpine-arm64", "virt-11.1", Some("/usr/share/edk2/aarch64/QEMU_EFI.fd"));
+        arm.arch = "aarch64".into();
+        arm.hardware.tpm = true;
+        // A foreign architecture runs under TCG whatever the host's KVM.
+        let line = args(&arm, &host(false));
+        assert_eq!(values(&line, "-machine"), ["virt-11.1,pflash0=fw-code,pflash1=fw-vars"]);
+        assert_eq!((values(&line, "-accel"), values(&line, "-cpu")), (vec!["tcg"], vec!["max"]));
+        assert_eq!(
+            values(&line, "-device"),
+            [
+                "virtio-blk-pci,drive=disk,bootindex=1",
+                "virtio-scsi-pci,id=scsi",
+                "scsi-cd,id=cdrom,drive=cd,bus=scsi.0,scsi-id=0,bootindex=2",
+                "virtio-net-pci,netdev=net0,romfile=,mac=52:54:00:45:3a:84",
+                "virtio-gpu-pci",
+                "qemu-xhci,id=usb",
+                "usb-tablet,bus=usb.0",
+                "usb-kbd,bus=usb.0",
+                "tpm-tis-device,tpmdev=tpm",
+                "virtio-serial-pci,id=serial",
+                "virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0",
+            ]
+        );
+        // No CD drive, no controller for one.
+        arm.cds.clear();
+        assert!(!args(&arm, &host(false)).iter().any(|arg| arg.starts_with("virtio-scsi-pci")));
     }
 
     #[test]

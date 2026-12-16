@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qvirt_lib::hardware::{Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Arch, Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::boot;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
@@ -37,8 +37,6 @@ use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
 use crate::{drivers, firmware, hub, proc, qemu, unit};
 
-/// The only guest architecture so far.
-const ARCH: &str = "x86_64";
 /// How long a starting QEMU gets to open its monitor.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a QEMU that runs without the daemon holding it gets to answer on its monitor.
@@ -550,16 +548,17 @@ fn create_tpm_state(dir: &Path) -> fdo::Result<()> {
         .map_err(|error| failed(format!("cannot create the TPM directory: {error}")))
 }
 
-/// The UEFI firmware a machine of `machine_type` boots with `boot`; none for BIOS.
-fn find_firmware(machine_type: &str, boot: Boot) -> fdo::Result<Option<firmware::Uefi>> {
+/// The UEFI firmware a machine of `arch` and `machine_type` boots with `boot`; none for BIOS.
+fn find_firmware(arch: &str, machine_type: &str, boot: Boot) -> fdo::Result<Option<firmware::Uefi>> {
     if boot == Boot::Bios {
         return Ok(None);
     }
     let secure_boot = boot == Boot::UefiSecureBoot;
-    let uefi = firmware::find_uefi(&firmware::search_dirs(), ARCH, machine_type, secure_boot);
+    let uefi = firmware::find_uefi(&firmware::search_dirs(), arch, machine_type, secure_boot);
     uefi.map(Some).ok_or_else(|| {
         let kind = if secure_boot { "Secure Boot UEFI" } else { "UEFI" };
-        failed(format!("no {kind} firmware for {ARCH} {machine_type}; install edk2-ovmf"))
+        let package = if arch == Arch::Aarch64.as_str() { "edk2-aarch64" } else { "edk2-ovmf" };
+        failed(format!("no {kind} firmware for {arch} {machine_type}; install {package}"))
     })
 }
 
@@ -803,7 +802,7 @@ impl Manager {
                 machine.machine_type = machine_type_of(&machine.arch, hardware.chipset()).await?;
             }
             if hardware.firmware != machine.hardware.firmware || machine.firmware.is_none() {
-                let uefi = find_firmware(&machine.machine_type, hardware.firmware)?;
+                let uefi = find_firmware(&machine.arch, &machine.machine_type, hardware.firmware)?;
                 drop_vars = uefi.is_none() && machine.firmware.is_some();
                 if uefi.is_some() && machine.firmware.is_none() {
                     new_vars.clone_from(&uefi);
@@ -930,14 +929,16 @@ impl Manager {
             which("swtpm")?;
         }
 
-        let machine_type = machine_type_of(ARCH, hardware.chipset()).await?;
-        let uefi = find_firmware(&machine_type, hardware.firmware)?;
+        // The template's architecture: an ARM template makes an ARM machine.
+        let arch = hardware.arch.as_str();
+        let machine_type = machine_type_of(arch, hardware.chipset()).await?;
+        let uefi = find_firmware(arch, &machine_type, hardware.firmware)?;
 
         let machine = Machine {
             name,
             group,
             uuid: uuid::Uuid::new_v4().to_string(),
-            arch: ARCH.to_owned(),
+            arch: arch.to_owned(),
             machine_type,
             cpus,
             memory_mib,
@@ -1053,7 +1054,8 @@ impl Manager {
             dir: &dir,
             qmp: &qmp_path,
             pidfile: &pidfile,
-            kvm: qemu::kvm_usable(),
+            // KVM runs a guest of the host's own architecture only; another one is emulated.
+            kvm: machine.arch == std::env::consts::ARCH && qemu::kvm_usable(),
             incoming: saved.is_file(),
             swtpm: &swtpm,
             qga: &qga_path,
@@ -1633,6 +1635,7 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
         }
     }
     let hardware = Hardware {
+        arch: base.arch,
         firmware: pick(fields.firmware, Boot::parse, "firmware", base.firmware)?,
         disk_bus: pick(fields.disk_bus, DiskBus::parse, "disk bus", base.disk_bus)?,
         nic: pick(fields.nic, Nic::parse, "network card", base.nic)?,
@@ -1646,6 +1649,9 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
     match hardware.conflict() {
         Some(Conflict::UefiWithIde) => Err(failed(
             "UEFI needs a SATA or VirtIO disk: an IDE disk makes an i440FX machine, which boots BIOS",
+        )),
+        Some(Conflict::NotOnArm) => Err(failed(
+            "an ARM machine boots UEFI without Secure Boot and takes VirtIO disks and video, USB 3 and no Hyper-V",
         )),
         None => Ok(hardware),
     }

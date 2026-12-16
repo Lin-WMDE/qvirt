@@ -223,12 +223,14 @@ basic-mode = Базовий режим
 os-other-linux = Інший Linux
 os-other = Інша ОС
 os-32-bit = { $name } (32-біт)
+os-arm64 = { $name } (ARM 64)
 template-summary = { $memory } памʼяті, { $cpus ->
     [one] { $cpus } процесор
     [few] { $cpus } процесори
    *[many] { $cpus } процесорів
 }, диск { $disk }
 conflict-uefi-ide = UEFI не працює з диском IDE: такий диск дає старий чипсет i440FX, який тут завантажується лише з BIOS.
+conflict-arm = Машина ARM завантажується лише з UEFI без Secure Boot і має диски й відеокарту VirtIO, USB 3 та жодного Hyper-V.
 
 ## Помилки
 

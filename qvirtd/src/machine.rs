@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use qvirt_lib::agent::AgentUse;
-use qvirt_lib::hardware::Hardware;
+use qvirt_lib::hardware::{Arch, Hardware};
 use qvirt_lib::network::{Mode, Network};
 use qvirt_lib::storage::{Cd, Disk};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -35,7 +35,7 @@ pub const SCREENSHOT: &str = "screen.png";
 pub const TPM_STATE: &str = "tpm";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "MachineFile")]
+#[serde(try_from = "MachineFile")]
 pub struct Machine {
     pub name: String,
     /// The group's name, see `qvirt_lib::group`; empty for no group, and then not written.
@@ -115,9 +115,14 @@ struct MachineFile {
     firmware: Option<Firmware>,
 }
 
-impl From<MachineFile> for Machine {
-    fn from(file: MachineFile) -> Self {
+impl TryFrom<MachineFile> for Machine {
+    type Error = String;
+
+    /// A machine of an architecture QVirt does not know is no machine: its command line would
+    /// be another's.
+    fn try_from(file: MachineFile) -> Result<Self, String> {
         let mut hardware = file.hardware;
+        hardware.arch = Arch::parse(&file.arch).ok_or_else(|| format!("unknown arch '{}'", file.arch))?;
         // Before there were several: one drive with `iso`, then the drivers drive if
         // `[hardware]` had one.
         let cds = file.cds.unwrap_or_else(|| {
@@ -128,7 +133,7 @@ impl From<MachineFile> for Machine {
             cds
         });
         hardware.drivers = cds.iter().any(|cd| cd.drivers);
-        Self {
+        Ok(Self {
             name: file.name,
             group: file.group,
             uuid: file.uuid,
@@ -144,7 +149,7 @@ impl From<MachineFile> for Machine {
             agent: file.agent,
             networks: file.networks,
             firmware: file.firmware,
-        }
+        })
     }
 }
 
@@ -609,6 +614,19 @@ mod tests {
             code_format = "raw"
         "#;
         assert_eq!(Machine::from_toml(text).unwrap(), machine(None));
+    }
+
+    #[test]
+    fn the_arch_of_the_file_is_the_hardware_s() {
+        let mut arm = machine(None);
+        arm.arch = "aarch64".into();
+        arm.machine_type = "virt-11.1".into();
+        arm.hardware.arch = qvirt_lib::hardware::Arch::Aarch64;
+        let text = arm.to_toml().unwrap();
+        assert!(text.contains("arch = \"aarch64\"") && !text.contains("[hardware]\narch"), "{text}");
+        assert_eq!(Machine::from_toml(&text).unwrap(), arm);
+        let riscv = text.replace("arch = \"aarch64\"", "arch = \"riscv64\"");
+        assert!(Machine::from_toml(&riscv).unwrap_err().to_string().contains("unknown arch 'riscv64'"));
     }
 
     #[test]

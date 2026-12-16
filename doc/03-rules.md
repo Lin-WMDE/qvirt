@@ -13,6 +13,14 @@
 - **What the guest gives back is the guest's.** A program's output, a file's contents and the host
   name come from the guest: the daemon bounds them (`MAX_LINE`, `STATUS_MAX_LINE`, 16 MiB a file
   call) and passes them on as data, never as anything it acts on.
+- **An x86 machine's command line does not change for ARM.** What an ARM machine has of its own
+  (`virt`, `virtio-scsi-pci` and `scsi-cd`, `virtio-gpu-pci`, `usb-kbd`, `tpm-tis-device`) is
+  added only where `Hardware::arch` is `aarch64`; the test `a_machine_with_an_iso_under_kvm` and
+  the tests of the x86 profiles hold the x86 lists, `an_arm_machine_is_virt_with_its_own_devices`
+  the ARM one.
+- **The architecture is fixed at creation and comes from the template.** It is the machine's
+  `arch` in `machine.toml` and `Hardware::arch` in memory; no request changes it. KVM serves only a
+  guest of the host's own architecture, any other runs under TCG.
 - **What the guest agent does for a machine is not hardware.** `[agent]` (`sync_time`,
   `shutdown`) changes in every state, takes no `needs_stopped` and does not touch the QEMU
   command line; a machine with both on writes no table.

@@ -5,7 +5,7 @@
 //! `src/VBox/Main/src-all/Global.cpp`) and are raised for today's installers; the hardware is
 //! what the system has drivers for out of the box.
 
-use crate::hardware::{Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use crate::hardware::{Arch, Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 
 /// How a front end groups the templates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,8 +35,12 @@ pub struct Template {
 
 /// The template of a machine whose system nobody named.
 pub const FALLBACK: &str = "linux";
+/// The template of an ARM machine whose system nobody named, as an ARM image without a known
+/// label gets it.
+pub const FALLBACK_ARM: &str = "linux-arm64";
 
 const LINUX: Hardware = Hardware {
+    arch: Arch::X86_64,
     firmware: Firmware::Uefi,
     disk_bus: DiskBus::Virtio,
     nic: Nic::Virtio,
@@ -48,8 +52,13 @@ const LINUX: Hardware = Hardware {
     hyperv: false,
 };
 
+/// 64-bit ARM on QEMU's `virt` machine: the Linux devices, which are the only ones such a
+/// machine takes (`Hardware::conflict`). It runs under TCG on an x86 host.
+const ARM_LINUX: Hardware = Hardware { arch: Arch::Aarch64, ..LINUX };
+
 /// Windows 8 and later: AHCI and the 82574L have drivers in the installer, virtio does not.
 const WINDOWS: Hardware = Hardware {
+    arch: Arch::X86_64,
     firmware: Firmware::Uefi,
     disk_bus: DiskBus::Sata,
     nic: Nic::E1000e,
@@ -83,6 +92,7 @@ const WINDOWS_32: Hardware = Hardware {
 
 /// Vista and 7: no xHCI driver, and 7 hangs on OVMF without a legacy video BIOS.
 const WINDOWS_7: Hardware = Hardware {
+    arch: Arch::X86_64,
     firmware: Firmware::Bios,
     disk_bus: DiskBus::Sata,
     nic: Nic::E1000,
@@ -97,6 +107,7 @@ const WINDOWS_7: Hardware = Hardware {
 /// XP, 2000 and Server 2003: no AHCI driver in the installer, so an IDE disk and an i440FX
 /// machine.
 const WINDOWS_XP: Hardware = Hardware {
+    arch: Arch::X86_64,
     firmware: Firmware::Bios,
     disk_bus: DiskBus::Ide,
     nic: Nic::Rtl8139,
@@ -110,6 +121,7 @@ const WINDOWS_XP: Hardware = Hardware {
 
 /// Devices most systems have drivers for.
 const OTHER: Hardware = Hardware {
+    arch: Arch::X86_64,
     firmware: Firmware::Uefi,
     disk_bus: DiskBus::Sata,
     nic: Nic::E1000e,
@@ -123,6 +135,10 @@ const OTHER: Hardware = Hardware {
 
 const fn linux(id: &'static str, name: Option<&'static str>, icon: &'static str, memory_mib: u32, cpus: u32, disk_gib: u32) -> Template {
     Template { id, name, bits32: false, family: Family::Linux, icon, memory_mib, cpus, disk_gib, hardware: LINUX }
+}
+
+const fn arm(id: &'static str, name: Option<&'static str>, icon: &'static str, memory_mib: u32, cpus: u32, disk_gib: u32) -> Template {
+    Template { id, name, bits32: false, family: Family::Linux, icon, memory_mib, cpus, disk_gib, hardware: ARM_LINUX }
 }
 
 const fn windows(id: &'static str, name: &'static str, bits32: bool, memory_mib: u32, cpus: u32, disk_gib: u32, hardware: Hardware) -> Template {
@@ -139,6 +155,12 @@ pub const TEMPLATES: &[Template] = &[
     linux("opensuse", Some("openSUSE"), "distributor-logo-opensuse", 2048, 2, 20),
     linux("alpine", Some("Alpine Linux"), "distributor-logo", 1024, 1, 8),
     linux(FALLBACK, None, "distributor-logo", 2048, 2, 20),
+    arm("debian-arm64", Some("Debian"), "distributor-logo-debian", 2048, 2, 20),
+    arm("ubuntu-arm64", Some("Ubuntu"), "distributor-logo-ubuntu", 4096, 2, 25),
+    arm("fedora-arm64", Some("Fedora"), "distributor-logo-fedora", 4096, 2, 20),
+    arm("opensuse-arm64", Some("openSUSE"), "distributor-logo-opensuse", 2048, 2, 20),
+    arm("alpine-arm64", Some("Alpine Linux"), "distributor-logo", 1024, 1, 8),
+    arm(FALLBACK_ARM, None, "distributor-logo", 2048, 2, 20),
     windows("windows11", "Windows 11", false, 4096, 2, 80, WINDOWS_11),
     windows("windows10", "Windows 10", false, 4096, 2, 64, WINDOWS_10),
     windows("windows10-32", "Windows 10", true, 2048, 2, 32, WINDOWS_32),
@@ -180,10 +202,20 @@ pub fn find(id: &str) -> Option<&'static Template> {
 /// [`crate::iso::volume_label`]); `None` when the label says nothing known.
 ///
 /// Microsoft's labels name the build, not the version: Windows 10 and 11 media both read
-/// `CCCOMA_X64FRE_...`, and that goes to Windows 11.
+/// `CCCOMA_X64FRE_...`, and that goes to Windows 11. A label that names 64-bit ARM (`aarch64`,
+/// `arm64`) gives the system's ARM template, or the generic one.
 #[must_use]
 pub fn detect(label: &str) -> Option<&'static Template> {
     let label = label.trim().to_uppercase();
+    if label.contains("AARCH64") || label.contains("ARM64") {
+        let id = detect_x86(&label).map_or(FALLBACK_ARM, |template| template.id);
+        return find(&format!("{id}-arm64")).or_else(|| find(FALLBACK_ARM));
+    }
+    detect_x86(&label)
+}
+
+/// The template of an upper-case label as an x86 system's.
+fn detect_x86(label: &str) -> Option<&'static Template> {
     let starts = |prefix: &str| label.starts_with(prefix);
     let id = if starts("ARCH_") {
         "arch"
@@ -226,7 +258,24 @@ pub fn detect(label: &str) -> Option<&'static Template> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{FALLBACK, TEMPLATES, detect, find};
+    use super::{FALLBACK, FALLBACK_ARM, TEMPLATES, detect, find};
+    use crate::hardware::Arch;
+
+    #[test]
+    fn labels_of_arm_media_give_arm_templates() {
+        let id = |label| detect(label).map(|template| template.id);
+        assert_eq!(id("alpine-virt 3.25.0 aarch64"), Some("alpine-arm64"));
+        assert_eq!(id("Debian 13.2.0 arm64 n"), Some("debian-arm64"));
+        assert_eq!(id("Ubuntu-Server 24.04.1 LTS arm64"), Some("ubuntu-arm64"));
+        assert_eq!(id("Fedora-S-dvd-aarch64-43"), Some("fedora-arm64"));
+        assert_eq!(id("openSUSE-Tumbleweed-DVD-aarch64"), Some("opensuse-arm64"));
+        // A system without an ARM template of its own, and an ARM image of no known system.
+        assert_eq!(id("ARCH_202512_AARCH64"), Some(FALLBACK_ARM));
+        assert_eq!(id("MY_ARM64_IMAGE"), Some(FALLBACK_ARM));
+        for template in TEMPLATES {
+            assert_eq!(template.hardware.arch == Arch::Aarch64, template.id.ends_with("-arm64"), "{}", template.id);
+        }
+    }
 
     #[test]
     fn every_template_is_one_a_daemon_can_build() {
@@ -239,6 +288,7 @@ mod tests {
             assert!((1..=65536).contains(&template.disk_gib), "{}", template.id);
         }
         assert!(find(FALLBACK).is_some());
+        assert!(find(FALLBACK_ARM).is_some());
         assert!(find("other").is_some());
     }
 

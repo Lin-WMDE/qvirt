@@ -38,6 +38,17 @@ macro_rules! choice {
 }
 
 choice! {
+    /// The guest's processor: the emulator, `qemu-system-<arch>`, and the machine type follow
+    /// from it.
+    Arch {
+        #[default]
+        X86_64 = "x86_64",
+        /// 64-bit ARM, on QEMU's `virt` machine.
+        Aarch64 = "aarch64",
+    }
+}
+
+choice! {
     /// What the machine boots.
     Firmware {
         /// OVMF.
@@ -112,11 +123,12 @@ choice! {
     }
 }
 
-/// The two chipsets QEMU's x86 machines have.
+/// The machine types: q35 and i440FX for x86, `virt` for ARM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chipset {
     Q35,
     I440fx,
+    Virt,
 }
 
 impl Chipset {
@@ -126,6 +138,7 @@ impl Chipset {
         match self {
             Self::Q35 => "q35",
             Self::I440fx => "pc",
+            Self::Virt => "virt",
         }
     }
 }
@@ -136,6 +149,9 @@ pub enum Conflict {
     /// UEFI on an IDE disk: the IDE disk makes an i440FX machine, and machines that old boot
     /// SeaBIOS here.
     UefiWithIde,
+    /// What an ARM machine has not: it boots UEFI without Secure Boot and takes virtio disks and
+    /// video, USB 3 and no Hyper-V.
+    NotOnArm,
 }
 
 /// The machine's hardware: the `[hardware]` table of `machine.toml`. A missing key is the
@@ -143,6 +159,10 @@ pub enum Conflict {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hardware {
+    /// The guest's processor. `machine.toml` keeps it as the machine's `arch`, not in
+    /// `[hardware]`, and it does not change after the machine is made.
+    #[serde(skip)]
+    pub arch: Arch,
     pub firmware: Firmware,
     pub disk_bus: DiskBus,
     pub nic: Nic,
@@ -160,23 +180,51 @@ pub struct Hardware {
 impl Hardware {
     #[must_use]
     pub fn chipset(&self) -> Chipset {
-        if self.disk_bus == DiskBus::Ide {
-            Chipset::I440fx
-        } else {
-            Chipset::Q35
+        match (self.arch, self.disk_bus) {
+            (Arch::Aarch64, _) => Chipset::Virt,
+            (Arch::X86_64, DiskBus::Ide) => Chipset::I440fx,
+            (Arch::X86_64, _) => Chipset::Q35,
         }
     }
 
     /// What makes this hardware impossible, if anything.
     #[must_use]
     pub fn conflict(&self) -> Option<Conflict> {
+        if self.arch == Arch::Aarch64 {
+            let arm = self.firmware == Firmware::Uefi
+                && self.disk_bus == DiskBus::Virtio
+                && self.video == Video::Virtio
+                && self.usb == Usb::Xhci
+                && !self.hyperv;
+            return (!arm).then_some(Conflict::NotOnArm);
+        }
         (self.firmware != Firmware::Bios && self.disk_bus == DiskBus::Ide).then_some(Conflict::UefiWithIde)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Chipset, Conflict, DiskBus, Firmware, Hardware, Nic};
+    use super::{Arch, Chipset, Conflict, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+
+    #[test]
+    fn an_arm_machine_is_virt_with_uefi_and_virtio() {
+        let arm = Hardware { arch: Arch::Aarch64, ..Hardware::default() };
+        assert_eq!(arm.chipset(), Chipset::Virt);
+        assert_eq!(Chipset::Virt.alias(), "virt");
+        assert_eq!(arm.conflict(), None);
+        for other in [
+            Hardware { firmware: Firmware::Bios, ..arm },
+            Hardware { firmware: Firmware::UefiSecureBoot, ..arm },
+            Hardware { disk_bus: DiskBus::Sata, ..arm },
+            Hardware { video: Video::Vga, ..arm },
+            Hardware { usb: Usb::Uhci, ..arm },
+            Hardware { hyperv: true, ..arm },
+        ] {
+            assert_eq!(other.conflict(), Some(Conflict::NotOnArm), "{other:?}");
+        }
+        assert_eq!(Arch::parse("aarch64"), Some(Arch::Aarch64));
+        assert_eq!(Arch::parse("riscv64"), None);
+    }
 
     #[test]
     fn choices_go_by_their_strings() {

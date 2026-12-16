@@ -223,11 +223,13 @@ basic-mode = Basic mode
 os-other-linux = Other Linux
 os-other = Other system
 os-32-bit = { $name } (32-bit)
+os-arm64 = { $name } (ARM 64)
 template-summary = { $memory } of memory, { $cpus ->
     [one] { $cpus } processor
    *[other] { $cpus } processors
 }, { $disk } disk
 conflict-uefi-ide = UEFI does not work with an IDE disk: such a disk makes an old i440FX chipset, which boots BIOS only here.
+conflict-arm = An ARM machine boots UEFI without Secure Boot only and has VirtIO disks and video, USB 3 and no Hyper-V.
 
 ## Errors
 

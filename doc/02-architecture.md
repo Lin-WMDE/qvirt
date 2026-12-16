@@ -194,7 +194,11 @@ directory.
 
 `qemu::args` in `qvirtd/src/qemu.rs` is a pure function of the machine and the host (`qemu::Host`:
 the machine directory, the path of `qmp.sock`, KVM). Values in option lists are escaped by
-`qemu::escape`: a comma is doubled.
+`qemu::escape`: a comma is doubled. The emulator is `qemu-system-<arch>` (`qemu::binary`) by the
+machine's `arch`. KVM (`Host::kvm`) is on only for a guest of the host's own architecture
+(`std::env::consts::ARCH`) whose user opens `/dev/kvm`; an ARM machine on an x86 host runs under
+TCG. An ARM machine (`Hardware::arch` = `aarch64`, machine `virt`) differs where the table says;
+an x86 machine's command line is the same as before there was ARM.
 
 | Arguments | What |
 |---|---|
@@ -209,13 +213,15 @@ the machine directory, the path of `qmp.sock`, KVM). Values in option lists are 
 | `-blockdev` `fw-code-file` -> `fw-code` | the UEFI code, read-only, the driver is `code_format`; only for a machine with `[firmware]` |
 | `-blockdev` `fw-vars-file` -> `fw-vars` | `efivars.qcow2`, driver `qcow2`; only for a machine with `[firmware]` |
 | `-blockdev` `<node>-file` -> `<node>`, `-device <disk>` | one node pair and one device per disk; the node is `qemu::disk_node`: `disk` for the first, `disk1`, `disk2`... for the following. The file node is the image path (`Disk::path`), the format node is the `format` driver of the disk; for a `read_only` disk, `read-only=on` on both. The device is `virtio-blk-pci,drive=<node>` for a virtio disk, `ide-hd,drive=<node><place>` for a disk on a controller; `bootindex` is its place in the boot order, a disk outside the order has none |
-| `-device ide-cd,id=<id>[,drive=<medium>][<place>][,bootindex=<N>]` | one device per CD drive, with an image and without: an empty drive accepts an image live. The id is `qemu::cd_id`: `cdrom` for the first drive, `cdrom<N>` for the following, where N is the number of the drive from zero (`cdrom1` for the second), `drivers` (`qemu::DRIVERS`) for the drivers drive in any position. `bootindex` is the place of the drive in the boot order |
+| `-device ide-cd,id=<id>[,drive=<medium>][<place>][,bootindex=<N>]` (ARM: `scsi-cd`) | one device per CD drive, with an image and without: an empty drive accepts an image live. The id is `qemu::cd_id`: `cdrom` for the first drive, `cdrom<N>` for the following, where N is the number of the drive from zero (`cdrom1` for the second), `drivers` (`qemu::DRIVERS`) for the drivers drive in any position. `bootindex` is the place of the drive in the boot order |
+| `-device virtio-scsi-pci,id=scsi` | ARM only, and only with CD drives: the controller they sit on, as `virt` has neither AHCI nor IDE |
 | `-blockdev` `<file>` -> `<medium>`, `drive=<medium>` in the drive | the image of the drive, driver `raw`, read-only; only with an image: the ISO of the drive, for the drivers drive the virtio-win image when the file exists (`Host::drivers`). Nodes: `cd-file` and `cd` for the first drive, `cd<N>-file` and `cd<N>` for the following, `drivers-file` and `drivers-medium` for the drivers drive |
 | `-netdev <by mode>,id=net<N>`, `-device <card>,netdev=net<N>[,romfile=],mac=<MAC>[,bootindex=<N>]` | one pair per network card in order (`netdev`, section "Network" below); a machine without cards has neither. The model is the `nic` of the card, without it the `nic` from `[hardware]`: `virtio-net-pci`, `e1000e`, `e1000`, `rtl8139`, `pcnet`; the MAC is `Network::mac_for`. A card outside the boot order gets `romfile=`: without a boot ROM the firmware does not try it. A card in the order gets the QEMU ROM (`efi-<card>.rom`, `pxe-<card>.rom` from `qemu-common`), the firmware boots over the network through it, and with `bootindex` |
 | `-object filter-dump,id=capture<N>,netdev=net<N>,file=<capture file>` | recording of the card traffic (`capture_object`); only with `capture` |
-| `-device <video>` | the screen by `video`: `virtio-vga`, `VGA`, `cirrus-vga` |
+| `-device <video>` | the screen by `video`: `virtio-vga`, `VGA`, `cirrus-vga`; an ARM machine's `virtio` is `virtio-gpu-pci` |
 | `-device <controller>,id=usb`, `-device usb-tablet,bus=usb.0` | the controller by `usb`: `qemu-xhci`, `piix3-usb-uhci`; the tablet is an absolute pointer: the window sends positions, the mouse is not grabbed |
-| `-chardev socket,id=tpm-chr,path=<swtpm.sock>`, `-tpmdev emulator,id=tpm,chardev=tpm-chr`, `-device tpm-crb,tpmdev=tpm` | only for a machine with TPM |
+| `-device usb-kbd,bus=usb.0` | ARM only: `virt` has no PS/2 keyboard |
+| `-chardev socket,id=tpm-chr,path=<swtpm.sock>`, `-tpmdev emulator,id=tpm,chardev=tpm-chr`, `-device tpm-crb,tpmdev=tpm` | only for a machine with TPM; on ARM `tpm-tis-device,tpmdev=tpm` |
 | `-device virtio-serial-pci,id=serial`, `-chardev socket,id=qga,path=<qga.sock>,server=on,wait=off`, `-device virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0` | the guest agent channel, on every machine: the agent in the guest finds it by name, a guest without an agent does not open it. A command line with the channel differs from the earlier one, and a state saved without it may fail to load |
 | `-display dbus,p2p=yes` | D-Bus display without a bus; clients are added by QMP |
 | `-qmp unix:<qmp.sock>,server=on,wait=off` | the monitor for the daemon |
@@ -237,7 +243,9 @@ A virtio disk takes no place. The place is written to the command line of every 
 device on the first port of a machine with a virtio bus: QEMU puts it on `ide.0` itself, as it put
 the drive of such a machine before several drives. A second device without a place is put by QEMU
 on the second unit of the same port, which AHCI does not have, and the machine does not start.
-Not enough places - `storage::check` refuses.
+Not enough places - `storage::check` refuses. An ARM machine has no such controller
+(`storage::controller` gives `virtio`): its disks are all on virtio, and its CD drives take the
+targets of the virtio-scsi controller in order, `bus=scsi.0,scsi-id=0` and on (`Place::Scsi`).
 
 The node names, ids and places of the first disk, the first drive and the drivers drive right after
 it are permanent (`disk`; `cdrom` and `cd`; `drivers` and `drivers-medium`; for SATA `ide.0`,

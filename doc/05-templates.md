@@ -4,8 +4,9 @@ A machine is created from a guest system template: the template sets memory, pro
 the first disk and the hardware that the system has out of the box. What is set explicitly in the
 call overrides the template. Templates and hardware live in `qvirt-lib`, so that the daemon and the
 frontends take them from one place: `qvirt-lib/src/template.rs` (`TEMPLATES`, `find`, `detect`,
-`FALLBACK`), `qvirt-lib/src/hardware.rs` (`Hardware` and its enums), `qvirt-lib/src/iso.rs`
-(`volume_label`).
+`FALLBACK`, `FALLBACK_ARM`), `qvirt-lib/src/hardware.rs` (`Hardware` and its enums), `qvirt-lib/src/iso.rs`
+(`volume_label`). A template's hardware carries its architecture (`Hardware::arch`): an ARM
+template makes an ARM machine.
 
 ## Where the numbers come from
 
@@ -28,6 +29,12 @@ system has drivers for without installing additional ones.
 | `opensuse` | openSUSE | 2048 | 2 | 20 | Linux |
 | `alpine` | Alpine Linux | 1024 | 1 | 8 | Linux |
 | `linux` | no name, "Інший Linux" | 2048 | 2 | 20 | Linux |
+| `debian-arm64` | Debian (ARM 64) | 2048 | 2 | 20 | ARM Linux |
+| `ubuntu-arm64` | Ubuntu (ARM 64) | 4096 | 2 | 25 | ARM Linux |
+| `fedora-arm64` | Fedora (ARM 64) | 4096 | 2 | 20 | ARM Linux |
+| `opensuse-arm64` | openSUSE (ARM 64) | 2048 | 2 | 20 | ARM Linux |
+| `alpine-arm64` | Alpine Linux (ARM 64) | 1024 | 1 | 8 | ARM Linux |
+| `linux-arm64` | no name, "Інший Linux (ARM 64)" | 2048 | 2 | 20 | ARM Linux |
 | `windows11` | Windows 11 | 4096 | 2 | 80 | Windows 11 |
 | `windows10` | Windows 10 | 4096 | 2 | 64 | Windows 10 |
 | `windows10-32` | Windows 10, 32-bit | 2048 | 2 | 32 | Windows 32-bit |
@@ -49,10 +56,12 @@ system has drivers for without installing additional ones.
 | `server2003` | Windows Server 2003, 32-bit | 1024 | 1 | 16 | Windows XP |
 | `other` | no name, "Інша ОС" | 2048 | 2 | 20 | Other |
 
-`FALLBACK` = `linux`: the template of a machine whose system nobody named. The `name` field of a
-template carries the system's own name; `linux` and `other` have none, and the frontend names them in
-its own language by id. The `bits32` flag is shown by the frontend after the name: in the window
-`os-32-bit`, "{ $name } (32-біт)".
+`FALLBACK` = `linux`: the template of a machine whose system nobody named; `FALLBACK_ARM` =
+`linux-arm64` the same for an ARM image. The `name` field of a template carries the system's own
+name; `linux`, `linux-arm64` and `other` have none, and the frontend names them in its own language
+by id. The `bits32` flag is shown by the frontend after the name: in the window `os-32-bit`,
+"{ $name } (32-біт)"; an ARM template the same way, `os-arm64`, "{ $name } (ARM 64)". The id of
+every ARM template ends with `-arm64`, and only theirs.
 
 The template icon (`Template::icon`) is a name from the icon theme; a new machine gets it as its icon
 (`icon` in `machine.toml`), later the icon is changed from the list `qvirt_lib::icons::ICONS`
@@ -62,7 +71,8 @@ The template icon (`Template::icon`) is a name from the icon theme; a new machin
 |---|---|
 | `arch`, `debian`, `ubuntu`, `fedora`, `opensuse` | `distributor-logo-archlinux`, `-debian`, `-ubuntu`, `-fedora`, `-opensuse` |
 | `mint` | `distributor-logo-linux-mint` |
-| `alpine`, `linux` | `distributor-logo` |
+| `alpine`, `linux`, `alpine-arm64`, `linux-arm64` | `distributor-logo` |
+| `debian-arm64`, `ubuntu-arm64`, `fedora-arm64`, `opensuse-arm64` | as their x86 templates |
 | all Windows and Server | `windows` |
 | `other` | `computer` |
 
@@ -81,7 +91,10 @@ no hardware of its own.
 | Windows 7 (`WINDOWS_7`) | `bios` | `sata` | `e1000` | `vga` | `uhci` | no | no | `localtime` | yes |
 | Windows XP (`WINDOWS_XP`) | `bios` | `ide` | `rtl8139` | `cirrus` | `uhci` | no | no | `localtime` | no |
 | Other (`OTHER`) | `uefi` | `sata` | `e1000e` | `vga` | `xhci` | no | no | `utc` | no |
+| ARM Linux (`ARM_LINUX`) | `uefi` | `virtio` | `virtio` | `virtio` | `xhci` | no | no | `utc` | no |
 
+Every profile is `x86_64` but `ARM_LINUX`, which is `aarch64`: the Linux devices on QEMU's `virt`
+machine, the only ones an ARM machine takes (`Conflict::NotOnArm` below).
 "Drivers" is the `drivers` field: a new machine gets a drivers drive with the virtio-win image right
 after the ISO drive (`Manager::create_machine`). Windows 10, 11 and the servers from 2016 get it: the
 drivers of these systems in the image are signed by Microsoft (attestation signature). The driver
@@ -91,8 +104,10 @@ newer, on 8.x the signature is a test one. For such machines the drivers drive i
 "Обладнання" - a CD drive with the switch "Диск драйверів virtio-win", or `qvirt set --drivers`.
 After creation `drivers` follows the drives: it is true while one of the drives is a drivers drive.
 
-`Hardware::default()` is `uefi`, `virtio`, `virtio`, `virtio`, `xhci`, no TPM, no drivers, `utc`, no
-Hyper-V: the hardware of a machine whose `machine.toml` has no `[hardware]` table.
+`Hardware::default()` is `x86_64`, `uefi`, `virtio`, `virtio`, `virtio`, `xhci`, no TPM, no drivers,
+`utc`, no Hyper-V: the hardware of a machine whose `machine.toml` has no `[hardware]` table. The
+architecture is not a key of `[hardware]`: it is the machine's `arch`, read into `Hardware::arch`
+(`Machine` from `MachineFile`; an unknown one makes the file no machine) and fixed at creation.
 
 ## Hardware and QEMU
 
@@ -141,8 +156,20 @@ creation and when the chipset changes.
 the window shows the string `conflict-uefi-ide` and does not let a machine be created or changes be
 applied. The hardware with which the disk bus changes is checked as a whole: changing the bus to
 `ide` on a UEFI machine goes together with changing the firmware to `bios`. The user chooses either
-`bios` or another disk bus. Every template passes the check without a conflict (the test
+`bios` or another disk bus.
+
+An ARM machine (`aarch64`) gives `Conflict::NotOnArm` for anything but `uefi`, a `virtio` disk,
+`virtio` video, `xhci` and no Hyper-V: `virt` has no SeaBIOS, AHCI, IDE, VGA or UHCI, and
+`edk2-aarch64` has no Secure Boot build. The refusal is `an ARM machine boots UEFI without Secure
+Boot and takes VirtIO disks and video, USB 3 and no Hyper-V`, the window's string `conflict-arm`.
+Every template passes the check without a conflict (the test
 `every_template_is_one_a_daemon_can_build`).
+
+The machine type follows the architecture and the disk bus (`Hardware::chipset`): `virt` for ARM
+(`Chipset::Virt`, its alias resolved by `qemu-system-aarch64 -machine help` to `virt-<version>`),
+i440FX for an x86 IDE disk, q35 otherwise. The UEFI firmware is looked up for the machine's
+architecture: an ARM machine takes a descriptor of `edk2-aarch64`, and without one the refusal
+names that package.
 
 ## Template by image
 
@@ -178,6 +205,11 @@ The label is trimmed and converted to upper case; the first rule in order wins:
 Microsoft labels name the build, not the version: a Windows 10 and Windows 11 medium reads as
 `CCCOMA_X64FRE_...` and gives `windows11`. Windows 10 64-bit is chosen by hand. The other labels give
 no template (`None`).
+
+A label that contains `AARCH64` or `ARM64` goes before the table: its system by the table, then that
+system's ARM template (`<id>-arm64`), or `linux-arm64` when it has none or the table knows no system:
+`alpine-virt 3.25.0 aarch64` is `alpine-arm64`, `Debian 13.2.0 arm64 n` `debian-arm64`, an Arch
+Linux ARM label `linux-arm64`.
 
 Who applies `detect`:
 

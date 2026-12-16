@@ -4,7 +4,7 @@
 //! which no language translates.
 
 use qvirt_lib::MachineDetails;
-use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Arch, Clock, Conflict, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::Mode;
 use qvirt_lib::storage::Format;
 use cosmic::widget::icon;
@@ -13,7 +13,7 @@ use qvirt_lib::template::{Family, TEMPLATES, Template};
 use crate::fl;
 
 /// A template's name: the system's own, or what the generic ones stand for, and the edition's
-/// bits when it is a 32-bit one.
+/// bits when it is a 32-bit one, or the processor when it is an ARM one.
 pub fn template(template: &Template) -> String {
     let name = match (template.name, template.family) {
         (Some(name), _) => name.to_owned(),
@@ -22,8 +22,18 @@ pub fn template(template: &Template) -> String {
     };
     if template.bits32 {
         fl!("os-32-bit", name = name)
+    } else if template.hardware.arch == Arch::Aarch64 {
+        fl!("os-arm64", name = name)
     } else {
         name
+    }
+}
+
+/// Why hardware cannot be, in words.
+pub fn conflict(conflict: Conflict) -> String {
+    match conflict {
+        Conflict::UefiWithIde => fl!("conflict-uefi-ide"),
+        Conflict::NotOnArm => fl!("conflict-arm"),
     }
 }
 
@@ -96,6 +106,14 @@ pub fn disk_bus(bus: DiskBus) -> &'static str {
         DiskBus::Virtio => "VirtIO",
         DiskBus::Sata => "SATA",
         DiskBus::Ide => "IDE",
+    }
+}
+
+/// The bus CD drives are on, by the controller the machine has: an ARM machine's is virtio-scsi.
+pub fn cd_bus(controller: DiskBus) -> &'static str {
+    match controller {
+        DiskBus::Virtio => "VirtIO SCSI",
+        other => disk_bus(other),
     }
 }
 
@@ -178,6 +196,7 @@ pub fn hardware(hardware: Hardware) -> String {
 /// default.
 pub fn details_hardware(details: &MachineDetails) -> Hardware {
     Hardware {
+        arch: Arch::parse(&details.arch).unwrap_or_default(),
         firmware: Firmware::parse(&details.boot).unwrap_or_default(),
         disk_bus: DiskBus::parse(&details.disk_bus).unwrap_or_default(),
         nic: Nic::parse(&details.nic).unwrap_or_default(),

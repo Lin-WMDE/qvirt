@@ -1031,8 +1031,8 @@ impl App {
                     .into(),
             );
             content.push(fields::rows(hardware, Some(Message::FormHardware)).into());
-            if form.conflict().is_some() {
-                content.push(widget::text::body(fl!("conflict-uefi-ide")).into());
+            if let Some(conflict) = form.conflict() {
+                content.push(widget::text::body(names::conflict(conflict)).into());
             }
         } else {
             // What the template gives, so the basic mode hides nothing it decides.
@@ -1422,7 +1422,7 @@ fn with_changes_bar<'a>(settings: &'a SettingsForm, body: Element<'a, Message>) 
         let text = match changes {
             Err(Invalid::Shrink) => fl!("settings-disk-shrink"),
             Err(Invalid::Group) => fl!("settings-group-bad"),
-            Err(Invalid::Conflict(_)) => fl!("conflict-uefi-ide"),
+            Err(Invalid::Conflict(conflict)) => names::conflict(conflict),
             Err(Invalid::Network) => fl!("settings-network-bad"),
             Err(Invalid::Storage) => fl!("settings-storage-bad"),
             Err(Invalid::Boot) => fl!("settings-boot-bad"),
@@ -1635,7 +1635,7 @@ fn cd_sections<'a>(
     let controller = storage::controller(&settings.effective_hardware());
     let connection = widget::settings::section()
         .title(fl!("group-connection"))
-        .add(widget::settings::item(fl!("field-disk-bus"), widget::text::body(names::disk_bus(controller))));
+        .add(widget::settings::item(fl!("field-disk-bus"), widget::text::body(names::cd_bus(controller))));
     vec![medium, connection]
 }
 

@@ -145,11 +145,14 @@ pub fn bus_of(hardware: &Hardware, index: usize, disk: &Disk) -> DiskBus {
 }
 
 /// The controller the CD drives and the disks not on virtio sit on: SATA on q35, IDE on i440FX.
+/// An ARM machine has neither: its disks are all on virtio, and its CD drives on a virtio-scsi
+/// controller of their own.
 #[must_use]
 pub fn controller(hardware: &Hardware) -> DiskBus {
     match hardware.chipset() {
         Chipset::Q35 => DiskBus::Sata,
         Chipset::I440fx => DiskBus::Ide,
+        Chipset::Virt => DiskBus::Virtio,
     }
 }
 
@@ -160,6 +163,8 @@ pub enum Place {
     Sata(u8),
     /// An IDE channel and unit.
     Ide(u8, u8),
+    /// A SCSI target of the virtio-scsi controller, an ARM machine's CD drives' place.
+    Scsi(u8),
 }
 
 impl Place {
@@ -169,6 +174,7 @@ impl Place {
         match self {
             Self::Sata(port) => format!(",bus=ide.{port}"),
             Self::Ide(channel, unit) => format!(",bus=ide.{channel},unit={unit}"),
+            Self::Scsi(target) => format!(",bus=scsi.0,scsi-id={target}"),
         }
     }
 }
@@ -183,10 +189,11 @@ impl Place {
 /// The devices are more than the controller has places for.
 pub fn places(hardware: &Hardware, disks: &[Disk], cds: &[Cd]) -> Result<(Vec<Option<Place>>, Vec<Place>), String> {
     let controller = controller(hardware);
-    let all: Vec<Place> = if controller == DiskBus::Ide {
-        IDE_PLACES.iter().map(|(channel, unit)| Place::Ide(*channel, *unit)).collect()
-    } else {
-        (0..SATA_PORTS).map(Place::Sata).collect()
+    let all: Vec<Place> = match controller {
+        DiskBus::Ide => IDE_PLACES.iter().map(|(channel, unit)| Place::Ide(*channel, *unit)).collect(),
+        DiskBus::Sata => (0..SATA_PORTS).map(Place::Sata).collect(),
+        // An ARM machine's: its disks are all on virtio, and so this has the CD drives alone.
+        DiskBus::Virtio => (0..u8::try_from(MAX_CDS).unwrap_or(u8::MAX)).map(Place::Scsi).collect(),
     };
     let count = all.len();
     let mut free = all.into_iter();
@@ -247,6 +254,9 @@ pub fn check(hardware: &Hardware, disks: &[Disk], cds: &[Cd]) -> Result<(), Stri
     for (index, disk) in disks.iter().enumerate() {
         let number = index + 1;
         let bus = bus_of(hardware, index, disk);
+        if bus != DiskBus::Virtio && controller == DiskBus::Virtio {
+            return Err(format!("disk {number} is on {}: an ARM machine takes VirtIO disks only", bus.as_str().to_uppercase()));
+        }
         if bus != DiskBus::Virtio && bus != controller {
             return Err(format!(
                 "disk {number} is on {}, which a machine with {} has not",
@@ -385,6 +395,19 @@ mod tests {
         let virtio = places(&hardware(DiskBus::Virtio), &first, &cds).unwrap();
         assert_eq!(virtio, (vec![None], vec![Place::Sata(0), Place::Sata(1)]));
         assert_eq!(Place::Ide(1, 1).properties(), ",bus=ide.1,unit=1");
+    }
+
+    #[test]
+    fn an_arm_machine_has_its_cd_drives_on_scsi_and_its_disks_on_virtio() {
+        let arm = Hardware { arch: crate::hardware::Arch::Aarch64, ..Hardware::default() };
+        assert_eq!(controller(&arm), DiskBus::Virtio);
+        let cds = [Cd::default(), Cd::default()];
+        let disks = [Disk::first(), disk("disk-2.qcow2", None)];
+        assert_eq!(places(&arm, &disks, &cds), Ok((vec![None, None], vec![Place::Scsi(0), Place::Scsi(1)])));
+        assert_eq!(Place::Scsi(1).properties(), ",bus=scsi.0,scsi-id=1");
+        assert!(check(&arm, &disks, &cds).is_ok());
+        let sata = [Disk::first(), disk("disk-2.qcow2", Some(DiskBus::Sata))];
+        assert_eq!(check(&arm, &sata, &cds), Err("disk 2 is on SATA: an ARM machine takes VirtIO disks only".to_owned()));
     }
 
     #[test]

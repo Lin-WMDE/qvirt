@@ -540,12 +540,15 @@ impl SettingsForm {
     }
 
     /// The buses disk `index` may be on: the first any, as the machine's bus is its; another
-    /// virtio or the controller the machine has.
+    /// virtio or the controller the machine has. An ARM machine's disks are all on virtio.
     pub fn bus_choices(&self, index: usize) -> Vec<DiskBus> {
-        if index == 0 {
+        let controller = storage::controller(&self.effective_hardware());
+        if controller == DiskBus::Virtio {
+            vec![DiskBus::Virtio]
+        } else if index == 0 {
             DiskBus::ALL.to_vec()
         } else {
-            vec![DiskBus::Virtio, storage::controller(&self.effective_hardware())]
+            vec![DiskBus::Virtio, controller]
         }
     }
 
@@ -944,6 +947,18 @@ mod tests {
         );
         settings.reset();
         assert!(!settings.dirty());
+    }
+
+    #[test]
+    fn an_arm_machine_keeps_its_disks_on_virtio() {
+        let arm = MachineDetails { arch: "aarch64".into(), machine_type: "virt-11.1".into(), ..details() };
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &arm, &[network()], &storage());
+        assert_eq!(settings.bus_choices(0), [DiskBus::Virtio]);
+        assert_eq!(settings.changes(), Ok(MachineChanges::default()));
+        settings.hardware.video = qvirt_lib::hardware::Video::Vga;
+        assert_eq!(settings.changes(), Err(Invalid::Conflict(qvirt_lib::hardware::Conflict::NotOnArm)));
+        // An x86 machine's first disk takes every bus.
+        assert_eq!(form().bus_choices(0).len(), DiskBus::ALL.len());
     }
 
     #[test]
