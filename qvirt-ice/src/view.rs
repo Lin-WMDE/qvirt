@@ -895,6 +895,21 @@ impl App {
     }
 
     pub(crate) fn view_dialog(&self) -> Option<Element<'_, Message>> {
+        // A daemon of another build answers nothing this window understands: restarting is the
+        // only way on, so the dialog has no other button.
+        if let Some(outdated) = self.outdated {
+            let body = match outdated {
+                crate::Outdated::Window => fl!("outdated-window"),
+                crate::Outdated::Daemon => fl!("outdated-daemon"),
+            };
+            return Some(
+                widget::dialog()
+                    .title(fl!("outdated-title"))
+                    .body(body)
+                    .primary_action(widget::button::suggested(fl!("restart")).on_press(Message::Restart))
+                    .into(),
+            );
+        }
         if let Some(error) = &self.error {
             return Some(
                 widget::dialog()

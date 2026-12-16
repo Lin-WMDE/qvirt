@@ -35,6 +35,9 @@ build() {
   cd "$srcdir/$pkgbase"
   # x86-64-v3 (AVX2/BMI2) baseline for the WMDE repo; runs on Haswell+ (and the VM).
   export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64-v3"
+  # The build both qvirtd and the window carry (qvirt_lib::BUILD): a window tells a daemon of
+  # another build by it.
+  export QVIRT_BUILD="$pkgver"
   just build-release
 }
 

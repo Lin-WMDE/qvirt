@@ -16,6 +16,7 @@ mod settings;
 mod view;
 
 use std::collections::HashMap;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +45,8 @@ use crate::settings::SettingsForm;
 /// this out as the Wayland app id, and that is the only thing tying a window to its entry and
 /// icon. The dialog and the screen windows carry it too, so they group with the main window.
 const APP_ID: &str = "fun.wmde.QVirt";
+/// The window's program, for a restart that finds no name of its own in `argv`.
+const APP_BINARY: &str = "wmde-qvirt";
 
 /// The New dialog in the basic mode and in the expert mode, which has nine fields more.
 const CREATE_SIZE: Size = Size::new(520.0, 500.0);
@@ -99,6 +102,23 @@ impl Section {
     }
 }
 
+/// Which side of a window and a daemon of different builds is behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outdated {
+    /// An update replaced this window's program on disk.
+    Window,
+    /// The daemon still runs a program an update replaced.
+    Daemon,
+}
+
+impl Outdated {
+    /// This window when its own program was replaced on disk, else the daemon.
+    fn side() -> Self {
+        let replaced = std::fs::read_link("/proc/self/exe").is_ok_and(|path| path.to_string_lossy().ends_with(" (deleted)"));
+        if replaced { Self::Window } else { Self::Daemon }
+    }
+}
+
 /// The screen of the selected machine.
 enum Screen {
     /// No display is open for it.
@@ -131,6 +151,10 @@ pub enum Message {
     RefreshLog,
     /// Time for the next reading of the load the Overview shows.
     LoadTick,
+    /// The daemon's build, asked once it is connected.
+    DaemonBuild(Result<String, String>),
+    /// Restarts this window, and the daemon first when it is the one behind.
+    Restart,
     /// Time for open screens to ask what their machines' drives did.
     ActivityTick,
     Activity(String, Result<Vec<DriveActivity>, String>),
@@ -247,6 +271,8 @@ struct App {
     /// An action is under way; the buttons wait for it.
     busy: bool,
     error: Option<String>,
+    /// The daemon is of another build; the restart dialog stands over everything.
+    outdated: Option<Outdated>,
     confirm_delete: Option<MachineInfo>,
     form: Option<Form>,
     /// The New dialog opens in the expert mode: the mode it was last left in, while QVirt runs.
@@ -476,6 +502,16 @@ impl App {
         })
     }
 
+    /// A call's error in the error dialog; one that says the daemon is of another build opens the
+    /// restart dialog instead.
+    fn show_error(&mut self, error: String) {
+        if error == qvirt_lib::OUTDATED {
+            self.outdated = Some(Outdated::side());
+        } else {
+            self.error = Some(error);
+        }
+    }
+
     /// One question to the selected machine's guest agent, for the Settings section; a machine
     /// without a QEMU has nobody to ask.
     fn ask_guest(&mut self) -> Task<Message> {
@@ -693,11 +729,35 @@ impl App {
         match message {
             Message::Connected(Ok(manager)) => {
                 self.manager = Some(manager);
-                return Task::batch([self.list(), self.read_drivers()]);
+                let build = self.call(|manager| async move { manager.version().await }, Message::DaemonBuild);
+                return Task::batch([build, self.list(), self.read_drivers()]);
+            }
+            Message::DaemonBuild(Ok(build)) => {
+                if build != qvirt_lib::BUILD {
+                    tracing::warn!("the daemon is of build {build}, this window of {}", qvirt_lib::BUILD);
+                    self.outdated = Some(Outdated::side());
+                }
+            }
+            Message::DaemonBuild(Err(error)) => self.show_error(error),
+            Message::Restart => {
+                if self.outdated == Some(Outdated::Daemon) {
+                    // The machines run on: the new daemon takes them over.
+                    let restarted = std::process::Command::new("systemctl")
+                        .args(["--user", "restart", DAEMON_UNIT])
+                        .status();
+                    match restarted {
+                        Ok(status) if status.success() => {}
+                        Ok(status) => tracing::error!("systemctl restart {DAEMON_UNIT}: {status}"),
+                        Err(error) => tracing::error!("systemctl restart {DAEMON_UNIT}: {error}"),
+                    }
+                }
+                let error = restart_window();
+                self.outdated = None;
+                self.error = Some(fl!("restart-failed", error = error.to_string()));
             }
             Message::Connected(Err(error)) | Message::Done(Err(error)) => {
                 self.busy = false;
-                self.error = Some(error);
+                self.show_error(error);
             }
             Message::Listed(Ok(machines)) => {
                 self.machines = machines;
@@ -720,7 +780,7 @@ impl App {
                 return Task::batch([task, self.close_stopped_windows(), self.sync_title()]);
             }
             Message::Listed(Err(error)) | Message::Details(_, Err(error)) | Message::Log(_, Err(error)) => {
-                self.error = Some(error);
+                self.show_error(error);
             }
             Message::Changed => return self.list(),
             Message::Done(Ok(())) => self.busy = false,
@@ -877,7 +937,7 @@ impl App {
                         if wanted {
                             self.screen = Screen::Closed;
                         }
-                        self.error = Some(error);
+                        self.show_error(error);
                     }
                 }
             }
@@ -1049,7 +1109,7 @@ impl App {
                 if let Some(settings) = self.settings.as_mut() {
                     settings.busy = false;
                 }
-                self.error = Some(error);
+                self.show_error(error);
             }
             Message::FormChooseIso => return choose_iso(Message::FormIso),
             Message::FormIso(Some(iso)) => {
@@ -1109,7 +1169,11 @@ impl App {
             Message::Created(Err(error)) => {
                 if let Some(form) = self.form.as_mut() {
                     form.busy = false;
-                    form.error = Some(error);
+                    if error == qvirt_lib::OUTDATED {
+                        self.outdated = Some(Outdated::side());
+                    } else {
+                        form.error = Some(error);
+                    }
                 }
             }
 
@@ -1265,6 +1329,7 @@ impl cosmic::Application for App {
             manager: None,
             busy: false,
             error: None,
+            outdated: None,
             confirm_delete: None,
             form: None,
             expert_mode: false,
@@ -1354,6 +1419,19 @@ impl cosmic::Application for App {
         }
         Subscription::batch(subscriptions)
     }
+}
+
+/// The daemon's user unit, which a restart of a daemon behind this window restarts.
+const DAEMON_UNIT: &str = "qvirtd.service";
+
+/// Starts this window's program anew in place of the running one: its windows close, the machines
+/// run on in the daemon. A program an update replaced on disk starts as the new one. Returns only
+/// when it cannot.
+fn restart_window() -> std::io::Error {
+    let mut args = std::env::args_os();
+    let program = args.next().unwrap_or_else(|| APP_BINARY.into());
+    tracing::info!("restarting {}", program.to_string_lossy());
+    std::process::Command::new(program).args(args).exec()
 }
 
 /// Asks for an installation image through the file chooser portal; `done` gets the path, or

@@ -489,7 +489,7 @@ async fn machine_type_of(arch: &str, chipset: qvirt_lib::hardware::Chipset) -> f
 impl Manager {
     #[allow(clippy::unused_self)] // the macro needs a method, not an associated function
     fn version(&self) -> String {
-        env!("CARGO_PKG_VERSION").to_owned()
+        qvirt_lib::BUILD.to_owned()
     }
 
     async fn list_machines(&self) -> Vec<MachineInfo> {

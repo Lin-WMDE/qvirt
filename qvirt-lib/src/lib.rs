@@ -312,6 +312,10 @@ impl MachineInfo {
 #[must_use]
 pub fn describe(error: &zbus::Error) -> String {
     match error {
+        // An answer of another shape or a method the other side lacks: the two sides were built
+        // apart, and a front end says so in its own words.
+        zbus::Error::SignatureMismatch(..) => OUTDATED.to_owned(),
+        zbus::Error::FDO(error) if matches!(**error, zbus::fdo::Error::UnknownMethod(_)) => OUTDATED.to_owned(),
         zbus::Error::MethodError(_, Some(detail), _) => detail.clone(),
         // zbus turns the standard org.freedesktop.DBus.Error.* replies into this.
         zbus::Error::FDO(error) => zbus::DBusError::description(error.as_ref())
@@ -319,6 +323,18 @@ pub fn describe(error: &zbus::Error) -> String {
         other => other.to_string(),
     }
 }
+
+/// The build of the daemon and the front ends: the package's version, which `PKGBUILD` hands the
+/// build in `QVIRT_BUILD`, else the crate's own. The daemon answers `Version` with it; a front end
+/// of another build may not speak the same interface.
+pub const BUILD: &str = match option_env!("QVIRT_BUILD") {
+    Some(build) => build,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// What [`describe`] gives for an answer of another shape or a method the other side lacks: a
+/// front end and a daemon of different builds.
+pub const OUTDATED: &str = "QVirt and its daemon are of different builds";
 
 // The macro takes literals only, so the three values above are spelled out again here; the
 // test below keeps the two copies in step.
@@ -328,7 +344,7 @@ pub fn describe(error: &zbus::Error) -> String {
     default_path = "/fun/wmde/QVirtd"
 )]
 pub trait Manager {
-    /// The daemon's version, the version of its package.
+    /// The daemon's build, see [`BUILD`].
     fn version(&self) -> zbus::Result<String>;
 
     /// Every machine of the user, sorted by name.
@@ -416,7 +432,7 @@ pub trait Manager {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUS_NAME, DriversState, INTERFACE, ManagerProxy, OBJECT_PATH, State};
+    use super::{BUS_NAME, DriversState, INTERFACE, ManagerProxy, OBJECT_PATH, OUTDATED, State, describe};
     use zbus::proxy::Defaults;
 
     #[test]
@@ -424,6 +440,16 @@ mod tests {
         assert_eq!(ManagerProxy::INTERFACE.as_ref().map(zbus::names::InterfaceName::as_str), Some(INTERFACE));
         assert_eq!(ManagerProxy::DESTINATION.as_ref().map(zbus::names::BusName::as_str), Some(BUS_NAME));
         assert_eq!(ManagerProxy::PATH.as_ref().map(zbus::ObjectPath::as_str), Some(OBJECT_PATH));
+    }
+
+    #[test]
+    fn a_daemon_of_another_build_reads_as_outdated() {
+        let unknown = zbus::Error::FDO(Box::new(zbus::fdo::Error::UnknownMethod("MachineNetwork".into())));
+        assert_eq!(describe(&unknown), OUTDATED);
+        let mismatch = zbus::Error::SignatureMismatch(zbus::Signature::try_from("(su)").unwrap(), "(sub)".into());
+        assert_eq!(describe(&mismatch), OUTDATED);
+        let refused = zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed("the machine is running".into())));
+        assert_eq!(describe(&refused), "the machine is running");
     }
 
     #[test]
