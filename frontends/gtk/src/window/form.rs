@@ -11,7 +11,6 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use qvirt_lib::template::TEMPLATES;
 use qvirt_ui::create::Form;
 use qvirt_ui::fields::HardwareField;
 use qvirt_ui::{fl, names, units};
@@ -178,7 +177,17 @@ impl App {
         });
         image.append(&choose);
         system.add(&fl!("field-image"), &image);
-        system.add(&fl!("field-os"), &self.os_dropdown(form.template_index(), &form.os_labels));
+        // The architecture first, then a system of it: one list of every template is too long.
+        system.add(
+            &fl!("field-arch"),
+            &rows::dropdown(
+                &form.platform_labels,
+                form.platform_index(),
+                self.handler(|app, index| app.form_relayout(|form| form.set_platform(index))),
+            ),
+        );
+        let icons: Vec<&'static str> = form.os_templates.iter().map(|template| template.icon).collect();
+        system.add(&fl!("field-os"), &self.os_dropdown(form.template_index(), &form.os_labels, icons));
         system.add(
             &fl!("field-group"),
             &rows::entry(&form.group, Some(&fl!("no-group")), TEXT_WIDTH, self.handler(|app, group| app.form_edit(|form| form.group = group))),
@@ -230,8 +239,8 @@ impl App {
         }
     }
 
-    /// The list of systems, every one with its template's icon.
-    fn os_dropdown(self: &Rc<Self>, selected: Option<usize>, labels: &[String]) -> gtk::DropDown {
+    /// The systems of the chosen architecture, every one with its template's icon.
+    fn os_dropdown(self: &Rc<Self>, selected: Option<usize>, labels: &[String], icons: Vec<&'static str>) -> gtk::DropDown {
         let strings: Vec<&str> = labels.iter().map(String::as_str).collect();
         let model = gtk::StringList::new(&strings);
         let factory = gtk::SignalListItemFactory::new();
@@ -242,7 +251,7 @@ impl App {
             line.append(&gtk::Label::builder().xalign(0.0).build());
             item.set_child(Some(&line));
         });
-        factory.connect_bind(|_, item| {
+        factory.connect_bind(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
             let (Some(line), Some(text)) = (
                 item.child().and_downcast::<gtk::Box>(),
@@ -259,8 +268,8 @@ impl App {
             while let Some(child) = icon_place.first_child() {
                 icon_place.remove(&child);
             }
-            if let Some(template) = usize::try_from(item.position()).ok().and_then(|position| TEMPLATES.get(position)) {
-                icon_place.append(&machine_image(template.icon, 16));
+            if let Some(icon) = usize::try_from(item.position()).ok().and_then(|position| icons.get(position)) {
+                icon_place.append(&machine_image(icon, 16));
             }
             label.set_text(&text.string());
         });
@@ -269,8 +278,10 @@ impl App {
             dropdown.set_selected(selected);
         }
         dropdown.connect_selected_notify(self.handler(|app, dropdown: gtk::DropDown| {
-            if let Some(template) = usize::try_from(dropdown.selected()).ok().and_then(|position| TEMPLATES.get(position)) {
-                app.form_relayout(|form| form.set_template(template));
+            if let Ok(position) = usize::try_from(dropdown.selected())
+                && dropdown.selected() != gtk::INVALID_LIST_POSITION
+            {
+                app.form_relayout(|form| form.set_template_at(position));
             }
         }).into_fn());
         dropdown
