@@ -4,6 +4,7 @@
 //! strip at the top, the machines by group on the left, the sections of the chosen machine on
 //! the right.
 
+mod form;
 mod hardware;
 mod overview;
 mod rows;
@@ -27,6 +28,7 @@ use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::text;
 
 use crate::daemon;
+use form::FormSlot;
 use hardware::HardwarePage;
 use overview::{Guest, Monitor, OverviewPage};
 use qvirt_ui::settings::{Device, SettingsForm};
@@ -115,6 +117,7 @@ impl Model {
 
 /// The strip's buttons.
 struct Actions {
+    new_machine: gtk::Button,
     /// `start` or `resume`, by the state.
     start: gtk::Button,
     start_label: gtk::Label,
@@ -142,6 +145,13 @@ pub struct App {
     hardware_page: HardwarePage,
     /// The device the Hardware section shows; at start the first disk.
     device: Cell<Device>,
+    /// The New dialog while it is open, the mode it opens in, and the machine it made, to be
+    /// selected once the list has it.
+    form: FormSlot,
+    expert_mode: Cell<bool>,
+    select_after_list: RefCell<Option<String>>,
+    /// New machine in place of the list while there are no machines.
+    empty_new: gtk::Button,
     /// The machine rows of the list and their machines.
     rows: RefCell<Vec<(gtk::ListBoxRow, String)>>,
     /// The list is being rebuilt: the row it selects is not a person's choice.
@@ -193,7 +203,7 @@ impl App {
             (Section::Settings, settings_page.root.clone().upcast()),
             (Section::Hardware, hardware_page.root.clone().upcast()),
         ];
-        let (body, list, right, sections) = body(&pages);
+        let (body, list, right, sections, empty_new) = body(&pages);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&strip);
@@ -223,6 +233,10 @@ impl App {
             settings_page,
             hardware_page,
             device: Cell::new(Device::Disk(0)),
+            form: RefCell::new(None),
+            expert_mode: Cell::new(false),
+            select_after_list: RefCell::new(None),
+            empty_new,
             rows: RefCell::new(Vec::new()),
             rebuilding: Cell::new(false),
             model: RefCell::new(Model::default()),
@@ -261,6 +275,8 @@ impl App {
             }
         });
 
+        self.on_click(&self.actions.new_machine, Self::open_form);
+        self.on_click(&self.empty_new, Self::open_form);
         self.on_click(&self.actions.start, Self::start_or_resume);
         self.on_click(&self.actions.pause, |app| app.act(|manager, uuid| async move { manager.pause(&uuid).await }));
         self.on_click(&self.actions.save, |app| app.act(|manager, uuid| async move { manager.save_state(&uuid).await }));
@@ -338,10 +354,8 @@ impl App {
             let mut model = self.model.borrow_mut();
             model.machines = machines;
             model.listed = true;
-            let keep = model
-                .selected
-                .clone()
-                .filter(|uuid| model.machines.iter().any(|machine| &machine.uuid == uuid));
+            let wanted = self.select_after_list.borrow_mut().take().or_else(|| model.selected.clone());
+            let keep = wanted.filter(|uuid| model.machines.iter().any(|machine| &machine.uuid == uuid));
             keep.or_else(|| {
                 qvirt_lib::group::arrange(&model.machines)
                     .first()
@@ -630,6 +644,8 @@ impl App {
     fn sync_actions(&self) {
         let model = self.model.borrow();
         let ready = model.manager.is_some() && !model.busy;
+        self.actions.new_machine.set_sensitive(model.manager.is_some());
+        self.empty_new.set_sensitive(model.manager.is_some());
         let state = model.selected_state();
         let allowed = |states: &[State]| ready && state.is_some_and(|state| states.contains(&state));
         let actions = &self.actions;
@@ -663,6 +679,7 @@ fn strip() -> (gtk::Box, Actions) {
     strip.set_margin_start(SPACE_SMALL);
     strip.set_margin_end(SPACE_SMALL);
 
+    let (new_machine, _) = action("list-add-symbolic", &fl!("new-machine"));
     let (start, start_label) = action("media-playback-start-symbolic", &fl!("start"));
     let (pause, _) = action("media-playback-pause-symbolic", &fl!("pause"));
     let (save, _) = action("document-save-symbolic", &fl!("save-state"));
@@ -671,6 +688,8 @@ fn strip() -> (gtk::Box, Actions) {
     let discard = tool("edit-clear-symbolic", &fl!("discard-state"));
     let (delete, _) = action("edit-delete-symbolic", &fl!("delete"));
 
+    strip.append(&new_machine);
+    strip.append(&separator());
     for button in [&start, &pause, &save, &shutdown] {
         strip.append(button);
     }
@@ -683,6 +702,7 @@ fn strip() -> (gtk::Box, Actions) {
     strip.append(&delete);
 
     let actions = Actions {
+        new_machine,
         start,
         start_label,
         pause,
@@ -742,7 +762,7 @@ fn separator() -> gtk::Separator {
 
 /// Everything under the strip: the list and the sections, or a word in their place. `pages`
 /// are the sections' pages, in the order of their tabs; the first is open at start.
-fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Stack, gtk::Stack) {
+fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Stack, gtk::Stack, gtk::Button) {
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
     list.add_css_class("navigation-sidebar");
@@ -781,9 +801,15 @@ fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Sta
     let body = gtk::Stack::new();
     body.set_vexpand(true);
     body.add_named(&centered(&fl!("loading")), Some("loading"));
-    body.add_named(&centered(&fl!("no-machines")), Some("empty"));
+    // No machines: the whole window says so, with New machine under it.
+    let empty_new = gtk::Button::builder().label(fl!("new-machine")).halign(gtk::Align::Center).build();
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+    empty.set_valign(gtk::Align::Center);
+    empty.append(&centered(&fl!("no-machines")));
+    empty.append(&empty_new);
+    body.add_named(&empty, Some("empty"));
     body.add_named(&machines, Some("machines"));
-    (body, list, right, sections)
+    (body, list, right, sections, empty_new)
 }
 
 

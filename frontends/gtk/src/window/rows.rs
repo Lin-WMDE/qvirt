@@ -171,3 +171,15 @@ pub(super) fn board_rows(card: &Card, board: Board) {
     card.add(&fl!("field-board"), &text(names::board(board)));
     card.add(&fl!("field-firmware"), &text(&fl!("boot-from-card")));
 }
+
+/// Every row of `hardware` in one card, as the New dialog's expert mode shows them; a board's
+/// are its own.
+pub(super) fn hardware_rows(card: &Card, hardware: Hardware, changed: Option<&std::rc::Rc<dyn Fn(HardwareField)>>) {
+    if hardware.board != Board::Generic {
+        board_rows(card, hardware.board);
+        return;
+    }
+    for part in Part::ALL {
+        hardware_item(card, part, hardware, changed);
+    }
+}
