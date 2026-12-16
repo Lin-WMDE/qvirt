@@ -140,10 +140,10 @@ An MCP client gets the command and its arguments in its configuration of stdio s
 { "mcpServers": { "qvirt": { "command": "qvirt-mcp", "args": ["--guest"] } } }
 ```
 
-Another client takes the same command and arguments:
+From another computer the command is ssh:
 
 ```json
-{ "mcpServers": { "qvirt": { "command": "qvirt-mcp", "args": ["--guest"] } } }
+{ "mcpServers": { "qvirt": { "command": "ssh", "args": ["HOST", "qvirt-mcp", "--guest"] } } }
 ```
 
 Over ssh the program runs in the remote user's session: it finds the session bus at
