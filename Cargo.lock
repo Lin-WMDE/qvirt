@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "qvirt-lib",
  "tokio",
@@ -3981,7 +3981,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-lib"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "serde",
  "serde_bytes",
@@ -3992,7 +3992,7 @@ dependencies = [
 
 [[package]]
 name = "qvirtd"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "qvirt-lib",
  "rustix 1.1.6",
@@ -6375,7 +6375,7 @@ dependencies = [
 
 [[package]]
 name = "wmde-qvirt"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",

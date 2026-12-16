@@ -5,7 +5,7 @@ members = ["qvirt-lib", "qvirtd", "qvirt-cli", "qvirt-ice"]
 # One version for every crate here, the stack's: build-packages.sh checks it against the
 # pkgver prefix, and `qvirt --version` and the daemon's Version report it.
 [workspace.package]
-version = "1.12.0"
+version = "1.12.1"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-only"
