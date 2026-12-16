@@ -485,12 +485,29 @@ needed; the path to it below is `$ISO`.
     in `qvirt list`, the `qvirtd` journal has the line `machine left out`. A qcow2 image with a
     backing file (`qemu-img create -f qcow2 -b ~/extra.raw -F raw ~/backed.qcow2`) is rejected in
     `--attach-disk` (`it reads another file`). `stat -c %a ~/.qvirt` - `700`.
-33. Window and daemon of different builds. Install the new packages without restarting the daemon
+33. Screen, keys, clicks and the guest's programs and files, on `alpine` started from the ISO.
+    `qvirt screenshot alpine a.png` writes a PNG of the screen, and no `screendump-*.png` stays
+    in the machine's runtime directory. `qvirt type alpine $'root\n'` logs in at the console, a
+    long command with `&&`, `>>` and `/` is typed as it is, `qvirt keys alpine Ctrl+c` breaks a
+    running command; `qvirt keys alpine Ctrl+Hyper` is a usage error, `keys` and `click` of a
+    paused machine refuse (`the machine is paused`). With network and the guest agent typed in
+    (`ip link set eth0 up && udhcpc -i eth0 -q`, the `main` and `community` repositories in
+    `/etc/apk/repositories`, `apk add qemu-guest-agent && qemu-ga -d`): `qvirt exec alpine uname
+    -sr` prints the guest's kernel and ends with 0, `/bin/sh -c 'echo out; echo err >&2; exit 3'`
+    prints both lines and ends with 3, a shell that kills itself with 9 ends with 137,
+    `--timeout 2 sleep 10` refuses with the process id. A file of 3 MB `qvirt put` into the guest
+    and `qvirt cat` back is the same, and its `md5sum` in the guest matches; `cat` of a missing
+    file refuses with the agent's reason. `qvirt click alpine 100 100` and `900 600 --button
+    right` reach the guest's absolute pointer (`VirtualPS/2 VMware VMMouse` under Linux; `cat`
+    of its `/dev/input/eventN` shows `ABS_X`, `ABS_Y` at those points of the 0-65535 scale and
+    `BTN_LEFT`, `BTN_RIGHT` down and up); `5000 10` refuses as off the screen. `qvirt stop
+    alpine` powers off the live system, which ignores ACPI, by the agent.
+34. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`.
-34. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+35. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

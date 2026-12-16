@@ -353,11 +353,13 @@ interleave.
   QEMU's keyboard queue drops what goes past 1024 events, and `input-send-event`, which gives a
   batch at once, would overflow the guest's PS/2 queue; `send-key` with these pauses does neither.
 - **Clicks.** The screen size is the PNG header of a fresh screen dump (`png_size`: width and height
-  of `IHDR`); a point off it is a refusal. The pointer is the machine's `usb-tablet`, absolute:
-  QMP `input-send-event` with the `abs` axes `x` and `y` scaled to 0-0x7fff (`pointer_axis`, the
-  scaling QEMU gives a display's pointer), then for each of `count` presses a `btn` event down and
-  one up, each in a call of its own after `CLICK_STEP` (20 ms): in one batch the tablet would
-  report neither.
+  of `IHDR`); a point off it is a refusal. QMP `input-send-event` with the `abs` axes `x` and `y`
+  scaled to 0-0x7fff (`pointer_axis`, the scaling QEMU gives a display's pointer), then for each
+  of `count` presses a `btn` event down and one up, each in a call of its own after `CLICK_STEP`
+  (20 ms): in one batch a pointer that reports its state, the USB tablet among them, would show
+  neither. QEMU gives the events to the absolute pointer the guest switched on last: the
+  machine's `usb-tablet`, or the VMware mouse of a q35 machine (`vmport`) when the guest drives
+  it, as a Linux guest does; either one lands on the same point.
 
 ## The virtio-win image
 
