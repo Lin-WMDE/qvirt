@@ -1,0 +1,7 @@
+fallback_language = "en"
+
+[fluent]
+assets_dir = "./i18n"
+# Named outright, as in the WMDE window: the macros would otherwise take the hyphenated
+# package name.
+domain = "qvirt_gtk"

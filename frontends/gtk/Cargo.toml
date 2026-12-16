@@ -1,0 +1,43 @@
+# The GTK window of QVirt, for desktops other than WMDE: a workspace of its own, apart from
+# QVirt's core in the root, so that the core builds without GTK. It is a client of the daemon
+# like the WMDE window (frontends/wmde) and the command line.
+[workspace]
+
+[package]
+name = "qvirt-gtk"
+# Kept with the root's [workspace.package] version. The build the window reports is
+# qvirt_lib::BUILD, which comes from the root's.
+version = "1.12.1"
+edition = "2024"
+rust-version = "1.93"
+license = "GPL-3.0-only"
+
+[dependencies]
+# The library takes its version and dependencies from the root workspace, its own.
+qvirt-lib = { path = "../../qvirt-lib", features = ["display"] }
+# The same versions as the root and the WMDE window.
+zbus = { version = "6.2.1", default-features = false, features = ["tokio", "proxy"] }
+# zbus and the display client run on a Tokio runtime of their own threads; GTK keeps the main
+# thread.
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# GTK 4 alone, without libadwaita: the window follows the desktop's GTK 4 theme and takes its
+# title bar from the window manager under X11. 4.10 for AlertDialog and scaled textures.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_10"] }
+
+# Interface text, as in the WMDE window: Ukrainian and English only.
+i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+rust-embed = "8.11.0"
+
+# The WMDE stack's shared release profile, as in the root.
+#  - panic = "abort" drops .eh_frame and .gcc_except_table.
+#  - lto = "fat" with one codegen unit removes what monomorphisation duplicated.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
