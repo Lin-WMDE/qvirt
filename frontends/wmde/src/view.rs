@@ -1107,9 +1107,6 @@ impl App {
             list.extend(notes.into_iter().map(|note| widget::text::body(format!("- {note}")).into()));
             content.push(widget::column::with_children(list).spacing(spacing.space_xxs).into());
         }
-        if let Some(error) = &form.error {
-            content.push(widget::text::body(error.as_str()).into());
-        }
         let buttons = widget::row::with_children(vec![
             widget::space::horizontal().into(),
             widget::button::standard(fl!("cancel")).on_press(Message::WindowClose(id)).into(),
@@ -1119,10 +1116,20 @@ impl App {
         ])
         .spacing(spacing.space_xs)
         .align_y(Alignment::Center);
-        let body = widget::column::with_children(vec![
-            widget::scrollable(widget::column::with_children(content).spacing(spacing.space_s)).height(Length::Fill).into(),
-            buttons.into(),
-        ])
+        // The scrollbar runs in the room on the right, not over the text; the daemon's refusal
+        // stands over the buttons, where it is seen however far the list is scrolled.
+        let mut body = vec![
+            widget::scrollable(
+                widget::container(widget::column::with_children(content).spacing(spacing.space_s)).padding([0, spacing.space_s, 0, 0]),
+            )
+            .height(Length::Fill)
+            .into(),
+        ];
+        if let Some(error) = &form.error {
+            body.push(widget::text::body(error.as_str()).into());
+        }
+        body.push(buttons.into());
+        let body = widget::column::with_children(body)
         .spacing(spacing.space_s)
         .padding(spacing.space_m)
         .height(Length::Fill);

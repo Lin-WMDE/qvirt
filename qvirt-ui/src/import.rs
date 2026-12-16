@@ -37,12 +37,14 @@ impl ImportForm {
         Self { name: plan.name.clone(), group: plan.group.clone(), path, plan, link: false, busy: false, error: None }
     }
 
-    /// What `ImportMachine` takes, or `None` while the name is empty.
+    /// What `ImportMachine` takes, or `None` while the name is empty. VirtualBox's name, left as
+    /// it is, goes as none: the daemon numbers it when a machine has it, as it would refuse a
+    /// taken name given.
     #[must_use]
     pub fn options(&self) -> Option<ImportOptions> {
         let name = self.name.trim();
         (!name.is_empty()).then(|| ImportOptions {
-            name: Some(name.to_owned()),
+            name: (name != self.plan.name).then(|| name.to_owned()),
             group: Some(self.group.clone()),
             link: Some(self.link),
             sources: Some(self.plan.sources.clone()),
@@ -197,6 +199,10 @@ mod tests {
         assert_eq!(form.file_name(), "Win 10.vbox");
         let options = form.options().unwrap();
         assert_eq!((options.link, options.sources.as_deref()), (Some(false), Some(["/vms/Win 10/Win 10.vdi".to_owned()].as_slice())));
+        // VirtualBox's name goes as none, for the daemon to number; another as it is.
+        assert_eq!(options.name, None);
+        form.name = "Work".into();
+        assert_eq!(form.options().unwrap().name.as_deref(), Some("Work"));
         assert_eq!(form.copy_size(), 15 << 30);
         form.name = "  ".into();
         assert!(form.options().is_none());

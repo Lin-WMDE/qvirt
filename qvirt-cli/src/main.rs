@@ -1144,7 +1144,15 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             print_import(&plan, options.link == Some(true));
             if !dry_run {
                 let uuid = manager.import_machine(&path, *options).await.map_err(call)?;
-                println!("imported {} ({uuid})", plan.name);
+                // The daemon may have numbered the name: the machine says what it got.
+                let name = manager
+                    .list_machines()
+                    .await
+                    .map_err(call)?
+                    .into_iter()
+                    .find(|machine| machine.uuid == uuid)
+                    .map_or(plan.name, |machine| machine.name);
+                println!("imported {name} ({uuid})");
             }
         }
         Command::Screenshot(name, file) => {
