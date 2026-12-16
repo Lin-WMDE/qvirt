@@ -1,9 +1,9 @@
 # QVirt
 
 A virtual machine manager on QEMU, without libvirt. A separate project, repository `Lin-WMDE/qvirt`
-(branch `master`); there is no upstream, the program is not merged with anything. Packages for WMDE:
-`qvirt` (the daemon `qvirtd` and the `qvirt` command) and `wmde-qvirt` (the window for WMDE on
-libcosmic).
+(branch `master`); there is no upstream, the program is not merged with anything. Packages:
+`qvirt` (the daemon `qvirtd` and the `qvirt` command), `wmde-qvirt` (the window for WMDE on
+libcosmic) and `qvirt-gtk` (the window on GTK 4 for other desktops).
 
 It creates, changes, starts, stops and deletes x86_64 machines, arranges them in groups, shows their
 screen with keyboard and mouse and the log of their QEMU. A machine is created from a guest system
@@ -22,6 +22,7 @@ machine stay where they were; its QEMU runs in a transient systemd user unit, sw
 | [04-build-and-verify.md](04-build-and-verify.md) | Build, `just` recipes, package contents, tests, verification on a VM |
 | [05-templates.md](05-templates.md) | Guest system templates, hardware profiles, what QEMU gets for each choice, the firmware and disk conflict, detecting a template from the ISO label |
 | [06-mcp.md](06-mcp.md) | The MCP server `qvirt-mcp`: options and levels, tools and the daemon calls behind them, the checks of host files, forwards, tunnels and the group, connecting a client, tests, verification on a VM |
+| [07-gtk.md](07-gtk.md) | The GTK window `qvirt-gtk`: identifiers, what it has of the WMDE window, the bus runtime, the window, the screen and the keyboard grab under X11 and Wayland, verification on a VM |
 
 The window for WMDE looks like the rest of the WMDE desktop: its colours, fonts, sizes and
 spacing come from WMDE's libcosmic (`Lin-WMDE/libcosmic`, branch `wmde`) and are not set here.
