@@ -22,6 +22,7 @@ pub mod network;
 pub mod stats;
 pub mod storage;
 pub mod template;
+pub mod vbox;
 
 #[cfg(feature = "display")]
 pub mod display;
@@ -123,6 +124,24 @@ pub struct CreateOptions {
     pub tpm: Option<bool>,
     /// The virtio-win drivers drive, see [`hardware::Hardware::drivers`].
     pub drivers: Option<bool>,
+}
+
+/// What `ImportMachine` takes besides the settings file: `a{sv}`, every key optional; a key the
+/// daemon does not know is refused.
+#[derive(Clone, Debug, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
+#[zbus(signature = "a{sv}", deny_unknown_fields)]
+pub struct ImportOptions {
+    /// The machine's name; VirtualBox's when missing, made free with a number when taken.
+    pub name: Option<String>,
+    /// A group name as [`group::normalize`] takes it; VirtualBox's first group when missing.
+    pub group: Option<String>,
+    /// The machine runs on VirtualBox's own disks, with no copy: QVirt and VirtualBox share them
+    /// and must not run the machine both. Without it every disk is copied into qcow2.
+    pub link: Option<bool>,
+    /// The files of the host the caller allows the import to read, absolute: the import is
+    /// refused when it would read another (`ImportPlan::sources`), as when the settings file
+    /// changed since it was inspected.
+    pub sources: Option<Vec<String>>,
 }
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
@@ -388,6 +407,14 @@ pub trait Manager {
     /// Creates a machine for the template `os` (see [`template`]) and returns its uuid; the
     /// options override the template.
     fn create_machine(&self, name: &str, os: &str, options: CreateOptions) -> zbus::Result<String>;
+
+    /// What importing the VirtualBox machine of the settings file `path` (`.vbox`) makes, and
+    /// what does not come along; see [`vbox`].
+    fn inspect_import(&self, path: &str) -> zbus::Result<vbox::ImportPlan>;
+
+    /// Imports the VirtualBox machine of the settings file `path` and returns the new machine's
+    /// uuid; see [`ImportOptions`].
+    fn import_machine(&self, path: &str, options: ImportOptions) -> zbus::Result<String>;
 
     /// Changes a machine, see [`MachineChanges`].
     fn update_machine(&self, uuid: &str, changes: MachineChanges) -> zbus::Result<()>;

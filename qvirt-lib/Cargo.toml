@@ -8,6 +8,9 @@ license.workspace = true
 [dependencies]
 zbus = { workspace = true, features = ["proxy"] }
 serde = { version = "1", features = ["derive"] }
+# A VirtualBox machine's settings file, read for import: a small reader of XML without
+# dependencies.
+roxmltree = "0.20"
 
 # The display client: only the windows take it, the daemon and the command line do not.
 tokio = { workspace = true, optional = true }

@@ -23,8 +23,8 @@ use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::{icons, template};
 use qvirt_lib::{
-    CreateOptions, DriversState, DriversStatus, GuestExecStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo,
-    OBJECT_PATH, State, keymap,
+    CreateOptions, DriversState, DriversStatus, GuestExecStatus, GuestInfo, ImportOptions, MachineChanges, MachineDetails,
+    MachineInfo, OBJECT_PATH, State, keymap, vbox,
 };
 use serde_json::json;
 use tokio::process::Command;
@@ -910,6 +910,149 @@ impl Manager {
         ])
         .await?;
         Ok(output.lines().map(str::to_owned).collect())
+    }
+
+    async fn inspect_import(&self, path: String) -> fdo::Result<vbox::ImportPlan> {
+        let path = PathBuf::from(path);
+        let plan = read_vbox(&path)?;
+        let mut info = plan.info();
+        for (disk, source) in info.disks.iter_mut().zip(&plan.disks) {
+            (disk.size, disk.used) = disk_sizes(&source.path, source.format).await;
+        }
+        Ok(info)
+    }
+
+    /// Imports a VirtualBox machine: reads its settings file again, checks what it reads against
+    /// `sources` when given, refuses a disk another program has open (VirtualBox running the
+    /// machine) or of another format than the file says, copies the disks into qcow2 unless
+    /// `link`, and writes the machine as `CreateMachine` does.
+    #[allow(clippy::too_many_lines)] // one sequence: the plan, the checks, the disks, the machine
+    async fn import_machine(&self, path: String, options: ImportOptions) -> fdo::Result<String> {
+        let _creating = self.shared.creating.lock().await;
+        let plan = read_vbox(Path::new(&path))?;
+        if let Some(allowed) = &options.sources {
+            let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            let allowed: Vec<PathBuf> = allowed.iter().map(|path| canonical(Path::new(path))).collect();
+            if let Some(other) = plan.sources().iter().find(|source| !allowed.contains(&canonical(source))) {
+                return Err(failed(format!("the import would read {}, which is not among the sources given", other.display())));
+            }
+        }
+        for disk in &plan.disks {
+            if !disk.path.is_file() {
+                return Err(failed(format!("{} is not there", disk.path.display())));
+            }
+            if let Some(pid) = opened_by(&disk.path) {
+                return Err(failed(format!(
+                    "{} is open in process {pid}: power the VirtualBox machine off first",
+                    disk.path.display()
+                )));
+            }
+            let found = image_format(&disk.path).await?;
+            if found != disk.format {
+                return Err(failed(format!("{} is a {} image, not {} as the machine says", disk.path.display(), found.as_str(), disk.format.as_str())));
+            }
+        }
+        let machines = self.shared.dirs.load_all();
+        let taken = |name: &str| machines.iter().any(|machine| machine.name == name);
+        let name = match options.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) if taken(name) => return Err(failed(format!("a machine named {name} exists"))),
+            Some(name) => name.to_owned(),
+            // VirtualBox's name, numbered while it is taken.
+            None => (1..1000)
+                .map(|number| if number == 1 { plan.name.clone() } else { format!("{} ({number})", plan.name) })
+                .find(|name| !taken(name))
+                .unwrap_or_else(|| plan.name.clone()),
+        };
+        if !machine::valid_name(&name) {
+            return Err(failed("the name is empty, too long or has a control character"));
+        }
+        let group = normalize_group(options.group.as_deref().unwrap_or(&plan.group))?;
+        let link = options.link.unwrap_or(false);
+        let hardware = plan.hardware;
+        if hardware.conflict().is_some() {
+            return Err(failed("the VirtualBox machine's hardware makes no QVirt machine"));
+        }
+        if hardware.tpm {
+            which("swtpm")?;
+        }
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let dir = self.shared.dirs.machine(&uuid);
+        if !link {
+            let mut need = 0;
+            for disk in &plan.disks {
+                need += disk_sizes(&disk.path, disk.format).await.1;
+            }
+            let root = self.shared.dirs.machine("");
+            let free = rustix::fs::statvfs(&root).map_or(u64::MAX, |stat| stat.f_bavail.saturating_mul(stat.f_frsize));
+            if need > free {
+                return Err(failed(format!(
+                    "the copies of the disks take about {} GiB, and {} has {} GiB free; import with link to use VirtualBox's disks",
+                    need.div_ceil(GIB),
+                    root.display(),
+                    free / GIB
+                )));
+            }
+        }
+        let arch = hardware.arch.as_str();
+        let machine_type = machine_type_of(arch, hardware.chipset()).await?;
+        let uefi = find_firmware(arch, &machine_type, hardware.firmware)?;
+        let disks: Vec<Disk> = plan
+            .disks
+            .iter()
+            .enumerate()
+            .map(|(index, disk)| {
+                let bus = (index > 0).then_some(disk.bus);
+                if link {
+                    Disk { file: disk.path.clone(), format: disk.format, bus, read_only: false, boot: 0 }
+                } else {
+                    let file = if index == 0 { PathBuf::from(storage::FIRST_DISK) } else { PathBuf::from(format!("disk-{}.qcow2", index + 1)) };
+                    Disk { file, format: Format::Qcow2, bus, read_only: false, boot: 0 }
+                }
+            })
+            .collect();
+        let cds: Vec<Cd> = plan.cds.iter().map(|iso| Cd { iso: iso.clone(), drivers: false, boot: 0 }).collect();
+        storage::check(&hardware, &disks, &cds).map_err(failed)?;
+        network::check_cards(&plan.networks, &uuid).map_err(failed)?;
+        let machine = Machine {
+            name,
+            group,
+            uuid: uuid.clone(),
+            arch: arch.to_owned(),
+            machine_type,
+            cpus: plan.cpus,
+            memory_mib: plan.memory_mib,
+            os: plan.template.id.to_owned(),
+            icon: plan.template.icon.to_owned(),
+            disks,
+            cds,
+            hardware,
+            agent: qvirt_lib::agent::AgentUse::default(),
+            networks: plan.networks.clone(),
+            firmware: uefi.as_ref().map(|uefi| Firmware { code: uefi.code.clone(), code_format: uefi.code_format.clone() }),
+        };
+        std::fs::create_dir_all(&dir).map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
+        let made = async {
+            if !link {
+                let qemu_img = which("qemu-img")?;
+                for (disk, source) in machine.disks.iter().zip(&plan.disks) {
+                    convert(&qemu_img, &source.path, source.format, &disk.path(&dir), Format::Qcow2).await?;
+                }
+            }
+            if machine.hardware.tpm {
+                create_tpm_state(&dir)?;
+            }
+            if let Some(uefi) = &uefi {
+                create_efivars(&dir, uefi).await?;
+            }
+            self.shared.dirs.save(&machine).map_err(failed)
+        };
+        if let Err(error) = made.await {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(error);
+        }
+        tracing::info!("machine {} imported from {path} as {uuid}, link {link}", machine.name);
+        self.shared.emit_machines().await;
+        Ok(uuid)
     }
 
     async fn create_machine(&self, name: String, os: String, options: CreateOptions) -> fdo::Result<String> {
@@ -2063,6 +2206,36 @@ fn board_cards(board: Board, cards: &[Network]) -> fdo::Result<()> {
         return Err(failed("a board's network cards are USB Ethernet adapters, of no model to choose"));
     }
     Ok(())
+}
+
+/// The plan of the VirtualBox machine whose settings file is `path`, an absolute path.
+fn read_vbox(path: &Path) -> fdo::Result<vbox::Plan> {
+    // Far more than any machine's settings file.
+    const MAX_SIZE: u64 = 16 << 20;
+    if !path.is_absolute() || !path.is_file() {
+        return Err(failed(format!("{} is not a file", path.display())));
+    }
+    if std::fs::metadata(path).map_or(0, |meta| meta.len()) > MAX_SIZE {
+        return Err(failed(format!("{} is no VirtualBox machine: it is too large", path.display())));
+    }
+    let xml = std::fs::read_to_string(path).map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    vbox::plan(&xml, dir).map_err(failed)
+}
+
+/// A process of this user that has `path` open, by its descriptors in `/proc`: VirtualBox runs
+/// a machine in a process of the user who owns it.
+fn opened_by(path: &Path) -> Option<u32> {
+    let target = path.canonicalize().ok()?;
+    let own = std::process::id();
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+        let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+        if pid == own {
+            return None;
+        }
+        let fds = std::fs::read_dir(entry.path().join("fd")).ok()?;
+        fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|link| link == target)).then_some(pid)
+    })
 }
 
 /// What a board has and nothing else, for a refusal.

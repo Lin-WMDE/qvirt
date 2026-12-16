@@ -11,7 +11,7 @@ use qvirt_lib::boot::{self, BootDevice, Places};
 use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
-use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, State, describe, keymap};
+use qvirt_lib::{CreateOptions, DriversState, ImportOptions, MachineChanges, ManagerProxy, State, describe, keymap};
 
 const USAGE: &str = "\
 Usage: qvirt COMMAND [ARGUMENTS]
@@ -61,6 +61,11 @@ Commands:
                   127.0.0.1 unless ADDR says otherwise
   icons           the icons a machine may wear (see set --icon)
   move NAME GROUP put a machine in a group; \"\" takes it out of any
+  import FILE [--name NAME] [--group GROUP] [--link] [--dry-run]
+                  make a machine of a powered-off VirtualBox machine, FILE being its settings
+                  file (.vbox): its disks copied into qcow2, or used where they are with --link
+                  (VirtualBox and QVirt then share them and must not run the machine both);
+                  prints what comes along and what does not. --dry-run makes nothing
   delete NAME     delete a stopped or saved machine with its disk
   start NAME      start a machine, or bring a saved one back where it was
   stop NAME       ask the guest to power off, as the power button does
@@ -146,6 +151,12 @@ enum Command {
         download: bool,
     },
     Screenshot(String, PathBuf),
+    Import {
+        path: PathBuf,
+        /// Boxed as `Create`'s: the dictionary is the largest part of the command.
+        options: Box<ImportOptions>,
+        dry_run: bool,
+    },
     /// Chords as `keymap::chord` reads them.
     Keys(String, Vec<Vec<String>>),
     Click {
@@ -167,6 +178,46 @@ enum Command {
 
 /// How long `exec` waits for the program unless told otherwise, in seconds.
 const EXEC_TIMEOUT: u64 = 30;
+/// What an import makes and what does not come along.
+fn print_import(plan: &qvirt_lib::vbox::ImportPlan, link: bool) {
+    let template = template::find(&plan.os).map_or_else(|| plan.os.clone(), |template| format!("{} ({})", plan.os, template_name(template)));
+    println!("name       {}", plan.name);
+    if !plan.group.is_empty() {
+        println!("group      {}", plan.group);
+    }
+    println!("system     {template}");
+    println!("memory     {} MiB, {} processors", plan.memory_mib, plan.cpus);
+    println!(
+        "hardware   {} {} {} {} {}{}{}, clock {}",
+        plan.firmware,
+        plan.disk_bus,
+        plan.nic,
+        plan.video,
+        plan.usb,
+        if plan.tpm { " tpm" } else { "" },
+        if plan.hyperv { " hyperv" } else { "" },
+        plan.clock
+    );
+    for (index, disk) in plan.disks.iter().enumerate() {
+        let copy = if link { "used where it is".to_owned() } else { format!("copied into qcow2, about {}", size(disk.used)) };
+        println!("disk {:<5} {} ({}, {}, {}), {copy}", index + 1, disk.source, disk.format, disk.bus, size(disk.size));
+    }
+    for (index, cd) in plan.cds.iter().enumerate() {
+        println!("cd {:<7} {}", index + 1, if cd.is_empty() { "empty" } else { cd });
+    }
+    for (index, card) in plan.networks.iter().enumerate() {
+        let mode = if card.mode == "internal" { format!("internal {}", card.internal) } else { card.mode.clone() };
+        let cable = if card.link { "" } else { ", cable out" };
+        println!("card {:<5} {mode}, {} {}{cable}", index + 1, card.nic, card.mac);
+        for forward in &card.forwards {
+            println!("           forward {}:{}:{} -> {}", forward.protocol, forward.host_addr, forward.host_port, forward.guest_port);
+        }
+    }
+    for note in &plan.notes {
+        println!("note       {}", qvirt_lib::vbox::note_text(note));
+    }
+}
+
 /// What one guest file call carries: `GuestReadFile` and `GuestWriteFile` take 16 MiB.
 const GUEST_FILE_PIECE: u32 = 16 << 20;
 
@@ -562,6 +613,20 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             Some("--download") => Command::Drivers { download: true },
             Some(other) => return Err(format!("unknown option '{other}'")),
         },
+        "import" => {
+            let path = PathBuf::from(args.next().ok_or("import needs a VirtualBox machine's settings file")?);
+            let (mut options, mut dry_run) = (ImportOptions::default(), false);
+            while let Some(option) = args.next() {
+                match option.as_str() {
+                    "--link" => options.link = Some(true),
+                    "--dry-run" => dry_run = true,
+                    "--name" => options.name = Some(args.next().ok_or("--name needs a value")?),
+                    "--group" => options.group = Some(args.next().ok_or("--group needs a value")?),
+                    other => return Err(format!("unknown option '{other}'")),
+                }
+            }
+            return Ok(Command::Import { path, options: Box::new(options), dry_run });
+        }
         "screenshot" => {
             let name = args.next().ok_or("screenshot needs a machine name")?;
             let file = args.next().ok_or("screenshot needs a file to write")?;
@@ -1071,6 +1136,17 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 Some(DriversState::Absent) | None => println!("{}", status.state),
             }
         }
+        Command::Import { path, options, dry_run } => {
+            // The daemon has a working directory of its own: it gets an absolute path.
+            let path = std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let path = path.to_string_lossy().into_owned();
+            let plan = manager.inspect_import(&path).await.map_err(call)?;
+            print_import(&plan, options.link == Some(true));
+            if !dry_run {
+                let uuid = manager.import_machine(&path, *options).await.map_err(call)?;
+                println!("imported {} ({uuid})", plan.name);
+            }
+        }
         Command::Screenshot(name, file) => {
             let machine = machine(&manager, &name).await?;
             // A saved machine has the screen it was saved with; a running or paused one is dumped.
@@ -1197,6 +1273,20 @@ mod tests {
                 }),
             })
         );
+    }
+
+    #[test]
+    fn import_takes_a_settings_file_and_its_options() {
+        let Ok(Command::Import { path, options, dry_run }) = parse(words("import /vms/Win/Win.vbox --link --name win --group Lab --dry-run")) else {
+            panic!("import did not parse");
+        };
+        assert_eq!((path, dry_run), (std::path::PathBuf::from("/vms/Win/Win.vbox"), true));
+        assert_eq!(
+            *options,
+            qvirt_lib::ImportOptions { name: Some("win".into()), group: Some("Lab".into()), link: Some(true), sources: None }
+        );
+        assert!(parse(words("import")).is_err());
+        assert!(parse(words("import a.vbox --copy")).is_err());
     }
 
     #[test]

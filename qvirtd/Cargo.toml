@@ -20,6 +20,6 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 # sendmsg with SCM_RIGHTS (QMP's getfd takes the descriptor that way), the clock tick and the
 # monotonic clock for MachineStats.
-rustix = { version = "1", features = ["net", "param", "time"] }
+rustix = { version = "1", features = ["fs", "net", "param", "time"] }
 # A Raspberry Pi's start reads its SD card's FAT boot partition.
 fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
