@@ -32,4 +32,4 @@ Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.s
 
 `qvirt-lib/src/keymap_table.rs` is generated: see `qvirt-lib/keymap.py`.
 
-Handbook: `doc/` (in Russian).
+Handbook: `doc/`.

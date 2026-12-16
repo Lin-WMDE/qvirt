@@ -1,0 +1,912 @@
+# Overview
+
+## Identifiers
+
+| What | Value |
+|---|---|
+| Application id: all windows, desktop entry, icon | `fun.wmde.QVirt` (`APP_ID` in `frontends/wmde/src/main.rs`) |
+| Daemon name on the session bus | `fun.wmde.QVirtd` (`qvirt_lib::BUS_NAME`) |
+| Object | `/fun/wmde/QVirtd` (`qvirt_lib::OBJECT_PATH`) |
+| Interface | `fun.wmde.QVirt.Manager1` (`qvirt_lib::INTERFACE`) |
+| Daemon unit | `qvirtd.service`, a systemd user unit |
+| Machine unit | `qvirt-<uuid>.service`, transient (`unit::name` in `qvirtd/src/unit.rs`) |
+| Machine TPM unit | `qvirt-<uuid>-tpm.service`, transient, only for a machine with a TPM (`unit::tpm_name`) |
+
+The daemon name on the bus and the application id do not match and cannot be reduced to one: the
+libcosmic application id is taken on the bus by an application with the `single-instance` feature
+(`src/dbus_activation.rs` of libcosmic WMDE).
+
+## Crates and packages
+
+Two Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-cli`; it
+builds anywhere and has no libcosmic in its graph. The window for WMDE is its own workspace in
+`frontends/wmde/Cargo.toml` (listed in `exclude` of the root one) with its own `Cargo.lock`; it
+takes `qvirt-lib` by the path `../../qvirt-lib` and libcosmic from git `Lin-WMDE/libcosmic`, branch
+`wmde`, and builds only with the override to the local libcosmic WMDE (`QVIRT_LIBCOSMIC_PATH`,
+[04-build-and-verify.md](04-build-and-verify.md)).
+
+| Directory | Crate | Binary | Package |
+|---|---|---|---|
+| `qvirt-lib/` | `qvirt-lib` | - | compiled into the binaries |
+| `qvirtd/` | `qvirtd` | `qvirtd` | `qvirt` |
+| `qvirt-cli/` | `qvirt` | `qvirt` | `qvirt` |
+| `frontends/wmde/` | `wmde-qvirt` | `wmde-qvirt` | `wmde-qvirt` |
+
+The interface lives in `frontends/<environment>`; the crate and binary of the WMDE interface are
+`wmde-qvirt`.
+
+| Module | Contents |
+|---|---|
+| `qvirt-lib/src/lib.rs` | bus constants, the `BUILD` build, `State`, `MachineInfo`, `MachineDetails`, `CreateOptions`, `MachineChanges`, `GuestInfo`, `DriversState`, `DriversStatus`, the `ManagerProxy` proxy, `describe` and its `OUTDATED` |
+| `qvirt-lib/src/hardware.rs` | machine hardware: `Hardware`, the enums `Firmware`, `DiskBus`, `Nic`, `Video`, `Usb`, `Clock`, `Chipset`, `Conflict` |
+| `qvirt-lib/src/network.rs` | machine network cards: `Network` (one card, the `[network]` table), `Mode`, `Forward`, `NetworkInfo` (a card on the bus, `of` and `to_card`); the checks `Network::check`, `check_cards`, `parse_net`, `parse_mac`, `valid_name`, `parse_remote`; `default_mac`, `default_mac_for`, `free_mac`, `guest_address`, `MAX_CARDS` (8) |
+| `qvirt-lib/src/boot.rs` | boot order: `BootDevice` (`Disk`, `Cd`, `Network` with a number from zero; `name` and `parse` - `disk1`, `cd2`, `net1`), device boot places `Places` (`of`, `write`, `settle`, `none`, `default_order`, `order`, `set`, `index_of`) |
+| `qvirt-lib/src/storage.rs` | machine disks and CD drives: `Disk`, `Cd`, `Format`, the controller `controller`, the disk bus `bus_of`, places on a controller `Place` and `places`, `settle_buses`, the check `check`; on the bus `DiskInfo`, `CdInfo`, `Storage`; `MAX_DISKS` (8), `MAX_CDS` (4), `FIRST_DISK`, `GIB` |
+| `qvirt-lib/src/template.rs` | system templates: `TEMPLATES`, `Template`, `Family`, `FALLBACK`, `find`, `detect` |
+| `qvirt-lib/src/iso.rs` | `volume_label`: the ISO 9660 volume label |
+| `qvirt-lib/src/group.rs` | group: `normalize`, `arrange`, `MAX_LENGTH`, `Error` |
+| `qvirt-lib/src/stats.rs` | load reading `MachineStats`, load between two readings `load` -> `Load`; drive requests `DriveActivity` and their names `drive` |
+| `qvirt-lib/src/framebuffer.rs` | `Framebuffer`: the guest screen in RGBA from five pixman formats |
+| `qvirt-lib/src/keymap.rs` | `qnum`: physical key -> QEMU key number |
+| `qvirt-lib/src/keymap_table.rs` | the `TABLE` table for `qnum`; generates `qvirt-lib/keymap.py` |
+| `qvirt-lib/src/display.rs` | the QEMU display client `Display`; only with the `display` feature, which `wmde-qvirt` enables |
+| `qvirtd/src/main.rs` | log, bus connection, taking over machines, object and name |
+| `qvirtd/src/manager.rs` | the `Manager1` interface, the table of running machines, machine creation and change (`hardware_of`, `allowed`, disks `plan_disks`, `make_disk`, drives `only_media_changes`, `change_medium`), machine swtpm (`Shared::start_tpm`, `Shared::stop_units`), guest agent requests (`Shared::agent`, `Shared::set_guest_time`), virtio-win image download (`Shared::fetch_drivers`, `Shared::insert_drivers`) |
+| `qvirtd/src/machine.rs` | directories, `machine.toml` (`Machine`, reading `MachineFile`), new disk name `new_disk_file`, `valid_name` |
+| `qvirtd/src/firmware.rs` | UEFI choice, plain or with Secure Boot, by QEMU descriptors |
+| `qvirtd/src/qemu.rs` | the QEMU command line from the machine hardware, disks and drives, node and device names (`disk_node`, `cd_id`, `netdev_id`), the machine type alias, the KVM check |
+| `qvirtd/src/unit.rs` | transient QEMU and swtpm units |
+| `qvirtd/src/qmp.rs` | QMP client |
+| `qvirtd/src/qga.rs` | guest agent client `Agent`, guest address parsing `addresses` |
+| `qvirtd/src/drivers.rs` | virtio-win image download through curl: `URL`, `Download`, `content_length` |
+| `qvirtd/src/hub.rs` | internal network switch: `start` |
+| `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DriveActivity`), monotonic clock |
+| `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
+| `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
+| `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
+| `frontends/wmde/src/create.rs` | new machine form `Form`, its request `Request` |
+| `frontends/wmde/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit` |
+| `frontends/wmde/src/fields.rs` | hardware rows shared by the expert form and "Налаштування": `HardwareField`, `Part`, `item` - one row, `rows` - all in one card |
+| `frontends/wmde/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line |
+| `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input, keys held down at the guest |
+| `frontends/wmde/src/monitor.rs` | load of the selected machine `Monitor`: last reading, last load, rings and graph caches |
+
+| File | Installed to | Role |
+|---|---|---|
+| `res/fun.wmde.QVirtd.service` | `/usr/share/dbus-1/services/` | D-Bus activation: `SystemdService=qvirtd.service` |
+| `res/qvirtd.service` | `/usr/lib/systemd/user/` | `Type=dbus`, `BusName=fun.wmde.QVirtd`, no `[Install]` |
+| `res/fun.wmde.QVirt.desktop` | `/usr/share/applications/` | window desktop entry |
+| `res/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` | `/usr/share/icons/hicolor/scalable/apps/` | icon |
+
+## Machine files
+
+The roots are set by `Dirs::from_env` in `qvirtd/src/machine.rs`; without `HOME` or
+`XDG_RUNTIME_DIR` the daemon does not start. At daemon start `Dirs::prepare` creates `~/.qvirt`
+with mode 0700 and narrows to 0700 a directory created earlier with another mode; a failure is a
+`warn` line, the daemon keeps running.
+
+A machine directory in `~/.qvirt/machines/` is named by its uuid. `Dirs::load` rejects a
+`machine.toml` with a different `uuid` (a directory copied by hand): requests to such a machine
+would go to the one it was copied from. `Dirs::load_all` skips directories whose name is not a
+UUID, and machines that failed to load, with a `warn` line `machine left out`.
+
+| Path | What |
+|---|---|
+| `~/.qvirt/machines/<uuid>/machine.toml` | machine description (`machine::CONFIG`) |
+| `~/.qvirt/machines/<uuid>/disk.qcow2`, `disk-2.qcow2`... | the machine's own disks made by QVirt: `disk.qcow2` at creation (`storage::FIRST_DISK`), a new one - the first `disk-<N>.qcow2` from 2 that is neither in the directory nor among the machine's disks (`machine::new_disk_file`). `UpdateMachine` only grows them; an own disk removed from the machine stays in the directory until `DeleteMachine` |
+| `~/.qvirt/machines/<uuid>/efivars.qcow2` | machine UEFI variables (`machine::EFIVARS`); a BIOS machine has no such file |
+| `~/.qvirt/machines/<uuid>/tpm/` | TPM state (`machine::TPM_STATE`, `Dirs::tpm_state`), mode 0700; created with the TPM and stays when the TPM is turned off |
+| `~/.qvirt/machines/<uuid>/screen.png` | screen of a saved machine as the guest left it (`machine::SCREENSHOT`, `Dirs::screenshot`); written at `SaveState`, removed together with `state.sav` |
+| `~/.qvirt/machines/<uuid>/state.sav` | guest memory of a saved machine (`machine::SAVED_STATE`, `Dirs::saved_state`); exists only while the machine is `saved`. During saving `state.sav.part` is written and renamed as a whole |
+| `$XDG_RUNTIME_DIR/qvirt/<uuid>/qmp.sock` | QMP socket while QEMU runs (`Dirs::qmp`) |
+| `$XDG_RUNTIME_DIR/qvirt/<uuid>/qemu.pid` | QEMU PID, written by QEMU itself through `-pidfile` (`Dirs::pidfile`) |
+| `$XDG_RUNTIME_DIR/qvirt/<uuid>/swtpm.sock` | swtpm control socket, QEMU connects to it; while swtpm runs (`Dirs::swtpm_socket`) |
+| `$XDG_RUNTIME_DIR/qvirt/<uuid>/qga.sock` | guest agent channel socket, listened on by QEMU while it runs (`Dirs::qga`) |
+| `$XDG_RUNTIME_DIR/qvirt/<uuid>/net.sock`, `net1.sock`... | socket from which a machine card on the internal network sends frames and on which it receives them (`machine::net_socket_name`, `Dirs::network_socket`): `net.sock` for the first card, `net<N>.sock` for the card with number N from zero; all are removed before start |
+| `$XDG_RUNTIME_DIR/qvirt/net/<name>.sock` | switch of the internal network `<name>` in the daemon (`Dirs::hub`) |
+| `~/.qvirt/machines/<uuid>/network.pcap`, `network-2.pcap`... | recorded card traffic (`machine::capture_name`, `Dirs::capture`): `network.pcap` for the first, `network-<N>.pcap` for the N-th; written while recording is on, and overwritten when it is turned on again |
+| `~/.qvirt/drivers/virtio-win.iso` | virtio-win image, one for all machines (`Dirs::drivers_image`); downloaded into `virtio-win.iso.part` and renamed as a whole when the size equals the one the server declared. An interrupted download leaves `.part` and `virtio-win.iso.part.from` with the file address, and the next one continues from it only if the server leads to the same file |
+
+Keys of `machine.toml` (`machine::Machine`):
+
+| Key | Value |
+|---|---|
+| `name` | name trimmed at the edges: not empty, not longer than 64 characters, without control characters (`valid_name`), unique among machines |
+| `group` | group name in the `group::normalize` form; a machine without a group has no key |
+| `uuid` | uuid v4, also the directory name |
+| `arch` | guest architecture, `x86_64` |
+| `machine` | machine type with version: `pc-q35-<version>`, with the machine bus `ide` - `pc-i440fx-<version>` |
+| `cpus` | processors |
+| `memory_mib` | memory, MiB |
+| `os` | template id (`qvirt_lib::template`); a machine created before templates has no key; does not change after creation |
+| `icon` | machine icon from `qvirt_lib::icons::ICONS`; at creation - the template icon; a machine created before icons has no key |
+| `disk = []`, `[[disk]]` | disks in order (`Machine::disks`, `storage::Disk`). Disk keys: `file` - the file name in the machine directory for an own disk, an absolute path for an image given to the machine; `format` - `qcow2`, `raw`, `vdi`, `vmdk`, `vhdx`, `vpc` (`storage::Format`), no key - `qcow2`; `bus` - the disk's own bus, no key - the machine bus `[hardware] disk_bus`; for the first disk `bus` has no effect, it is always on the machine bus (`storage::bus_of`); `read_only` - the guest only reads the disk, only for virtio; `boot` - boot place (below). Absent while the machine has a single `disk.qcow2`; for a machine without disks - `disk = []` |
+| `cd = []`, `[[cd]]` | CD drives in order (`Machine::cds`, `storage::Cd`). Drive keys: `iso` - absolute path of the image, no key - the drive is empty; `drivers = true` - the drivers drive: it holds the virtio-win image and has no `iso` of its own; `boot` - boot place. Absent while the machine has a single empty drive; for a machine without drives - `cd = []` |
+| `[hardware]` | hardware: `firmware`, `disk_bus` (the machine bus and the bus of its first disk), `nic`, `video`, `usb`, `tpm`, `drivers`, `clock`, `hyperv`; strings and values - in [05-templates.md](05-templates.md). No table or key - the default value (`Hardware::default`). `drivers` follows the drives: true when one of the drives is a drivers drive, and is derived from them on reading |
+| `[network]`, `[[network]]` | network cards in order (`Machine::networks`, `qvirt_lib::network::Network`): one - the `[network]` table, several - `[[network]]` tables, none - `[network]` with `mode = "none"`; both are read (`read_cards`). Card keys: `mode`, `nic` (model; no key - `nic` from `[hardware]`), `nat_net`, `internal`, `tunnel_port`, `tunnel_remote`, `mac`, `link`, `capture`, `boot` (boot place) and last `[[network.forwards]]` (`protocol`, `host_addr`, `host_port`, `guest_port`). Absent while the machine has one card and everything is default: NAT in the slirp network, the `[hardware]` model, no forwards, MAC from the uuid, cable connected, no recording. A key with its default value is not written |
+| `[firmware]` `code`, `code_format` | UEFI code file and its format; only for a UEFI machine, a BIOS machine has no table |
+
+Disk sizes are not in the file: they are in the images themselves. The machine list
+(`Dirs::load_all`) is every directory whose `machine.toml` is readable, by name, by uuid when names
+are equal; an unreadable one is skipped with a warning in the log.
+
+The file is read through `MachineFile`, so a file without `disk` and `cd` is also readable:
+without `cd` the first drive gets the image from the root `iso` key (no key - the drive is empty),
+and with `[hardware] drivers = true` a drivers drive follows it; without `disk` the machine has a
+single `disk.qcow2`. `Machine::to_toml` does not write the root `iso` key.
+
+The `boot` key of a disk, a drive and a card is the boot place (`qvirt_lib::boot`): 0 or no key -
+does not boot, 1, 2... - the order. When no device has a place - the default order, as for a
+machine before the choice: the first disk, then the first drive if it is not a drivers drive
+(`Places::default_order`). Places are written closed up from 1, and an order equal to the default
+order is written without places (`Places::settle`).
+
+`Machine::to_toml` writes through `toml::Value` with the `preserve_order` feature
+(`qvirtd/Cargo.toml`): first plain values, including the empty `disk = []` and `cd = []`, then
+the arrays of tables `[[disk]]`, `[[cd]]`, `[[network]]`, then the tables `[hardware]`,
+`[network]`, `[firmware]`; inside each group - in the order of the `Machine` fields.
+
+`Dirs::save` writes `machine.toml` whole: a new file `.machine.toml.new` in the machine directory
+is renamed over the old one, a write failure leaves the previous file.
+
+## Groups
+
+A group is a single name, there is no nesting: `/` in a name is an ordinary character,
+`Тест/Linux` is one group. An empty name means a machine without a group. There is no separate
+list of groups: a group exists while at least one machine lies in it.
+
+`group::normalize` in `qvirt-lib/src/group.rs` brings a name to one form: trims it at the edges.
+Refusal - a control character inside the name (`Error::Control`) or a name longer than
+`MAX_LENGTH` = 64 characters (`Error::TooLong`). A name that is empty after trimming means no
+group.
+
+`group::arrange` gives the list order: pairs of a group name and its machines. Machines without a
+group go first (the pair with an empty name), then the groups by name; inside a group the machines
+are in `ListMachines` order. There is no empty pair if every machine has a group. Names are
+compared after trimming: `"Сервери"` and `" Сервери "` are one group.
+
+## Daemon API
+
+Interface `fun.wmde.QVirt.Manager1`: `#[zbus::interface]` on `Manager` in
+`qvirtd/src/manager.rs`, proxy `ManagerProxy` in `qvirt-lib/src/lib.rs`. A refusal is the error
+`org.freedesktop.DBus.Error.Failed` with an English text; `qvirt_lib::describe` extracts this text
+for a person.
+
+| Method | Arguments | Returns | What it does |
+|---|---|---|---|
+| `Version` | - | `s` | daemon build `qvirt_lib::BUILD`: the `pkgver` of the package, which `PKGBUILD` passes to the build in `QVIRT_BUILD`; without it - the workspace version |
+| `ListMachines` | - | `a(ssssss)` | all machines as `MachineInfo` (`uuid`, `name`, `state`, `group`, `os`, `icon`), by name; `icon` - the machine's own icon, without it the template icon, without a template `icons::FALLBACK` (`computer`) (`icon_of`) |
+| `MachineDetails` | `uuid s` | `(suuttssssssssssbbsb)` | machine details, the `MachineDetails` structure |
+| `MachineStats` | `uuid s` | `(ttttt)` | load reading of a machine with QEMU, the `stats::MachineStats` structure |
+| `DriveActivity` | `uuid s` | `a(stt)` | requests served by the drives of a machine with QEMU: disks together, CD drives together, the drivers drive; the `stats::DriveActivity` structure |
+| `MachineNetworks` | `uuid s` | `a(sssa(ssqq)sqssbbsy)` | machine network cards in any state in order, one `network::NetworkInfo` per card (`NetworkInfo::of`): mode, model, NAT network in effect, forwards, internal network name, port and other end of the tunnel, MAC address in effect, cable, recording and the path of its file; empty for a machine without a network |
+| `MachineStorage` | `uuid s` | `(a(sssbttby)a(sby))` | machine disks and CD drives in any state in order, the `storage::Storage` structure: one `DiskInfo` per disk (`DiskInfo::of`) and one `CdInfo` per drive, see below; sizes - `disk_sizes` of each image |
+| `CreateMachine` | `name s`, `os s`, `options a{sv}` | `s` | creates a machine from the template `os`, returns its uuid; `options` is the `CreateOptions` structure, see below |
+| `UpdateMachine` | `uuid s`, `changes a{sv}` | - | changes a machine; what the machine accepts depends on its state; the `MachineChanges` structure, see below |
+| `SetGroup` | `uuid s`, `group s` | - | moves a machine to a group, an empty name - out of the group; a running one too. The same group - nothing is written, no signal |
+| `Log` | `uuid s`, `lines u` | `as` | the last `lines` lines of the machine unit log, one line per element, an empty log - an empty list; `lines` is clamped to 1-10000 |
+| `DeleteMachine` | `uuid s` | - | deletes a stopped or saved machine together with its directory and its runtime directory |
+| `Start` | `uuid s` | - | starts QEMU; for `saved` - restores the guest from `state.sav`, lets it run on (the machine is `running` even if it was saved paused) and removes the file. Returns when the daemon has connected to QMP, and for `saved` - when the state is loaded |
+| `Pause` | `uuid s` | - | QMP `stop`: the guest freezes, QEMU and memory remain |
+| `Resume` | `uuid s` | - | QMP `cont`: a paused guest runs on |
+| `SaveState` | `uuid s` | - | writes the guest memory to `state.sav` and terminates QEMU; the machine becomes `saved` |
+| `DiscardState` | `uuid s` | - | removes `state.sav`; the machine becomes `stopped`, the next `Start` boots the guest anew |
+| `Shutdown` | `uuid s` | - | if the guest agent answered and did not refuse within a second - its `guest-shutdown` with `powerdown`, otherwise QMP `system_powerdown`: a press of the power button |
+| `PowerOff` | `uuid s` | - | QMP `quit`: QEMU exits at once |
+| `OpenDisplay` | `uuid s` | `h` | D-Bus display socket of a machine with QEMU |
+| `MachineScreenshot` | `uuid s` | `ay` | `screen.png` of a saved machine as PNG; an empty array if there is no picture |
+| `GuestInfo` | `uuid s` | `(bsas)` | what the guest agent of a machine with QEMU said, the `GuestInfo` structure |
+| `DriversStatus` | - | `(sttss)` | where the virtio-win image is, the `DriversStatus` structure |
+| `DownloadDrivers` | - | - | starts the virtio-win image download if the image is absent and no download is in progress (`Shared::fetch_drivers`) |
+
+`CreateOptions` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys are optional. What is
+missing is taken from the template `os` (`template::find`); a key the daemon does not know is
+rejected (`deny_unknown_fields`), a typo does not give a silent default. Hardware values are
+strings from `qvirt_lib::hardware`, `Hardware::parse` / `as_str` ([05-templates.md](05-templates.md)).
+
+| Key | Type | What |
+|---|---|---|
+| `group` | `s` | group name in any form, empty or no key - no group |
+| `iso` | `s` | absolute path to the ISO for the first CD drive; an empty string or no key - the drive is empty |
+| `disk_gib` | `u` | first disk `disk.qcow2`, GiB |
+| `memory_mib` | `u` | memory, MiB |
+| `cpus` | `u` | processors |
+| `firmware` | `s` | `uefi`, `uefi-secure-boot`, `bios` |
+| `disk_bus` | `s` | `virtio`, `sata`, `ide` |
+| `nic` | `s` | `virtio`, `e1000e`, `e1000`, `rtl8139`, `pcnet` |
+| `video` | `s` | `virtio`, `vga`, `cirrus` |
+| `usb` | `s` | `xhci`, `uhci` |
+| `tpm` | `b` | TPM 2.0 |
+| `drivers` | `b` | a drivers drive with the virtio-win image |
+
+A new machine gets one disk `disk.qcow2`, a CD drive with the image `iso` or empty, with `drivers`
+a drivers drive after it, and the default network; `CreateOptions` has no keys for disks, drives
+and network.
+
+`MachineChanges` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys are optional: a key
+that is absent leaves the value as it is; an unknown key is rejected (`deny_unknown_fields`).
+Hardware values are the same strings as in `CreateOptions`.
+
+| Key | Type | What | Accepted in |
+|---|---|---|---|
+| `name` | `s` | name, trimmed at the edges | any |
+| `group` | `s` | group name, through `group::normalize`; empty - out of the group | any |
+| `icon` | `s` | icon from `icons::ICONS` | any |
+| `memory_mib` | `u` | memory, MiB | `stopped` |
+| `cpus` | `u` | processors | `stopped` |
+| `firmware`, `disk_bus`, `nic`, `video`, `usb` | `s` | hardware | `stopped` |
+| `tpm` | `b` | TPM 2.0 | `stopped` |
+| `clock` | `s` | guest clock: `utc`, `localtime` | `stopped` |
+| `hyperv` | `b` | Hyper-V hints | `stopped` |
+| `disks` | `a(sssbttby)` | all disks in order in place of the previous ones, one `DiskInfo` per disk: a machine disk - by `file`, the absolute path of its image, with `size`: larger than the current one grows it, equal or 0 leaves it as is, smaller - refusal; a new qcow2 disk - with an empty `file` and the size `size` in bytes, rounded up to GiB; an image given to the machine - by absolute path. `bus` and `read_only` - for each; `format`, `used` and `own` are not read, the format of a given image is found by the daemon. A disk absent from the list leaves the machine, its image stays on the host | `stopped` |
+| `cds` | `a(sby)` | all CD drives in order in place of the previous ones, one `CdInfo` per drive: `iso` - absolute path of the image, empty - the drive is empty; `drivers` - the drivers drive, without `iso` | see below |
+| `networks` | `a(sssa(ssqq)sqssbbsy)` | all network cards in order in place of the previous ones, one `NetworkInfo` per card; an empty list - a machine without a network. Mode `nat`, `internal` or `tunnel`; model - an empty string for `nic` from `[hardware]`; NAT network `A.B.C.D/N`, N from 8 to 27, host bits zero, empty or `10.0.2.0/24` - the slirp network; forwards - protocol `tcp` or `udp`, host address IPv4, host port, guest port, two rules on one port and protocol are rejected both in one card and in different cards; internal network name - 1-32 characters from letters, digits, `-`, `_`, `.`, not starting with a dot; own tunnel UDP port and other end `HOST:PORT`, two tunnels on one port are rejected; MAC address unicast, empty or the default card address - that one, two equal ones are rejected; `capture_file` is not read | see below |
+
+`MachineChanges::needs_stopped` is true if any key from `memory_mib` to `disks` is set. Whether a
+state permits a change is decided by `allowed` in `qvirtd/src/manager.rs`: `stopped` accepts
+everything, `running`, `paused` and `saved` accept `name`, `group`, `icon`, `cds` and `networks`.
+In `cds` of a machine with QEMU only the images in the drives change, while the number of drives
+and the drivers drive change only on a stopped machine (`only_media_changes`); for `saved`, `cds`
+must match the current one: the state was saved with the images in the drives. The machine bus is
+given by `disk_bus`, and when `disks` is set - by its first disk, and `disk_bus` then has no
+effect. A disk other than the first stays on its own bus: when the chipset changes, a disk on a
+controller (SATA on q35, IDE on i440FX, `storage::controller`) moves to the controller of the new
+chipset, a virtio disk stays on virtio (`storage::settle_buses`). The daemon checks disks and
+drives together with the hardware (`storage::check`). In `networks` of a machine with QEMU or with
+a saved state only the forwards, the cable and the recording of each card change, while the number
+of cards, the mode, the addresses, the MAC address and the model change only on a stopped machine
+(`only_live_changes`); for `saved` the network takes effect on restore. Before writing, the daemon
+checks the cards one by one and together (`cards_of`, `NetworkInfo::to_card`, `check_cards`) and
+does not write into a card a model equal to `nic` from `[hardware]` before the change or after it
+(`follow_machine_model`): a card that followed the machine model follows it also when `nic`
+changes in the same call. The system (`os`) does not change after creation.
+
+Fields of `MachineDetails`, in order:
+
+| Field | Type | What |
+|---|---|---|
+| `group` | `s` | group name, as in `machine.toml` |
+| `cpus` | `u` | processors |
+| `memory_mib` | `u` | memory, MiB |
+| `disk_bytes` | `t` | size of the first disk for the guest, bytes; 0 if it could not be read or there are no disks. All disks - `MachineStorage` |
+| `disk_used_bytes` | `t` | what the first disk occupies on the host, bytes; 0 if it could not be read |
+| `iso` | `s` | image in the first CD drive or an empty string |
+| `machine_type` | `s` | machine type with version |
+| `firmware` | `s` | path of the UEFI code file; an empty string for a BIOS machine |
+| `arch` | `s` | guest architecture |
+| `os` | `s` | template id; an empty string for a machine created before templates |
+| `boot` | `s` | firmware: `uefi`, `uefi-secure-boot`, `bios` |
+| `disk_bus` | `s` | machine bus, also the bus of the first disk |
+| `nic` | `s` | network card |
+| `video` | `s` | video card |
+| `usb` | `s` | USB controller |
+| `tpm` | `b` | the machine has a TPM |
+| `drivers` | `b` | one of the machine CD drives is a drivers drive |
+| `clock` | `s` | guest clock: `utc`, `localtime` |
+| `hyperv` | `b` | Hyper-V hints for a Windows guest under KVM |
+
+Fields of `DiskInfo` (`storage::DiskInfo`), in order. `MachineStorage` gives the values in effect;
+in `disks` of `UpdateMachine` they are read as stated in the `MachineChanges` table.
+
+| Field | Type | What |
+|---|---|---|
+| `file` | `s` | absolute path of the image; empty in `disks` - a new disk |
+| `format` | `s` | `storage::Format`: `qcow2`, `raw`, `vdi`, `vmdk`, `vhdx`, `vpc` (VHD) |
+| `bus` | `s` | disk bus in effect: for the first one - the machine bus (`storage::bus_of`) |
+| `read_only` | `b` | the guest only reads the disk |
+| `size` | `t` | size for the guest, bytes; 0 if it could not be read |
+| `used` | `t` | what the image occupies on the host, bytes; 0 if it could not be read |
+| `own` | `b` | the disk was made by QVirt: it is in the machine directory and goes away with it |
+
+Fields of `CdInfo` (`storage::CdInfo`), in order:
+
+| Field | Type | What |
+|---|---|---|
+| `iso` | `s` | absolute path of the image or an empty string |
+| `drivers` | `b` | the drivers drive: the daemon puts the virtio-win image into it |
+
+Fields of `GuestInfo`, in order. For a machine without an agent or with an agent that did not
+answer within `qga::SYNC_TIMEOUT` (1 s), `agent` is false and the rest is empty; the agent of a
+paused machine does not answer.
+
+| Field | Type | What | Source |
+|---|---|---|---|
+| `agent` | `b` | the agent answered | `guest-sync-delimited` |
+| `hostname` | `s` | guest host name; empty if the agent did not answer the command | `guest-get-host-name` |
+| `addresses` | `as` | guest addresses: IPv4 first, then IPv6, each time, without loopback and link-local (`qga::addresses`) | `guest-network-get-interfaces` |
+
+Fields of `DriversStatus`, in order. The state is the string `DriversState::as_str`: `downloading` -
+a download is in progress, `ready` - the image file exists, `failed` - the last download failed,
+`absent` - none of these.
+
+| Field | Type | What |
+|---|---|---|
+| `state` | `s` | `absent`, `downloading`, `ready`, `failed` |
+| `done` | `t` | bytes downloaded, by the size of `.part` |
+| `total` | `t` | image size by `Content-Length`; 0 until the server answered or said it |
+| `label` | `s` | image volume label (`iso::volume_label`) for `ready`: `virtio-win-0.1.285` |
+| `error` | `s` | last curl error line for `failed` |
+
+Fields of `MachineStats`, in order. Counters grow from the QEMU start; a value smaller than in the
+previous reading means QEMU was started anew.
+
+| Field | Type | What | Source |
+|---|---|---|---|
+| `time_usec` | `t` | moment of the reading, us | `CLOCK_MONOTONIC` |
+| `cpu_usec` | `t` | QEMU processor time, us | `utime + stime` from `/proc/<pid>/stat`, ticks are converted through `CLK_TCK` |
+| `memory_bytes` | `t` | QEMU resident memory, bytes | `VmRSS` from `/proc/<pid>/status`; no line - 0 |
+| `disk_read_bytes` | `t` | read by the guest disks, bytes | sum of `rd_bytes` over all devices of QMP `query-blockstats` |
+| `disk_written_bytes` | `t` | written by the guest disks, bytes | sum of `wr_bytes` likewise |
+
+Process fields in `stat` are counted after the last `)`: the process name in parentheses may carry
+spaces and parentheses.
+
+`DriveActivity` has one element per drive kind from the QMP `query-blockstats` reply
+(`proc::drive_activity`), in the order `disk`, `cd`, `drivers`: `disk` - all disks together, `cd` -
+all CD drives except the drivers drive, together. A kind the machine does not have is absent from
+the reply. Firmware and other devices do not go into the reply.
+
+| Field | Type | What | Source |
+|---|---|---|---|
+| `drive` | `s` | `disk` (`stats::drive::DISK`), `cd` or `drivers` | a disk - by the node name `node-name` (`qemu::is_disk_node`: `disk`, `disk1`...), which does not change; CD drives - by `qdev` = the device id (`qemu::is_cd_id`: `cdrom`, `cdrom1`...; the drivers drive - `qemu::DRIVERS`): a medium inserted on the fly gets its node name from QEMU |
+| `reads` | `t` | read requests since the QEMU start, sum over the drives of the kind | `rd_operations` |
+| `writes` | `t` | write requests, likewise | `wr_operations` |
+
+| Signal | Arguments | When |
+|---|---|---|
+| `StateChanged` | `uuid s`, `state s` | the machine state changed, including a machine taken over after a daemon restart |
+| `MachinesChanged` | - | a machine was created or deleted, `SetGroup` changed its group, `UpdateMachine` wrote changes |
+| `DriversChanged` | - | the virtio-win image download started or ended; during the download - when the downloaded amount grew, no more often than once per `drivers::PROGRESS_INTERVAL` (1 s) |
+
+The state on the bus is the string `State::as_str`. `State::alive` - the machine has QEMU
+(`running` or `paused`): it has a screen, load and a monitor.
+
+| State | What | How the daemon knows it |
+|---|---|---|
+| `stopped` | no QEMU, no saved state: `Start` boots the guest | neither QMP nor `state.sav` |
+| `running` | the guest runs | QMP exists, the last event is `RESUME` or `query-status` on connect: `running` |
+| `paused` | the guest stands, QEMU holds its memory | QMP exists, the last event is `STOP` or `query-status`: not `running` |
+| `saved` | no QEMU, the guest memory is in `state.sav`: `Start` continues from the same place | no QMP, `state.sav` exists |
+
+| Method | Refuses when |
+|---|---|
+| `CreateMachine` | the name does not pass `valid_name` or is taken; there is no template `os`; a group name with a control character or longer than 64 characters; a disk outside 1-65536 GiB, memory outside 64-1048576 MiB, processors outside 1-256; a key in `options` the daemon does not know; a hardware value not from the list (`unknown firmware 'x'`, `unknown disk bus`, `unknown network card`, `unknown video`, `unknown USB controller`); firmware other than `bios` with the disk `ide` (`Conflict::UefiWithIde`); `iso` is not an absolute path to a file; for a machine with a TPM there is no `swtpm` in `PATH`; there is no `qemu-system-x86_64` or `qemu-img` in `PATH`; QEMU has no `q35` type (`pc` with the disk `ide`); there is no suitable UEFI firmware, with `uefi-secure-boot` - one with Secure Boot; `qemu-img` ended with an error |
+| `UpdateMachine` | the uuid does not parse as a UUID or there is no machine; a key in `changes` the daemon does not know; for a machine with QEMU memory, processors, disks or hardware are set (`the machine is running: stop it to change its memory, processors, disk or hardware`); for `saved` the same are set or `cds` differs from the current one (`the machine has a saved state: start it or discard the state first`); for a machine with QEMU `cds` has another number of drives or another drivers drive (`stop the machine to add or remove a CD drive or to make one the drivers drive`); the name does not pass `valid_name` or is taken by another machine; the icon is not in `icons::ICONS` (`there is no machine icon ...`); memory outside 64-1048576 MiB, processors outside 1-256; an image in a drive is not an absolute path or, when new for its drive, not a file; the disk bus is not from the list (`unknown disk bus`); a new disk outside 1-65536 GiB; a machine disk smaller than the current one (`disk N only grows: it has M GiB`), larger than 65536 GiB or growing in a format that does not grow (`a vdi image does not grow`); a given image is not an absolute path to a file, is a disk of another machine (`... is a disk of <name>`), `qemu-img info` refused on it (without `-U`: an image that another program holds open for writing), its format is not from `storage::Format`, it reads another file - a backing file (`it reads another file`) or a data file (`its data is in another file`), or a part of a VMware image does not lie beside it (`its part ... is not beside it`); `storage::check` rejects disks and drives: more than 8 disks or more than 4 drives, a disk neither on virtio nor on a chipset controller, `read_only` not on virtio, two disks on one file, more than one drivers drive, a drivers drive with `iso`, not enough places on the controller for drives and non-virtio disks (6 SATA ports on q35, 4 IDE places on i440FX); a hardware value not from the list; firmware other than `bios` with the bus `ide`; a TPM is turned on and there is no `swtpm` in `PATH`; QEMU has no needed machine type; there is no suitable UEFI firmware; there is no `qemu-img` or it ended with an error; QMP refused a medium change or a card change; for a machine without QEMU in the daemon table the QEMU unit is active and did not go away within 3 s (`the machine's QEMU runs, though the daemon has lost hold of it: ...`) |
+| `MachineDetails`, `MachineStorage`, `MachineScreenshot`, `SetGroup`, `Log`, `DeleteMachine`, `Start` | the uuid does not parse as a UUID or there is no machine |
+| `MachineScreenshot` | `screen.png` exists but is not readable |
+| `SetGroup` | a group name with a control character or longer than 64 characters; `machine.toml` was not written |
+| `Log` | there is no `journalctl` in `PATH`; `journalctl` ended with an error |
+| `DeleteMachine`, `Start`, `DiscardState` | the machine has QEMU |
+| `Start`, `SaveState`, `Resume`, `UpdateMachine`, `DiscardState`, `DeleteMachine` | another of these calls to the same machine is still in progress: `the machine is busy with another request` |
+| `DeleteMachine`, `DiscardState` | the machine QEMU unit is active though the daemon does not hold it, and did not go away within 3 s |
+| `Start` | `storage::check` rejects the disks and drives from `machine.toml` (including a disk `file` that is neither an absolute path nor a file name); the QEMU unit is active, its QMP did not answer within 2 s and the unit did not go away within 3 s: a refusal with the advice `systemctl --user stop qvirt-<uuid>.service` (an answering QMP is not a refusal: the machine is taken over); systemd did not accept the unit, the swtpm unit is stopped meanwhile; QEMU did not open QMP within `START_TIMEOUT` (10 s), the QEMU unit and the swtpm unit are stopped meanwhile |
+| `Start` of a machine with a TPM | there is no `swtpm` in `PATH`; the path of the `tpm/` directory or of the `swtpm.sock` socket has a comma (swtpm does not accept a comma in a value); systemd did not accept the swtpm unit even after a retry; swtpm did not open the socket within `START_TIMEOUT`, the swtpm unit is stopped meanwhile |
+| `Start` of `saved` | the state did not load: the unit is stopped, `state.sav` stays, the refusal text carries the QEMU reason and the advice to discard the state; `state.sav` was not removed after loading: the units are stopped before the guest ran, the state stays |
+| `Pause`, `Resume`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DriveActivity`, `GuestInfo` | the machine has no QEMU |
+| `Pause`, `Shutdown` | the machine is paused |
+| `Resume` | the machine is not paused; `state.sav` lies beside it and is not removed |
+| `SaveState` | QEMU refused the migration or it did not finish: `.part` is removed, a guest that was running runs on |
+| `DiscardState` | the machine has no `state.sav` |
+| `MachineStats` | there is no number in `qemu.pid`; `/proc/<pid>/stat` or `/proc/<pid>/status` is not readable; there are no processor times in `stat`; QMP refused `query-blockstats` |
+| `DriveActivity` | QMP refused `query-blockstats` |
+| `Start` with a network | `check_cards` rejects the cards; a forward host port or an own tunnel port cannot be opened (taken, below 1024): `cannot listen on <protocol> port <port> of <address>`; the internal network switch did not start |
+| `UpdateMachine` with a network | a network value is wrong or two rules are on one port; for a running machine the port of a new forward cannot be opened, `hostfwd_add` returned a text, QMP refused `set_link`, `object-add` or `object-del` |
+
+Default values for a new machine are set by the template (`Template::memory_mib`, `cpus`,
+`disk_gib`, `hardware`); template numbers and hardware are in [05-templates.md](05-templates.md).
+An interface that needs template numbers takes them from `qvirt_lib::template` and does not write
+them anew.
+
+## Daemon start
+
+The bus starts the daemon on the first call to `fun.wmde.QVirtd` through the activation file and
+the unit. `serve` in `qvirtd/src/main.rs` connects to the session bus, takes over the machines
+that already run (`Manager::reattach`), exposes the object and only after it claims the name: the
+caller for whom the bus started the daemon finds the object at once. After that the daemon works
+until the end of the session, systemd stops it with SIGTERM. An error before this is a line in
+the log and exit code 1.
+
+The daemon log is the log of the unit `qvirtd.service`: level `info` by default, `RUST_LOG`
+overrides it; without colors and without its own timestamps. At `info` the log gets the daemon
+start, creation, change (`machine <name> changed`), deletion and start of a machine (with the KVM
+flag), a move to a group and the takeover of a running machine. QEMU output is in the log of the
+machine unit.
+## The `qvirt` command
+
+| Call | What it does |
+|---|---|
+| `qvirt list` | `ListMachines`: columns `NAME`, `GROUP`, `STATE`, `UUID` |
+| `qvirt create NAME [--os ID] [--group GROUP] [--iso PATH] [--disk GIB] [--memory MIB] [--cpus N] [--firmware F] [--disk-bus B] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--drivers\|--no-drivers]` | `CreateMachine`; options in any order, omitted ones are taken from the template, there is no default group; the ISO path is made absolute before the call. Template: `--os`; without it, the template by the ISO label (`template::detect`); if there is no ISO or the label is unknown, `linux` (`FALLBACK`). Prints `created NAME (UUID) from template ID` |
+| `qvirt set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--firmware F] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--clock utc\|localtime] [--hyperv\|--no-hyperv] [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N] [--disk GIB] [--disk-bus B] [--read-only\|--writable] [--add-cd] [--remove-cd N] [--cd N] [--iso PATH \| --eject] [--drivers\|--no-drivers] [--boot DEVICE,..\|default] [--add-card] [--card N] [--network M] [--nat-net NET\|default] [--forward SPEC].. [--no-forward [tcp\|udp:]PORT].. [--no-forwards] [--internal NAME] [--tunnel PORT:HOST:PORT] [--mac MAC\|auto] [--link\|--no-link] [--capture\|--no-capture] [--remove-card N]` | `UpdateMachine`; options in any order, only the named ones are sent; ISO paths and disk image paths are made absolute before the call. The disk options (`DriveEdits`) edit the list that `MachineStorage` returns at the moment of the call and are sent as a whole `disks`: first `--add-disk` (a new disk, GiB) and then `--attach-disk` (an image handed to the machine) append disks to the end, on the machine bus (`disk_bus` from `MachineDetails`); then `--disk` (the new size, GiB), `--disk-bus` and `--read-only` or `--writable` change the disk `--disk-number` (a number from 1, default 1); then `--remove-disk` removes the disk by number, its image stays. `--disk-bus` without other disk options is the machine bus (`disk_bus`), with them it is the bus of the disk `--disk-number`. `--boot` (`BootOrder`) is the boot order after all other edits: the names `diskN`, `cdN`, `netN` separated by commas, or `default`; a device that does not exist is a refusal; with it all three lists are sent - `disks`, `cds` and `networks` - with the `boot` places. The drive options edit the drives the same way and are sent as a whole `cds`: first `--add-cd` appends an empty drive to the end, then `--iso` or `--eject` change the image of the drive `--cd` (a number from 1, default 1; the drivers drive is a refusal), then `--drivers` appends the drivers drive to the end if there is none, and `--no-drivers` removes it, then `--remove-cd` removes the drive by number. A disk or drive number that the machine does not have is a refusal. The network options (`CardEdits`) edit the list of cards that `MachineNetworks` returns at the moment of the call and are sent as a whole `networks`: first `--add-card` appends a NAT card to the end with the MAC address `network::free_mac`, then the network options change the card `--card` (a number from 1, default 1; `--network none` removes it), then `--remove-card` removes the card by number; a number that does not exist is a refusal. The forward edits (`ForwardEdits`) are applied to the forwards of the card: `--no-forwards` clears them, `--no-forward` removes a rule by protocol and host port, a new rule on a busy port replaces the old one. `--forward` is `[tcp\|udp:][ADDR:]HOST:GUEST`, by default TCP on `127.0.0.1` (`Forward::parse`). `default` and `auto` are an empty `nat_net` and `mac`. Parsing refuses (exit code 2) when nothing is named, when `--iso` is given together with `--eject`, on a number not from 1 in `--disk-number`, `--remove-disk`, `--cd`, `--remove-cd`, on an unknown mode, and on an unparsable forward or tunnel (`parse_set`). Prints nothing |
+| `qvirt templates` | columns `ID`, `NAME`, `HARDWARE` from `TEMPLATES`: the name (with `(32-bit)` for 32-bit templates; `Other Linux` and `Other system` for templates without a name) and the firmware, disk bus, card, video, USB, the word `tpm` with TPM, the word `drivers` with a drivers drive |
+| `qvirt icons` | the icons `icons::ICONS`: the theme name, the group (`system`, `service`, `software`, `other`) and, for logos, the system name |
+| `qvirt move NAME GROUP` | `SetGroup`; `""` takes the machine out of its group |
+| `qvirt delete NAME` | `DeleteMachine` |
+| `qvirt start NAME` | `Start` |
+| `qvirt stop NAME` | `Shutdown` |
+| `qvirt kill NAME` | `PowerOff` |
+| `qvirt pause NAME` | `Pause` |
+| `qvirt resume NAME` | `Resume` |
+| `qvirt save NAME` | `SaveState` |
+| `qvirt discard NAME` | `DiscardState` |
+| `qvirt stats NAME` | `MachineStats`: one field per line, the name and the number separated by spaces |
+| `qvirt guest NAME` | `GuestInfo`: `agent answers`, `hostname`, `addresses` separated by a space; for an agent that did not answer, the single line `agent no answer` |
+| `qvirt storage NAME` | `MachineStorage`: one block per disk, then one block per CD drive, an empty line between blocks. A disk is `disk` with a number from 1, `file`, `format`, `bus`, `size` - the size and, after a comma, `<used> on the host` (`size`: binary units, one digit after the point below 10, `20 GiB`, `1.5 GiB`), `read-only on\|off`, `boot` - the boot place from 1 or `off` (`boot_line`). A drive is `cd` with a number from 1, `image`: a path, `none` or `virtio-win, the drivers drive`, and `boot`. For a machine without disks the first line is `no disk` |
+| `qvirt network NAME` | `MachineNetworks`: one block per card, an empty line between blocks: `card` with a number from 1, `mode`, `nic`; for NAT - `nat-net`, `guest` (the guest address `network::guest_address`) and one `forward` per rule, for an internal network - `internal`, for a tunnel - `tunnel <port> -> <other end>`; then `mac`, `boot` - the boot place from 1 or `off`, `link on\|off`, `capture` with a path or `off`. Without cards - `no network` |
+| `qvirt drivers [--download]` | `DriversStatus`: `ready` with the image label, `downloading` with the downloaded and total size in bytes, `failed` with the error, or `absent`; with `--download`, `DownloadDrivers` first |
+| `qvirt ping` | `Version`, prints `qvirtd <build>` |
+| `qvirt --version`, `-V` | prints `qvirt <version>`, does not touch the daemon |
+| `qvirt --help`, `-h` | help; `--help` or `-h` after any command is also help, not a name and not an option value |
+
+A machine in a command is named by its name: the command finds the uuid in `ListMachines` by an
+exact match. The command passes the group name as is; the daemon brings it to one form. Any
+command except `--help` and `--version` starts the daemon if it is not running.
+
+Exit codes: 0 - success; 1 - the bus or the daemon is unavailable, the daemon refused, there is no
+machine with that name, there is no ISO file or disk image file; 2 - an error in the arguments,
+together with the help. Errors are plain text in stderr with the prefix `qvirt: `; a refusal of the
+daemon is its own text.
+
+## Window
+
+**Window and daemon of different builds.** The window and the daemon are built together, and each
+build has its own `qvirt_lib::BUILD`. A package update replaces both files, but the running window
+and daemon stay the old ones, and the window can meet a daemon of another build whose interface it
+no longer understands. After connecting, the window asks `Version` (`Message::DaemonBuild`) and
+compares the answer with its own `BUILD`; besides, `describe` turns an answer of another shape
+(`zbus::Error::SignatureMismatch`) and an unknown method (`fdo::Error::UnknownMethod`) into the
+string `qvirt_lib::OUTDATED`, and the window (`App::show_error`, the refusal of the new machine
+form) recognizes the same case in it. Then, instead of the error dialog, a modal dialog
+`outdated-title` "QVirt оновлено" is shown with a single button `restart` "Перезапустити"
+(suggested, `Message::Restart`): without a restart the window has nowhere to go.
+
+Which side is outdated is decided by `Outdated::side`: the window, if its own file is replaced on
+disk (`/proc/self/exe` ends in ` (deleted)`), otherwise the daemon. Window: text `outdated-window`,
+only the window is restarted. Daemon: text `outdated-daemon`, first `systemctl --user restart
+qvirtd.service` (`DAEMON_UNIT`; the machines keep running, the new daemon takes them over), then
+the window. The window is restarted through `exec` of its own program with the same arguments
+(`restart_window`; the program is `argv[0]`, without it `wmde-qvirt`): its windows and screens are
+closed, the machines are not touched. If it fails, the error dialog `restart-failed` with the OS
+reason.
+
+The main window is 1280x800, minimum 900x560, title bar `TitleBar::Normal`. The window title text
+(`App::sync_title`) is the selected machine and its state, `window-title`: `test [Працює] - QVirt`;
+without a selected machine, `app-title`. The state is `state_name`: `state-running` "Працює",
+`state-paused` "На паузі", `state-saved` "Стан збережено", `state-stopped` "Вимкнена"; a state the
+window does not know is `unknown`. The title is checked when a machine is selected and on every
+re-read of the list, and is set only when the text has changed. On the left, the list of machines by
+groups; on the right, the page tabs of the selected machine and under them the open page. Between
+the list and the page is `wmde_sidebar::rule`: a 1 px line of the `divider` color of the
+background, with `snap`.
+
+| Place | What |
+|---|---|
+| strip under the title bar (`header_strip` -> `App::view_strip`) | actions, see the table below |
+| machine list (`App::view_list`) | its own column modelled on the Files sidebar, in a scroll, of width `wmde_sidebar::WIDTH` = 208, shared with Files |
+| page tabs | `tab_bar::horizontal` of the stack above the page, one tab per `Section::ALL` with the label `Section::name`, width by the labels (`Length::Shrink`), with a `space_m` padding on the left and right. The model is `App::tabs`, the active tab is always `App::section`: both a click on a tab (`Message::Tab`) and a jump from a button (`Message::Section`) change both. At startup "Огляд" is open |
+| page | a `space_m` padding on all sides. In "Огляд" and "Налаштування" it is inside the scroll: the scroll bar runs along the padding, not along the panels, the changes bar is edge to edge |
+| no machines | instead of the whole window, centered `no-machines` and the button `new-machine`, no list |
+| no machine selected | the list, and to the right of it, centered, `choose-machine` |
+
+The list goes in the order of `group::arrange`:
+
+| Row | How |
+|---|---|
+| machines without a group | at the top, without a header |
+| group header | `wmde_sidebar::header`: the group name in bold (`text::heading`), without an icon, with a padding on top; not clickable |
+| machine | `wmde_sidebar::entry_with_detail`: the colored machine icon `MachineInfo::icon` 24 px (`names::icon_handle`, `prefer_svg`; empty is `computer`), to the right the name and under it the label `machine-summary` - the state (`state_name`) and the system (`names::template`) separated by a comma: "Працює, Alpine Linux"; for a machine without a template, the state only; both lines in one line each with an ellipsis at the end. A click is `Message::Select` with the uuid |
+
+The selected row has the background `primary.component.hover` of the theme, the text and icon
+`on_bg_color`, radius 2, the same on hover and on press; the other rows are `Button::ListItem` with
+radius 2. The selection is kept by uuid. After a machine is created, the new machine is selected; if
+there is no selected machine or it has disappeared, the first machine of the list is selected.
+
+| Page | String | uk string |
+|---|---|---|
+| `Section::Overview` | `section-overview` | "Огляд" |
+| `Section::Screen` | `section-screen` | "Екран" |
+| `Section::Log` | `section-log` | "Журнал" |
+| `Section::Settings` | `section-settings` | "Налаштування" |
+| `Section::Hardware` | `section-hardware` | "Обладнання" |
+
+The strip under the title bar consists of `button::text` buttons with an icon on the left and the
+action name in the color of the strip, not the accent (class `Button::Icon`, function `action` in
+`view.rs`); `power-off` and `discard-state` are `button::icon` icons with a padding of 8, the name
+is in a tooltip below (`tooltip`, `Position::Bottom`, function `tool`). An unavailable button is
+gray. Order from left to right: `new-machine`, a separator, `start` or `resume`, `pause`,
+`save-state`, `shutdown`, a separator, the icons `power-off` and `discard-state`, a spacer across
+the full width, `delete` at the right edge. The separator is `divider::vertical::default` of height
+`space_s`. An action is available when a machine is selected, no call is in progress and its state
+is from the "State" column; for a state the window does not know there are no actions.
+
+| Icon | Name | uk string | State | Action |
+|---|---|---|---|---|
+| `list-add-symbolic` | `new-machine` | "Нова машина" | any, the window is connected to the daemon | new machine form |
+| `media-playback-start-symbolic` | `start` / `resume` | "Запустити" / "Продовжити" | `stopped`, `saved` / `paused` | `Start` / `Resume` |
+| `media-playback-pause-symbolic` | `pause` | "Пауза" | `running` | `Pause` |
+| `document-save-symbolic` | `save-state` | "Зберегти стан" | `running`, `paused` | `SaveState` |
+| `system-shutdown-symbolic` | `shutdown` | "Вимкнути" | `running` | `Shutdown` |
+| `process-stop-symbolic` | `power-off` | "Вимкнути живлення" | `running`, `paused` | `PowerOff` |
+| `edit-clear-symbolic` | `discard-state` | "Скинути збережений стан" | `saved` | `DiscardState` |
+| `edit-delete-symbolic` | `delete` | "Видалити" | `stopped`, `saved` | dialog `delete-title` and `delete-body`, then `DeleteMachine` |
+
+While a call on a machine is in progress (`App::busy`), the actions on the machine and `start` in
+the "Екран" page are unavailable. An error of connecting to the daemon, of reading the list, the
+details or the log, of an action or of opening the screen is shown by the dialog `error-title` with
+the error text and the button `ok`. Closing the dialog checks the screen again (`App::sync_screen`):
+a screen that did not open tries to open once more.
+
+The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
+holds its own connection to the session bus; it also turns `DriversChanged` into
+`Message::DriversChanged`. After the re-read, the open page reloads its data, the screen is checked
+against the machine (`App::sync_screen`), and the screen windows of machines that are no longer
+running are closed.
+
+### "Огляд"
+
+Until `MachineDetails` answers - `loading` with a `space_m` padding. Then two columns from the very
+top with a `space_m` gap and a `space_m` padding on top and on the sides: on the left the header
+(`header`) and under it, after `space_m`, the details in a scroll; on the right a column of width
+`SCREEN_WIDTH` = 480 - the screen (`App::view_screen_small`) and under it, after `space_s`, the load
+(`App::view_load`). The only buttons on "Огляд" are the two in the row of each CD drive with an
+ISO: the actions on the machine are in the strip under the title bar, the actions on its screen
+are on the "Екран" page. The right column is not scrolled: `responsive` gives the graphs their width, and
+`responsive` inside `scrollable` mutes clicks in the whole window. The details in the scroll keep
+`space_s` on the right and `space_m` at the bottom: the scroll bar runs in the gap before the right
+column, not along the text.
+
+| Part | What |
+|---|---|
+| header | the machine icon 48 px and, after `space_s`, the name `text::title3`, under it `machine-summary` |
+| screen | a button `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. The snapshot and the label are not clickable |
+| details | three `facts` lists separated by `space_m`: a header `text::heading` with a `space_xxxs` padding at the bottom, under it the rows - the name in a column of `KEY_WIDTH` = 150 and the value after `space_s`, vertically centered. A row is no lower than the `line_tool` button: `LINE_ICON` (16) plus `space_xxxs` on top and bottom, 24 px - so a row with buttons stands level with the others. The value is `text::body` (`texts`) or a row with buttons. There are no panels and no frames |
+
+A hardware value that the window does not know is read as the default value
+(`names::details_hardware`).
+
+The storage rows are built from `MachineStorage`, which the window keeps in `App::storage` together
+with the details. The image buttons change the image immediately, without "Застосувати", like in a
+real drive: `UpdateMachine` with the key `cds` - all drives from `App::storage`, with the image of
+one changed (`App::change_iso` with the drive number), for a running machine too - the daemon
+changes the medium on the fly. `line_tool` is a `button::icon` with a `space_xxxs` padding and the
+name in a tooltip below. "Вибрати образ" (`Message::ChooseIso` with the drive number) opens the same
+dialog `choose_iso` as "Обладнання" and remembers the machine and the drive it is opened for
+(`Message::IsoChosen` with the uuid and the number): the image is sent only if that machine is still
+selected when the dialog closes, otherwise nothing changes. "Вийняти диск" (`Message::EjectIso`)
+sends the drive with an empty `iso`. Both buttons are available for `stopped`, `running` and
+`paused` without an action in progress (`App::busy`); `iso-eject` also only with an image in the
+drive. For `saved` both are gray: the daemon leaves it the images it was saved with. A refusal of
+the daemon is an error dialog, like for the strip actions. "Огляд" shows the new image after
+`MachinesChanged`, the "Обладнання" form takes it over if it has no unsaved edits.
+
+| List | String | uk string | What |
+|---|---|---|---|
+| `group-system` "Система" | `field-os` | "Операційна система" | the template name (`names::template`, with `os-32-bit` for a 32-bit one); no template - `unknown` |
+| | `field-addresses` | "IP-адреси" | `GuestInfo::addresses` separated by commas; there is no row until the agent of this machine has answered with addresses |
+| | `field-cpus` | "Процесори" | `cpus` |
+| | `field-memory-size` | "Памʼять" | `memory_mib` through `cosmic::units::size` |
+| | `field-firmware` | "Прошивка" | `names::firmware` and, after a comma, the name of the UEFI code file; for a machine with BIOS - `SeaBIOS` |
+| | `field-machine-type` | "Тип машини" | the architecture and the machine type separated by a space |
+| | `TPM 2.0` | | `on` "Увімкнено" or `off` "Вимкнено" |
+| `group-storage` "Сховище" | `field-disk-size` | "Диск" | a row per disk (`disk_line`), with several disks the label `device-disk-n` "Диск 2": `disk-usage` (the size and the used amount through `cosmic::units::size`; with `size` = 0 - `unknown`), after a comma `names::disk_bus`, for an image handed to the machine the file name, for a read-only disk `read-only-mark` "лише читання". For a machine without disks, a single row `no-disk` "Немає" |
+| | `field-iso` | "Образ ISO" | a row per CD drive, with several drives the label `device-cd-n` "CD/DVD 2": the ISO file name or `no-iso`, followed after `space_xxs` by two `line_tool` buttons: `iso-choose` "Вибрати образ" (`media-optical-symbolic`) and `iso-eject` "Вийняти диск" (`media-eject-symbolic`). The drivers drive has no buttons, the value is `drivers_text`: the image label; `drivers-downloading` "Завантажується: 312 МБ з 700 МБ" (without the size - `drivers-downloading-unknown`); `drivers-failed` "Не вдалося завантажити"; `drivers-absent` "Не завантажено" |
+| `group-devices` "Пристрої" | `field-nic` | "Мережева карта" | `names::nic` |
+| | `field-network` | "Мережа" | `network_lines` from `MachineNetworks`, one per card; with several cards the label `field-network-n` "Мережа 2". The value is the card model and, after a comma, the mode: for NAT `network-summary-nat` "NAT, 10.0.2.0/24", for an internal network `network-summary-internal` "Внутрішня мережа lab", for a tunnel `network-summary-tunnel` "UDP-тунель, порт 5000 -> host:5001"; with the cable unplugged, after a comma `network-unplugged` "кабель відʼєднано". For a machine without cards a single row `network-none` "Не підключено" |
+| | `field-forwards` | "Переспрямування портів" | only for NAT with forwards: the rules separated by commas, `TCP 127.0.0.1:2222 -> 22` |
+| | `field-mac` | "MAC-адреса" | the MAC address in effect |
+| | `field-capture-file` | "Запис трафіку" | only when capture is on for the card: the path of its file |
+| | `field-video` | "Відеокарта" | `names::video` |
+| | `field-usb` | "USB" | `names::usb` |
+
+The load is three rows separated by `space_xs`, one row per graph of `monitor::GRAPHS`: the name of
+width `LOAD_NAME_WIDTH` = 72, the graph, the value of the latest load of width `LOAD_VALUE_WIDTH` =
+180 at the right edge, all separated by `space_s`. The graph is a `wmde_graph::Strip` of one `Kind`
+from `cosmic::wmde_graph` (`src/wmde_graph.rs` of libcosmic WMDE) over the remaining width of the
+row (`responsive`), of height `GRAPH_HEIGHT` = 32, in one cell - without a grid, with a frame in
+the color of the graph; theme colors (`Colors::default`). Time runs from left to right, the graph
+holds `monitor::HISTORY` loads.
+
+| Name | uk string | `Kind`, style | Value |
+|---|---|---|---|
+| `load-cpu` | "Процесор" | `Cpu`, `Style::Curve` against 1.0 | `percent`: the share `Load::cpu` in whole percent |
+| `load-memory` | "Памʼять" | `Memory`, `Style::Curve` against 1.0 | `memory-of`: `memory_bytes` out of `memory_mib` of the machine, both through `cosmic::units::size` |
+| `load-disk` | "Диск" | `Disk`, `Style::Lines`: read solid, write dashed, the scale by the larger of the speeds in the window, no less than 1 MiB/s | `disk-rates`: both speeds through `cosmic::units::rate` |
+
+The load is `stats::load` between two adjacent reads of `MachineStats`: the processor share is
+relative to `cpus` of the machine, the memory share is relative to `memory_mib`, both clamped to
+0..1; the disk speeds are bytes per second. Without elapsed time, or with a counter that went
+backwards, there is no load, and the read only starts the next interval. While there is no load, and
+for a stopped machine, the values are empty and the graphs are empty. Each load goes into the rings
+`wmde_graph::Ring` (`Monitor::rings`): processor and memory as a share, disk as a pair of speeds;
+the caches of the three graphs (`Monitor::caches`) are reset at that.
+
+The load is read by `Monitor` for the machine `App::load_wanted`: the selected one, while "Огляд" is
+open and it has QEMU (`running` or `paused`; the processor of a paused machine is near zero). If
+this machine changed or disappeared (`App::sync_load` on selection, on a page change and on a list
+re-read), the history is reset and the first read happens at once. After that, a read once per
+`monitor::INTERVAL` (1 s); while the previous one has not returned, there is no new one. The history
+is the last `monitor::HISTORY` (60) loads. A refusal of `MachineStats` shows no dialog: it is
+written to the window log, a repeat of the same text only once.
+
+The window asks the guest agent of the same machine (`GuestInfo`, `App::read_guest`) together with
+the first read of the load and then once per `GUEST_TICKS` (5) load ticks, one question at a time
+(`Guest::pending`). A change of machine resets the answer. A refusal is written to the window log at
+the `debug` level, and the addresses row is then absent.
+
+The window takes the state of the virtio-win image (`DriversStatus`, `App::read_drivers`) when it
+connects to the daemon and on every `DriversChanged`.
+
+### "Екран"
+
+| Machine and screen | What the page shows |
+|---|---|
+| the machine has no QEMU | `machine-stopped` ("Машину вимкнено"), for `saved` `machine-saved` ("Стан машини збережено"), and the button `start`, suggested |
+| the screen is opening or has no frame yet | `waiting-screen` |
+| embedded screen | the frame; under it the hint `screen-hint-click` or, while the machine has the keyboard, `screen-hint-captured`, the drive indicators, the buttons `ctrl-alt-del` ("Ctrl+Alt+Del") and `detach` ("Відкріпити") |
+| screen in its own window | `screen-detached` and the buttons `attach` ("Повернути") and `ctrl-alt-del` |
+
+The screen is opened when "Екран" or "Огляд" is shown for a machine with QEMU: "Огляд" draws it
+small, and a jump from "Огляд" to "Екран" takes the screen that is already open. It is closed on a
+change of machine or when the machine no longer has QEMU (stop, save); for a paused machine the
+screen is open and the frame stands still; switching to another page does not close it. A separate
+screen window is opened only by "Відкріпити". How the embedded and the detached screen and the
+keyboard capture work is described in [02-architecture.md](02-architecture.md).
+
+The drive indicators (`drive_lights`) are one `LINE_ICON` (16) icon per `DriveActivity` element,
+separated by `space_xxs`, in the order of the answer: `drive-harddisk-symbolic` for `disk`,
+`media-optical-symbolic` for `cd` and `drivers`. All disks of the machine are one icon, all CD
+drives except the drivers drive are another. The tooltip on top is the name: `drive-disk` "Диск",
+`drive-cd` "Привід CD/DVD", `drive-drivers` "Диск драйверів". The icon whose drives served a request
+between the two latest reads lights in the accent color of the theme (`accent_color`), the others
+are in the default icon color. While there is no answer, there are no indicators.
+
+### "Журнал"
+
+`Log` with `LOG_LINES` = 200, the lines separated by newlines in monospaced text in a scroll; until
+the answer, `loading`, an empty answer is `log-empty`. The button `refresh` ("Оновити") requests the
+log again. The lines are in the format of `journalctl -o short-iso`.
+
+### "Налаштування" and "Обладнання"
+
+Both pages show the fields of one form of the selected machine and change it through
+`UpdateMachine`. The data are `MachineDetails`, `MachineNetworks` and `MachineStorage`: the window
+requests them in one task (`App::load_details`, `Message::Details`), "Огляд" takes the same ones;
+until the answer, `loading`. The form is `SettingsForm` (`frontends/wmde/src/settings.rs`), one per
+selected machine; a change of machine resets it. An edit on one page is visible on the other, they
+share the changes bar (`with_changes_bar`).
+
+**"Налаштування"** - that the machine exists, not what it has. In a scroll with a `space_m` padding
+on all sides: a row with the reason, if there is one (`state_hint`), and four panels `settings::section`
+with a header in two columns `flex_row` with `min_item_width` = `SETTINGS_COLUMN` (380); between the
+columns and the panels `space_m`. On the left "Загальне", "Годинник" and "Гостьовий агент", on the
+right "Завантаження" and under it the label `settings-devices-hint` "Пристрої машини - на вкладці
+"Обладнання"."; when narrower than two columns, one under the other.
+
+| Panel | Fields |
+|---|---|
+| `group-general` "Загальне" | `field-name` "Назва": before the field a button with the current machine icon 24 px (tooltip `field-icon` "Значок"); a click opens a `popover` window of width `ICON_POPUP_WIDTH` (300): the icons `icons::ICONS` by the groups `icons::Group` - `icons-systems` "Системи", `icons-services` "Сервіси", `icons-software` "Програми", `icons-other` "Інше", each with the tooltip `names::icon_name` (the system name or `icon-*`), the selected one in the style of the selected sidebar row; a click on an icon selects it and closes the window, a click outside closes it. `field-group` "Група": text with the hint `no-group` "Без групи"; goes into `UpdateMachine` in the form `group::normalize`. `field-os` "Операційна система": the template name as text, does not change |
+| `group-boot` "Завантаження" | `field-firmware`; `field-hyperv` "Hyper-V для Windows" - a switch (`fields::Part::Hyperv`) |
+| `group-boot-order` "Порядок завантаження" | a row per device (`App::boot_order`, `SettingsForm::boot_rows`): first the devices the machine boots from, in their order, then the rest - disks, drives, cards. In a row: the "boots" checkbox, a 16 px icon, the name and the device line as in "Обладнання", and at the right edge `go-up-symbolic` `boot-up` "Вище" and `go-down-symbolic` `boot-down` "Нижче" - only for the booting ones, not for those at the ends. Everything only for a stopped machine without a call in progress |
+| `group-clock` "Годинник" | `field-clock` "Годинник гостя": `clock-utc` "UTC" or `clock-localtime` "Місцевий час" (`fields::Part::Clock`, the names are translated, `names::clock`) |
+| `group-agent` "Гостьовий агент" | `field-agent-state` "Стан" by the last `GuestInfo` answer of this machine: `agent-answers` "відповідає, <host name>", `agent-silent` "не відповідає", `agent-unknown` "ще не опитано"; for a machine without QEMU `agent-off` "машина не працює". Opening the page asks the agent of a running machine once (`App::ask_guest`) |
+
+`fields::Part::Clock` and `Hyperv` exist only in "Налаштування": they are not in `Part::ALL` of the
+expert form, a new machine takes them from the template.
+
+**"Обладнання"** - the devices of the machine: on the left a list of width `DEVICE_LIST_WIDTH`
+(280), on the right the fields of the selected device, between them `sidebar::rule`. The list is
+rows `sidebar::entry_with_detail` (icon 24 px, name, under it the summary `App::device_detail`)
+with a `space_xs` padding in a scroll; under it a line and a row of buttons `device-add` "Додати
+пристрій" and `device-remove` "Видалити" with a `space_xs` padding. The devices are taken from the
+form fields (`SettingsForm::devices`), not from the machine: an added or removed one is visible
+before "Застосувати".
+
+| Device (`settings::Device`) | Name | Icon | Summary | Panels on the right |
+|---|---|---|---|---|
+| `Memory` | `device-memory` "Памʼять" | `media-memory-symbolic` | memory through `cosmic::units::size` | the same: `field-memory` |
+| `Cpus` | `device-cpus` "Процесори" | `computer-chip-symbolic` | the number | the same: `field-cpus` |
+| `Disk(N)` | `device-disk` "Диск", with several `device-disk-n` "Диск 2" | `drive-harddisk-symbolic` | the size, the bus, for an image handed to the machine the file name, for a read-only disk `read-only-mark` | `disk_sections`, below |
+| `Cd(N)` | `device-cd` "Привід CD/DVD", with several `device-cd-n` "CD/DVD 2" | `media-optical-symbolic` | the ISO file name or `no-iso`; for the drivers drive `drivers_text` | `cd_sections`, below |
+| `Network(N)` | `device-network` "Мережева карта", with several `device-network-n` "Мережева карта 2" | `network-wired-symbolic` | the card model and the mode (for an internal network `network-summary-internal`) | `network_sections`, below |
+| `Video` | `device-video` "Відеокарта" | `video-display-symbolic` | `names::video` | the same: `field-video` |
+| `Usb` | `device-usb` "USB" | `media-removable-symbolic` | `names::usb` | the same: `field-usb` |
+| `Tpm` | `TPM 2.0` | `security-high-symbolic` | `swtpm` | the same: `field-tpm-kind` "Емуляція" - `device-tpm-detail` |
+
+On the right, in a scroll with a `space_m` padding: a row with the reason, the header - a 32 px icon
+and, after `space_s`, the name `text::title4` and the summary - and the panels of the device
+separated by `space_m`. The selected device is `App::device` (`Message::Device`), at startup the
+first disk; a device that the machine does not have shows the memory.
+
+A disk (`disk_sections`, by disk number) is two panels. `group-medium` "Носій": `field-disk-file`
+"Файл" - the image path, for a new disk `disk-file-new` "Новий файл у теці машини";
+`field-disk-format` "Формат" - `names::disk_format` (`qcow2`, `raw`, `VDI`, `VMDK`, `VHDX`, `VHD`),
+for an image the daemon has not seen yet `format-unknown` "Визначиться під час застосування";
+`field-disk` "Диск, ГБ" - an input field when the size changes the disk (`DiskFields::sized`: a new
+disk, or a machine disk with a size read in a format that grows, `Format::grows` - `qcow2` and
+`raw`), otherwise the size as text or `unknown`; `field-disk-used` "Зайнято на хості" (0 -
+`unknown`), for a disk not yet applied there is no row. `group-connection` "Підключення":
+`field-disk-bus` "Шина диска" - a dropdown `SettingsForm::bus_choices` (for the first disk `VirtIO`,
+`SATA`, `IDE`: its bus is the machine bus; for the others `VirtIO` and the machine controller);
+`field-read-only` "Лише читання" - a switch for a virtio disk, for the others the text `on` or
+`off`. An edit is a `DiskEdit` with the disk number (`Message::SettingsDisk`,
+`SettingsForm::edit_disk`): a bus other than virtio clears "read only"; a change of the bus of the
+first disk that changes the controller (`storage::controller`) moves the disks on the former
+controller to the new one, like the daemon.
+
+A CD drive (`cd_sections`, by drive number) is two panels. `group-medium`: for the drivers drive
+`field-drivers-image` "Диск драйверів" - `drivers_text`, for the others `field-iso`, the file name
+and under it the buttons `choose-iso` ("Вибрати...", dialog `choose_iso`,
+`Message::SettingsChooseIso`) and `eject` ("Вийняти", while an image is set); after them the switch
+`field-drivers` "Диск драйверів virtio-win". `group-connection`: `field-disk-bus` - the machine
+controller as text. An edit is a `CdEdit` with the drive number (`Message::SettingsCd`,
+`SettingsForm::edit_cd`): the machine has one drivers drive, turning it on for a drive clears the
+flag on the others and ejects the ISO from the drive.
+
+The disks and drives are `SettingsForm::disks` (`DiskFields`) and `SettingsForm::cds`. The machine
+bus in the form is the bus of the first disk, without disks the former one, and `drivers` is whether
+there is a drivers drive (`SettingsForm::effective_hardware`). `changes` sends all disks (`disks`)
+when at least one differs, and all drives (`cds`) when at least one differs, having checked them
+with `storage::settle_buses` and `storage::check`, like the daemon; the form does not send
+`disk_bus` itself. The size from the field goes in bytes, GiB at `GIB`; a field holding the current
+size rounded up to a whole GiB leaves the size exact.
+
+A network card (`network_sections`, by card number) is three panels. `group-adapter` "Адаптер":
+`field-nic` - the card model (`Nic::ALL`, `NetworkEdit::Nic`), `field-mac` "MAC-адреса" (the hint is
+the default address `default_mac_for`; an empty field is the same), the switches `field-link`
+"Кабель підключено" and `field-capture` "Записувати трафік", with capture on, `field-capture-file`
+with the path. `group-connection` "Підключення": `field-network-mode` "Режим" - a dropdown of
+`network-nat` "NAT", `network-internal` "Внутрішня мережа", `network-tunnel` "UDP-тунель"; further
+by mode: NAT - `field-nat-net` "Мережа NAT" (hint `10.0.2.0/24`); internal network -
+`field-internal` "Назва мережі"; tunnel - `field-tunnel-port` "Локальний порт" and
+`field-tunnel-remote` "Віддалений кінець" (hint `HOST:PORT`). For NAT there is a third panel
+`field-forwards` "Переспрямування портів": a row `forward-list` "Правила" with the button
+`forward-add` "Додати" (a new rule is TCP on `127.0.0.1` without ports) and under it one rule per
+row `settings::item_row`: the protocol TCP/UDP in a column `FORWARD_PROTOCOL_WIDTH` (72) so that the
+rule fields stand in columns, the host address, the host port (hint `forward-host-port` "хост"),
+`->`, the guest port (`forward-guest-port` "гість"), at the right edge the button
+`edit-delete-symbolic` with the tooltip `forward-remove`. The fields are `NetworkFields`, one set per
+card in `SettingsForm::networks`, an edit is a `NetworkEdit` with the card number
+(`Message::SettingsNetwork`). The form sends all cards (`networks`) when at least one differs,
+having checked them as the daemon does.
+
+Optional devices (`Device::optional`) are disks, CD drives, network cards and TPM. `device-add`
+opens above itself (`popover`, `Position::Top`) a menu of width `ADD_MENU_WIDTH` (300) in a
+`Container::Dropdown` from `SettingsForm::addable` (`NewDevice`), one `Button::MenuItem` per row
+with a 16 px icon and the name with a caption:
+
+| Item | Name | Caption | Present while |
+|---|---|---|---|
+| `NewDevice::Disk` | `device-new-disk` "Жорсткий диск" | `device-new-disk-hint` "новий порожній, qcow2" | fewer than `MAX_DISKS` disks |
+| `NewDevice::Image` | `device-image` "Наявний образ диска" | `device-image-hint` "qcow2, raw, VDI, VMDK або VHDX" | fewer than `MAX_DISKS` disks |
+| `NewDevice::Cd` | `device-cd` "Привід CD/DVD" | `device-cd-hint` "порожній або з образом ISO" | fewer than `MAX_CDS` drives |
+| `NewDevice::Network` | `device-network` "Мережева карта" | `device-network-hint` "NAT, внутрішня мережа або тунель" | fewer than `MAX_CARDS` cards |
+| `NewDevice::Tpm` | `TPM 2.0` | `device-tpm-hint` "потрібен Windows 11" | there is no TPM |
+
+An item (`Message::AddDevice`, `SettingsForm::add`) places the device after the others of its kind
+and selects it: a new qcow2 disk on the machine bus with the field "Диск, ГБ" = `NEW_DISK_GIB` (16);
+an empty drive; a card - NAT, the `[hardware]` model, its own MAC address `free_mac` - the first of
+`default_mac_for` from its number that no other card has, so that the address does not change when
+the cards before it are removed; TPM. "Наявний образ диска" opens the modal file chooser dialog
+`choose_image` with the title `choose-image-title` "Виберіть образ диска"; the chosen file
+(`Message::ImageChosen`, `SettingsForm::add_image`) becomes a disk on the machine bus, the format is
+found by the daemon on "Застосувати". `device-remove` (`Message::RemoveDevice`,
+`SettingsForm::remove`) is available for an optional device: a disk, drive or card is removed from
+the list, the ones after it move up, the disk image stays on the host, TPM is turned off; the memory
+becomes the selected device. Both buttons are only for a stopped machine without a call in progress;
+whether the menu is open is `SettingsForm::device_menu`.
+
+What can be changed is decided by the machine state, as in `allowed`; an unavailable field is shown
+as text (hardware as text, `TPM 2.0` as `on` "Увімкнено" or `off` "Вимкнено"), above the fields
+there is a row with the reason:
+
+| State | What changes | Row |
+|---|---|---|
+| `stopped` | everything | none |
+| `running`, `paused` | `field-name`, `field-icon`, the images in the drives, the forwards, the cable, the capture | `settings-hint-running`: "Машина працює: змінюються лише назва, значок, образ ISO, переспрямування портів, кабель і запис трафіку. Щоб змінити решту, вимкніть машину." |
+| `saved` | `field-name`, `field-icon`, the forwards, the cable, the capture | `settings-hint-saved`: "Стан машини збережено: змінюються лише назва, значок, переспрямування портів, кабель і запис трафіку. Щоб змінити решту, запустіть машину або скиньте збережений стан." |
+
+While the `UpdateMachine` call is in progress (`SettingsForm::busy`), the fields of the name,
+resources, hardware, the icons, the buttons for choosing and ejecting an image, and both buttons are
+unavailable.
+
+The changes bar stands under the scroll across the full width from the first edit
+(`SettingsForm::dirty`) and while `UpdateMachine` is in progress; without edits there is no bar. On
+top is the line `divider::horizontal::default`, under it a `Container::Primary` with a `space_s`
+padding on top and bottom and `space_m` on the sides: on the left the text, on the right `cancel`
+("Скасувати") and `apply` ("Застосувати", suggested). `cancel` returns the fields to the machine
+(`SettingsForm::reset`); `apply` is available when the fields pass `SettingsForm::changes` and
+something differs. The text is the refusal of `changes` from the table below, otherwise
+`settings-unsaved` "Є незбережені зміни.". `changes` sends only what differs from the machine and
+refuses (`Invalid`):
+
+| `Invalid` | When | Bar text |
+|---|---|---|
+| `Number` | memory, processors or the field "Диск, ГБ" is not an integer greater than zero | `settings-unsaved`, `apply` unavailable |
+| `Shrink` | the machine disk is smaller than the current one | `settings-disk-shrink`: "Диск можна лише збільшити." |
+| `Storage` | `storage::check` rejects the disks and drives | `settings-storage-bad`: "Перевірте диски й приводи: шину, лише читання або кількість пристроїв на контролері." |
+| `Group` | the group name does not pass `group::normalize` | `settings-group-bad`: "Назва групи містить керівний символ або довша за 64 символи." |
+| `Conflict` | `Hardware::conflict`: UEFI with an IDE disk | `conflict-uefi-ide` |
+| `Network` | a network field gives no value (the port is not a number, the MAC is not an address) or `Network::check` rejects the network | `settings-network-bad`: "Перевірте мережу: адресу NAT, порти, назву мережі, тунель або MAC-адресу." |
+
+The success of `UpdateMachine` resets the form and re-reads the details: the fields are taken from
+the machine again. A refusal of the daemon leaves the fields as they were and shows the dialog
+`error-title`. A re-read of the details (a change of list, a change of page) does not overwrite the
+form while it is `busy` or `dirty`.
+
+### The form and the screen window
+
+The form "Нова віртуальна машина" (`create-title`) is a window with `WindowPreset::dialog` and
+`Chrome::dialog`, one per application, in two modes: basic (`CREATE_WINDOW`, `CREATE_SIZE` 520x500)
+and expert (`CREATE_EXPERT_WINDOW`, `CREATE_EXPERT_SIZE` 560x760). The content is in a scroll, at
+the bottom a row of buttons.
+
+Basic mode:
+
+| Field | uk string | Initial value |
+|---|---|---|
+| `field-name` | "Назва" | empty |
+| `field-iso` | "Образ ISO" | `no-iso`; the button `choose-iso` opens a modal file chooser dialog with the title `choose-iso-title`, the field shows the file name |
+| `field-os` | "Операційна система" | a dropdown of all `TEMPLATES` in their order, each row with a 16 px template icon; the initial choice is `FALLBACK` (`linux`, "Інший Linux") |
+| `field-group` | "Група" | the group of the selected machine; hint `no-group` |
+
+Under the fields are two `text::caption` rows: `template-summary` (the memory, processors and
+disk of the template, "{ memory } памʼяті, { N } процесор/процесори/процесорів, диск { size }", the
+sizes through `cosmic::units::size`) and the template hardware in one line `names::hardware`. Basic
+mode sends neither numbers nor hardware: `CreateOptions` carries `group` and `iso`, the rest the
+daemon takes from the template.
+
+Expert mode adds to the same fields:
+
+| Field | uk string | What |
+|---|---|---|
+| `field-memory` | "Памʼять, МБ" | text, the number from the template |
+| `field-cpus` | "Процесори" | text, the number from the template |
+| `field-disk` | "Диск, ГБ" | text, the number from the template |
+
+The seven hardware rows (`fields::Part::ALL`) are drawn by `fields::rows` in
+`frontends/wmde/src/fields.rs`; the rows of the "Налаштування" and "Обладнання" pages are taken from
+the same place (`fields::item`). In the expert form they are always dropdowns and switches:
+
+| Field | uk string | What |
+|---|---|---|
+| `field-firmware` | "Прошивка" | a dropdown `Firmware::ALL`: `UEFI`, `UEFI + Secure Boot`, `BIOS` |
+| `field-disk-bus` | "Шина диска" | `DiskBus::ALL`: `VirtIO`, `SATA`, `IDE` |
+| `field-nic` | "Мережева карта" | `Nic::ALL`: `VirtIO`, `Intel e1000e`, `Intel e1000`, `Realtek 8139`, `AMD PCnet` |
+| `field-video` | "Відеокарта" | `Video::ALL`: `VirtIO`, `VGA`, `Cirrus` |
+| `field-usb` | "USB" | `Usb::ALL`: `USB 3`, `USB 1.1` |
+| `TPM 2.0` | `TPM 2.0` | a switch |
+| `field-drivers` | "Диск драйверів virtio-win" | a switch: the drivers drive after the ISO drive |
+
+The hardware names are product names and are not translated (`frontends/wmde/src/names.rs`). Expert
+mode sends all numbers and all seven hardware values (`Form::request`).
+
+Choosing a system in the list (`Form::set_template`) puts the numbers and the hardware of the
+template into the form fields, including those already changed by hand. Choosing an ISO file with a
+known label (`template::detect`) does the same for the system that the label named; an unknown label
+leaves the choice as it was.
+
+The mode button is at the left of the row: `expert-mode` ("Експертний режим") in basic mode,
+`basic-mode` ("Базовий режим") in expert mode. It changes the window size between `CREATE_SIZE` and
+`CREATE_EXPERT_SIZE` (the minimum and maximum of the window are lifted, the size is changed, both
+are set equal to the new one). The mode is remembered while QVirt runs (`App::expert_mode`): the
+next form opens in it. The form fields are kept between modes.
+
+`create` is available when no call is in progress, the name is not empty after trimming, in expert
+mode the three numbers are integers greater than zero, and the hardware does not conflict
+(`Form::request`, `Form::conflict`). On a conflict `Conflict::UefiWithIde`, the text `conflict-uefi-ide`
+is shown under the fields: "UEFI не працює з диском IDE: такий диск дає старий чипсет i440FX, який
+тут завантажується лише з BIOS." The group name is sent as entered, the daemon brings it to one
+form. `cancel` closes the window. A refusal of the daemon is shown as text in the form itself, a
+success closes the form.
+
+The screen window is `CONSOLE_WINDOW` = `WindowPreset::utility` 1024x800, minimum 320x240, with
+`Chrome::normal`; the title is the machine name. Under the frame is a status line: the drive
+indicators (`drive_lights`) with a `space_xxs` padding on top and bottom and `space_xs` on the
+sides.
+
+The strings are in `frontends/wmde/i18n/{en,uk}/wmde_qvirt.ftl`, domain `wmde_qvirt`
+(`frontends/wmde/i18n.toml`). The Fluent isolation marks are turned off (`set_use_isolating(false)`
+in `frontends/wmde/src/localize.rs`): the machine name is output in the strings without them.
+
+Desktop entry: `Name=QVirt` in all languages, `GenericName[uk]=Віртуальні машини`,
+`Categories=System;Emulator;`, `Keywords` starts with `WMDE;`.

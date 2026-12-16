@@ -1,0 +1,188 @@
+# Guest system templates and machine hardware
+
+A machine is created from a guest system template: the template sets memory, processors, the size of
+the first disk and the hardware that the system has out of the box. What is set explicitly in the
+call overrides the template. Templates and hardware live in `qvirt-lib`, so that the daemon and the
+frontends take them from one place: `qvirt-lib/src/template.rs` (`TEMPLATES`, `find`, `detect`,
+`FALLBACK`), `qvirt-lib/src/hardware.rs` (`Hardware` and its enums), `qvirt-lib/src/iso.rs`
+(`volume_label`).
+
+## Where the numbers come from
+
+The template numbers are taken from the VirtualBox guest OS type table (`Global::sOSTypes` in
+`src/VBox/Main/src-all/Global.cpp`) and raised for current installers. The hardware is what the
+system has drivers for without installing additional ones.
+
+## Templates
+
+`TEMPLATES` is the order of the list in the window. `id` is what `machine.toml` (`os`), the bus and
+`qvirt create --os` carry. The "Profile" column is a set of hardware from the next section.
+
+| id | Name | Memory, MiB | Processors | Disk, GiB | Profile |
+|---|---|---|---|---|---|
+| `arch` | Arch Linux | 2048 | 2 | 20 | Linux |
+| `debian` | Debian | 2048 | 2 | 20 | Linux |
+| `ubuntu` | Ubuntu | 4096 | 2 | 25 | Linux |
+| `mint` | Linux Mint | 4096 | 2 | 25 | Linux |
+| `fedora` | Fedora | 4096 | 2 | 20 | Linux |
+| `opensuse` | openSUSE | 2048 | 2 | 20 | Linux |
+| `alpine` | Alpine Linux | 1024 | 1 | 8 | Linux |
+| `linux` | no name, "Інший Linux" | 2048 | 2 | 20 | Linux |
+| `windows11` | Windows 11 | 4096 | 2 | 80 | Windows 11 |
+| `windows10` | Windows 10 | 4096 | 2 | 64 | Windows 10 |
+| `windows10-32` | Windows 10, 32-bit | 2048 | 2 | 32 | Windows 32-bit |
+| `windows81` | Windows 8.1 | 2048 | 2 | 40 | Windows |
+| `windows81-32` | Windows 8.1, 32-bit | 2048 | 2 | 32 | Windows 32-bit |
+| `windows7` | Windows 7 | 2048 | 2 | 32 | Windows 7 |
+| `windows7-32` | Windows 7, 32-bit | 2048 | 2 | 32 | Windows 7 |
+| `windowsvista` | Windows Vista | 2048 | 2 | 32 | Windows 7 |
+| `windowsvista-32` | Windows Vista, 32-bit | 2048 | 2 | 32 | Windows 7 |
+| `windowsxp` | Windows XP, 32-bit | 1024 | 1 | 16 | Windows XP |
+| `windows2000` | Windows 2000, 32-bit | 512 | 1 | 8 | Windows XP |
+| `server2025` | Windows Server 2025 | 4096 | 2 | 60 | Windows 10 |
+| `server2022` | Windows Server 2022 | 4096 | 2 | 60 | Windows 10 |
+| `server2019` | Windows Server 2019 | 4096 | 2 | 60 | Windows 10 |
+| `server2016` | Windows Server 2016 | 4096 | 2 | 60 | Windows 10 |
+| `server2012r2` | Windows Server 2012 R2 | 2048 | 2 | 40 | Windows |
+| `server2008r2` | Windows Server 2008 R2 | 2048 | 2 | 32 | Windows 7 |
+| `server2008` | Windows Server 2008 | 2048 | 2 | 32 | Windows 7 |
+| `server2003` | Windows Server 2003, 32-bit | 1024 | 1 | 16 | Windows XP |
+| `other` | no name, "Інша ОС" | 2048 | 2 | 20 | Other |
+
+`FALLBACK` = `linux`: the template of a machine whose system nobody named. The `name` field of a
+template carries the system's own name; `linux` and `other` have none, and the frontend names them in
+its own language by id. The `bits32` flag is shown by the frontend after the name: in the window
+`os-32-bit`, "{ $name } (32-біт)".
+
+The template icon (`Template::icon`) is a name from the icon theme; a new machine gets it as its icon
+(`icon` in `machine.toml`), later the icon is changed from the list `qvirt_lib::icons::ICONS`
+(`UpdateMachine`, "Налаштування").
+
+| Templates | Icon |
+|---|---|
+| `arch`, `debian`, `ubuntu`, `fedora`, `opensuse` | `distributor-logo-archlinux`, `-debian`, `-ubuntu`, `-fedora`, `-opensuse` |
+| `mint` | `distributor-logo-linux-mint` |
+| `alpine`, `linux` | `distributor-logo` |
+| all Windows and Server | `windows` |
+| `other` | `computer` |
+
+## Hardware profiles
+
+A profile is a `Hardware` constant in `template.rs`. Templates only choose a profile; a template has
+no hardware of its own.
+
+| Profile | Firmware | Disk bus | Network card | Video | USB | TPM | Drivers | Clock | Hyper-V |
+|---|---|---|---|---|---|---|---|---|---|
+| Linux (`LINUX`) | `uefi` | `virtio` | `virtio` | `virtio` | `xhci` | no | no | `utc` | no |
+| Windows (`WINDOWS`) | `uefi` | `sata` | `e1000e` | `vga` | `xhci` | no | no | `localtime` | yes |
+| Windows 10 (`WINDOWS_10`) | `uefi` | `sata` | `e1000e` | `vga` | `xhci` | no | yes | `localtime` | yes |
+| Windows 11 (`WINDOWS_11`) | `uefi-secure-boot` | `sata` | `e1000e` | `vga` | `xhci` | yes | yes | `localtime` | yes |
+| Windows 32-bit (`WINDOWS_32`) | `bios` | `sata` | `e1000e` | `vga` | `xhci` | no | no | `localtime` | yes |
+| Windows 7 (`WINDOWS_7`) | `bios` | `sata` | `e1000` | `vga` | `uhci` | no | no | `localtime` | yes |
+| Windows XP (`WINDOWS_XP`) | `bios` | `ide` | `rtl8139` | `cirrus` | `uhci` | no | no | `localtime` | no |
+| Other (`OTHER`) | `uefi` | `sata` | `e1000e` | `vga` | `xhci` | no | no | `utc` | no |
+
+"Drivers" is the `drivers` field: a new machine gets a drivers drive with the virtio-win image right
+after the ISO drive (`Manager::create_machine`). Windows 10, 11 and the servers from 2016 get it: the
+drivers of these systems in the image are signed by Microsoft (attestation signature). The driver
+directories for XP, 7, 8, 8.1 and the servers 2003-2012 R2 are in the image too, but the Microsoft
+signature, according to the virtio-win project README, exists only on the drivers of Windows 10 and
+newer, on 8.x the signature is a test one. For such machines the drivers drive is added by hand: in
+"Обладнання" - a CD drive with the switch "Диск драйверів virtio-win", or `qvirt set --drivers`.
+After creation `drivers` follows the drives: it is true while one of the drives is a drivers drive.
+
+`Hardware::default()` is `uefi`, `virtio`, `virtio`, `virtio`, `xhci`, no TPM, no drivers, `utc`, no
+Hyper-V: the hardware of a machine whose `machine.toml` has no `[hardware]` table.
+
+## Hardware and QEMU
+
+`Hardware` is written to `[hardware]` of the `machine.toml` file at creation. After that the hardware
+is changed only by `UpdateMachine` on a stopped machine (the keys `firmware`, `disk_bus`, `nic`,
+`video`, `usb`, `tpm`, `clock`, `hyperv`; the machine bus together with the first disk in `disks`, the
+drivers drive in `cds`; what a change does is in [02-architecture.md](02-architecture.md)). The QEMU
+command line is a pure function of the machine (`qemu::args`), so a state saved on this hardware
+finds the same hardware: on `saved` the hardware does not change.
+
+| Field | Value | What QEMU gets |
+|---|---|---|
+| `firmware` | `uefi` | `pflash0=fw-code,pflash1=fw-vars` in `-machine`, OVMF code without Secure Boot, `efivars.qcow2` |
+| | `uefi-secure-boot` | the same with OVMF code built with Secure Boot, plus `smm=on` in `-machine` and `-global driver=cfi.pflash01,property=secure,value=on` |
+| | `bios` | neither `pflash` nor `fw-*`: the SeaBIOS of QEMU itself; the machine has no `[firmware]` key and no `efivars.qcow2` file |
+| `disk_bus` | `virtio` | first disk `virtio-blk-pci,drive=disk,bootindex=1`, first drive `ide-cd,id=cdrom,drive=cd,bootindex=2` |
+| | `sata` | first disk `ide-hd,drive=disk,bus=ide.0,bootindex=1`, first drive `ide-cd,id=cdrom,drive=cd,bus=ide.1,bootindex=2` (on q35 the `ide.N` buses are AHCI ports) |
+| | `ide` | first disk `ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1`, first drive `ide-cd,id=cdrom,drive=cd,bus=ide.1,unit=0,bootindex=2` |
+| `nic` | `virtio`, `e1000e`, `e1000`, `rtl8139`, `pcnet` | `-device virtio-net-pci`, `e1000e`, `e1000`, `rtl8139`, `pcnet` with `netdev=net0,romfile=,mac=<MAC>`; a machine without a network has no card |
+| `video` | `virtio`, `vga`, `cirrus` | `-device virtio-vga`, `VGA`, `cirrus-vga` |
+| `usb` | `xhci` | `-device qemu-xhci,id=usb` |
+| | `uhci` | `-device piix3-usb-uhci,id=usb` |
+| `tpm` | yes | `-chardev socket,id=tpm-chr,path=<swtpm.sock>`, `-tpmdev emulator,id=tpm,chardev=tpm-chr`, `-device tpm-crb,tpmdev=tpm`; swtpm is started by the daemon, see [02-architecture.md](02-architecture.md) |
+| `drivers` | yes | a new machine gets the drive `ide-cd,id=drivers` right after the ISO drive (`bus=ide.2` for `sata`, `bus=ide.1,unit=1` for `ide`), with the virtio-win image when it is downloaded; see [02-architecture.md](02-architecture.md) |
+| `clock` | `localtime` | `-rtc base=localtime`; `utc` - no option |
+| `hyperv` | yes, under KVM | `-cpu host,<flags>`: `hv-relaxed`, `hv-vapic`, `hv-spinlocks=0x1fff`, `hv-vpindex`, `hv-runtime`, `hv-time`, `hv-synic`, `hv-stimer`, `hv-frequencies`, `hv-reset` (the constant `HYPERV`); without KVM the processor is `max` and there are no flags |
+
+The ISO drive of a new machine is present even without an image, then without `drive=cd`:
+`ide-cd,id=cdrom,bootindex=2` (with the place by `disk_bus`). The `disk_bus` rows are for the first
+disk and the first drive; the other disks, their buses and the places of the other drives are in
+[02-architecture.md](02-architecture.md). The tablet `usb-tablet,bus=usb.0` is always on the
+controller: the `usb` choice is the controller on which the guest needs a driver for the pointer.
+`clock` and `hyperv` are not chosen in `CreateMachine`: a new machine takes them from the template,
+`UpdateMachine` changes them ("Налаштування").
+
+The chipset follows from the machine bus, which is also the bus of the first disk
+(`Hardware::chipset`): `ide` is i440FX, the QEMU alias `pc`, the type `pc-i440fx-<version>`; all
+others are q35, the type `pc-q35-<version>`. The alias is expanded by `qemu::resolve_alias` at
+creation and when the chipset changes.
+
+### Conflict
+
+`Hardware::conflict` gives `Conflict::UefiWithIde` when the firmware is not `bios` and the disk is
+`ide`: an IDE disk makes the machine i440FX, and UEFI does not work on it. `CreateMachine` and
+`UpdateMachine` refuse (`UEFI needs a SATA or VirtIO disk: an IDE disk makes an i440FX machine, which boots BIOS`);
+the window shows the string `conflict-uefi-ide` and does not let a machine be created or changes be
+applied. The hardware with which the disk bus changes is checked as a whole: changing the bus to
+`ide` on a UEFI machine goes together with changing the firmware to `bios`. The user chooses either
+`bios` or another disk bus. Every template passes the check without a conflict (the test
+`every_template_is_one_a_daemon_can_build`).
+
+## Template by image
+
+`template::detect(label)` determines the template from the ISO 9660 volume label.
+`iso::volume_label` reads the primary volume descriptor in sector 16 (offset 16 * 2048): type 1,
+signature `CD001`, the label in bytes 40..72 without spaces at the edges. A file that cannot be read,
+is not ISO 9660 or has an empty label has no label. Windows images are UDF with an ISO 9660 bridge,
+the label is read from the bridge.
+
+The label is trimmed and converted to upper case; the first rule in order wins:
+
+| Label | Template |
+|---|---|
+| starts with `ARCH_` | `arch` |
+| contains `UBUNTU` (including `KUBUNTU`) | `ubuntu` |
+| contains `LINUX MINT` or starts with `LMDE` | `mint` |
+| contains `DEBIAN` | `debian` |
+| contains `FEDORA` | `fedora` |
+| contains `OPENSUSE` | `opensuse` |
+| starts with `ALPINE` | `alpine` |
+| starts with `CCCOMA_X64` | `windows11` |
+| starts with `CCCOMA_X86` | `windows10-32` |
+| starts with `IR3_SSS` | `server2012r2` |
+| contains `SSS_X64` | `server2022` |
+| starts with `IR5_` or `IR3_`, contains `X86` | `windows81-32` |
+| starts with `IR5_` or `IR3_`, without `X86` | `windows81` |
+| starts with `GSP1RMC` or `GRMC`; after the prefix the third character is `X` | `windows7` |
+| the same, the third character is not `X` | `windows7-32` |
+| starts with `LRMC`, the next character is `X` | `windowsvista` |
+| starts with `LRMC`, the next character is not `X` | `windowsvista-32` |
+| starts with `WXP`, `WXH`, `GRTMP` or `VRMP` | `windowsxp` |
+
+Microsoft labels name the build, not the version: a Windows 10 and Windows 11 medium reads as
+`CCCOMA_X64FRE_...` and gives `windows11`. Windows 10 64-bit is chosen by hand. The other labels give
+no template (`None`).
+
+Who applies `detect`:
+
+| Who | How |
+|---|---|
+| `qvirt create` without `--os` | the label of the given ISO; if it is not determined or there is no ISO - `FALLBACK` |
+| the "Нова віртуальна машина" window | choosing an ISO file with a known label switches the system in the list and fills in the numbers and hardware of the template; an unknown label leaves the choice as it was |
+| the daemon | does not apply it: `CreateMachine` takes `os` from the call as is |

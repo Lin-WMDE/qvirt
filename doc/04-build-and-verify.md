@@ -1,0 +1,487 @@
+# Build and verification
+
+## Build
+
+One PKGBUILD yields both packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt')`, source
+`git+https://github.com/Softer/qvirt.git#branch=master`. `build()` runs `just build-release`,
+`check()` runs `just test`. The packages are built by the WMDE build: it substitutes the local
+QVirt tree and sets `QVIRT_LIBCOSMIC_PATH` to its own libcosmic.
+
+The version is QVirt's own, started at 1.12.1 (the version at which QVirt left the WMDE stack), so
+that pacman does not consider the new packages older than the installed ones:
+`<major>.<minor>.<release>.<commits since tag pre-<version>>.g<hash>`. The prefix in `pkgver()`
+equals the version in the root `Cargo.toml`.
+
+| `just` recipe | What it does |
+|---|---|
+| `build-debug` | `build-core`, then `build-window` |
+| `build-release` | the same with `--release`; the default recipe |
+| `build-core` | `cargo build -p qvirtd -p qvirt` |
+| `build-window` | `patch-libcosmic`, then `cargo build --manifest-path frontends/wmde/Cargo.toml --config <table>` |
+| `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt`: without the window, so as not to build the whole toolkit in the debug profile |
+| `test-window` | window tests (the "Налаштування" form) with libcosmic substituted |
+| `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
+| `check-window` | the same for the window, with libcosmic substituted |
+| `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
+| `install-qvirt` | `qvirtd`, `qvirt`, the activation file, the unit |
+| `install-ice` | `wmde-qvirt`, the desktop entry, the icon |
+| `clean` | `cargo clean` in both workspaces |
+
+The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/` and the window uses
+`frontends/wmde/target/`.
+
+## Package contents
+
+| Package | Files |
+|---|---|
+| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service` |
+| `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` |
+
+| Package | Dependencies |
+|---|---|
+| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl` |
+| `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `wayland`; optional `wmde-icons-base` |
+
+WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
+
+- the files of both packages from the table above;
+- `SystemdService=qvirtd.service` in the activation file and `BusName=fun.wmde.QVirtd` in the unit;
+- the dependencies of `qvirt` on `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`,
+  `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`;
+- the dependency of `wmde-qvirt` on `qvirt=`.
+
+The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check verifies `Name` and
+`Name[uk]` of the desktop entry, the absence of the brand in the names, and `WMDE;` in `Keywords`.
+
+## Tests
+
+The tests need neither the bus nor QEMU; the switch test binds sockets in a temporary directory,
+`a_new_disk_takes_a_free_name` writes a file into a temporary directory. The window tests
+(`frontends/wmde/src/settings.rs`, `frontends/wmde/src/console.rs`) are not run by `just test`;
+`just test-window` runs them.
+
+| Test | Where | What it holds |
+|---|---|---|
+| `processor_share_is_of_all_processors` | `qvirt-lib/src/stats.rs` | the processor share is of all processors of the machine |
+| `shares_stay_between_zero_and_one` | `qvirt-lib/src/stats.rs` | the processor and memory shares are clamped to 1 |
+| `disk_rates_are_per_second` | `qvirt-lib/src/stats.rs` | disk rates are bytes per second |
+| `no_time_or_a_restart_gives_nothing` | `qvirt-lib/src/stats.rs` | with no elapsed time, or with a counter that went backwards, there is no load |
+| `the_proxy_addresses_the_daemon` | `qvirt-lib/src/lib.rs` | the proxy attributes equal `BUS_NAME`, `OBJECT_PATH`, `INTERFACE` |
+| `a_daemon_of_another_build_reads_as_outdated` | `qvirt-lib/src/lib.rs` | `describe` gives `OUTDATED` on `UnknownMethod` and on `SignatureMismatch`, an ordinary refusal - with its own text |
+| `states_cross_the_bus_as_their_names` | `qvirt-lib/src/lib.rs` | `State::parse` inverts `State::as_str` for all four states, a foreign string gives `None` |
+| `drivers_states_cross_the_bus_as_their_names` | `qvirt-lib/src/lib.rs` | `DriversState::parse` inverts `as_str` for all four image states, a foreign string gives `None` |
+| `only_running_and_paused_machines_have_a_qemu` | `qvirt-lib/src/lib.rs` | `State::alive` is true for `Running` and `Paused`, false for `Stopped` and `Saved` |
+| `names_are_trimmed` | `qvirt-lib/src/group.rs` | `normalize` trims the name at the edges, leaves `/`, spaces give an empty name |
+| `bad_names_are_refused` | `qvirt-lib/src/group.rs` | a control character gives `Control`, a name of 65 characters gives `TooLong`, one of 64 passes |
+| `machines_without_a_group_come_first_then_groups_by_name` | `qvirt-lib/src/group.rs` | `arrange`: machines without a group first, then groups by name, inside a group the input order |
+| `no_empty_first_group_when_every_machine_has_one` | `qvirt-lib/src/group.rs` | with no machines outside a group there is no empty first pair; `"Сервери"` and `" Сервери "` are one group |
+| `the_table_is_sorted_for_the_search` | `qvirt-lib/src/keymap.rs` | `TABLE` is strictly sorted by name |
+| `plain_keys_keep_their_set_1_code` | `qvirt-lib/src/keymap.rs` | keys without the `0xE0` prefix keep their own set 1 code |
+| `prefixed_keys_carry_the_high_bit` | `qvirt-lib/src/keymap.rs` | keys with the `0xE0` prefix carry the high bit |
+| `winit_names_for_the_meta_keys` | `qvirt-lib/src/keymap.rs` | `SuperLeft` and `SuperRight` give the numbers of `MetaLeft` and `MetaRight` |
+| `unknown_keys_have_no_number` | `qvirt-lib/src/keymap.rs` | an unknown name gives `None` |
+| `scanout_turns_rows_with_padding_into_rgba` | `qvirt-lib/src/framebuffer.rs` | `scanout` removes the row alignment and gives RGBA |
+| `update_draws_only_its_rectangle` | `qvirt-lib/src/framebuffer.rs` | `update` does not touch pixels outside the rectangle |
+| `update_outside_the_frame_is_refused` | `qvirt-lib/src/framebuffer.rs` | a rectangle beyond the frame and a negative coordinate give `OutOfFrame` |
+| `other_formats_and_short_data_are_refused` | `qvirt-lib/src/framebuffer.rs` | a foreign format gives `Format`, too little data gives `Short`, the frame does not change |
+| `a_resized_frame_keeps_what_both_sizes_share` | `qvirt-lib/src/framebuffer.rs` | `resize` keeps the part common to both frames, the rest is black; a row that did not fit is drawn after it |
+| `sixteen_and_twenty_four_bit_frames_become_rgba` | `qvirt-lib/src/framebuffer.rs` | `r5g6b5`, `x1r5g5b5` and `r8g8b8` (rows with alignment) give RGBA, the full scale stays full |
+| `choices_go_by_their_strings` | `qvirt-lib/src/hardware.rs` | `parse` inverts `as_str` of `Firmware` and `Nic`, a foreign string gives `None` |
+| `the_disk_bus_decides_the_chipset` | `qvirt-lib/src/hardware.rs` | a disk on `ide` gives i440FX, anything else q35; UEFI with `ide` gives `Conflict::UefiWithIde`, BIOS with `ide` gives no conflict |
+| `every_group_has_icons_and_only_logos_have_titles` | `qvirt-lib/src/icons.rs` | every group has icons; only the system logos have a title |
+| `every_template_wears_an_icon_of_the_list` | `qvirt-lib/src/icons.rs` | the icon of every template and `FALLBACK` are in `ICONS`, no foreign name |
+| `every_template_is_one_a_daemon_can_build` | `qvirt-lib/src/template.rs` | template ids do not repeat, none has a conflict, numbers are within the limits of `CreateMachine`; `FALLBACK` and `other` exist |
+| `labels_of_linux_media` | `qvirt-lib/src/template.rs` | `detect` by the labels of Arch, Ubuntu, Kubuntu, Mint, Debian, Fedora, openSUSE, Alpine; an unknown label gives `None` |
+| `labels_of_windows_media` | `qvirt-lib/src/template.rs` | `detect` by the labels of Windows 11/10 (32-bit), 8.1, 7, Vista, XP and Server |
+| `windows_10_and_later_get_the_drivers_disk` | `qvirt-lib/src/template.rs` | `drivers` is set for Windows 10, 11 and servers from 2016; not for 10 (32-bit), 8.1, 2012 R2, 7, XP, Linux and `other` |
+| `the_label_comes_from_the_primary_descriptor` | `qvirt-lib/src/iso.rs` | `volume_label` reads the label from sector 16 without control characters; a non-ISO 9660 file and a short file give `None` |
+| `a_machine_of_before_keeps_its_places` | `qvirt-lib/src/storage.rs` | `places`: disk, CD drive and drivers drive are `Sata(0)`, `Sata(1)`, `Sata(2)` on SATA, `Ide(0, 0)`, `Ide(1, 0)`, `Ide(1, 1)` on IDE; a disk on virtio leaves the first port to the CD drive; `Place::properties` on IDE is `,bus=ide.1,unit=1` |
+| `more_disks_take_the_places_after_the_cd_drives` | `qvirt-lib/src/storage.rs` | a second disk on SATA takes the place after the CD drive, disks on virtio take no places; four IDE disks and a CD drive do not fit into four IDE places |
+| `buses_settle_with_the_chipset` | `qvirt-lib/src/storage.rs` | `settle_buses` when a machine moves from SATA to IDE: the first disk keeps no bus of its own, a disk on SATA moves to IDE and keeps no bus, a disk on virtio stays; `controller` is IDE, `check` passes |
+| `what_a_machine_cannot_have_is_refused` | `qvirt-lib/src/storage.rs` | `check` rejects an IDE disk on q35, "read-only" not on virtio, two disks on one file, `file` with `..`, two drivers drives, a drivers drive with an ISO; "read-only" on virtio and one drivers drive pass |
+| `disks_cross_the_bus_with_their_values` | `qvirt-lib/src/storage.rs` | `DiskInfo::of`: path, format, bus and `own` for a given VDI image and for the machine's own disk (full path in the machine directory, the machine's bus); `Format::parse`; `grows` for `raw`, not for `vdi` |
+| `a_machine_without_places_boots_as_before` | `qvirt-lib/src/boot.rs` | without places: the first disk, then the first CD drive; the drivers drive does not boot; without disks - the CD drive; the place of the CD drive is 2 |
+| `places_give_the_order_and_back` | `qvirt-lib/src/boot.rs` | `set` and `order` through each other; the default order has no places; a device that does not exist is absent from the places too, the places close up; equal places go in the order of the kinds |
+| `boot_devices_have_names` | `qvirt-lib/src/boot.rs` | `BootDevice::name` and `parse`: `disk1`, `cd2`, `net8`; `disk0` and a foreign kind do not parse |
+| `a_machine_survives_its_file` | `qvirtd/src/machine.rs` | `machine.toml` is written and read back, with and without an ISO |
+| `a_group_is_written_only_when_there_is_one` | `qvirtd/src/machine.rs` | an empty group is absent from `machine.toml`, a non-empty one is written and read back |
+| `a_bios_machine_from_a_template_survives_its_file` | `qvirtd/src/machine.rs` | a machine of the `windowsxp` template: `os` and `[hardware]` are written and read, a BIOS machine has no `[firmware]` |
+| `the_file_reads_as_written_by_hand` | `qvirtd/src/machine.rs` | a file written by hand, without `group`, `iso`, `os`, `disk`, `cd` and `[hardware]`, reads with default hardware, one `disk.qcow2` and one empty CD drive |
+| `disks_and_cd_drives_survive_their_file` | `qvirtd/src/machine.rs` | a machine with one `disk.qcow2` and one empty CD drive has neither `[[disk]]` nor `[[cd]]`; a given VDI image on SATA and two CD drives (an ISO and a drivers drive) give two `[[disk]]` and two `[[cd]]`; without disks and CD drives - `disk = []` and `cd = []`; everything reads back |
+| `a_file_of_before_gets_its_drives` | `qvirtd/src/machine.rs` | a file with `iso` at the root and `[hardware] drivers = true` reads with one `disk.qcow2`, a CD drive with this ISO and a drivers drive after it; with `cd = []` there are no CD drives and `drivers` is false |
+| `a_new_disk_takes_a_free_name` | `qvirtd/src/machine.rs` | `new_disk_file` skips the file in the directory (`disk-2.qcow2`) and the machine's disk (`disk-3.qcow2`): `disk-4.qcow2` |
+| `names` | `qvirtd/src/machine.rs` | `valid_name`: an empty name, spaces, a line feed, 65 characters are rejected |
+| `a_machine_is_the_directory_it_is_in` | `qvirtd/src/machine.rs` | in a temporary directory: a copy of `machine.toml` in a directory with another uuid and in the `backup` directory does not get into `load_all`, `load` refuses the copy, the original reads |
+| `the_daemon_serves_the_interface_its_clients_call` | `qvirtd/src/main.rs` | the interface name of the daemon equals `INTERFACE` |
+| `what_a_machine_takes_in_each_state` | `qvirtd/src/manager.rs` | `allowed`: `stopped` accepts everything; `running` and `paused` accept the name, icon and `cds`, not the memory, not the disk bus and not `disks`; `saved` accepts the name, icon and `cds` (CD drives are resolved after reading), not the memory and not `disks` |
+| `an_image_that_reads_another_file_is_refused` | `qvirtd/src/manager.rs` | `image_of`: a plain qcow2 passes; a backing file and a data file are rejected with the path in the text; for VMDK the part files are returned; a format not from `storage::Format` is rejected |
+| `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
+| `a_card_on_the_machine_model_follows_it_when_it_changes` | `qvirtd/src/manager.rs` | `follow_machine_model`: a card with the old or the new machine model loses its own model, a card with its own model keeps it |
+| `only_what_differs_is_sent` | `frontends/wmde/src/settings.rs` | a form without edits gives an empty `MachineChanges`; edits of the name (trimmed), group, icon, memory and image go alone, the image as `cds` with all CD drives; `reset` returns the form |
+| `a_disk_does_not_shrink_and_uefi_needs_no_ide` | `frontends/wmde/src/settings.rs` | a disk smaller than the current one gives `Invalid::Shrink`, a larger one gives `disks` with the new size in bytes; IDE on the first disk with UEFI gives `Invalid::Conflict`; a non-number gives `Invalid::Number` |
+| `disks_and_drives_come_and_go_in_the_fields` | `frontends/wmde/src/settings.rs` | `addable` - disk, image, CD drive, card, TPM; a new disk goes without a file, with 16 GiB on the machine's bus, a given image with a path, without a size, read-only; a CD drive becomes a drivers drive; `bus_choices` of a second disk - virtio and SATA; a first disk on SATA does not take "read-only"; BIOS and IDE on the first disk move a SATA disk to IDE; two IDE disks and three CD drives give `Invalid::Storage`; without disks and CD drives empty `disks` and `cds` go, the machine's bus stays |
+| `the_boot_order_goes_with_the_devices` | `frontends/wmde/src/settings.rs` | default rows: the disk and the CD drive boot, the card does not; the card up, the disk cleared - `cds` and `networks` go with places 2 and 1, no `disks`; the default order - nothing changes; no devices at all - `Invalid::Boot` and rows without checkboxes; the first disk removed - the order shifts and is the default again |
+| `a_machine_with_an_iso_under_kvm` | `qvirtd/src/qemu.rs` | the whole QEMU command line for default hardware: KVM, firmware, disk, ISO, CD drive `id=cdrom`, devices, guest agent channel, display, QMP, `-pidfile`, no `-incoming` |
+| `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
+| `the_drivers_drive_takes_the_place_after_the_cd_drive` | `qvirtd/src/qemu.rs` | the `drivers` CD drive with an image on `ide.2` on SATA, on `ide.1,unit=1` on IDE, without a place on virtio; without a drivers drive there is no image on the command line, even when the file exists |
+| `more_disks_and_cd_drives_come_after_the_first` | `qvirtd/src/qemu.rs` | a second CD drive (`cdrom1`, nodes `cd1-file` and `cd1`), a second qcow2 disk (`disk1`) and a given read-only VDI image (`disk2`, driver `vdi`, `read-only=on` on both nodes) come after the first disk and the first CD drive; a machine on virtio writes no places, a machine on SATA writes `ide.0`...`ide.3`, a disk on virtio takes no place; without disks and CD drives there is neither `drive=` nor `ide-cd` |
+| `a_machine_boots_in_its_own_order` | `qvirtd/src/qemu.rs` | its own order (card, second disk): `-boot strict=on`, `bootindex=1` on the card without `romfile=`, `bootindex=2` on the second disk, the first disk and the CD drive have no `bootindex`; the default order has no `-boot` |
+| `windows_7_boots_bios_with_usb_1` | `qvirtd/src/qemu.rs` | without `pflash` and `fw-*`, `e1000`, `piix3-usb-uhci`, without `-tpmdev` |
+| `windows_xp_gets_an_i440fx_machine_with_ide` | `qvirtd/src/qemu.rs` | `pc-i440fx-*`, `-cpu host` without Hyper-V, disk and ISO with `unit=0`, `rtl8139`, `cirrus-vga`, `piix3-usb-uhci` |
+| `hyper_v_needs_kvm` | `qvirtd/src/qemu.rs` | without KVM a Windows machine gets the `max` processor |
+| `a_saved_machine_waits_for_its_state` | `qvirtd/src/qemu.rs` | `Host::incoming` gives `-incoming defer` |
+| `the_status_says_whether_the_guest_runs` | `qvirtd/src/qmp.rs` | `paused`: the `running` flag from `query-status`; without the flag - not paused |
+| `a_migration_is_over_when_completed_or_failed` | `qvirtd/src/qmp.rs` | `migration`: `completed`, `failed` and `cancelled` with text, anything else and an empty reply give `Active` |
+| `processor_time_is_counted_after_the_name` | `qvirtd/src/proc.rs` | `cpu_ticks` takes `utime + stime` after the last `)`, a short line gives `None` |
+| `resident_memory_is_read_in_kib` | `qvirtd/src/proc.rs` | `resident_bytes` converts `VmRSS` from KiB to bytes, without the line - `None` |
+| `disk_totals_sum_every_drive` | `qvirtd/src/proc.rs` | `disk_totals` sums all devices, without `stats` - skipped, not an array - zeros |
+| `drives_are_told_apart_by_node_name_and_device_id` | `qvirtd/src/proc.rs` | `drive_activity`: a disk by node name, CD drives by `qdev` and with a foreign node name, firmware dropped, order `disk`, `cd`, `drivers`; disks `disk` and `disk2` are summed into `disk`, CD drives `cdrom` and `cdrom1` into `cd`, the node `disk-file` is not counted; an empty CD drive without `stats` gives zeros; not an array gives empty |
+| `a_drive_is_busy_when_its_counts_moved` | `frontends/wmde/src/console.rs` | `drives_after`: the first reading lights nothing, a shift in `writes` lights the drive, a drive without a previous reading does not light |
+| `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
+| `forwards_read_as_the_command_line_writes_them` | `qvirt-lib/src/network.rs` | `Forward::parse`: TCP and `127.0.0.1` by default, `hostfwd` and `host_side`, refusal without a port, with a foreign protocol, a zero port or a name instead of an address; `clashes` - the same protocol and port |
+| `a_nat_network_leaves_room_for_the_dhcp_addresses` | `qvirt-lib/src/network.rs` | `parse_net`: N from 8 to 27, host bits zero; `guest_address` is `.15` |
+| `a_mac_address_is_of_one_card_and_stays_with_the_machine` | `qvirt-lib/src/network.rs` | `parse_mac` lowercases and rejects a group address and a foreign format; `default_mac` is constant for a uuid and differs between different ones |
+| `names_and_remote_ends_keep_out_of_qemus_option_syntax` | `qvirt-lib/src/network.rs` | `valid_name` and `parse_remote` do not let through a comma, a slash, a leading dot, a long name, a zero port |
+| `a_machine_without_a_network_table_is_nat_with_the_cable_in` | `qvirt-lib/src/network.rs` | `Network::default`: NAT, cable, no capture; `check` rejects two rules on one port and an internal network without a name, accepts a tunnel |
+| `cards_are_checked_together_and_cross_the_bus_both_ways` | `qvirt-lib/src/network.rs` | `default_mac_for`; `free_mac` skips a taken address regardless of case; `check_cards`: a forward of one port by two cards, a shared MAC, nine cards and a card without a mode are rejected; `NetworkInfo::of` gives the values in force, `to_card` returns defaults as empty, rejects a foreign mode |
+| `card_edits_go_onto_the_cards_the_machine_has` | `qvirt-cli/src/main.rs` | `CardEdits::apply`: `--add-card` adds a NAT card with an address the remaining card does not have, and `--card 2` changes it; `--network none` removes the card, a number that does not exist is an error |
+| `a_network_with_every_value_survives_its_file` | `qvirtd/src/machine.rs` | `[network]` with all keys, an unplugged cable, capture and two forwards is written and read back; two cards give two `[[network]]`, no cards give `[network]` with `mode = "none"`, both forms read back; a machine with one default card has no table |
+| `the_network_card_follows_the_mode` | `qvirtd/src/qemu.rs` | `-netdev` for NAT without and with a network and forwards, for an internal network and a tunnel; `mac=` default and given; `filter-dump` when capturing; without cards no backend, no card, no capture; a `pcnet` card; the second card is `net1` with its own model, a MAC address by `default_mac_for`, the socket `net1.sock` and the capture `capture1` into `network-2.pcap`, the first stays `net0` |
+| `a_frame_goes_to_every_other_member_and_a_gone_one_leaves` | `qvirtd/src/hub.rs` | the switch on real sockets: a member joins with its first frame, a frame goes to all the others and does not return, a member with a removed socket leaves, the rest keep receiving |
+| `set_takes_the_network` | `qvirt-cli/src/main.rs` | the network keys of `set`: `--network`, `default` and `auto`, `--forward`, `--no-forward` with and without a protocol, `--tunnel`; refusal on an unknown mode and on an unparsable forward and tunnel; the `network` command |
+| `forward_edits_go_onto_the_list_the_machine_has` | `qvirt-cli/src/main.rs` | `ForwardEdits::apply`: a new rule on a taken port replaces the old one, `--no-forward` removes its own, a rule of another protocol stays, `--no-forwards` clears |
+| `optional_devices_come_and_go_in_the_fields` | `frontends/wmde/src/settings.rs` | `devices`: memory, processors, `Disk(0)`, `Cd(0)`, card, video, USB; `add` of TPM and a second card (NAT, machine model, its own MAC address) gives `tpm` and two cards in `networks`, TPM disappears from `addable`; the first card goes - the second moves up with its old address; without cards `networks` is empty; the video card is not removable |
+| `the_network_sends_what_differs_and_checks_it` | `frontends/wmde/src/settings.rs` | the card form: a new rule without ports gives `Invalid::Network`; a rule and the cable go into `networks` as a whole list; a second rule on a port is rejected; an internal network without a name is rejected, with a name the mode, name, model and MAC address go as typed |
+| `without_kvm_and_without_an_iso` | `qvirtd/src/qemu.rs` | without KVM - `tcg` and `-cpu max`; without an ISO the CD drive `ide-cd,id=cdrom,bootindex=2` exists and is empty, the nodes `cd-file` and `drive=cd` are absent |
+| `commas_in_values_are_doubled` | `qvirtd/src/qemu.rs` | `escape` doubles a comma |
+| `aliases_resolve_to_versioned_types` | `qvirtd/src/qemu.rs` | `resolve_alias` finds the versioned type in the output of `-machine help` |
+| `only_the_answer_to_this_sync_counts` | `qvirtd/src/qga.rs` | synchronization with the agent is closed only by the reply with its id |
+| `answers_and_errors` | `qvirtd/src/qga.rs` | the `return` of an agent reply and the `desc` of its error |
+| `addresses_skip_loopback_and_link_local_and_put_ipv4_first` | `qvirtd/src/qga.rs` | `addresses` without `lo`, `127.0.0.1`, `::1`, `fe80::`, `169.254.`; IPv4 before IPv6 |
+| `what_the_guest_wrote_loses_its_control_characters` | `qvirtd/src/qga.rs` | `printable` removes control characters and cuts by length |
+| `the_last_content_length_is_the_file_s` | `qvirtd/src/drivers.rs` | the image size is the last `Content-Length` after redirects; without the header - `None` |
+| `the_address_is_where_the_redirects_ended` | `qvirtd/src/drivers.rs` | `effective_url` is the line `qvirt-url: ` after the headers; an address that is not `https://` and output without the line give `None` |
+| `a_part_goes_on_only_as_the_beginning_of_the_same_file` | `qvirtd/src/drivers.rs` | `part_of`: a part of the same file smaller than the size gives `Resume`, an equal one gives `Whole`; a larger one, an empty one, one of another version, one without a record of the source or without a server reply gives `Fresh` |
+| `plain_firmware_fits_q35` | `qvirtd/src/firmware.rs` | plain OVMF firmware fits `pc-q35-*` |
+| `firmware_that_demands_secure_boot_or_smm_does_not_fit` | `qvirtd/src/firmware.rs` | firmware with `secure-boot` and `requires-smm` does not fit an ordinary machine |
+| `other_machines_and_mappings_do_not_fit` | `qvirtd/src/firmware.rs` | microvm, another architecture and an empty descriptor do not fit |
+| `a_secure_boot_machine_takes_the_secure_build_on_q35_only` | `qvirtd/src/firmware.rs` | a Secure Boot machine fits the descriptor with `secure-boot` on q35, not on i440FX, and not the plain one |
+| `descriptors_go_by_file_name_and_later_dirs_replace` | `qvirtd/src/firmware.rs` | order by file name, an empty file in a later directory hides one of the same name, an ordinary machine and a Secure Boot machine each find their own; writes into a temporary directory |
+| `globs` | `qvirtd/src/firmware.rs` | the patterns `*` and `?` in `machines` |
+| `create_takes_its_options_in_any_order` | `qvirt-cli/src/main.rs` | the options of `create`, including `--group`, in any order, omitted ones without a value (the daemon decides by the template) |
+| `create_takes_a_template_and_hardware` | `qvirt-cli/src/main.rs` | `--os`, `--nic`, `--disk-bus`, `--tpm` and `--no-tpm` (the latter wins), the `templates` command |
+| `set_takes_what_changes` | `qvirt-cli/src/main.rs` | `set` takes `--name`, `--memory`, `--eject`, `--no-tpm`, `--icon` in any order, `--eject` goes into the CD drive edits; without options, and `--iso` together with `--eject`, is a parse error |
+| `set_takes_the_disks_and_drives` | `qvirt-cli/src/main.rs` | the disk and CD drive options of `set` go into `DriveEdits`; `--disk-bus` with disk options is the disk bus, alone it is the machine's `disk_bus`; `--remove-cd 0` is a parse error |
+| `drive_edits_go_onto_the_drives_the_machine_has` | `qvirt-cli/src/main.rs` | `DriveEdits::apply_disks`: new and given disks go onto the machine's bus, options go onto the disk `--disk-number`, then removal; `--disk` grows the first; a number that does not exist is an error. `apply_cds`: a new CD drive and an image in it, an image in the drivers drive is an error, `--no-drivers` removes it, `--drivers` adds nothing when it is present. `size`: `0 B`, `1.5 GiB`, `20 GiB` |
+| `boot_orders_go_onto_the_devices` | `qvirt-cli/src/main.rs` | `--boot net1,disk2` parses, `floppy1` is an error; `BootOrder::apply` sets places 1 and 2, `default` clears all; a device that does not exist is an error |
+| `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
+| `move_takes_a_name_and_a_group` | `qvirt-cli/src/main.rs` | `move` takes a name and a group; without a group it is a parse error |
+| `bad_input_is_a_usage_error` | `qvirt-cli/src/main.rs` | an empty call, a non-numeric value, a foreign option and command are a parse error; `--help` and `-h` after a command give help; `create` with an option in place of the name is an error |
+| `the_guest_agent_and_the_drivers_image` | `qvirt-cli/src/main.rs` | `guest NAME`, `drivers` and `drivers --download`, a foreign option of `drivers` is an error; `--drivers` of `set`, `--no-drivers` of `create` |
+
+## Verification on the VM
+
+Install the packages first and check that the installed and the running builds are the ones under
+test. The commands below run on the VM in the user's session, the window in a live session, and the
+result on the screen is captured with a VM screenshot. An Alpine ISO of the virt variant is
+needed; the path to it below is `$ISO`.
+
+1. Daemon: `qvirt --version; qvirt ping; systemctl --user is-active qvirtd`. `qvirt ping` prints
+   `qvirtd <version>`, the unit after it is `active`.
+2. Machines in groups:
+
+   ```bash
+   qvirt create alpine --group ' Тест ' --iso "$ISO" --memory 512 --disk 2
+   qvirt create spare --group 'Тест/Linux' --disk 1
+   qvirt create solo --disk 1
+   qvirt list
+   ```
+
+   `create` prints `created NAME (UUID) from template ID`: for `alpine` it is `alpine` (template
+   by the ISO label), for `spare` and `solo` it is `linux`. The `GROUP` column shows `Тест` (name
+   trimmed), `Тест/Linux` (one name, `/` in it is an ordinary character), empty for `solo`; the
+   `machine.toml` of `solo` has no `group` key.
+3. Start: `qvirt start alpine`, `qvirt list` shows `running`. The journal
+   `journalctl --user -u qvirtd` has the line `machine alpine started, kvm <true|false>`: without
+   `/dev/kvm` the machine runs on TCG. The QEMU output is `journalctl --user -u 'qvirt-*'`.
+4. List: `wmde-qvirt`. At the top, without a heading, `solo`; below it a bold heading "Тест" with
+   `alpine`, then a heading "Тест/Linux" with `spare`. The rows have a colored template icon (all
+   three `distributor-logo`), at the end of the row `media-playback-start-symbolic` for `alpine`,
+   `media-playback-stop-symbolic` for the others. The window title is `alpine [Працює] - QVirt`,
+   after a click on `solo` it is `solo [Вимкнена] - QVirt`. A click on a heading does nothing, a
+   click on a row selects the machine and highlights the row. The look is checked against the
+   Files sidebar.
+5. Move: `spare`, "Налаштування", type ` Інше ` into the "Група" field and "Застосувати". The
+   field shows `Інше`, `spare` moves under the heading "Інше". While the name in the field after
+   trimming equals the machine's group, "Застосувати" is unavailable. `qvirt move spare ''` -
+   `spare` at the top without a heading, the window list changes by itself. A repeated
+   `qvirt move spare ''` gives no new `moved to group` line in `journalctl --user -u qvirtd`.
+6. Built-in screen: `alpine`, "Екран". The guest console in the main window, under it "Клацніть по
+   екрану, щоб керувати машиною", "Ctrl+Alt+Del" and "Відкріпити".
+7. Keyboard capture: typing through `ydotool` before a click on the screen does not reach the
+   guest. After a click on the screen - the hint "Клавіатура в машині. Правий Ctrl - повернути.",
+   the typed text appears in the guest console. Right Ctrl - the previous hint, typing no longer
+   reaches the guest. A key pressed during capture and not released does not repeat in the guest
+   console after right Ctrl, a page change or the focus moving to another window.
+8. Mouse: in the guest console `od -An -tx1 -w3 /dev/input/mice`, then right Ctrl and `ydotool`
+   moves the pointer and clicks over the picture. Each movement and press is a line of three
+   bytes: the mouse goes to the guest even without keyboard capture.
+9. "Ctrl+Alt+Del" under the screen reboots Alpine; `qvirt list` shows `running` the whole time.
+10. Pause and save: `qvirt pause alpine` - `list` shows `paused`, in the window a pause icon at the
+    row, the title `alpine [На паузі] - QVirt`, the screen frame stands still, "Процесор" is
+    around 0 %; `qvirt resume alpine` - `running` again. Type a line in the guest console,
+    `qvirt save alpine` - `list` shows `saved`, the machine directory has `state.sav`, there is no
+    QEMU process; on the "Екран" page "Стан машини збережено". `qvirt start alpine` - the same
+    line is in the console, `state.sav` is gone. `qvirt save alpine; qvirt discard alpine` -
+    `stopped`, no `state.sav`.
+11. Load: `qvirt stats alpine` twice in a row - `time_usec` and `cpu_usec` grow. "Огляд" of
+    `alpine`: on the right under the screen the rows "Процесор", "Памʼять", "Диск" with graphs and
+    numbers, renewed once a second. In the guest console `yes > /dev/null &` raises "Процесор" to
+    the share of one processor out of `cpus`; `dd if=/dev/vda of=/dev/null bs=1M` gives a read in
+    MB/s at "Диск". For `solo` the values are empty.
+12. Detach: "Відкріпити" - the screen moves to a window titled `alpine`, with the page "Екран в
+    окремому вікні", "Повернути" and "Ctrl+Alt+Del". In the screen window the typed text goes to
+    the guest without a click; a key held down in the screen window does not repeat in the guest
+    after the focus leaves it. "Повернути" closes the window and the screen is built-in again; the
+    window's close button does the same.
+13. Journal: `alpine`, "Журнал" - the same lines as the last 200 of
+    `journalctl --user -u qvirt-<uuid>.service -o short-iso`; "Оновити" requests again. For
+    `solo`, which was never started, - "Записів немає".
+14. Take-over: `systemctl --user restart qvirtd` with a running machine; `qvirt list` shows
+    `running` again, the journal has `machine alpine runs, taken over`.
+15. Stop: "Відкріпити", then `qvirt stop alpine`; if the guest did not shut down,
+    `qvirt kill alpine`. `list` shows `stopped`, the screen window closes by itself, on the "Екран"
+    page - "Машину вимкнено" and "Запустити", at the end of the `alpine` row in the list
+    `media-playback-stop-symbolic`, the window title is `alpine [Вимкнена] - QVirt`.
+16. Template by label and refusals:
+
+    ```bash
+    qvirt create probe --iso "$ISO" --disk 1
+    qvirt create plain --disk 1
+    qvirt create forced --os windows10 --iso "$ISO" --disk 1
+    qvirt templates
+    qvirt create bad --disk 1 --firmware uefi --disk-bus ide
+    qvirt create bad --disk 1 --nic foo
+    qvirt create bad --os nope
+    ```
+
+    `probe` - `from template alpine`, `plain` - `linux`, `forced` - `windows10`: `--os` overrides
+    the label. `qvirt templates` prints 28 lines with the same hardware numbers as `TEMPLATES`. The
+    last three commands refuse with the daemon's text: about IDE and i440FX,
+    `unknown network card 'foo'`, `there is no template nope`; there are no `bad` machines in the
+    list, no directory in `~/.qvirt/machines/`. The `machine.toml` of `probe` has `os = "alpine"`,
+    the tables `[hardware]` and `[firmware]`.
+17. Windows machines without an ISO: `qvirt create w11 --os windows11 --disk 1`,
+    `qvirt create w7 --os windows7 --disk 1`, `qvirt create xp --os windowsxp --disk 1`, then
+    `qvirt start` for each. `list` shows `running`; the "Екран" page shows a frame with the
+    firmware screen (there is no boot device), colors are right in any of the five frame formats
+    (for `xp` with the Cirrus card the frame may not be 32-bit).
+    The command line is `ps -o args= -p "$(cat $XDG_RUNTIME_DIR/qvirt/<uuid>/qemu.pid)"`:
+
+    | Machine | `machine.toml` and directory | On the command line |
+    |---|---|---|
+    | `w11` | `firmware = "uefi-secure-boot"`, `tpm = true`, `[firmware]` with the code `secboot`, `efivars.qcow2`, `tpm/` with mode 700 | `pc-q35-...,smm=on,pflash0=...`, `cfi.pflash01`, `-cpu host,hv-relaxed,...`, `-rtc base=localtime`, `tpm-crb` |
+    | `w7` | `firmware = "bios"`, without `[firmware]` and `efivars.qcow2` | `pc-q35-...` without `pflash`, `e1000`, `piix3-usb-uhci` |
+    | `xp` | `disk_bus = "ide"`, without `[firmware]` and `efivars.qcow2` | `pc-i440fx-...`, `ide-hd,...,unit=0`, `rtl8139`, `cirrus-vga` |
+
+    In the window list the rows have the `windows` icon. "Огляд" of `w7` and `xp`: "Операційна
+    система" is `Windows 7` and `Windows XP (32-біт)`, "Прошивка" is `SeaBIOS`, "Обладнання" is
+    the hardware line of the template; for `w11` "Прошивка" is the OVMF code file, "Обладнання"
+    ends in `TPM 2.0`.
+18. TPM and screens: for a running `w11` `systemctl --user is-active qvirt-<uuid>-tpm.service` is
+    `active`, `$XDG_RUNTIME_DIR/qvirt/<uuid>/swtpm.sock` exists, the QEMU command line
+    (`/proc/<pid>/cmdline`) has `-tpmdev emulator,id=tpm,chardev=tpm-chr` and `-device
+    tpm-crb,tpmdev=tpm`. The `w11` screen in the window is the TianoCore splash and `BdsDxe` lines
+    about the `Sata` disk. The `w7` and `xp` screens are the whole SeaBIOS text, up to "No bootable
+    device.", including when the "Екран" page is open before the machine starts. `qvirt kill w11` -
+    the unit `qvirt-<uuid>-tpm.service` is not `active` after that.
+19. Saving with TPM: `qvirt start w11`, `qvirt save w11` - `list` shows `saved`, the TPM unit is
+    not `active`, `tpm/` is in place. `qvirt start w11` - `running`, the TPM unit is `active`,
+    no `state.sav`.
+20. The new-machine form. "Нова машина" opens the window in basic mode: the fields "Назва", "Образ
+    ISO", "Операційна система" ("Інший Linux"), "Група" (the group of the selected machine), two
+    rows under them - memory, processors and disk of the template, and its hardware. The button
+    "Експертний режим" is on the left. Choosing the Alpine ISO sets "Alpine Linux" with an icon in
+    the list, the rows under the fields change to the numbers and hardware of the `alpine`
+    template. Choosing "Windows 11" in the list gives the hardware
+    `UEFI + Secure Boot, SATA, Intel e1000e, VGA, USB 3, TPM 2.0`. "Експертний режим" - the window
+    becomes taller, the fields "Памʼять, МБ", "Процесори", "Диск, ГБ" and six hardware fields are
+    filled from the template; choose `IDE` in "Шина диска" with "Прошивка" `UEFI + Secure Boot` -
+    under the fields the text "UEFI не працює з диском IDE: ...", "Створити" is unavailable;
+    "Прошивка" `BIOS` - the text is gone, "Створити" is available. Close the form and open it
+    again - it opens in expert mode; after restarting `wmde-qvirt` - in basic mode. Creating in
+    expert mode with changed memory gives a machine with this number in "Огляд"; in basic mode,
+    with the numbers of the template.
+21. Changing a stopped Alpine machine (`qvirt create alpine2 --iso "$ISO" --memory 512 --disk 2`):
+
+    ```bash
+    qvirt set alpine2 --memory 768 --cpus 2 --disk 3
+    qvirt set alpine2 --disk 2
+    qvirt set alpine2 --disk-bus ide
+    qvirt set alpine2 --firmware bios --disk-bus ide
+    qvirt set alpine2 --disk-bus sata
+    qvirt set alpine2 --firmware uefi
+    qvirt set alpine2 --tpm
+    qvirt set alpine2 --no-tpm
+    qvirt set alpine2
+    qvirt set alpine2 --iso "$ISO" --eject
+    ```
+
+    The first command is silent; `qemu-img info ~/.qvirt/machines/<uuid>/disk.qcow2` shows
+    `virtual size: 3 GiB`, `memory_mib = 768` and `cpus = 2` in `machine.toml`. The second
+    refuses: `disk 1 only grows: it has 3 GiB`. The third refuses with text about IDE and i440FX
+    (a UEFI machine). The fourth passes: `machine` in `machine.toml` becomes `pc-i440fx-...`, there
+    is no `efivars.qcow2` and no `[firmware]` table. The fifth returns `pc-q35-...`, the sixth
+    creates `efivars.qcow2` and `[firmware]` again. `--tpm` creates `tpm/` with mode 700 (no
+    `swtpm` - refusal), `--no-tpm` leaves the directory. Without options - a parse error and help
+    (code 2), `--iso` together with `--eject` - the same. A name taken by another machine, and
+    `--name ''`, are refused.
+
+    A running one, `qvirt start alpine2`: `qvirt set alpine2 --memory 1024` refuses (`the machine
+    is running: stop it ...`), the same with `--disk`, `--nic` and `--tpm`.
+    `qvirt set alpine2 --eject` - in the guest `dd if=/dev/sr0 of=/dev/null bs=2048 count=1` gives
+    "No medium found", the `[[cd]]` table is gone from `machine.toml`; `qvirt set alpine2 --iso
+    "$ISO"` - the first read gives an I/O error (the guest learns of the media change), the next
+    ones read, `machine.toml` has `[[cd]]` with `iso` again.
+    `qvirt set alpine2 --name alpine3 --icon windows` passes with the machine running, the window
+    list (icon and name) and the title change by themselves. `qvirt save alpine3`: `--name`
+    passes, `--eject` and `--cpus` refuse (`the machine has a saved state ...`);
+    `qvirt discard alpine3`.
+
+    The window for a stopped machine. "Налаштування": the cards "Загальне", "Годинник", "Гостьовий
+    агент", "Завантаження"; "Назва" with an icon button before the field (a click opens a popup of
+    icons by the groups "Системи", "Сервіси", "Програми", "Інше", a choice closes it).
+    "Обладнання": "Памʼять", "Процесори", at "Диск" the field "Диск, ГБ", "Шина диска" and "Лише
+    читання", at "Привід CD/DVD" "Вибрати..." and "Вийняти" - all editable, there are no rows with
+    a reason above the fields and no edit bar at the bottom. Editing a field brings up the bar "Є
+    незбережені зміни." with "Скасувати" and "Застосувати"; "Скасувати" returns the fields and
+    removes the bar. "Диск, ГБ" smaller than the current one - the bar shows "Диск можна лише
+    збільшити.", "Застосувати" is unavailable; the same for a non-number. "Шина диска" `IDE` with
+    "Прошивка" `UEFI` - "UEFI не працює з диском IDE: ...". Valid edits and "Застосувати": the
+    fields are reread from the machine, "Огляд" shows the new numbers. A refusal by the daemon (a
+    taken name) - a dialog with the text, the fields stay. For a running machine above the fields
+    "Машина працює: змінюються лише назва, значок, образ ISO, ...", the memory, processors, disk
+    and hardware are shown as text (`TPM 2.0` - "Увімкнено" or "Вимкнено"), the name, icon and
+    image are editable; for a machine with a saved state - "Стан машини збережено: ...", the image
+    buttons are gray, the name and icon are editable. Editing a field and rereading the list
+    (`qvirt start` of another machine) do not wipe the form.
+22. Guest agent on the machine `alpine` with an ISO. In the guest console: `ip link set eth0 up;
+    udhcpc -i eth0 -q -n`, add the `main` and `community` branches of the ISO to
+    `/etc/apk/repositories`, then `apk add -U qemu-guest-agent && qemu-ga -d`; `ls /dev/virtio-ports`
+    shows `org.qemu.guest_agent.0`. `qvirt guest alpine` - `agent answers`, `hostname localhost`,
+    `addresses 10.0.2.15 fec0::5054:ff:fe12:3456`. "Огляд" shows the row "IP-адреси" with the same
+    addresses. `qvirt stop alpine` - the machine is `stopped`, the `qvirtd` journal has the line
+    `guest agent of <uuid> asked to power off`. For a machine without an agent `qvirt guest` gives
+    `agent no answer`, `qvirt stop` returns after about a second and sends ACPI: a live Alpine does
+    not listen to it and keeps running.
+23. The virtio-win image, an internet connection is needed. `qvirt drivers` - `absent`.
+    `qvirt create w10 --os windows10 --iso "$ISO" --disk 2 --memory 1024` starts the download:
+    `qvirt drivers` - `downloading N of <size> bytes`, then `ready virtio-win-<version>`; the file
+    is `~/.qvirt/drivers/virtio-win.iso`. `qvirt start w10`: in `/proc/<pid>/cmdline` the nodes
+    `drivers-file` and `drivers-medium`, `ide-cd,id=drivers,drive=drivers-medium,bus=ide.2` and
+    the agent channel. "Огляд" of `w10` shows "CD/DVD 1" with the ISO and "CD/DVD 2" with the
+    label of the virtio-win image. In the Alpine guest `blkid | grep iso9660` gives `/dev/sr1`
+    with the label `virtio-win-<version>` and `/dev/sr0` with the label of the ISO.
+24. Screenshot of a saved machine: `qvirt start alpine`, after the guest boots `qvirt save alpine`
+    - the machine directory has the file `screen.png` next to `state.sav` (a PNG at the resolution
+    of the guest screen). "Огляд" of `alpine` shows this picture in place of the screen.
+    `qvirt start alpine` - `state.sav` and `screen.png` are deleted; `qvirt save alpine;
+    qvirt discard alpine` - likewise.
+25. Image from "Огляд". For a stopped `alpine` "Вийняти диск" - the row "Образ ISO" shows "Не
+    вибрано", the "Вийняти диск" button is gray, the `machine.toml` of the machine has no `[[cd]]`
+    table; "Вибрати образ" with the same ISO returns the file name and `[[cd]]` with `iso`.
+    `qvirt start alpine`, after the guest boots "Вийняти диск" - in the guest `blkid /dev/sr0` is
+    empty, "Вибрати образ" - with the ISO label again. While the file chooser is open, select
+    another machine in the list: the image does not change on either. For a machine with a saved
+    state both buttons are gray. "Обладнання" shows the same image after every change.
+26. Drive indicators. A running machine on the "Екран" page: under the frame to the left of
+    "Ctrl+Alt+Del" the icons of the disk and the CD drive, for a machine with `drivers` one more
+    CD icon; the tooltips "Диск", "Привід CD/DVD", "Диск драйверів". While the guest boots and
+    while files are copied the disk icon blinks in the accent color, for an idle machine all icons
+    are the ordinary color. The detached screen window shows the same icons in the row under the
+    frame.
+27. Network on `alpine` and a second machine `alpine2` with the same ISO. `qvirt network alpine` -
+    `nat`, `10.0.2.0/24`, guest `10.0.2.15`, MAC `52:54:00:...`, different for the two machines.
+    `qvirt set alpine --nat-net 10.0.3.0/24`, start: in the guest `ip link set eth0 up; udhcpc -i
+    eth0` gives `10.0.3.15`. On a running machine `qvirt set alpine --forward 8022:8080` and in the
+    guest `echo hello | nc -l -p 8080`: on the host `cat </dev/tcp/127.0.0.1/8022` prints `hello`;
+    `--no-forward 8022` - no connection. `--no-link` - in the guest `cat /sys/class/net/eth0/carrier`
+    gives 0, `--link` - 1. `--capture`, in the guest `ping -c 3 10.0.3.2`, `--no-capture`:
+    `network.pcap` is larger than the 24-byte header. Both machines `--network internal --internal
+    lab`, addresses `192.168.50.1/24` and `.2/24`: `ping` between them works, the `qvirtd` journal
+    has the line `switch of network lab`. Both `--network tunnel`, one with `--tunnel
+    5000:127.0.0.1:5001`, the other with `--tunnel 5001:127.0.0.1:5000`: `ping` works.
+    `--network none`: only `lo` in the guest. `--nic pcnet`: in `/proc/<pid>/cmdline` the device
+    `pcnet`. "Налаштування" show the card "Мережа" by mode, "Огляд" - the rows "Мережа",
+    "Переспрямування портів", "MAC-адреса".
+28. "Обладнання" on a stopped machine: on the left "Памʼять", "Процесори", "Диск", "Привід
+    CD/DVD", "Мережева карта", "Відеокарта", "USB" with summaries; a click shows the fields of the
+    device on the right. "Додати пристрій" opens a menu of five items: "Жорсткий диск", "Наявний
+    образ диска", "Привід CD/DVD", "Мережева карта", "TPM 2.0"; TPM appears in the list and can be
+    selected, the edit bar reports unsaved changes; "Застосувати" - `qvirt network` and
+    `machine.toml` (`tpm = true`). "Видалити" on a network card - the card disappears from the
+    list, after "Застосувати" - `mode = "none"`. "Налаштування" show "Загальне", "Годинник",
+    "Гостьовий агент" and "Завантаження" with Hyper-V; `qvirt set NAME --clock localtime` changes
+    the row "Годинник гостя".
+29. Several network cards on `alpine`: "Обладнання" - "Додати пристрій" - "Мережева карта"; in the
+    list "Мережева карта 1" and "2", the second has its own MAC address; set the mode of the
+    second to "Внутрішня мережа" `lab`, "Застосувати". `qvirt network alpine` - two `card` blocks;
+    `machine.toml` has two `[[network]]`. Start: in `/proc/<pid>/cmdline` `net0` and `net1`, `net1`
+    has `dgram` to `net/lab.sock`; in the guest `ip -o link` - `eth0` and `eth1`. For a running
+    machine `qvirt set alpine --card 2 --no-link` passes, `--card 2 --network nat` is rejected
+    with "stop the machine". "Видалити" on the first card of a stopped machine - the second
+    becomes the first with its old MAC address.
+30. Several disks and CD drives. A machine saved (`qvirt save`) by a build that writes `iso` at the
+    root of `machine.toml` and does not write `[[disk]]` and `[[cd]]`, after installing the new
+    packages and `systemctl --user restart qvirtd`, is restored by `qvirt start`: the line typed
+    in the guest console before saving is on the screen. Then on a stopped `alpine` (`qvirt kill
+    alpine` if it runs) and an image `~/extra.raw`:
+
+    ```bash
+    qemu-img create -f raw ~/extra.raw 1G
+    qvirt set alpine --add-disk 2 --attach-disk ~/extra.raw --add-cd --cd 2 --iso "$ISO"
+    qvirt storage alpine
+    ```
+
+    `qvirt storage` prints three `disk` blocks - `disk.qcow2`, `disk-2.qcow2` with
+    `size 2 GiB, ...` and `extra.raw` with `format raw` - and two `cd` blocks, the second with the
+    ISO; `machine.toml` has three `[[disk]]` and two `[[cd]]`. `qvirt start alpine`: in
+    `/proc/<pid>/cmdline` the nodes `disk1` and `disk2` and the CD drive `cdrom1`; in the guest
+    `lsblk` shows three `vd*` disks (`extra.raw` is the one of 1 GiB) and the CD drives `sr0` and
+    `sr1`. For a running machine `qvirt set alpine --cd 2 --eject` passes,
+    `qvirt set alpine --add-disk 1` refuses (`the machine is running: ...`). `qvirt kill alpine`,
+    `qvirt set alpine --disk-number 3 --read-only`, start: the 1 GiB disk has `RO` = 1 in `lsblk`,
+    `dd if=/dev/zero of=<it> count=1` in the guest is refused a write. In the "Обладнання" window -
+    "Диск 1", "Диск 2", "Диск 3", "CD/DVD 1", "CD/DVD 2"; the summary of the third disk has
+    `extra.raw` and "лише читання"; "Огляд" shows the same disks and CD drives as the rows
+    "Диск N" and "CD/DVD N". On a stopped machine "Видалити" on "Диск 3" and "Застосувати" - the
+    disk is gone from `qvirt storage`, `~/extra.raw` is in place; the same for "Диск 2" -
+    `disk-2.qcow2` stays in the machine directory.
+31. Boot order on `alpine` with an ISO and a second disk: `qvirt set alpine --boot net1` -
+    `qvirt storage alpine` gives `boot off` for the disk and the CD drive, `qvirt network alpine`
+    gives `boot 1`; in `/proc/<pid>/cmdline` `-boot strict=on`, the card has `bootindex=1` and no
+    `romfile=`; the screen shows a network boot (OVMF: "Start PXE over IPv4"). `--boot default` -
+    the command line is as before, without `-boot`. In "Налаштування" - "Порядок завантаження": the
+    checkbox at CD/DVD 1 and "Вище" make it first, "Застосувати" - the machine boots from the ISO;
+    clear all checkboxes - the edit bar says `settings-boot-bad`. For a running machine the
+    checkboxes and buttons are inactive.
+32. One request per machine and take-over. Two `qvirt start alpine &` in a row: one starts the
+    machine, the other refuses with `the machine is busy with another request` or
+    `the machine is running`; the machine runs, `qvirt ping` and the screen are alive.
+    `systemctl --user kill -s STOP` of the QEMU unit, `systemctl --user restart qvirtd`, then
+    `kill -s CONT`: the journal has `stale monitor`, the machine is `stopped`; `qvirt start alpine`
+    takes it over (`runs, taken over`), the guest keeps running without a reboot. Before the
+    take-over `qvirt set alpine --memory 512` refuses (`lost hold of it`). A copy of the machine
+    directory (`cp -r ~/.qvirt/machines/<uuid> ~/.qvirt/machines/<another uuid>`) does not appear
+    in `qvirt list`, the `qvirtd` journal has the line `machine left out`. A qcow2 image with a
+    backing file (`qemu-img create -f qcow2 -b ~/extra.raw -F raw ~/backed.qcow2`) is rejected in
+    `--attach-disk` (`it reads another file`). `stat -c %a ~/.qvirt` - `700`.
+33. Window and daemon of different builds. Install the new packages without restarting the daemon
+    and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
+    - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
+    again without the dialog, `qvirt ping` prints the build of the new package. A window opened
+    before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`.
+34. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+    `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
+    `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
+    немає".

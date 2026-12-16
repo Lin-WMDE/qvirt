@@ -1,0 +1,667 @@
+# Architecture
+
+## Machine creation
+
+`Manager::create_machine` in `qvirtd/src/manager.rs`, after the checks from
+[01-overview.md](01-overview.md); by this point the name is trimmed at the edges and the group name
+is normalized by `group::normalize`:
+
+1. Template: `template::find(os)`. Numbers are taken from `options`, and what is missing there from
+   the template; `hardware_of` assembles the hardware (shared with `UpdateMachine`; the base is the
+   template hardware): values are parsed by the `parse` of the enums, then `Hardware::conflict`.
+2. Machine type: `qemu-system-x86_64 -machine help`; the chipset alias (`Hardware::chipset`: `q35`,
+   `pc` with an `ide` disk) is expanded to a type with a version (`machine_type_of`,
+   `qemu::resolve_alias`). This type is written to `machine.toml`, and the machine stays on it when
+   QEMU is updated.
+3. Firmware (`find_firmware`): `bios` has none; `uefi` and `uefi-secure-boot` use
+   `firmware::find_uefi` for `x86_64`, this type and the Secure Boot flag.
+4. Storage devices: the disk `disk.qcow2` (`Disk::first`), a CD drive with the ISO from `options` or
+   empty and, if the hardware has `drivers`, a drivers drive after it.
+5. uuid v4 and the directory `~/.qvirt/machines/<uuid>/`. Then `Shared::build`:
+   - `make_disk`: `qemu-img create -q -f qcow2 disk.qcow2 <disk_gib>G`;
+   - for a machine with TPM, the directory `tpm/` with mode 0700 (`create_tpm_state`): the TPM keys
+     are a secret of the machine;
+   - for a UEFI machine (`create_efivars`), `qemu-img convert -q -f <template format> -O qcow2
+     <variables template> efivars.qcow2` - its own copy of the UEFI variables, in qcow2 at once; a
+     BIOS machine has no such file;
+   - `machine.toml` through `Dirs::save`.
+6. A failure of any step deletes the whole directory. Success is `MachinesChanged`; for a machine
+   with a drivers drive, also `Shared::fetch_drivers`.
+
+Programs are looked up in `PATH` (`which`); a missing program is a refusal
+`<program> is not installed`.
+
+### Machine update
+
+`Manager::update_machine` holds the lock `Shared::creating` the whole time: a name that was checked
+to be free stays free until the write, and `SetGroup` does not write a file over it. Order:
+
+1. `Manager::load`, the machine lock (`Shared::hold`, section "One request per machine"), the state:
+   a machine with QMP is `running` (paused is not told apart from it), otherwise `Shared::at_rest`.
+   For a machine without QMP the QEMU unit must not be active (`Shared::not_running_unheld`).
+   `allowed(state, changes)` refuses while nothing on disk is touched: for a machine with QEMU and
+   for `saved` - if `MachineChanges::needs_stopped`.
+2. Checks before the first change on disk, in order: the name (`valid_name`, not taken by another
+   machine), the icon (`icons::known`), the memory and processor ranges; disks (`plan_disks`,
+   below); hardware (`hardware_of`: the base is the machine hardware, the machine bus is the bus of
+   the first disk from `disks` if it is given, then `Hardware::conflict`); disk buses
+   (`storage::settle_buses`); drives (`CdInfo::to_cd`: the image path is absolute; an image new to
+   its drive is a file) and whether drives may change in this state (for `saved` - not at all, for
+   a machine with QEMU - only images, `only_media_changes`, and the boot places of the drives do not
+   change either); the hardware `drivers` against the drives; `storage::check`; for changed
+   hardware - the machine type and firmware (table below); network cards (`cards_of`,
+   `follow_machine_model`, for a machine that is not `stopped` - `only_live_changes`, and the boot
+   places of the cards do not change either); the boot places of disks, drives and cards are closed
+   up (`boot::Places::settle`) when at least one of the three lists changes. Every checked value
+   goes into the in-memory copy of `Machine`.
+3. Steps 3-7 are done by `Manager::apply`, each step done is recorded in `Undo`. Disks: a new one -
+   `make_disk` (`qemu-img create -q -f qcow2 <file> <N>G`, the `info` line
+   `disk <path> made for <name> with <N> GiB`), a growing one - `qemu-img resize -q -f <format>
+   <path> <bytes>`.
+4. Hardware files: `create_efivars` on a switch to UEFI, `create_tpm_state` for TPM without the
+   directory `tpm/`.
+5. Images in drives. A machine without QEMU - only a write to `machine.toml`. A machine with QEMU -
+   QMP for every drive except the drivers drive whose image changed (`change_medium`, `id` is
+   `qemu::cd_id`): image set - `blockdev-change-medium` (`id`, `filename`, `format` = `raw`,
+   `read-only-mode` = `read-only`); image removed - `eject` (`id`, `force` = true: the guest may
+   keep the tray locked, the drive becomes empty anyway).
+6. Network: live changes, section "Network" below.
+7. `Dirs::save`, the `info` line `machine <name> changed`; for a machine with a drivers drive -
+   `Shared::fetch_drivers`; `MachinesChanged`.
+
+A failure at steps 3-7 returns the error of that step, `machine.toml` stays as it was, and
+`Undo::run` reverts what was done, the last first: the cards of a running QEMU get the reverse
+change (`apply_network` with the new card as the old one), the drives get their previous images
+(`change_medium`), new disks and a new `efivars.qcow2` are deleted. A grown disk stays grown: the
+file holds no volume. A revert that failed is an `error` line in the journal.
+
+Hardware and machine type on update:
+
+| Change | What is done |
+|---|---|
+| chipset (`Hardware::chipset`: machine bus `ide` against the others) | machine type anew from `machine_type_of`, the new type with version in `machine.toml` |
+| firmware, or the machine has no `[firmware]` | `find_firmware` for the new type and firmware; in `machine.toml` the new code and format, or no `[firmware]` |
+| from BIOS to UEFI | `create_efivars`: its own `efivars.qcow2` |
+| from UEFI to BIOS | `efivars.qcow2` is deleted after `machine.toml` is written; a failed deletion is an `error` line in the journal |
+| between `uefi` and `uefi-secure-boot` | `efivars.qcow2` stays, the firmware code changes |
+| TPM on | `swtpm` must be in `PATH`; no directory `tpm/` - `create_tpm_state` |
+| TPM off | `tpm/` stays: the keys in it belong to the machine |
+
+`plan_disks` parses `disks` one by one and touches nothing on disk:
+
+| `DiskInfo` | What happens |
+|---|---|
+| empty `file` | a new qcow2 disk on `bus`: the volume is `size` rounded up to GiB, 1-65536 GiB; the file is `machine::new_disk_file` among the disks of the machine and those already parsed |
+| `file` is a disk path of the machine (`Disk::path`) | the same disk with new `bus` and `read_only`. `size` above the current one (`disk_sizes`) is growth, if the format grows (`Format::grows`: `qcow2`, `raw`) and the volume is at most 65536 GiB; below - refusal; `size` 0 or an unreadable current volume - the volume does not change |
+| another `file` | an image given to the machine: an absolute path to a file, not a disk of another machine (`Dirs::load_all`), not ISO 9660 (`iso::volume_label`: the guest would overwrite an installation image, it belongs in a drive). `qemu-img info --output=json` (`image_format`) without `-U`: an image that another program holds open for writing is rejected here, not at start. Parsing is `image_of`: a format from `format`, not from `storage::Format` - refusal; `full-backing-filename` or `backing-filename` present - refusal `it reads another file`, `data-file` in `format-specific.data` present - refusal `its data is in another file`; VMDK parts (`format-specific.data.extents[].filename`) after `canonicalize` lie in the same directory as the image itself, otherwise refusal `its part ... is not beside it`. An image from the directory of the machine itself becomes its own disk again: the file name is written to `file` |
+
+A disk that is not in `disks` leaves `machine.toml`, and its image file stays: an own one - in the
+machine directory until `DeleteMachine`, a given one - where it lay.
+
+The command line of a running QEMU is not changed by `UpdateMachine`: it always defines CD drives,
+with an image or without, so an image change goes through QMP, not through a restart. The machine
+gets new hardware, numbers and disks at the next `Start`.
+
+### Firmware
+
+Firmware selection applies only to `uefi` and `uefi-secure-boot`; `bios` boots the SeaBIOS of QEMU
+itself, without descriptors. `qvirtd/src/firmware.rs` reads the QEMU firmware descriptors
+(`*.json`) from three directories, from general to specific:
+
+| Directory |
+|---|
+| `/usr/share/qemu/firmware` |
+| `/etc/qemu/firmware` |
+| `$XDG_CONFIG_HOME/qemu/firmware`, without the variable `~/.config/qemu/firmware` |
+
+A file of a later directory replaces the same-named file of an earlier one, an empty file hides it.
+The remaining descriptors are walked by file name, the first fitting one wins. A descriptor fits
+(`firmware::choose`) when:
+
+- `interface-types` contains `uefi`;
+- `mapping.device` = `flash`, `mapping.mode` is absent or `split`, and `executable` and
+  `nvram-template` are present;
+- there is a target with `architecture` = `x86_64` whose template from `machines` (`*` and `?`)
+  covers the machine type with version (for Secure Boot it is always q35);
+- `features` has, for an ordinary machine (`uefi`), none of the requirements from `REQUIREMENTS`:
+  `secure-boot`, `enrolled-keys`, `requires-smm`, `host-uefi-vars`, `intel-tdx`. Capabilities such
+  as `amd-sev` do not interfere;
+- for `uefi-secure-boot`, `features` has `secure-boot`, and from `REQUIREMENTS` only `SECURE_BOOT`:
+  `secure-boot`, `requires-smm`, `enrolled-keys`. `host-uefi-vars` and `intel-tdx` do not fit.
+
+No fitting one is a refusal `no UEFI firmware for x86_64 <type>; install edk2-ovmf`, for Secure
+Boot - `no Secure Boot UEFI firmware for x86_64 <type>; install edk2-ovmf`. The code file and its
+format go to `machine.toml`; the variables template is needed only at creation.
+
+## Start
+
+`Manager::start`:
+
+1. The machine lock (`Shared::hold`); the machine must not be running.
+2. The unit `qvirt-<uuid>.service` is active (`unit::active`: `GetUnit`, then the `ActiveState` of
+   the unit is neither `inactive` nor `failed`) - its QEMU is running, and the daemon does not hold
+   it. QMP answered within `TAKE_OVER_TIMEOUT` (2 s) - the machine is taken over
+   (`Shared::take_over`, as in `reattach`), the reply carries no error. It did not answer - the
+   daemon waits for the unit to end for up to `UNIT_END_TIMEOUT` (3 s, `unit::ended_within`: a QEMU
+   unit that has just exited goes a little after its QMP); the unit did not go - a refusal with the
+   hint `systemctl --user stop qvirt-<uuid>.service`.
+3. `storage::check` checks the disks and drives from `machine.toml`, as on update: the file could
+   have been edited by hand; then the cards and ports (section "Network").
+4. `$XDG_RUNTIME_DIR/qvirt/<uuid>/` is created, the `qmp.sock`, `qga.sock` and the sockets of all
+   `MAX_CARDS` cards left there are deleted: their QEMU is gone, its unit is not active.
+5. KVM is enabled if the user opens `/dev/kvm` for reading and writing (`qemu::kvm_usable`).
+6. argv: the absolute path of `qemu-system-<arch>` from `PATH`, followed by `qemu::args`.
+7. For a machine with TPM, `Shared::start_tpm` (section below).
+8. `unit::start`: `StartTransientUnit` of the user systemd manager, mode `fail`, the unit
+   `qvirt-<uuid>.service` with the properties `Description` = `QVirt machine <name>`, `ExecStart` =
+   argv, `CollectMode` = `inactive-or-failed`: a crashed machine leaves no unit that would block
+   the next start. systemd did not accept the unit - only the swtpm unit started at step 7 is
+   stopped, and a refusal.
+9. The daemon connects to `qmp.sock` every 100 ms up to `START_TIMEOUT` (10 s), an attempt not
+   longer than the deadline. Failed - `Shared::stop_units` stops both units (`unit::stop`,
+   `StopUnit` in mode `replace`): QEMU and swtpm; a still-living QEMU does not hold the unit and
+   does not block the next `Start`. A refusal with the hint
+   `journalctl --user -u qvirt-<uuid>.service`. Both units are stopped the same way if the saved
+   state did not load.
+10. `Shared::attach`: the machine is running, `StateChanged` with `running`.
+
+The machine lives in its own unit, separate from `qvirtd.service` and from the window: closing the
+window and restarting the daemon do not stop it.
+
+### swtpm
+
+For a machine with TPM (`hardware.tpm`) the daemon starts the TPM 2.0 emulator with
+`Shared::start_tpm` before QEMU:
+
+1. The path of the state directory `~/.qvirt/machines/<uuid>/tpm` and of the socket
+   `$XDG_RUNTIME_DIR/qvirt/<uuid>/swtpm.sock` contains no comma: swtpm reads options as
+   comma-separated lists and cannot escape the comma. Otherwise a refusal.
+2. A `swtpm.sock` left from a previous start is deleted.
+3. The unit `qvirt-<uuid>-tpm.service` (`unit::tpm_name`), description `QVirt TPM of <name>`,
+   command `swtpm socket --tpm2 --tpmstate dir=<tpm/> --ctrl type=unixio,path=<swtpm.sock>
+   --terminate`, `swtpm` from `PATH`. The unit was not accepted - what is left is stopped, a pause
+   of one second and one more attempt: a swtpm to which QEMU never connected is still alive.
+4. The daemon waits for `swtpm.sock` to appear for up to `START_TIMEOUT`; it did not appear - the
+   swtpm unit is stopped and a refusal with the hint
+   `journalctl --user -u qvirt-<uuid>-tpm.service`.
+
+`--terminate` ends swtpm when its control connection closes, that is, together with QEMU. There is
+no separate stop of swtpm after the machine runs; the swtpm unit is stopped only after a failed
+start. The TPM state lies in `tpm/`; `DeleteMachine` removes it together with the machine
+directory.
+
+### QEMU command line
+
+`qemu::args` in `qvirtd/src/qemu.rs` is a pure function of the machine and the host (`qemu::Host`:
+the machine directory, the path of `qmp.sock`, KVM). Values in option lists are escaped by
+`qemu::escape`: a comma is doubled.
+
+| Arguments | What |
+|---|---|
+| `-nodefaults -no-user-config` | no default devices and no user configs: everything the guest sees is listed below |
+| `-name guest=<name>`, `-uuid <uuid>` | the name and uuid of the machine |
+| `-machine <type>[,smm=on][,pflash0=fw-code,pflash1=fw-vars]` | the type with version from `machine.toml`; `smm=on` for Secure Boot; `pflash` and the firmware nodes only for a machine with `[firmware]` |
+| `-global driver=cfi.pflash01,property=secure,value=on` | only for `uefi-secure-boot` |
+| `-accel kvm -cpu host[,<Hyper-V flags>]` | with KVM; the flags with `hyperv`, see [05-templates.md](05-templates.md) |
+| `-accel tcg -cpu max` | without KVM, no Hyper-V |
+| `-smp <cpus>`, `-m <memory_mib>M` | processors and memory |
+| `-rtc base=localtime` | only with `clock = localtime` |
+| `-blockdev` `fw-code-file` -> `fw-code` | the UEFI code, read-only, the driver is `code_format`; only for a machine with `[firmware]` |
+| `-blockdev` `fw-vars-file` -> `fw-vars` | `efivars.qcow2`, driver `qcow2`; only for a machine with `[firmware]` |
+| `-blockdev` `<node>-file` -> `<node>`, `-device <disk>` | one node pair and one device per disk; the node is `qemu::disk_node`: `disk` for the first, `disk1`, `disk2`... for the following. The file node is the image path (`Disk::path`), the format node is the `format` driver of the disk; for a `read_only` disk, `read-only=on` on both. The device is `virtio-blk-pci,drive=<node>` for a virtio disk, `ide-hd,drive=<node><place>` for a disk on a controller; `bootindex` is its place in the boot order, a disk outside the order has none |
+| `-device ide-cd,id=<id>[,drive=<medium>][<place>][,bootindex=<N>]` | one device per CD drive, with an image and without: an empty drive accepts an image live. The id is `qemu::cd_id`: `cdrom` for the first drive, `cdrom<N>` for the following, where N is the number of the drive from zero (`cdrom1` for the second), `drivers` (`qemu::DRIVERS`) for the drivers drive in any position. `bootindex` is the place of the drive in the boot order |
+| `-blockdev` `<file>` -> `<medium>`, `drive=<medium>` in the drive | the image of the drive, driver `raw`, read-only; only with an image: the ISO of the drive, for the drivers drive the virtio-win image when the file exists (`Host::drivers`). Nodes: `cd-file` and `cd` for the first drive, `cd<N>-file` and `cd<N>` for the following, `drivers-file` and `drivers-medium` for the drivers drive |
+| `-netdev <by mode>,id=net<N>`, `-device <card>,netdev=net<N>[,romfile=],mac=<MAC>[,bootindex=<N>]` | one pair per network card in order (`netdev`, section "Network" below); a machine without cards has neither. The model is the `nic` of the card, without it the `nic` from `[hardware]`: `virtio-net-pci`, `e1000e`, `e1000`, `rtl8139`, `pcnet`; the MAC is `Network::mac_for`. A card outside the boot order gets `romfile=`: without a boot ROM the firmware does not try it. A card in the order gets the QEMU ROM (`efi-<card>.rom`, `pxe-<card>.rom` from `qemu-common`), the firmware boots over the network through it, and with `bootindex` |
+| `-object filter-dump,id=capture<N>,netdev=net<N>,file=<capture file>` | recording of the card traffic (`capture_object`); only with `capture` |
+| `-device <video>` | the screen by `video`: `virtio-vga`, `VGA`, `cirrus-vga` |
+| `-device <controller>,id=usb`, `-device usb-tablet,bus=usb.0` | the controller by `usb`: `qemu-xhci`, `piix3-usb-uhci`; the tablet is an absolute pointer: the window sends positions, the mouse is not grabbed |
+| `-chardev socket,id=tpm-chr,path=<swtpm.sock>`, `-tpmdev emulator,id=tpm,chardev=tpm-chr`, `-device tpm-crb,tpmdev=tpm` | only for a machine with TPM |
+| `-device virtio-serial-pci,id=serial`, `-chardev socket,id=qga,path=<qga.sock>,server=on,wait=off`, `-device virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0` | the guest agent channel, on every machine: the agent in the guest finds it by name, a guest without an agent does not open it. A command line with the channel differs from the earlier one, and a state saved without it may fail to load |
+| `-display dbus,p2p=yes` | D-Bus display without a bus; clients are added by QMP |
+| `-qmp unix:<qmp.sock>,server=on,wait=off` | the monitor for the daemon |
+| `-pidfile <qemu.pid>` | the PID of QEMU for `MachineStats` |
+| `-incoming defer` | only for `saved` (`Host::incoming`): QEMU waits for the state to load instead of booting the guest |
+
+The boot order is `boot::Places::of` by the `boot` keys of disks, drives and cards, `order`: every
+device in the order gets `bootindex` by its place starting from 1, the others get none. Without
+places - the default order: the first disk boots first, the first drive, if it is not the drivers
+drive, second; an installed system starts from the disk while the ISO is still attached, and the
+command line is the same as that of the machine before the order was chosen. A custom order adds
+`-boot strict=on`: the firmware boots only from the devices in it.
+
+Disks and drives go in the order: the first disk, the CD drives in order, the other disks. In the
+same order the drives and non-virtio disks take places on the controller (`storage::places`): on
+q35 a SATA controller (AHCI), six ports `bus=ide.0`...`bus=ide.5`; on i440FX an IDE controller
+(PIIX), four places `bus=ide.0,unit=0`, `bus=ide.1,unit=0`, `bus=ide.1,unit=1`, `bus=ide.0,unit=1`.
+A virtio disk takes no place. The place is written to the command line of every device except the
+device on the first port of a machine with a virtio bus: QEMU puts it on `ide.0` itself, as it put
+the drive of such a machine before several drives. A second device without a place is put by QEMU
+on the second unit of the same port, which AHCI does not have, and the machine does not start.
+Not enough places - `storage::check` refuses.
+
+The node names, ids and places of the first disk, the first drive and the drivers drive right after
+it are permanent (`disk`; `cdrom` and `cd`; `drivers` and `drivers-medium`; for SATA `ide.0`,
+`ide.1`, `ide.2`, for IDE `ide.0,unit=0`, `ide.1,unit=0`, `ide.1,unit=1`): the saved state of the
+machine finds its devices by them.
+
+## Network
+
+The backend of card number N from zero is `net<N>` (`qemu::netdev_id`): the first has `net0`, as
+before several cards, so its command line and saved states do not change. `netdev` in
+`qvirtd/src/qemu.rs` chooses it by `Network::mode`. Everything works without root.
+
+| Mode | `-netdev` | What |
+|---|---|---|
+| `nat` | `user,id=net0[,net=<network>][,hostfwd=<rule>]..` | slirp NAT in QEMU. `net=` only when the network is not `10.0.2.0/24`: a machine whose network was not changed keeps the earlier command line. The gateway `.2`, DNS `.3` and the guest address `.15` are derived by slirp from the network itself. The rule is `Forward::hostfwd`, `tcp:127.0.0.1:2222-:22`: the guest address is given by the slirp DHCP |
+| `internal` | `dgram,id=net<N>,local.type=unix,local.path=<net.sock or net<N>.sock>,remote.type=unix,remote.path=<net/<name>.sock>` | frames go from the card socket to the switch of the network in the daemon and back |
+| `tunnel` | `dgram,id=net0,local.type=inet,local.host=0.0.0.0,local.port=<port>,remote.type=inet,remote.host=<host>,remote.port=<port>` | frames in UDP datagrams to the other end, another QEMU |
+| `none` | none | a machine without a network card |
+
+The default MAC address (`network::default_mac`) is the QEMU prefix `52:54:00` and three bytes of
+FNV-1a of the machine uuid: constant for a machine, different for different machines. A card always
+gets `mac=`, including for a machine without `[network]`. For the other cards the default address
+is `default_mac_for`: FNV-1a of the uuid and the card number; the window, when adding a card,
+writes its own address to it at once.
+
+**The switch of an internal network** (`qvirtd/src/hub.rs`) is a datagram unix socket
+`$XDG_RUNTIME_DIR/qvirt/net/<name>.sock`, one per network. The daemon raises it at `Start` of a
+machine of this network and when taking over a running machine (`Shared::start_hub`, the set
+`Shared::hubs`), until the daemon ends. A socket left by the previous daemon is deleted before
+binding. A participant is the sender address: a machine joins the network with its first frame,
+every frame goes to all other participants and does not return to the sender, there is no address
+learning. Sending does not wait (`try_send_to`): a full queue of a participant loses the frame, the
+participant stays; another error (the socket is gone - the machine stopped) removes the
+participant. A sender without a socket name is skipped.
+
+**Before start** (`Start`) the daemon checks the cards (`check_cards`) and the ports, and after the
+checks deletes the old sockets of all `MAX_CARDS` cards. Ports: for NAT every host port of a
+forward, for a tunnel its own UDP port is opened by a trial bind (`port_free`); a failure is a
+refusal with the OS reason. A cable pulled in `machine.toml` is pulled by `set_link` of its card
+right after the QMP connection: QEMU has no option for a card without a cable. A failed `set_link`
+is a `warn` line in the journal, the machine runs with the cable.
+
+**Live** (`apply_network` in `UpdateMachine` for a machine with QEMU), before `machine.toml` is
+written but after the trial serialization of the machine (`Machine::to_toml`): QEMU gets a change
+only when the file will surely accept it, and they do not diverge.
+
+- NAT forwards - the difference between the old and new lists of the card: first `port_free` of
+  every new port except a port held by a departing rule of the same protocol (`Forward::clashes`);
+  then `hostfwd_remove net<N> <protocol>:<address>:<port>`, then for every new one `port_free` and
+  `hostfwd_add net<N> <rule>` through `human-monitor-command`. A `hostfwd_remove` reply with
+  `not found` is a `warn` line; a non-empty `hostfwd_add` reply is a refusal with its text;
+- cable - QMP `set_link` `net<N>`;
+- capture - QMP `object-add` `filter-dump` with id `capture<N>` (`qemu::capture_id`: `capture` for
+  the first) and the file path of the card, or `object-del` of it.
+
+Each card gets its changes by its own number; the number of cards of a machine with QEMU does not
+change (`only_live_changes`). The steps of a card are recorded (`CardStep`); a failed step reverts
+the steps of this card already done, in reverse order: a removed rule returns, an added one is
+removed, the cable and capture as they were. A revert that failed is an `error` line.
+
+## Guest agent
+
+The agent is `qemu-guest-agent` in the guest (in Windows - the installer from the virtio-win disk);
+QVirt does not install its own agent. The daemon talks to it through the channel of the machine, the
+client is `qga::Agent` in `qvirtd/src/qga.rs`. The channel holds one client, and the agent may be
+absent altogether, therefore:
+
+- every request opens its own connection to `qga.sock` and closes it after the reply;
+- requests to one machine go in turn: `Shared::agent` holds the mutex `Live::agent` until the end of
+  the request;
+- first `guest-sync-delimited` with its own id (`sync_id`, a clock within 53 bits). The reply comes
+  after the byte `0xFF`; bytes before it and replies with a foreign id are leftovers of past
+  sessions, they are skipped. No reply within `SYNC_TIMEOUT` (1 s) - there is no agent;
+- a command waits for the reply `COMMAND_TIMEOUT` (3 s); a reply with `error` is a refusal with its
+  `desc`;
+- a reply line is not longer than `MAX_LINE` (1 MiB), otherwise a refusal: the guest writes it;
+- the host name from the agent passes `qga::printable`: no control characters, not longer than 255.
+
+| What | Agent command | When |
+|---|---|---|
+| `GuestInfo` | `guest-get-host-name`, `guest-network-get-interfaces` | on request; a refusal of either gives an empty field |
+| `Shutdown` | `guest-shutdown` with `mode: powerdown` (`Agent::send_only`): the agent has no reply on success, it sends an error at once, so the reply is awaited for `REFUSAL_TIMEOUT` (1 s); silence or a closed channel means the command was accepted | if the agent answered the sync; otherwise, on a send error or an agent refusal - QMP `system_powerdown` |
+| clock sync | `guest-set-time` with the host time in nanoseconds (`Shared::set_guest_time`) | in the background after `Start` of a saved machine and after `Resume`; the agent is silent - the clock stays as it is |
+
+## The virtio-win image
+
+The image holds the virtio drivers for Windows and the agent installer, the stable build of the
+virtio-win project (`drivers::URL`, fedorapeople.org; the server redirects to the versioned file).
+One file for all machines: `~/.qvirt/drivers/virtio-win.iso`.
+
+The download is started by `Shared::fetch_drivers` if the file does not exist and no download is
+running:
+
+| When | What |
+|---|---|
+| `CreateMachine` of a machine with `drivers` | after creation; the image is needed by the already installed system, and by its installation it is downloaded |
+| `UpdateMachine`, after which the machine has `drivers` | after the write |
+| `Start` of a machine with `drivers` without the image file | the machine starts at once, with an empty drivers drive |
+| `DownloadDrivers` | on request; a failed download is repeated the same way |
+
+The download is done by curl (`drivers::Download`): it is present on any Arch system, while an HTTP
+client in Rust pulls in TLS code that the package build cannot handle. Every curl call goes with
+`--proto =https --proto-redir =https` (`HTTPS_ONLY`): neither the address nor a redirect leads to
+HTTP.
+
+1. `drivers::probe`: `curl --head` through redirects with `--write-out` of the line
+   `qvirt-url: %{url_effective}`. The source (`Source`) is the address of the versioned file where
+   the redirects ended (`effective_url`, only `https://`) and the last `Content-Length`
+   (`content_length`). The server did not answer - there is no source.
+2. A part of a past download (`virtio-win.iso.part`) is checked against the source (`part_of`):
+   next to it lies `virtio-win.iso.part.from` with the address it was downloaded from. The same
+   address and the part is smaller than the size - resume; equal - the file is whole, curl is not
+   needed; larger, another address, no record or no source - the part is deleted.
+3. The address is written to `.part.from`, curl with `--fail --location --retry 3 --continue-at -`
+   downloads it (without a source - `drivers::URL`) to `.part`. Every `PROGRESS_INTERVAL` (1 s) the
+   daemon looks at the size of `.part` and, if it grew, sends `DriversChanged`.
+4. Success: the size of `.part` equals the announced one - `.part` becomes `virtio-win.iso`,
+   `.part.from` is deleted; not equal - both files are deleted, a refusal
+   `the image came with N bytes, the server announced M`. A curl refusal leaves `.part` and
+   `.part.from` for the next download; the last stderr line of curl is remembered. No curl - a
+   refusal `curl is not installed`.
+
+A whole image is inserted by `Shared::insert_drivers` into the `drivers` drive of every running
+machine with `drivers`: QMP `blockdev-change-medium`, read-only. A refusal is written to the
+journal. A machine starting later gets the image in the command line.
+
+## QMP and state
+
+`qvirtd/src/qmp.rs`: one JSON object per line. `Qmp::connect` waits for the greeting
+`GREETING_TIMEOUT` (5 s), checks it for `"QMP"` and leaves the negotiation mode
+(`qmp_capabilities`). Commands carry an `id`, replies are matched by it. A command waits for the
+reply `COMMAND_TIMEOUT` (20 s): all daemon commands answer at once, migrations run in the
+background; longer silence is a refusal `QEMU did not answer <command> in 20 s`, a late reply is
+discarded. Events are written to the journal at level `debug` and go by name to a channel
+(`Qmp::events`) that one receiver takes; events from the moment of connection accumulate in it
+until it is taken. `execute_with_fd` sends a descriptor as `SCM_RIGHTS` together with the first
+chunk of the command line.
+
+QMP accepts one client, and this client is the daemon. A machine has a QEMU while the daemon holds
+its QMP (`Shared::running`, a `Live` record with the connection and the pause flag). `attach` asks
+`query-status` (`qmp::paused`: the `running` flag is false), puts the record into the table, takes
+the event channel and sends `StateChanged` with `running` or `paused`. For a running guest `attach`
+deletes `state.sav` if it exists: the guest has moved ahead of it, a `warn` line. `Shared::follow`
+changes the pause flag on the events `STOP` and `RESUME` and sends `StateChanged` only when it
+changed. The closing of the connection on the QEMU side (`Qmp::closed`) removes the machine from
+the table and sends `StateChanged` with `Shared::at_rest`: `saved` if `state.sav` exists,
+otherwise `stopped`. Commands that were waiting for a reply get `QEMU closed the monitor` on a
+break. Both the end of the stream and any read error count as the end of the connection. A
+connection reset (`ConnectionReset`, which is how QEMU leaves on `quit`) is written to the journal
+at level `debug`, another read error as a warning.
+
+`Shutdown` is `system_powerdown`, a press of the ACPI power button: whether to shut down is decided
+by the guest. `PowerOff` is `quit`: QEMU exits and may close the monitor before the reply, so the
+daemon does not return the reply error. The machine becomes stopped on the QMP break, not on the
+reply to the command.
+
+## Pause, save and restore
+
+`Pause` is `stop`, `Resume` is `cont`; the state is changed not by the replies but by the events
+`STOP` and `RESUME`. `Resume` holds the machine lock and before `cont` deletes `state.sav` and
+`screen.png` if they exist: this is the state of a machine whose QEMU did not exit after
+`SaveState`, and the guest would move ahead of it; `state.sav` was not deleted - a refusal, the
+guest stands. `SaveState` also holds the machine lock.
+
+The state of a machine is saved by a QEMU migration into a file (`SaveState`):
+
+1. `stop`: the guest freezes, memory pages no longer change.
+2. `screendump` into `screen.png` (`Dirs::screenshot`), format `png`: the screen as the guest left
+   it, for the "Огляд" page of the saved machine. A refusal is written to the journal, the save
+   goes on without a snapshot.
+3. `migrate-set-capabilities` with `mapped-ram` (`set_mapped_ram`): every page has its own place in
+   the file, the file is not larger than the guest memory, a page written again is not duplicated.
+   Enabled on both sides.
+4. `migrate` with the channel `file_channel`: `transport: file`, the path in the field `filename`,
+   not in a URI, so a comma or space in the path means nothing. `state.sav.part` is written.
+5. `wait_migration`: `query-migrate` every `MIGRATION_POLL` (200 ms) until `completed`
+   (`qmp::migration`); `failed` and `cancelled` are a refusal with the `error-desc` of QEMU.
+6. `state.sav.part` is renamed to `state.sav`: an unfinished file is not taken for a saved machine.
+7. `quit`; the QMP break sends `StateChanged` with `saved`.
+
+A refusal at steps 3-6 deletes `.part` and `screen.png` and returns `cont` to a guest that was
+running before the save. Between steps 1 and 7 the window sees the machine as `paused`.
+`MachineScreenshot` returns `screen.png` as is; no snapshot - an empty array.
+
+`Start` of a machine with `state.sav` starts QEMU with `-incoming defer`, after the QMP connection
+`load_state`: `mapped-ram`, `migrate-incoming` from `state.sav` with the same `file_channel`,
+`wait_migration`. The state carries the stop with which `SaveState` began, and the loaded guest
+stands. Before `cont`, `state.sav` and `screen.png` are deleted: the guest will move ahead, and the
+disk with it, and loading the same state again would return the guest memory to a disk that is
+already different. `state.sav` was not deleted - the units are stopped, a refusal; the guest did
+not run, the state is intact. Then `cont`: a started machine runs even if it was saved paused; a
+`cont` refusal is a `warn` line, the machine stays paused. The state did not load - the unit is
+stopped, `state.sav` stays; `DiscardState` deletes it together with `screen.png`, and the next
+`Start` boots the guest anew.
+
+The devices of the machine do not change between save and restore: the QEMU command line is a pure
+function of `machine.toml` and the host, and `UpdateMachine` for `saved` accepts no hardware, no
+numbers, no disks and no changes in drives. swtpm at `Start` is started anew on the same directory
+`tpm/` (section "swtpm"). A state saved under KVM does not load without KVM: the processor there
+is different (`host` against `max`).
+
+`Manager::reattach` at daemon start, before the object is exposed: for every machine that has a
+`qmp.sock`, the daemon tries to connect, `TAKE_OVER_TIMEOUT` (2 s) per machine. QEMU answered - the
+machine is taken over (`Shared::take_over`: the switches of its internal networks and `attach`);
+not - the machine is considered stopped, and its QEMU, if it is nevertheless running, is taken over
+by the next `Start`.
+
+`DeleteMachine` holds the machine lock and refuses while its QEMU unit is active
+(`not_running_unheld`, like `DiscardState`). It deletes the directory `~/.qvirt/machines/<uuid>/`
+whole, together with its own disks, and after it, if it exists, `$XDG_RUNTIME_DIR/qvirt/<uuid>/`
+with the leftover socket, and sends `MachinesChanged`. Images given to the machine lie outside the
+directory and stay.
+`CreateMachine` holds the lock `Shared::creating` from the name check to the end: two creations
+with one name do not both pass.
+Methods that read a machine from disk (`MachineDetails`, `MachineStorage`, `UpdateMachine`,
+`SetGroup`, `Log`, `DeleteMachine`, `Start`) first parse the uuid as a UUID (`Manager::load`), so
+the path does not leave the machines directory.
+
+### One request per machine
+
+`Start`, `SaveState`, `Resume`, `UpdateMachine`, `DiscardState` and `DeleteMachine` hold the machine
+lock (`Shared::hold`: a `tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call.
+The lock is taken without waiting: a second such call to the same machine while the first runs gets
+a refusal `the machine is busy with another request`. Other machines are not affected by the lock.
+
+A QEMU unit that is active although the daemon does not hold the machine (`reattach` did not wait
+for its QMP) is taken over by `Start`. `UpdateMachine` of a machine without QMP, `DiscardState` and
+`DeleteMachine` refuse with such a unit (`Shared::not_running_unheld`: the unit did not go within
+`UNIT_END_TIMEOUT`): what is done to a stopped machine is not done under a running one.
+
+## Group, details, journal
+
+| Method | How |
+|---|---|
+| `SetGroup` (`Manager::set_group`) | the lock `Shared::creating`, as in `UpdateMachine`: a later write does not overwrite an earlier one; `Manager::load`, the name through `group::normalize`. The same group - a reply without a write and without a signal; otherwise `Dirs::save`, the `info` line `machine <name> moved to group '<group>'`, `MachinesChanged`. The state of the machine is not checked |
+| `MachineDetails` (`Manager::machine_details`) | fields from `machine.toml`; the volume and the used space of the first disk are `virtual-size` and `actual-size` from `qemu-img info -U -f <format> --output=json <image>` (`disk_sizes`). `-U` reads a disk held by a running QEMU; `-f` is the format from `machine.toml`: a raw disk is written by the guest, and a header it wrote there is not read as an image header. No `qemu-img`, it ended with an error or gave non-JSON - both numbers are 0, no refusal; for a machine without disks also 0. `iso` is the image of the first drive |
+| `MachineStorage` (`Manager::machine_storage`) | `Manager::load`; one `DiskInfo::of` per disk with `disk_sizes` of its image and one `CdInfo::of` per drive |
+| `Log` (`Manager::log`) | `journalctl --user --unit qvirt-<uuid>.service --lines <N> --output short-iso --no-pager --quiet`, `journalctl` from `PATH`; stdout is cut into lines. `--quiet` removes the line `-- No entries --`: an empty journal is an empty list |
+
+## Screen handover
+
+### Daemon: `OpenDisplay`
+
+`Manager::open_display`:
+
+1. A Unix socket pair.
+2. QMP `getfd` with one end (`SCM_RIGHTS`) under the name `qvirt-display-<n>`; the counter `next_fd`
+   separates simultaneous openings.
+3. QMP `add_client` with `protocol` = `@dbus-display` and the same `fdname`: QEMU serves a display
+   client on this end.
+4. The other end goes to the caller as `h`.
+
+After that the daemon takes no part in the display protocol.
+
+### Client: `qvirt_lib::display`
+
+`Display::connect` (inside the Tokio runtime), the protocol is `ui/dbus-display1.xml` of QEMU:
+
+1. A p2p connection over the received socket, without a bus: QEMU is the server, the client
+   addresses objects by path. The destination `org.qemu` addresses nothing in the proxy. Properties
+   are not cached (`CacheProperties::No`).
+2. `/org/qemu/Display1/VM`, the property `ConsoleIDs`; a console is
+   `/org/qemu/Display1/Console_<id>`, the first one with `Type` = `Graphic` is taken. None - the
+   error `the machine has no graphical console`.
+3. On the console path - the proxies `org.qemu.Display1.Keyboard` and `org.qemu.Display1.Mouse`.
+4. The listener: its own socket pair. On its own end a p2p connection is built (QEMU is the server
+   again) that serves `org.qemu.Display1.Listener` at `/org/qemu/Display1/Listener`
+   (`LISTENER_PATH`); the other end goes to `Console.RegisterListener`. The building of its own end
+   is started before the call: QEMU first answers `RegisterListener` and only then starts the
+   handshake.
+
+| Listener member | What it does |
+|---|---|
+| `Scanout` | replaces the whole frame |
+| `Update` | draws a rectangle of the frame |
+| `ScanoutDMABUF`, `UpdateDMABUF`, `Disable`, `MouseSet`, `CursorDefine` | nothing; provided so that the call does not end in an error on the QEMU side |
+| property `Interfaces` | an empty list: neither shared memory nor DMA-BUF, frames arrive as pixels in `Scanout` and `Update` |
+
+An `Update` that does not fit in the frame means that QEMU changed the screen size without
+`Scanout`: on a surface change QEMU only remembers it, and sends a full frame only when the update
+covers the whole screen. The VGA text mode (SeaBIOS) arrives line by line and never as a full
+frame. Then the listener asks the console for the properties `Width` and `Height` (`ConsoleProxy`),
+at a different size calls `Framebuffer::resize` and draws the rectangle once more. A frame not
+drawn (unknown format, too few bytes, a rectangle outside the frame even at the console size, the
+console did not answer) is a warning in the journal, the frame stays as it was.
+
+| `Display` | What |
+|---|---|
+| `send(Input)` | puts input in a queue; input arrives in the order of sending; `MouseMove` is clamped to the frame, without a frame it is dropped |
+| `size()` | the size of the guest screen in pixels |
+| `take_frame()` | a copy of the frame `Frame` (width, height, RGBA) if it changed since the last call |
+
+The queue is handled by a separate task: `KeyPress`/`KeyRelease` -> `Keyboard.Press`/`Release`,
+`MouseMove` -> `Mouse.SetAbsPosition`, `ButtonPress`/`ButtonRelease` -> `Mouse.Press`/`Release`.
+A QEMU refusal is written at level `debug`, the next input goes on. Dropping the `Display` closes
+both connections.
+
+Buttons are the `InputButton` numbers of QEMU (`display::button`):
+
+| Constant | Number |
+|---|---|
+| `LEFT` | 0 |
+| `MIDDLE` | 1 |
+| `RIGHT` | 2 |
+| `WHEEL_UP` | 3 |
+| `WHEEL_DOWN` | 4 |
+
+### Frame: `qvirt_lib::framebuffer`
+
+Without a toolkit and D-Bus: one buffer for all interfaces. It accepts five pixman formats: QEMU
+sends the format of the guest itself when it shares video memory with it, and an old system in 16
+or 24 bits gives a non-32-bit frame. The output is RGBA with alpha `0xff`, rows without alignment.
+
+| Constant | Code | Format |
+|---|---|---|
+| `PIXMAN_X8R8G8B8` | `0x20020888` | the word `0xXXRRGGBB` in native byte order, 4 bytes |
+| `PIXMAN_A8R8G8B8` | `0x20028888` | the same, alpha ignored, 4 bytes |
+| `PIXMAN_R8G8B8` | `0x18020888` | `0xRRGGBB`, 3 bytes per pixel |
+| `PIXMAN_R5G6B5` | `0x10020565` | the word `RRRRRGGGGGGBBBBB`, 2 bytes |
+| `PIXMAN_X1R5G5B5` | `0x10020555` | the word `XRRRRRGGGGGBBBBB`, 2 bytes |
+
+Short channels are widened to eight bits by repeating the high bits into the low ones (`widen`): the
+full scale stays full. `Framebuffer::resize` gives the frame a new size: the part shared with the
+previous frame stays, the rest is black.
+
+| Error | When |
+|---|---|
+| `Error::Format` | a pixman format not among the five above |
+| `Error::Short` | less data than the height and the row stride require, or the stride is smaller than the row |
+| `Error::OutOfFrame` | the `Update` rectangle goes outside the frame or has a negative number in its coordinates and size |
+
+On an error the buffer does not change.
+
+## The screen in the WMDE window
+
+The screen of a machine is `Console` in `frontends/wmde/src/console.rs`: a `Display` behind an
+`Arc`, the last frame, the flag of the pointer over the frame and the set of keys the guest saw
+pressed and not yet released (`held`). Dropping the `Console` closes the display connection.
+
+### Where the screen is: `Screen`
+
+`App::screen` in `frontends/wmde/src/main.rs` is the screen of the selected machine:
+
+| Variant | What |
+|---|---|
+| `Closed` | the display is not open |
+| `Opening(uuid)` | `OpenDisplay` and `Display::connect` are in progress for this machine |
+| `Embedded(Console)` | the embedded screen of the "Екран" page |
+| `Detached(window::Id)` | the screen in its own window; its `Console` lies in `App::windows` |
+
+`App::sync_screen` brings the screen in line with the selection, the page and the machine state. It
+is called by a machine change, a page change, every list re-read, the closing of the screen window
+of the selected machine and the closing of the error dialog.
+
+1. No machine selected - the embedded screen is closed.
+2. The selected machine has its own screen window - `Detached` with this window.
+3. The embedded screen or the opening already belongs to this machine, and it is running - nothing
+   changes. Leaving for another page therefore does not close the embedded screen.
+4. Otherwise the embedded screen is closed, and for a running machine with the "Екран" page open an
+   opening starts: `Opening`, then `OpenDisplay` and `Display::connect`, the reply is
+   `DisplayOpened`.
+
+`DisplayOpened` for a machine that is no longer awaited is dropped together with the connection. An
+opening error is an error dialog; if this machine is still awaited, the screen is `Closed`, and the
+closing of the dialog starts the opening anew.
+
+### Detaching and returning
+
+"Відкріпити" (`App::detach`) returns the keyboard to the window, moves the `Console` of the embedded
+screen into a new window `CONSOLE_WINDOW` titled with the machine name and sets `Detached`. The
+display connection is the same, there is no new `OpenDisplay`. The embedded screen is not opened
+for a machine that already has a window, so a machine has one screen window.
+
+The screen window releases the keys held in the guest (`Console::release_keys`) when it loses focus
+and when it closes: by the cross, by the "Повернути" button (`Message::Attach` closes the window) or
+because the machine stopped running (`App::close_stopped_windows`). A closed window of the selected
+machine (`Detached`) returns the `Console` to the embedded screen on the same connection if the
+machine is running and the "Екран" page is open; otherwise the screen is `Closed`; then
+`sync_screen`. A closed window of another machine closes its connection.
+
+### Frame and input
+
+| What | How |
+|---|---|
+| Frames | the timer `FRAME_INTERVAL` (33 ms) runs while there is an embedded screen or at least one screen window; `Console::refresh` takes `take_frame` and builds `image::Handle::from_rgba`. The previous frame of the same size stays in `Console::previous`; a frame of another size resets it |
+| Layers | the screen and the thumbnail of the "Огляд" page draw `Console::layers` as a stack (`layered`, `Stack`): the previous frame below, the new one above, both of one size. The wgpu renderer puts an image larger than 2 MiB (`MAX_SYNC_SIZE` in `iced/wgpu/src/image/cache.rs` of libcosmic WMDE) into video memory with a background thread and draws nothing in its place until the load ends; the guest frame is larger, and without the lower layer the screen would go dark on every picture change. `image::allocate` does not suit this: the allocation goes into the renderer of the first window, and the screen window has its own renderer |
+| Drives | the timer `ACTIVITY_INTERVAL` (250 ms) runs together with the frame timer; `App::read_activity` asks `DriveActivity` of the machine of every open screen (`App::consoles`: the embedded one and the windows), while the previous question of this screen is unanswered there is no new one (`Console::drives_pending`). The reply goes to `Console::drives` through `console::drives_after`: a drive is busy if its `reads` or `writes` moved since the last reading; a drive that was absent in the last reading, including the first one, is not busy. A refusal clears `drives` and is written to the window journal at level `debug` |
+| Scale | `frame` in `frontends/wmde/src/view.rs`: inside `responsive` the scale is the smaller of the ratios of the sides of the place and of the frame, the picture is centered, proportions are kept; before the first frame - `waiting-screen` |
+| Pointer | a `mouse_area` on the picture; the position is divided by the scale and goes as `MouseMove` in frame pixels. For the embedded screen - without a keyboard grab |
+| Mouse buttons | the subscription `event::listen_with` with the `window::Id` of the window; the left, middle and right buttons reach the guest, and only while the pointer is over the picture (`Console::pointer_inside`: set by every movement over the picture, cleared by the exit from `mouse_area`; there is no `on_enter` entry - a movement that brings the pointer in would publish only an entry without a position, and a click right after it would land where the guest pointer was before). For the embedded screen - without a keyboard grab |
+| Wheel | `on_scroll` of `mouse_area`; in lines - the rounded absolute value of `y`, at least one click, in pixels - one click per event; `y > 0` is `WHEEL_UP`, otherwise `WHEEL_DOWN`; a click is a press and a release |
+| Keys | the same subscription, `KeyPressed` and `KeyReleased` with the physical key. The screen window gives the guest every key that reaches it; the embedded screen - only while the keyboard is grabbed. A key without a code is dropped |
+| "Ctrl+Alt+Del" | `Console::ctrl_alt_del`: presses of `ControlLeft`, `AltLeft`, `Delete`, then releases in reverse order; the button is under the embedded screen and in the page while the screen is detached |
+
+### Keyboard grab
+
+The embedded screen receives keys only after the grab (`App::captured`).
+
+- A click on the frame (`on_press` of `mouse_area`, `Message::Capture`) grabs the keyboard; the
+  click itself also goes to the guest. While the keyboard is grabbed, `core.set_keyboard_nav(false)`:
+  the libcosmic navigation keys (Tab, Shift+Tab, Escape, F11, Ctrl+F) are not taken by the window,
+  and the hint under the screen is `screen-hint-captured`.
+- The keyboard is returned by `App::release_keyboard`: it is called by a right Ctrl press, the main
+  window losing focus (`window::Event::Unfocused`), a page change, a machine change, the closing of
+  the embedded screen and "Відкріпити". It releases everything from `held` in the guest
+  (`Console::release_keys`) and turns `keyboard_nav` back on.
+- The right Ctrl never goes from the embedded screen to the guest: with the keyboard grabbed its
+  press returns the keyboard to the window, the release is dropped.
+
+## Key layout
+
+The guest gets the physical key, not the symbol: the layout is applied by the guest. The window
+takes the iced physical key code (`key::Physical::Code`), its `Debug` is the name by W3C UI Events
+(`KeyboardEvent.code`). `keymap::qnum` in `qvirt-lib/src/keymap.rs` translates the name into the
+QEMU number `qnum`: an AT set 1 scan code, the prefix `0xE0` folded into the high bit (`0xE0xx` ->
+`0x80 | (xx & 0x7f)`). The winit names `SuperLeft` and `SuperRight` are reduced to the W3C
+`MetaLeft` and `MetaRight` in `qnum` itself. For a key without a number `qnum` gives `None`, the
+window writes `debug` and sends nothing.
+
+`TABLE` lies in `qvirt-lib/src/keymap_table.rs` and is included in `keymap.rs` through `include!`.
+The file is written by the script `qvirt-lib/keymap.py` from `data/keymaps.csv` of keycodemapdb
+(columns `HTML code` and `AT set1 keycode`) by the rule above, sorted by name for binary search:
+
+```bash
+curl -s https://gitlab.com/keycodemap/keycodemapdb/-/raw/master/data/keymaps.csv \
+    | python3 -I qvirt-lib/keymap.py > qvirt-lib/src/keymap_table.rs
+```
