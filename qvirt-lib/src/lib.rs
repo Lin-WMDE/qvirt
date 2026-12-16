@@ -304,6 +304,10 @@ pub trait Manager {
     /// A reading of a running machine's load, see [`stats`].
     fn machine_stats(&self, uuid: &str) -> zbus::Result<stats::MachineStats>;
 
+    /// The requests each drive of a running or paused machine served, see
+    /// [`stats::DriveActivity`]: the disk, the CD drive and the drivers drive if it has one.
+    fn drive_activity(&self, uuid: &str) -> zbus::Result<Vec<stats::DriveActivity>>;
+
     /// Creates a machine for the template `os` (see [`template`]) and returns its uuid; the
     /// options override the template.
     fn create_machine(&self, name: &str, os: &str, options: CreateOptions) -> zbus::Result<String>;

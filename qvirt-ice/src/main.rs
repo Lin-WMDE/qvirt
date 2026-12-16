@@ -31,7 +31,7 @@ use cosmic::widget::segmented_button;
 
 use qvirt_lib::display::Display;
 use qvirt_lib::template::{self, TEMPLATES};
-use qvirt_lib::stats::MachineStats;
+use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
 use crate::console::Console;
@@ -57,6 +57,8 @@ const CONSOLE_WINDOW: WindowPreset =
 
 /// How often a screen takes a new frame: at most about 30 times a second.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+/// How often an open screen asks what the machine's drives did, for their lights.
+const ACTIVITY_INTERVAL: Duration = Duration::from_millis(250);
 /// How much of a machine's journal the Log section shows.
 const LOG_LINES: u32 = 200;
 
@@ -124,6 +126,9 @@ pub enum Message {
     RefreshLog,
     /// Time for the next reading of the load the Overview shows.
     LoadTick,
+    /// Time for open screens to ask what their machines' drives did.
+    ActivityTick,
+    Activity(String, Result<Vec<DriveActivity>, String>),
     Stats(String, Result<MachineStats, String>),
     /// What the guest agent of the machine whose load is read said.
     Guest(String, Result<GuestInfo, String>),
@@ -555,6 +560,36 @@ impl App {
             Screen::Embedded(console) => Some(console.as_mut()),
             _ => None,
         }
+    }
+
+    /// Every open screen: the embedded one and those in windows of their own.
+    fn consoles(&mut self) -> impl Iterator<Item = &mut Console> {
+        let embedded = match &mut self.screen {
+            Screen::Embedded(console) => Some(console.as_mut()),
+            _ => None,
+        };
+        self.windows.values_mut().chain(embedded)
+    }
+
+    /// Asks the daemon what the drives of every open screen's machine did; a screen whose last
+    /// question has no answer yet is skipped.
+    fn read_activity(&mut self) -> Task<Message> {
+        let Some(manager) = self.manager.clone() else {
+            return Task::none();
+        };
+        let tasks: Vec<_> = self
+            .consoles()
+            .filter(|console| !console.drives_pending)
+            .map(|console| {
+                console.drives_pending = true;
+                let (manager, uuid) = (manager.clone(), console.uuid.clone());
+                cosmic::task::future(async move {
+                    let activity = manager.drive_activity(&uuid).await.map_err(|error| describe(&error));
+                    Message::Activity(uuid, activity)
+                })
+            })
+            .collect();
+        Task::batch(tasks)
     }
 
     fn embedded(&mut self) -> Option<&mut Console> {
@@ -1005,6 +1040,20 @@ impl App {
                 }
             }
 
+            Message::ActivityTick => return self.read_activity(),
+            Message::Activity(uuid, activity) => {
+                for console in self.consoles().filter(|console| console.uuid == uuid) {
+                    console.drives_pending = false;
+                    console.drives = match &activity {
+                        Ok(readings) => console::drives_after(&console.drives, readings.clone()),
+                        // A machine that just stopped has no drives to light.
+                        Err(_) => Vec::new(),
+                    };
+                }
+                if let Err(error) = activity {
+                    tracing::debug!("no drive activity of {uuid}: {error}");
+                }
+            }
             Message::Tick => {
                 self.windows.values_mut().for_each(Console::refresh);
                 if let Some(console) = self.embedded() {
@@ -1223,6 +1272,7 @@ impl cosmic::Application for App {
         ];
         if !self.windows.is_empty() || matches!(self.screen, Screen::Embedded(_)) {
             subscriptions.push(cosmic::iced::time::every(FRAME_INTERVAL).map(|_| Message::Tick));
+            subscriptions.push(cosmic::iced::time::every(ACTIVITY_INTERVAL).map(|_| Message::ActivityTick));
         }
         if self.monitor.uuid.is_some() {
             subscriptions.push(cosmic::iced::time::every(monitor::INTERVAL).map(|_| Message::LoadTick));

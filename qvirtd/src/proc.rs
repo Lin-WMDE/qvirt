@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What `/proc` and QMP say about a running QEMU, for `MachineStats`.
+//! What `/proc` and QMP say about a running QEMU, for `MachineStats` and `DriveActivity`.
 
+use qvirt_lib::stats::{DriveActivity, drive};
 use serde_json::Value;
+
+use crate::qemu;
 
 /// Processor time from the text of `/proc/<pid>/stat`, in clock ticks: `utime + stime`.
 ///
@@ -38,6 +41,43 @@ pub fn disk_totals(blockstats: &Value) -> (u64, u64) {
     (total("rd_bytes"), total("wr_bytes"))
 }
 
+/// The requests each of the machine's drives served, from the answer to QMP
+/// `query-blockstats`, the disk first. The disk is known by its node name, which stays; the CD
+/// drives by their device ids, as a changed medium gets a node name of QEMU's choosing. The
+/// firmware's flash and anything else is left out.
+pub fn drive_activity(blockstats: &Value) -> Vec<DriveActivity> {
+    let Some(devices) = blockstats.as_array() else {
+        return Vec::new();
+    };
+    let which = |device: &Value| {
+        let field = |key: &str| device.get(key).and_then(Value::as_str).unwrap_or_default();
+        if field("node-name") == qemu::DISK_NODE {
+            Some(drive::DISK)
+        } else if field("qdev") == qemu::CDROM {
+            Some(drive::CD)
+        } else if field("qdev") == qemu::DRIVERS {
+            Some(drive::DRIVERS)
+        } else {
+            None
+        }
+    };
+    let mut drives: Vec<DriveActivity> = devices
+        .iter()
+        .filter_map(|device| {
+            let stats = device.get("stats");
+            let count = |key: &str| stats.and_then(|stats| stats.get(key)).and_then(Value::as_u64).unwrap_or(0);
+            Some(DriveActivity {
+                drive: which(device)?.to_owned(),
+                reads: count("rd_operations"),
+                writes: count("wr_operations"),
+            })
+        })
+        .collect();
+    let order = [drive::DISK, drive::CD, drive::DRIVERS];
+    drives.sort_by_key(|activity| order.iter().position(|name| *name == activity.drive));
+    drives
+}
+
 /// The monotonic clock in microseconds.
 pub fn monotonic_usec() -> u64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
@@ -56,7 +96,8 @@ pub fn ticks_to_usec(ticks: u64) -> u64 {
 mod tests {
     use serde_json::json;
 
-    use super::{cpu_ticks, disk_totals, resident_bytes};
+    use super::{cpu_ticks, disk_totals, drive_activity, resident_bytes};
+    use qvirt_lib::stats::DriveActivity;
 
     #[test]
     fn processor_time_is_counted_after_the_name() {
@@ -84,5 +125,25 @@ mod tests {
         ]);
         assert_eq!(disk_totals(&answer), (6000, 200));
         assert_eq!(disk_totals(&json!({})), (0, 0));
+    }
+
+    #[test]
+    fn drives_are_told_apart_by_node_name_and_device_id() {
+        let answer = json!([
+            {"device": "", "qdev": "drivers", "node-name": "drivers-medium", "stats": {"rd_operations": 7, "wr_operations": 0}},
+            {"device": "", "qdev": "/machine/system.flash0", "node-name": "fw-code", "stats": {"rd_operations": 90, "wr_operations": 0}},
+            // A medium put in on the fly has a node name of QEMU's own.
+            {"device": "", "qdev": "cdrom", "node-name": "#block512", "stats": {"rd_operations": 30, "wr_operations": 0}},
+            {"device": "", "qdev": "/machine/peripheral-anon/device[1]/virtio-backend", "node-name": "disk", "stats": {"rd_operations": 1200, "wr_operations": 340}}
+        ]);
+        let activity = |drive: &str, reads, writes| DriveActivity { drive: drive.to_owned(), reads, writes };
+        assert_eq!(
+            drive_activity(&answer),
+            vec![activity("disk", 1200, 340), activity("cd", 30, 0), activity("drivers", 7, 0)]
+        );
+        // An empty CD drive has no node and still counts.
+        let empty = json!([{"device": "", "qdev": "cdrom", "stats": {}}]);
+        assert_eq!(drive_activity(&empty), vec![activity("cd", 0, 0)]);
+        assert_eq!(drive_activity(&json!({})), Vec::new());
     }
 }

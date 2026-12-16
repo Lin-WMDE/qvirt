@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qvirt_lib::hardware::{Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
-use qvirt_lib::stats::MachineStats;
+use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::{icons, template};
 use qvirt_lib::{
     CreateOptions, DriversState, DriversStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH,
@@ -546,6 +546,12 @@ impl Manager {
             disk_read_bytes,
             disk_written_bytes,
         })
+    }
+
+    async fn drive_activity(&self, uuid: String) -> fdo::Result<Vec<DriveActivity>> {
+        let qmp = self.shared.qmp(&uuid).await?;
+        let blockstats = qmp.execute("query-blockstats", None).await.map_err(failed)?;
+        Ok(proc::drive_activity(&blockstats))
     }
 
     #[allow(clippy::too_many_lines)] // every kind of change, checked before anything is done

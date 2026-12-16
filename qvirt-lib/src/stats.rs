@@ -22,6 +22,28 @@ pub struct MachineStats {
     pub disk_written_bytes: u64,
 }
 
+/// The names `DriveActivity` gives a machine's drives.
+pub mod drive {
+    /// The machine's disk.
+    pub const DISK: &str = "disk";
+    /// The CD drive with the installation image.
+    pub const CD: &str = "cd";
+    /// The virtio-win drivers drive.
+    pub const DRIVERS: &str = "drivers";
+}
+
+/// What one drive of a running machine did since QEMU started, as `DriveActivity` returns it:
+/// `(stt)`. A front end tells activity by a count that moved between two readings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DriveActivity {
+    /// One of [`drive`].
+    pub drive: String,
+    /// Read requests.
+    pub reads: u64,
+    /// Write requests.
+    pub writes: u64,
+}
+
 /// What a front end shows for the time between two readings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Load {

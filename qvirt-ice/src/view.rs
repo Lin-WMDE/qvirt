@@ -14,6 +14,7 @@ use cosmic::widget;
 use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
+use qvirt_lib::stats::drive;
 use qvirt_lib::template;
 use qvirt_lib::{MachineInfo, State};
 
@@ -684,6 +685,7 @@ impl App {
                 // The screen's own tools sit under it, apart from the machine's buttons.
                 let tools = widget::row::with_children(vec![
                     widget::text::caption(hint).width(Length::Fill).into(),
+                    drive_lights(console),
                     widget::button::standard(fl!("ctrl-alt-del"))
                         .on_press(Message::CtrlAltDel)
                         .into(),
@@ -879,7 +881,13 @@ impl App {
                 Message::WindowMinimize(id),
                 Message::WindowMaximize(id),
             ),
-            frame(console, Target::Window(id)),
+            widget::column::with_children(vec![
+                frame(console, Target::Window(id)),
+                // The window's status line: the lights of the machine's drives.
+                widget::container(drive_lights(console))
+                    .padding([cosmic::theme::spacing().space_xxs, cosmic::theme::spacing().space_xs])
+                    .into(),
+            ]),
         )
     }
 }
@@ -950,6 +958,31 @@ fn frame(console: &Console, target: Target) -> Element<'_, Message> {
         widget::container(area).center(Length::Fill).into()
     })
     .into()
+}
+
+/// A light for each drive of the machine, in the order the daemon gives them: its icon in the
+/// accent colour while it serves requests, in the text colour when idle; its name in a tooltip.
+fn drive_lights(console: &Console) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let lights = console.drives.iter().map(|drive| -> Element<'static, Message> {
+        let (icon, name) = match drive.name.as_str() {
+            drive::DISK => ("drive-harddisk-symbolic", fl!("drive-disk")),
+            drive::CD => ("media-optical-symbolic", fl!("drive-cd")),
+            drive::DRIVERS => ("media-optical-symbolic", fl!("drive-drivers")),
+            other => ("drive-harddisk-symbolic", other.to_owned()),
+        };
+        let mut light = widget::icon::from_name(icon).size(LINE_ICON).icon();
+        if drive.busy {
+            light = light.class(cosmic::theme::Svg::custom(|theme| widget::svg::Style {
+                color: Some(theme.cosmic().accent_color().into()),
+            }));
+        }
+        widget::tooltip(light, widget::text::body(name), widget::tooltip::Position::Top).into()
+    });
+    widget::row::with_children(lights)
+        .spacing(spacing.space_xxs)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// Pictures one over the other, the first under the rest and giving the size: a guest's frame

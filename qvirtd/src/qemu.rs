@@ -100,7 +100,7 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     }
     let disk = escape(&host.dir.join(DISK).to_string_lossy());
     push(&["-blockdev", &format!("driver=file,node-name=disk-file,filename={disk}")]);
-    push(&["-blockdev", "driver=qcow2,node-name=disk,file=disk-file"]);
+    push(&["-blockdev", &format!("driver=qcow2,node-name={DISK_NODE},file=disk-file")]);
     // On q35 the ide buses are the AHCI ports, on i440FX the PIIX channels: the disk takes the
     // first, the CD drive the second. A virtio disk leaves the drive to the first free port.
     // The drivers drive takes the place after the CD drive.
@@ -188,6 +188,8 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     args
 }
 
+/// The disk's node name, which `query-blockstats` gives for it.
+pub const DISK_NODE: &str = "disk";
 /// The CD drive's id, which QMP's medium commands name.
 pub const CDROM: &str = "cdrom";
 /// The drivers drive's id.
