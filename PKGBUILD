@@ -1,6 +1,6 @@
 # Maintainer: WMDE <https://wmde.fun>
 #
-# Builds QVirt, Softer/qvirt (branch master), for the WMDE package repository.
+# Builds QVirt, Lin-WMDE/qvirt (branch master), for the WMDE package repository.
 #
 # QVirt manages virtual machines on QEMU, without libvirt. One repository, two packages:
 #   qvirt       the daemon qvirtd, which owns every machine, the command line qvirt and the
@@ -17,10 +17,10 @@ pkgname=('qvirt' 'wmde-qvirt')
 pkgver=0.1.0
 pkgrel=1
 arch=('x86_64')
-url="https://github.com/Softer/qvirt"
+url="https://github.com/Lin-WMDE/qvirt"
 license=('GPL-3.0-only')
 makedepends=('rust' 'cargo' 'just' 'git' 'wayland' 'clang' 'lld' 'pkgconf')
-source=("$pkgbase::git+https://github.com/Softer/qvirt.git#branch=master")
+source=("$pkgbase::git+https://github.com/Lin-WMDE/qvirt.git#branch=master")
 sha256sums=('SKIP')
 
 pkgver() {

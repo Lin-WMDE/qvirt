@@ -1,6 +1,6 @@
 # QVirt
 
-A virtual machine manager on QEMU, without libvirt. A separate project, repository `Softer/qvirt`
+A virtual machine manager on QEMU, without libvirt. A separate project, repository `Lin-WMDE/qvirt`
 (branch `master`); there is no upstream, the program is not merged with anything. Packages for WMDE:
 `qvirt` (the daemon `qvirtd` and the `qvirt` command) and `wmde-qvirt` (the window for WMDE on
 libcosmic).

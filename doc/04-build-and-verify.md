@@ -3,7 +3,7 @@
 ## Build
 
 One PKGBUILD yields both packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt')`, source
-`git+https://github.com/Softer/qvirt.git#branch=master`. `build()` runs `just build-release`,
+`git+https://github.com/Lin-WMDE/qvirt.git#branch=master`. `build()` runs `just build-release`,
 `check()` runs `just test`. The packages are built by the WMDE build: it substitutes the local
 QVirt tree and sets `QVIRT_LIBCOSMIC_PATH` to its own libcosmic.
 
