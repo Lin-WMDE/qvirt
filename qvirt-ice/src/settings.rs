@@ -412,13 +412,8 @@ impl SettingsForm {
         match device {
             Device::Drivers => self.hardware.drivers = true,
             Device::Network(_) if self.networks.len() < network::MAX_CARDS => {
-                let taken: Vec<String> = self.networks.iter().map(|card| card.mac.to_ascii_lowercase()).collect();
-                // Of MAX_CARDS + 1 candidates at most MAX_CARDS are taken.
-                let first = self.networks.len();
-                let mac = (first..=first + network::MAX_CARDS)
-                    .map(|index| network::default_mac_for(&self.uuid, index))
-                    .find(|mac| !taken.contains(mac))
-                    .unwrap_or_default();
+                let taken: Vec<String> = self.networks.iter().map(|card| card.mac.clone()).collect();
+                let mac = network::free_mac(&self.uuid, self.networks.len(), &taken);
                 self.networks.push(NetworkFields {
                     mode: Mode::Nat,
                     nic: self.hardware.nic,

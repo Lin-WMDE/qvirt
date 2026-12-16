@@ -308,6 +308,18 @@ pub fn default_mac_for(uuid: &str, index: usize) -> String {
     if index == 0 { default_mac(uuid) } else { default_mac(&format!("{uuid}#{index}")) }
 }
 
+/// A MAC address for a card added at `index`: the first [`default_mac_for`] from `index` on
+/// that none of `taken` is. A card keeps its address when cards before it go, so the plain
+/// default of its new place may be taken.
+#[must_use]
+pub fn free_mac(uuid: &str, index: usize, taken: &[String]) -> String {
+    // Of MAX_CARDS + 1 candidates at most MAX_CARDS are taken.
+    (index..=index + MAX_CARDS)
+        .map(|each| default_mac_for(uuid, each))
+        .find(|mac| !taken.iter().any(|other| other.eq_ignore_ascii_case(mac)))
+        .unwrap_or_default()
+}
+
 /// Checks a machine's cards together: their count, and what two of them cannot share - a forwarded
 /// host port, a tunnel port, a MAC address. Each card's own values are [`Network::check`]'s.
 ///
@@ -446,7 +458,7 @@ impl NetworkInfo {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use super::{Forward, Mode, Network, NetworkInfo, check_cards, default_mac, default_mac_for, guest_address, parse_mac, parse_net, parse_remote, valid_name};
+    use super::{Forward, Mode, Network, NetworkInfo, check_cards, default_mac, default_mac_for, free_mac, guest_address, parse_mac, parse_net, parse_remote, valid_name};
     use crate::hardware::Nic;
 
     #[test]
@@ -536,6 +548,9 @@ mod tests {
         let uuid = "3efd2718-b2ad-4ca2-b80e-43dd5b7deb2d";
         assert_eq!(default_mac_for(uuid, 0), default_mac(uuid));
         assert_ne!(default_mac_for(uuid, 1), default_mac_for(uuid, 2));
+        // The second card went first: the one left has the address of place 1.
+        assert_eq!(free_mac(uuid, 1, &[default_mac_for(uuid, 1).to_uppercase()]), default_mac_for(uuid, 2));
+        assert_eq!(free_mac(uuid, 1, &[default_mac(uuid)]), default_mac_for(uuid, 1));
         let nat = |forward: &str| Network { forwards: vec![Forward::parse(forward).unwrap()], ..Network::default() };
         assert!(check_cards(&[nat("2222:22"), nat("udp:2222:53")], uuid).is_ok());
         assert!(check_cards(&[nat("2222:22"), nat("0.0.0.0:2222:80")], uuid).is_err());

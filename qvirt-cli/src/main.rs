@@ -135,12 +135,15 @@ impl CardEdits {
     }
 
     /// The machine's cards after the edits: a card added, the options on card `--card`, a card
-    /// removed, in that order.
-    fn apply(&self, mut cards: Vec<NetworkInfo>) -> Result<Vec<NetworkInfo>, String> {
+    /// removed, in that order. An added card gets a MAC address no other card of machine `uuid`
+    /// has.
+    fn apply(&self, mut cards: Vec<NetworkInfo>, uuid: &str) -> Result<Vec<NetworkInfo>, String> {
         if self.add {
+            let taken: Vec<String> = cards.iter().map(|card| card.mac.clone()).collect();
             cards.push(NetworkInfo {
                 mode: Mode::Nat.as_str().to_owned(),
                 link: true,
+                mac: network::free_mac(uuid, cards.len(), &taken),
                 ..NetworkInfo::default()
             });
         }
@@ -249,6 +252,10 @@ fn main() -> ExitCode {
 }
 
 fn parse(args: Vec<String>) -> Result<Command, String> {
+    // `--help` after a command is a question, not a machine's name or an option's value.
+    if args.iter().skip(1).any(|arg| arg == "-h" || arg == "--help") {
+        return Ok(Command::Help);
+    }
     let mut args = args.into_iter();
     let Some(word) = args.next() else {
         return Err("no command".into());
@@ -262,6 +269,9 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
         "icons" => Command::Icons,
         "create" => {
             let name = args.next().ok_or("create needs a name")?;
+            if name.starts_with('-') {
+                return Err(format!("create needs a name before its options, not '{name}'"));
+            }
             let (mut os, mut iso, mut options) = (None, None, CreateOptions::default());
             while let Some(option) = args.next() {
                 match option.as_str() {
@@ -538,7 +548,7 @@ async fn execute(command: Command) -> Result<(), String> {
             let uuid = uuid(&manager, &name).await?;
             if !network.is_empty() {
                 let now = manager.machine_networks(&uuid).await.map_err(call)?;
-                changes.networks = Some(network.apply(now)?);
+                changes.networks = Some(network.apply(now, &uuid)?);
             }
             manager.update_machine(&uuid, *changes).await.map_err(call)?;
         }
@@ -770,20 +780,23 @@ mod tests {
 
     #[test]
     fn card_edits_go_onto_the_cards_the_machine_has() {
-        let nat = NetworkInfo { mode: "nat".into(), link: true, ..NetworkInfo::default() };
+        let uuid = "u";
+        // The card left after the first went keeps the address of place 1.
+        let nat = NetworkInfo { mode: "nat".into(), link: true, mac: qvirt_lib::network::default_mac_for(uuid, 1), ..NetworkInfo::default() };
         let now = vec![nat.clone()];
-        // A card added is NAT; --card 2 then changes it; the first stays.
+        // A card added is NAT with an address of its own; --card 2 then changes it; the first stays.
         let edits = CardEdits { add: true, card: Some(2), link: Some(false), ..CardEdits::default() };
-        let after = edits.apply(now.clone()).unwrap();
+        let after = edits.apply(now.clone(), uuid).unwrap();
         assert_eq!(after.len(), 2);
         assert_eq!((after[0].link, after[1].link, after[1].mode.as_str()), (true, false, "nat"));
+        assert_eq!(after[1].mac, qvirt_lib::network::default_mac_for(uuid, 2));
         // --network none takes the card away; --remove-card a numbered one.
         let none = CardEdits { mode: Some("none".into()), ..CardEdits::default() };
-        assert_eq!(none.apply(now.clone()).unwrap(), Vec::new());
+        assert_eq!(none.apply(now.clone(), uuid).unwrap(), Vec::new());
         let removed = CardEdits { remove: Some(2), ..CardEdits::default() };
-        assert!(removed.apply(now.clone()).is_err());
+        assert!(removed.apply(now.clone(), uuid).is_err());
         let missing = CardEdits { card: Some(3), capture: Some(true), ..CardEdits::default() };
-        assert!(missing.apply(now).is_err());
+        assert!(missing.apply(now, uuid).is_err());
     }
 
     #[test]
@@ -828,6 +841,9 @@ mod tests {
     #[test]
     fn bad_input_is_a_usage_error() {
         assert!(parse(words("")).is_err());
+        assert_eq!(parse(words("create --help")), Ok(Command::Help));
+        assert_eq!(parse(words("set alpine --card 2 -h")), Ok(Command::Help));
+        assert!(parse(words("create --os linux")).is_err());
         assert!(parse(words("create a --disk lots")).is_err());
         assert!(parse(words("create a --colour red")).is_err());
         assert!(parse(words("frobnicate")).is_err());

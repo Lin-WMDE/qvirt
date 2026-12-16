@@ -706,7 +706,7 @@ impl Manager {
         if hardware.tpm && !dir.join(machine::TPM_STATE).exists() {
             create_tpm_state(&dir)?;
         }
-        machine.hardware = hardware;
+        let old_nic = std::mem::replace(&mut machine.hardware, hardware).nic;
         if let Some(iso) = iso {
             if let Some(qmp) = &live {
                 let medium = match &iso {
@@ -731,12 +731,7 @@ impl Manager {
         }
         if let Some(infos) = &changes.networks {
             let mut cards = cards_of(infos, &uuid)?;
-            // The machine's own model stays unnamed in a card, so the card follows `[hardware]`.
-            for card in &mut cards {
-                if card.nic == Some(machine.hardware.nic) {
-                    card.nic = None;
-                }
-            }
+            follow_machine_model(&mut cards, old_nic, machine.hardware.nic);
             if cards != machine.networks {
                 if state != State::Stopped {
                     only_live_changes(&machine.networks, &cards).map_err(failed)?;
@@ -1305,6 +1300,17 @@ fn allowed(state: State, changes: &MachineChanges) -> Result<(), &'static str> {
 
 /// The cards `UpdateMachine` was given, as `machine.toml` keeps them, checked one by one and
 /// together.
+/// The machine's own model stays unnamed in a card, so the card follows `[hardware]`. A card
+/// named the model the machine had before this change because it followed it: it follows the
+/// new one, as it would without the card in the change.
+fn follow_machine_model(cards: &mut [Network], before: Nic, now: Nic) {
+    for card in cards {
+        if card.nic == Some(before) || card.nic == Some(now) {
+            card.nic = None;
+        }
+    }
+}
+
 fn cards_of(infos: &[NetworkInfo], uuid: &str) -> fdo::Result<Vec<Network>> {
     let cards = infos
         .iter()
@@ -1521,9 +1527,20 @@ async fn run(program: &Path, args: &[&OsStr]) -> fdo::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use qvirt_lib::hardware::Nic;
+    use qvirt_lib::network::Network;
     use qvirt_lib::{MachineChanges, State};
 
-    use super::allowed;
+    use super::{allowed, follow_machine_model};
+
+    #[test]
+    fn a_card_on_the_machine_model_follows_it_when_it_changes() {
+        let card = |nic| Network { nic, ..Network::default() };
+        let mut cards = [card(Some(Nic::Virtio)), card(Some(Nic::E1000)), card(Some(Nic::Rtl8139))];
+        // --nic e1000 with a card edit: the first followed virtio, the third has its own model.
+        follow_machine_model(&mut cards, Nic::Virtio, Nic::E1000);
+        assert_eq!(cards.map(|card| card.nic), [None, None, Some(Nic::Rtl8139)]);
+    }
 
     #[test]
     fn what_a_machine_takes_in_each_state() {
