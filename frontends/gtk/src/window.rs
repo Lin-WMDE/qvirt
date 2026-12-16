@@ -6,6 +6,7 @@
 
 mod form;
 mod hardware;
+mod import;
 mod overview;
 mod rows;
 mod screens;
@@ -30,6 +31,7 @@ use qvirt_ui::text;
 use crate::daemon;
 use form::FormSlot;
 use hardware::HardwarePage;
+use import::ImportWindow;
 use overview::{Guest, Monitor, OverviewPage};
 use qvirt_ui::settings::{Device, SettingsForm};
 use settings::{Built, SettingsPage};
@@ -118,6 +120,7 @@ impl Model {
 /// The strip's buttons.
 struct Actions {
     new_machine: gtk::Button,
+    import: gtk::Button,
     /// `start` or `resume`, by the state.
     start: gtk::Button,
     start_label: gtk::Label,
@@ -148,6 +151,8 @@ pub struct App {
     /// The New dialog while it is open, the mode it opens in, and the machine it made, to be
     /// selected once the list has it.
     form: FormSlot,
+    /// The Import dialog while it is open.
+    import: RefCell<Option<ImportWindow>>,
     expert_mode: Cell<bool>,
     select_after_list: RefCell<Option<String>>,
     /// New machine in place of the list while there are no machines.
@@ -234,6 +239,7 @@ impl App {
             hardware_page,
             device: Cell::new(Device::Disk(0)),
             form: RefCell::new(None),
+            import: RefCell::new(None),
             expert_mode: Cell::new(false),
             select_after_list: RefCell::new(None),
             empty_new,
@@ -276,6 +282,7 @@ impl App {
         });
 
         self.on_click(&self.actions.new_machine, Self::open_form);
+        self.on_click(&self.actions.import, Self::choose_import);
         self.on_click(&self.empty_new, Self::open_form);
         self.on_click(&self.actions.start, Self::start_or_resume);
         self.on_click(&self.actions.pause, |app| app.act(|manager, uuid| async move { manager.pause(&uuid).await }));
@@ -645,6 +652,7 @@ impl App {
         let model = self.model.borrow();
         let ready = model.manager.is_some() && !model.busy;
         self.actions.new_machine.set_sensitive(model.manager.is_some());
+        self.actions.import.set_sensitive(model.manager.is_some());
         self.empty_new.set_sensitive(model.manager.is_some());
         let state = model.selected_state();
         let allowed = |states: &[State]| ready && state.is_some_and(|state| states.contains(&state));
@@ -680,6 +688,7 @@ fn strip() -> (gtk::Box, Actions) {
     strip.set_margin_end(SPACE_SMALL);
 
     let (new_machine, _) = action("list-add-symbolic", &fl!("new-machine"));
+    let (import, _) = action("document-import-symbolic", &fl!("import"));
     let (start, start_label) = action("media-playback-start-symbolic", &fl!("start"));
     let (pause, _) = action("media-playback-pause-symbolic", &fl!("pause"));
     let (save, _) = action("document-save-symbolic", &fl!("save-state"));
@@ -689,6 +698,7 @@ fn strip() -> (gtk::Box, Actions) {
     let (delete, _) = action("edit-delete-symbolic", &fl!("delete"));
 
     strip.append(&new_machine);
+    strip.append(&import);
     strip.append(&separator());
     for button in [&start, &pause, &save, &shutdown] {
         strip.append(button);
@@ -703,6 +713,7 @@ fn strip() -> (gtk::Box, Actions) {
 
     let actions = Actions {
         new_machine,
+        import,
         start,
         start_label,
         pause,
