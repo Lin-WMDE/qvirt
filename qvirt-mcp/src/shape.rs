@@ -131,6 +131,7 @@ impl Card {
 
 /// One machine in full, as `machine_info` gives it.
 #[derive(Debug, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // the switches of MachineDetails, as the bus carries them
 pub struct Details {
     pub name: String,
     pub uuid: String,
@@ -138,6 +139,8 @@ pub struct Details {
     pub group: String,
     /// The template's id.
     pub os: String,
+    /// `x86_64` or `aarch64`.
+    pub arch: String,
     pub cpus: u32,
     pub memory_mib: u32,
     pub machine_type: String,
@@ -149,6 +152,10 @@ pub struct Details {
     pub tpm: bool,
     pub clock: String,
     pub hyperv: bool,
+    /// The guest agent sets the guest's clock after a restore and a resume.
+    pub sync_time: bool,
+    /// Shutdown asks the guest agent first, before the power button.
+    pub agent_shutdown: bool,
     pub disks: Vec<Disk>,
     pub cd_drives: Vec<Drive>,
     pub networks: Vec<Card>,
@@ -201,6 +208,7 @@ impl Details {
             state: info.state,
             group: info.group,
             os: info.os,
+            arch: details.arch,
             cpus: details.cpus,
             memory_mib: details.memory_mib,
             machine_type: details.machine_type,
@@ -212,6 +220,8 @@ impl Details {
             tpm: details.tpm,
             clock: details.clock,
             hyperv: details.hyperv,
+            sync_time: details.sync_time,
+            agent_shutdown: details.agent_shutdown,
             disks: storage
                 .disks
                 .iter()

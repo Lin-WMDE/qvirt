@@ -86,7 +86,8 @@ the name first, then the uuid, among the machines the assistant sees.
   are the same, with the text of `rmcp`.
 - `screenshot` gives a line - name, state and, from the PNG header (`png_size`), the size in
   pixels - and the image as `image/png`. `click` takes points in those pixels.
-- `machine_info` gives `Details`: the hardware of `MachineDetails`, `disks`, `cd_drives` and
+- `machine_info` gives `Details`: the hardware of `MachineDetails` with `arch` and the guest
+  agent's switches `sync_time` and `agent_shutdown`, `disks`, `cd_drives` and
   `networks` in the order of the daemon (numbered from 1 in the tools), `boot_order` - the names
   `disk1`, `cd1`, `net1` of `Places::order` - and, for a machine with QEMU, `guest`.
 - `guest_exec` asks `GuestExecStatus` after 50 ms, doubling the pause up to 1 s, until
