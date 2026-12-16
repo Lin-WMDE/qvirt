@@ -33,7 +33,6 @@ use cosmic::widget;
 use cosmic::widget::segmented_button;
 
 use qvirt_lib::display::Display;
-use qvirt_lib::template::TEMPLATES;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::Storage;
@@ -149,8 +148,10 @@ pub enum Message {
     FormDisk(String),
     FormMemory(String),
     FormCpus(String),
-    /// A position in `TEMPLATES`.
+    /// A system of the second list, by its position there.
     FormOs(usize),
+    /// An architecture of the first list, by its position there.
+    FormPlatform(usize),
     FormExpert,
     FormHardware(fields::HardwareField),
     SettingsName(String),
@@ -962,8 +963,13 @@ impl App {
                 }
             }
             Message::FormOs(index) => {
-                if let (Some(form), Some(template)) = (self.form.as_mut(), TEMPLATES.get(index)) {
-                    form.set_template(template);
+                if let Some(form) = self.form.as_mut() {
+                    form.set_template_at(index);
+                }
+            }
+            Message::FormPlatform(index) => {
+                if let Some(form) = self.form.as_mut() {
+                    form.set_platform(index);
                 }
             }
             Message::FormExpert => {

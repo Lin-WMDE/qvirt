@@ -4,7 +4,6 @@
 //! window draws them with, from the icon theme.
 
 use cosmic::widget::icon;
-use qvirt_lib::template::TEMPLATES;
 
 pub use qvirt_ui::names::*;
 
@@ -24,12 +23,4 @@ pub fn has_icon(name: &str) -> bool {
 pub fn machine_icon_handle(name: &str) -> icon::Handle {
     let found = [name, "computer", "computer-symbolic"].into_iter().find(|each| has_icon(each)).unwrap_or(name);
     icon_handle(found)
-}
-
-/// Every template's icon, in the order of `TEMPLATES`, for the same dropdown.
-pub fn template_icons() -> Vec<icon::Handle> {
-    TEMPLATES
-        .iter()
-        .map(|template| icon::from_name(template.icon).prefer_svg(true).size(16).handle())
-        .collect()
 }

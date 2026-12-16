@@ -273,5 +273,5 @@ Who applies `detect` and `detect_image`:
 | Who | How |
 |---|---|
 | `qvirt create` without `--os` | the label of the given ISO, then the name of the `--image`; if neither says - `FALLBACK` |
-| the "Нова віртуальна машина" window | the "Образ" field takes an ISO or a system image: an ISO by its label, any other file as a system image by its name; a known one switches the system in the list and fills in the numbers and hardware of the template, an unknown one leaves the choice as it was |
+| the "Нова віртуальна машина" window | the "Образ" field takes an ISO or a system image: an ISO by its label, any other file as a system image by its name; a known one switches the architecture and the system in the list and fills in the numbers and hardware of the template, an unknown one leaves the choice as it was |
 | the daemon | does not apply it: `CreateMachine` takes `os` from the call as is |

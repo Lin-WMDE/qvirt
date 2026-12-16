@@ -11,14 +11,22 @@ use qvirt_lib::template::{Family, TEMPLATES, Template};
 
 use crate::fl;
 
-/// A template's name: the system's own, or what the generic ones stand for, and the edition's
-/// bits when it is a 32-bit one, or the processor when it is an ARM one.
-pub fn template(template: &Template) -> String {
-    let name = match (template.name, template.family) {
+/// A template's own name: the system's, or what the generic ones stand for, without the bits or
+/// the processor - as the New dialog lists the systems of the architecture chosen above them.
+#[must_use]
+pub fn template_short(template: &Template) -> String {
+    match (template.name, template.family) {
         (Some(name), _) => name.to_owned(),
         (None, Family::Linux) => fl!("os-other-linux"),
         (None, Family::Windows | Family::Other | Family::Board) => fl!("os-other"),
-    };
+    }
+}
+
+/// A template's name: the system's own, or what the generic ones stand for, and the edition's
+/// bits when it is a 32-bit one, or the processor when it is an ARM one.
+#[must_use]
+pub fn template(template: &Template) -> String {
+    let name = template_short(template);
     if template.bits32 {
         fl!("os-32-bit", name = name)
     } else if template.hardware.arch == Arch::Aarch64 && template.hardware.board == Board::Generic {

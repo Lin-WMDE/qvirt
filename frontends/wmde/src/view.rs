@@ -978,9 +978,13 @@ impl App {
                 .align_y(Alignment::Center),
             ))
             .add(widget::settings::item(
+                fl!("field-arch"),
+                widget::dropdown(&form.platform_labels, form.platform_index(), Message::FormPlatform),
+            ))
+            .add(widget::settings::item(
                 fl!("field-os"),
                 widget::dropdown(&form.os_labels, form.template_index(), Message::FormOs)
-                    .icons(Cow::Borrowed(&form.os_icons)),
+                    .icons(Cow::Borrowed(form.os_icons())),
             ))
             .add(widget::settings::item(
                 fl!("field-group"),

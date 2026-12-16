@@ -918,7 +918,8 @@ Basic mode:
 |---|---|---|
 | `field-name` | "Назва" | empty |
 | `field-image` | "Образ" | `no-iso`; the button `choose-iso` opens a modal file chooser dialog with the title `choose-system-image-title`, the field shows the file name. An ISO 9660 file goes as `iso`, any other as `image` (`Form::set_image`) |
-| `field-os` | "Операційна система" | a dropdown of all `TEMPLATES` in their order, each row with a 16 px template icon; the initial choice is `FALLBACK` (`linux`, "Інший Linux") |
+| `field-arch` | "Архітектура" | a dropdown of the architectures that have templates (`qvirt_ui::create::platforms`): "x86-64", `platform-x86-32` "x86 (32-біт)" (the 32-bit editions, `Template::bits32`), "ARM 64" (the ARM templates and the boards); it follows the system, initially "x86-64" |
+| `field-os` | "Операційна система" | a dropdown of the templates of the architecture chosen (`Form::os_templates`), in the order of `TEMPLATES`, by their short names (`names::template_short`, without "(32-біт)" and "(ARM 64)"), each row with a 16 px template icon; the initial choice is `FALLBACK` (`linux`, "Інший Linux"). Another architecture takes the system's namesake in it (Debian for Debian), else its generic Linux (`linux`, `linux-arm64`), else its first system (`Form::set_platform`) |
 | `field-group` | "Група" | the group of the selected machine; hint `no-group` |
 
 Under the fields are two `text::caption` rows: `template-summary` (the memory, processors and
