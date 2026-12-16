@@ -431,8 +431,13 @@ pub fn resolve_alias(help: &str, alias: &str) -> Option<String> {
     })
 }
 
-/// Whether this user can open `/dev/kvm` for reading and writing.
+/// Whether this user can open `/dev/kvm` for reading and writing, and the daemon may use it:
+/// `QVIRT_NO_KVM` in its environment keeps every machine under TCG, for a host where KVM is not
+/// to be trusted, such as a virtual machine with nested virtualization.
 pub fn kvm_usable() -> bool {
+    if !kvm_allowed(std::env::var_os("QVIRT_NO_KVM").as_deref()) {
+        return false;
+    }
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -440,9 +445,25 @@ pub fn kvm_usable() -> bool {
         .is_ok()
 }
 
+/// Whether the daemon may use KVM with `QVIRT_NO_KVM` set to `value`: not when it is set to
+/// anything but empty or `0`.
+fn kvm_allowed(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|value| value.is_empty() || value == "0")
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn qvirt_no_kvm_keeps_the_machines_under_tcg() {
+        use std::ffi::OsStr;
+        assert!(super::kvm_allowed(None));
+        assert!(super::kvm_allowed(Some(OsStr::new(""))));
+        assert!(super::kvm_allowed(Some(OsStr::new("0"))));
+        assert!(!super::kvm_allowed(Some(OsStr::new("1"))));
+        assert!(!super::kvm_allowed(Some(OsStr::new("yes"))));
+    }
 
     use qvirt_lib::hardware::DiskBus;
     use qvirt_lib::storage::{Cd, Disk, Format};

@@ -164,7 +164,10 @@ the arrays of tables `[[disk]]`, `[[cd]]`, `[[network]]`, then the tables `[hard
 `[network]`, `[firmware]`; inside each group - in the order of the `Machine` fields.
 
 `Dirs::save` writes `machine.toml` whole: a new file `.machine.toml.new` in the machine directory
-is renamed over the old one, a write failure leaves the previous file.
+is renamed over the old one, a write failure leaves the previous file. The new file is synced to
+the disk before the rename, the machine directory and `machines/` after it: a power cut of a
+virtual machine on btrfs left an empty `machine.toml`, or none, when the rename was on the disk
+before the data.
 
 ## Groups
 

@@ -197,7 +197,13 @@ the machine directory, the path of `qmp.sock`, KVM). Values in option lists are 
 `qemu::escape`: a comma is doubled. The emulator is `qemu-system-<arch>` (`qemu::binary`) by the
 machine's `arch`. KVM (`Host::kvm`) is on only for a guest of the host's own architecture
 (`std::env::consts::ARCH`) whose user opens `/dev/kvm`; an ARM machine on an x86 host runs under
-TCG. An ARM machine (`Hardware::arch` = `aarch64`, machine `virt`) differs where the table says;
+TCG. `QVIRT_NO_KVM` in the daemon's environment, set to anything but empty or `0`, keeps every
+machine under TCG (`qemu::kvm_usable`): for a host where KVM is not to be trusted, such as a
+virtual machine with nested virtualization, where a QEMU under KVM took the whole virtual
+machine down. The daemon is a unit of the user's manager, so the variable goes into a drop-in,
+`~/.config/systemd/user/qvirtd.service.d/no-kvm.conf` with `[Service]` and
+`Environment=QVIRT_NO_KVM=1`, then `systemctl --user daemon-reload` and a restart of
+`qvirtd.service`. An ARM machine (`Hardware::arch` = `aarch64`, machine `virt`) differs where the table says;
 an x86 machine's command line is the same as before there was ARM.
 
 | Arguments | What |
