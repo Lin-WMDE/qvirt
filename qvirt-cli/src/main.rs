@@ -25,7 +25,8 @@ Commands:
               [--drivers|--no-drivers]
                   a new machine from a template (see templates); without --os the
                   template the ISO's label names, or linux. The rest overrides the template
-  templates       the templates of guest systems and what they give a machine
+  templates       the templates of guest systems and what they give a machine: the
+                  processor (x86_64, or aarch64 for ARM) and the hardware
   set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N]
            [--firmware ..] [--nic ..] [--video ..] [--usb ..] [--tpm|--no-tpm]
            [--clock utc|localtime] [--hyperv|--no-hyperv]
@@ -859,13 +860,14 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             }
         }
         Command::Templates => {
-            println!("{:15}  {:28}  HARDWARE", "ID", "NAME");
+            println!("{:15}  {:28}  {:7}  HARDWARE", "ID", "NAME", "ARCH");
             for template in TEMPLATES {
                 let hardware = template.hardware;
                 println!(
-                    "{:15}  {:28}  {} {} {} {} {}{}{}",
+                    "{:15}  {:28}  {:7}  {} {} {} {} {}{}{}",
                     template.id,
                     template_name(template),
+                    hardware.arch.as_str(),
                     hardware.firmware.as_str(),
                     hardware.disk_bus.as_str(),
                     hardware.nic.as_str(),
