@@ -44,6 +44,8 @@ const SCREEN_WIDTH: f32 = 480.0;
 const SCREEN_HEIGHT: f32 = 270.0;
 /// The size of a symbolic icon in an icon button, libcosmic's for them.
 const LINE_ICON: u16 = 16;
+/// The protocol column of a port forward in Settings: the dropdown of the wider of TCP and UDP.
+const FORWARD_PROTOCOL_WIDTH: f32 = 72.0;
 
 impl App {
     pub(crate) fn view_main(&self) -> Element<'_, Message> {
@@ -1099,6 +1101,8 @@ fn network_card(settings: &SettingsForm, stopped: bool, idle: bool) -> widget::s
                 } else {
                     widget::text::body(if row.udp { "UDP" } else { "TCP" }).into()
                 };
+                // One width for TCP and UDP, so the fields of every rule stand in columns.
+                let protocol = widget::container(protocol).width(Length::Fixed(FORWARD_PROTOCOL_WIDTH));
                 let text = |value: &String, placeholder: String, width: f32, make: fn(usize, String) -> NetworkEdit| -> Element<'static, Message> {
                     if idle {
                         widget::text_input(placeholder, value.clone())
@@ -1110,7 +1114,7 @@ fn network_card(settings: &SettingsForm, stopped: bool, idle: bool) -> widget::s
                     }
                 };
                 section = section.add(widget::settings::item_row(vec![
-                    protocol,
+                    protocol.into(),
                     text(&row.host_addr, "127.0.0.1".to_owned(), 110.0, NetworkEdit::ForwardAddr),
                     text(&row.host_port, fl!("forward-host-port"), 72.0, NetworkEdit::ForwardHostPort),
                     widget::text::body("->").into(),
