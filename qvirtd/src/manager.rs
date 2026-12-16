@@ -1498,6 +1498,10 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
                 return Err(failed(format!("{} is a disk of {}", path.display(), other.name)));
             }
         }
+        // A guest could write an installation image given as a disk; it goes into a CD drive.
+        if qvirt_lib::iso::volume_label(&path).is_some() {
+            return Err(failed(format!("{} is an ISO image: put it into a CD drive", path.display())));
+        }
         let format = image_format(&path).await?;
         // An image in the machine's own directory, one of its disks left out before, is its own.
         let file = match path.file_name() {
