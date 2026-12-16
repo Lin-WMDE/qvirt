@@ -67,14 +67,12 @@ package_qvirt() {
   # pull it in; without it QEMU says "Display 'dbus' is not available".
   # swtpm: the TPM 2.0 of machines that have one, Windows 11 among them.
   # curl: downloads the virtio-win image for Windows machines.
+  # ARM machines (aarch64, QEMU's virt machine): the aarch64 emulator, the edk2 build for it, and
+  # the virtio GPU on PCI for their screen, a module of its own.
   depends=('glibc' 'gcc-libs' 'dbus' 'systemd'
            'qemu-system-x86' 'qemu-img' 'qemu-ui-dbus' 'qemu-ui-opengl'
-           'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf' 'swtpm' 'curl')
-  # ARM machines (aarch64, QEMU's virt machine) run on the aarch64 emulator under TCG, boot the
-  # edk2 build for it and show their screen through the virtio GPU, a module of its own.
-  optdepends=('qemu-system-aarch64: ARM machines'
-              'edk2-aarch64: UEFI firmware for ARM machines'
-              'qemu-hw-display-virtio-gpu-pci: the screen of ARM machines')
+           'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf' 'swtpm' 'curl'
+           'qemu-system-aarch64' 'edk2-aarch64' 'qemu-hw-display-virtio-gpu-pci')
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/qvirtd, /usr/bin/qvirt, /usr/bin/qvirt-mcp, the D-Bus activation file and
   # the user unit

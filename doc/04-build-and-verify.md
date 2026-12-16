@@ -39,12 +39,8 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/` an
 
 | Package | Dependencies |
 |---|---|
-| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl` |
+| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
 | `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `wayland`; optional `wmde-icons-base` |
-
-`qvirt` has optional dependencies for ARM machines: `qemu-system-aarch64`, `edk2-aarch64`,
-`qemu-hw-display-virtio-gpu-pci`. Without them an ARM template refuses at creation
-(`qemu-system-aarch64 is not installed`, `install edk2-aarch64`).
 
 WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
 
