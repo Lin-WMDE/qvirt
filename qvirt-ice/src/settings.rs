@@ -455,9 +455,13 @@ impl SettingsForm {
         places
     }
 
-    /// The devices the machine boots from, in order, as the fields have them.
+    /// The devices the machine boots from, in order, as the fields have them; none while every
+    /// switch is off.
     pub fn boot_order(&self) -> Vec<BootDevice> {
-        Self::places(self.boot.as_ref(), self.disks.len(), &self.cds, self.networks.len()).order()
+        match &self.boot {
+            Some(order) => order.clone(),
+            None => Self::places(None, self.disks.len(), &self.cds, self.networks.len()).default_order(),
+        }
     }
 
     /// The rows of the boot list: the devices the machine boots from in their order, then the
@@ -967,10 +971,11 @@ mod tests {
         settings.edit_boot(BootEdit::Up(Disk(0)));
         assert_eq!(settings.boot, None);
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
-        // Nothing to boot from is refused.
+        // Nothing to boot from is refused, and shown as nothing.
         settings.edit_boot(BootEdit::Boot(Disk(0), false));
         settings.edit_boot(BootEdit::Boot(Cd(0), false));
         assert_eq!(settings.changes(), Err(Invalid::Boot));
+        assert!(settings.boot_rows().iter().all(|(_, on)| !on));
         // A device that goes leaves the order; the ones after it move up.
         settings.reset();
         settings.add(NewDevice::Disk);
