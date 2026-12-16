@@ -60,7 +60,7 @@ async fn serve() -> Result<(), String> {
     conn.request_name(BUS_NAME)
         .await
         .map_err(|error| format!("cannot take {BUS_NAME} on the session bus: {error}"))?;
-    tracing::info!("qvirtd {} serves {BUS_NAME}", env!("CARGO_PKG_VERSION"));
+    tracing::info!("qvirtd {} serves {BUS_NAME}", qvirt_lib::BUILD);
 
     // Runs until the session ends; systemd stops the unit with SIGTERM.
     std::future::pending::<()>().await;
