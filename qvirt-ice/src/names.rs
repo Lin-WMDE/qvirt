@@ -6,6 +6,7 @@
 use qvirt_lib::MachineDetails;
 use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::Mode;
+use qvirt_lib::storage::Format;
 use cosmic::widget::icon;
 use qvirt_lib::template::{Family, TEMPLATES, Template};
 
@@ -95,6 +96,18 @@ pub fn disk_bus(bus: DiskBus) -> &'static str {
         DiskBus::Virtio => "VirtIO",
         DiskBus::Sata => "SATA",
         DiskBus::Ide => "IDE",
+    }
+}
+
+/// A disk image's format as people know it.
+pub fn disk_format(format: Format) -> &'static str {
+    match format {
+        Format::Qcow2 => "qcow2",
+        Format::Raw => "raw",
+        Format::Vdi => "VDI",
+        Format::Vmdk => "VMDK",
+        Format::Vhdx => "VHDX",
+        Format::Vpc => "VHD",
     }
 }
 

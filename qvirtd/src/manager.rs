@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use qvirt_lib::hardware::{Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::stats::{DriveActivity, MachineStats};
+use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::{icons, template};
 use qvirt_lib::{
     CreateOptions, DriversState, DriversStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH,
@@ -415,18 +416,7 @@ impl Shared {
         disk_gib: u32,
         uefi: Option<&firmware::Uefi>,
     ) -> fdo::Result<()> {
-        let qemu_img = which("qemu-img")?;
-        let disk = dir.join(machine::DISK);
-        let size = format!("{disk_gib}G");
-        run(&qemu_img, &[
-            OsStr::new("create"),
-            OsStr::new("-q"),
-            OsStr::new("-f"),
-            OsStr::new("qcow2"),
-            disk.as_os_str(),
-            OsStr::new(&size),
-        ])
-        .await?;
+        make_disk(&dir.join(storage::FIRST_DISK), u64::from(disk_gib)).await?;
         if machine.hardware.tpm {
             create_tpm_state(dir)?;
         }
@@ -517,7 +507,10 @@ impl Manager {
 
     async fn machine_details(&self, uuid: String) -> fdo::Result<MachineDetails> {
         let machine = self.load(&uuid)?;
-        let (disk_bytes, disk_used_bytes) = disk_sizes(&self.shared.dirs.machine(&uuid).join(machine::DISK)).await;
+        let (disk_bytes, disk_used_bytes) = match machine.disks.first() {
+            Some(disk) => disk_sizes(&disk.path(&self.shared.dirs.machine(&uuid))).await,
+            None => (0, 0),
+        };
         Ok(MachineDetails {
             group: machine.group,
             cpus: machine.cpus,
@@ -525,7 +518,9 @@ impl Manager {
             disk_bytes,
             disk_used_bytes,
             iso: machine
-                .iso
+                .cds
+                .first()
+                .and_then(|cd| cd.iso.as_ref())
                 .map(|iso| iso.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             machine_type: machine.machine_type,
@@ -586,6 +581,17 @@ impl Manager {
             .collect())
     }
 
+    async fn machine_storage(&self, uuid: String) -> fdo::Result<Storage> {
+        let machine = self.load(&uuid)?;
+        let dir = self.shared.dirs.machine(&uuid);
+        let mut disks = Vec::new();
+        for (index, disk) in machine.disks.iter().enumerate() {
+            let sizes = disk_sizes(&disk.path(&dir)).await;
+            disks.push(DiskInfo::of(disk, index, &machine.hardware, &dir, sizes));
+        }
+        Ok(Storage { disks, cds: machine.cds.iter().map(CdInfo::of).collect() })
+    }
+
     async fn drive_activity(&self, uuid: String) -> fdo::Result<Vec<DriveActivity>> {
         let qmp = self.shared.qmp(&uuid).await?;
         let blockstats = qmp.execute("query-blockstats", None).await.map_err(failed)?;
@@ -640,31 +646,45 @@ impl Manager {
             }
             machine.cpus = cpus;
         }
-        // `Some(None)` takes the image out.
-        let iso = match changes.iso.as_deref() {
+        // The disks as they are to be; nothing is done to the images yet. The first disk's bus
+        // is the machine's.
+        let planned = match &changes.disks {
+            Some(infos) => Some(plan_disks(&self.shared.dirs, &machine, infos).await?),
             None => None,
-            Some("") => Some(None),
-            Some(path) => {
-                let path = PathBuf::from(path);
-                if !path.is_absolute() || !path.is_file() {
-                    return Err(failed(format!("{} is not a file", path.display())));
-                }
-                Some(Some(path))
-            }
         };
-        let disk = dir.join(machine::DISK);
-        let grow = match changes.disk_gib {
-            None => None,
-            Some(gib) => {
-                const GIB: u64 = 1024 * 1024 * 1024;
-                let (now, _) = disk_sizes(&disk).await;
-                if !(1..=65536).contains(&gib) || u64::from(gib) * GIB <= now {
-                    return Err(failed(format!("the disk only grows: it has {} GiB", now / GIB)));
-                }
-                Some(gib)
-            }
+        let mut fields: HardwareFields<'_> = (&changes).into();
+        if let Some(first) = changes.disks.as_ref().and_then(|disks| disks.first()) {
+            fields.disk_bus = Some(&first.bus);
+        }
+        let before = machine.hardware;
+        let mut hardware = hardware_of(machine.hardware, fields)?;
+        let mut disks: Vec<Disk> = match &planned {
+            Some(planned) => planned.iter().map(|disk| disk.disk.clone()).collect(),
+            None => machine.disks.clone(),
         };
-        let hardware = hardware_of(machine.hardware, (&changes).into())?;
+        storage::settle_buses(&mut disks, &before, &hardware);
+        let cds = match &changes.cds {
+            Some(infos) => infos.iter().map(CdInfo::to_cd).collect::<Result<Vec<_>, _>>().map_err(failed)?,
+            None => machine.cds.clone(),
+        };
+        for (index, cd) in cds.iter().enumerate() {
+            let fresh = machine.cds.get(index).is_none_or(|was| was.iso != cd.iso);
+            if let Some(iso) = &cd.iso
+                && fresh
+                && !iso.is_file()
+            {
+                return Err(failed(format!("{} is not a file", iso.display())));
+            }
+        }
+        if cds != machine.cds {
+            match state {
+                State::Stopped => {}
+                State::Saved => return Err(failed("the machine has a saved state: start it or discard the state first")),
+                _ => only_media_changes(&machine.cds, &cds).map_err(failed)?,
+            }
+        }
+        hardware.drivers = cds.iter().any(|cd| cd.drivers);
+        storage::check(&hardware, &disks, &cds).map_err(failed)?;
         let mut new_vars = None;
         let mut drop_vars = false;
         if hardware != machine.hardware {
@@ -687,17 +707,24 @@ impl Manager {
             }
         }
 
-        if let Some(gib) = grow {
-            let size = format!("{gib}G");
-            run(&which("qemu-img")?, &[
-                OsStr::new("resize"),
-                OsStr::new("-q"),
-                OsStr::new("-f"),
-                OsStr::new("qcow2"),
-                disk.as_os_str(),
-                OsStr::new(&size),
-            ])
-            .await?;
+        for disk in planned.iter().flatten() {
+            let path = disk.disk.path(&dir);
+            if let Some(gib) = disk.make {
+                make_disk(&path, gib).await?;
+                tracing::info!("disk {} made for {} with {gib} GiB", path.display(), machine.name);
+            }
+            if let Some(size) = disk.grow {
+                let size = size.to_string();
+                run(&which("qemu-img")?, &[
+                    OsStr::new("resize"),
+                    OsStr::new("-q"),
+                    OsStr::new("-f"),
+                    OsStr::new(disk.disk.format.as_str()),
+                    path.as_os_str(),
+                    OsStr::new(&size),
+                ])
+                .await?;
+            }
         }
         if let Some(uefi) = &new_vars {
             create_efivars(&dir, uefi).await?;
@@ -707,28 +734,15 @@ impl Manager {
             create_tpm_state(&dir)?;
         }
         let old_nic = std::mem::replace(&mut machine.hardware, hardware).nic;
-        if let Some(iso) = iso {
-            if let Some(qmp) = &live {
-                let medium = match &iso {
-                    Some(path) => {
-                        qmp.execute(
-                            "blockdev-change-medium",
-                            Some(json!({
-                                "id": qemu::CDROM,
-                                "filename": path.to_string_lossy(),
-                                "format": "raw",
-                                "read-only-mode": "read-only",
-                            })),
-                        )
-                        .await
-                    }
-                    // The guest may hold the tray locked; the drive is emptied all the same.
-                    None => qmp.execute("eject", Some(json!({ "id": qemu::CDROM, "force": true }))).await,
-                };
-                medium.map_err(failed)?;
+        if let Some(qmp) = &live {
+            for (index, (was, cd)) in machine.cds.iter().zip(&cds).enumerate() {
+                if was.iso != cd.iso && !cd.drivers {
+                    change_medium(qmp, &qemu::cd_id(&cds, index), cd.iso.as_deref()).await.map_err(failed)?;
+                }
             }
-            machine.iso = iso;
         }
+        machine.disks = disks;
+        machine.cds = cds;
         if let Some(infos) = &changes.networks {
             let mut cards = cards_of(infos, &uuid)?;
             follow_machine_model(&mut cards, old_nic, machine.hardware.nic);
@@ -844,9 +858,13 @@ impl Manager {
             machine_type,
             cpus,
             memory_mib,
-            iso,
             os: template.id.to_owned(),
             icon: template.icon.to_owned(),
+            disks: vec![Disk::first()],
+            // The installation image first, the drivers after it.
+            cds: std::iter::once(Cd { iso, drivers: false })
+                .chain(hardware.drivers.then_some(Cd { iso: None, drivers: true }))
+                .collect(),
             hardware,
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: uefi.as_ref().map(|uefi| Firmware {
@@ -902,6 +920,7 @@ impl Manager {
             let _ = std::fs::remove_file(dirs.network_socket(&uuid, index));
         }
         // A hand-edited machine.toml gets the checks a change gets; QEMU would say less.
+        storage::check(&machine.hardware, &machine.disks, &machine.cds).map_err(failed)?;
         network::check_cards(&machine.networks, &uuid).map_err(failed)?;
         for card in &machine.networks {
             match card.mode {
@@ -1248,7 +1267,8 @@ impl<'a> From<&'a MachineChanges> for HardwareFields<'a> {
             video: changes.video.as_ref(),
             usb: changes.usb.as_ref(),
             tpm: changes.tpm,
-            drivers: changes.drivers,
+            // The CD drives say it.
+            drivers: None,
             clock: changes.clock.as_ref(),
             hyperv: changes.hyperv,
         }
@@ -1284,22 +1304,21 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
 }
 
 /// Whether a machine in `state` takes `changes`: a stopped one takes everything, one with a QEMU
-/// its name, group, icon and image, a saved one its name, group and icon - its state belongs to
-/// its hardware and to the image in its drive.
+/// its name, group, icon and what changes on the fly in its CD drives and network cards, a saved
+/// one less still - its state belongs to its hardware and to the images in its drives. What
+/// changes in the drives and the cards is decided once they are read.
 fn allowed(state: State, changes: &MachineChanges) -> Result<(), &'static str> {
     match state {
         State::Running | State::Paused if changes.needs_stopped() => {
             Err("the machine is running: stop it to change its memory, processors, disk or hardware")
         }
-        State::Saved if changes.needs_stopped() || changes.iso.is_some() => {
+        State::Saved if changes.needs_stopped() => {
             Err("the machine has a saved state: start it or discard the state first")
         }
         _ => Ok(()),
     }
 }
 
-/// The cards `UpdateMachine` was given, as `machine.toml` keeps them, checked one by one and
-/// together.
 /// The machine's own model stays unnamed in a card, so the card follows `[hardware]`. A card
 /// named the model the machine had before this change because it followed it: it follows the
 /// new one, as it would without the card in the change.
@@ -1311,6 +1330,8 @@ fn follow_machine_model(cards: &mut [Network], before: Nic, now: Nic) {
     }
 }
 
+/// The cards `UpdateMachine` was given, as `machine.toml` keeps them, checked one by one and
+/// together.
 fn cards_of(infos: &[NetworkInfo], uuid: &str) -> fdo::Result<Vec<Network>> {
     let cards = infos
         .iter()
@@ -1417,6 +1438,132 @@ fn normalize_group(group: &str) -> fdo::Result<String> {
             qvirt_lib::group::MAX_LENGTH
         )),
     })
+}
+
+/// A disk as `UpdateMachine` is to leave it, and what is done to its image first.
+struct PlannedDisk {
+    disk: Disk,
+    /// A new image is made with this many GiB.
+    make: Option<u64>,
+    /// The image grows to this many bytes.
+    grow: Option<u64>,
+}
+
+/// The disks `UpdateMachine` was given: the machine's own by their paths, new ones to make,
+/// images the machine is given, whose format `qemu-img` finds. Nothing is done to an image yet.
+async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::Result<Vec<PlannedDisk>> {
+    const MAX_GIB: u64 = 65536;
+    let dir = dirs.machine(&machine.uuid);
+    let mut planned: Vec<PlannedDisk> = Vec::new();
+    for (index, info) in infos.iter().enumerate() {
+        let number = index + 1;
+        let bus = DiskBus::parse(&info.bus).ok_or_else(|| failed(format!("unknown disk bus '{}'", info.bus)))?;
+        if info.file.is_empty() {
+            let gib = info.size.div_ceil(GIB);
+            if !(1..=MAX_GIB).contains(&gib) {
+                return Err(failed(format!("disk {number}: a new disk has 1 to {MAX_GIB} GiB")));
+            }
+            let taken: Vec<Disk> = machine.disks.iter().cloned().chain(planned.iter().map(|disk| disk.disk.clone())).collect();
+            let disk = Disk { file: machine::new_disk_file(&dir, &taken), format: Format::Qcow2, bus: Some(bus), read_only: info.read_only };
+            planned.push(PlannedDisk { disk, make: Some(gib), grow: None });
+            continue;
+        }
+        let path = PathBuf::from(&info.file);
+        if let Some(kept) = machine.disks.iter().find(|disk| disk.path(&dir) == path) {
+            // A size that cannot be read is no size to compare with: the disk stays as it is.
+            let (now, _) = disk_sizes(&path).await;
+            let grow = if now > 0 && info.size > now {
+                if !kept.format.grows() {
+                    return Err(failed(format!("disk {number}: a {} image does not grow", kept.format.as_str())));
+                }
+                if info.size > MAX_GIB * GIB {
+                    return Err(failed(format!("disk {number}: a disk has {MAX_GIB} GiB at most")));
+                }
+                Some(info.size)
+            } else if now > 0 && info.size < now {
+                return Err(failed(format!("disk {number} only grows: it has {} GiB", now / GIB)));
+            } else {
+                None
+            };
+            let disk = Disk { bus: Some(bus), read_only: info.read_only, ..kept.clone() };
+            planned.push(PlannedDisk { disk, make: None, grow });
+            continue;
+        }
+        if !path.is_absolute() || !path.is_file() {
+            return Err(failed(format!("{} is not a file", path.display())));
+        }
+        for other in dirs.load_all().iter().filter(|other| other.uuid != machine.uuid) {
+            let other_dir = dirs.machine(&other.uuid);
+            if other.disks.iter().any(|disk| disk.path(&other_dir) == path) {
+                return Err(failed(format!("{} is a disk of {}", path.display(), other.name)));
+            }
+        }
+        let format = image_format(&path).await?;
+        // An image in the machine's own directory, one of its disks left out before, is its own.
+        let file = match path.file_name() {
+            Some(name) if path.parent() == Some(dir.as_path()) => PathBuf::from(name),
+            _ => path,
+        };
+        planned.push(PlannedDisk { disk: Disk { file, format, bus: Some(bus), read_only: info.read_only }, make: None, grow: None });
+    }
+    Ok(planned)
+}
+
+/// The format `qemu-img info` finds an image in. Without `-U`: an image another program holds
+/// open for writing is refused here rather than at the start.
+async fn image_format(path: &Path) -> fdo::Result<Format> {
+    let info = run(&which("qemu-img")?, &[OsStr::new("info"), OsStr::new("--output=json"), path.as_os_str()]).await?;
+    let format = serde_json::from_str::<serde_json::Value>(&info)
+        .ok()
+        .and_then(|info| info.get("format").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+    Format::parse(&format).ok_or_else(|| {
+        failed(format!("{}: an image in {format} format, which a machine does not take", path.display()))
+    })
+}
+
+/// Makes an empty qcow2 disk of `gib` GiB.
+async fn make_disk(path: &Path, gib: u64) -> fdo::Result<()> {
+    let size = format!("{gib}G");
+    run(&which("qemu-img")?, &[
+        OsStr::new("create"),
+        OsStr::new("-q"),
+        OsStr::new("-f"),
+        OsStr::new("qcow2"),
+        path.as_os_str(),
+        OsStr::new(&size),
+    ])
+    .await
+    .map(|_| ())
+}
+
+/// Puts `iso` into the running machine's CD drive `id`, or takes the image out.
+async fn change_medium(qmp: &Qmp, id: &str, iso: Option<&Path>) -> Result<serde_json::Value, String> {
+    match iso {
+        Some(path) => {
+            qmp.execute(
+                "blockdev-change-medium",
+                Some(json!({
+                    "id": id,
+                    "filename": path.to_string_lossy(),
+                    "format": "raw",
+                    "read-only-mode": "read-only",
+                })),
+            )
+            .await
+        }
+        // The guest may hold the tray locked; the drive is emptied all the same.
+        None => qmp.execute("eject", Some(json!({ "id": id, "force": true }))).await,
+    }
+}
+
+/// A machine with a QEMU changes the images in its CD drives and nothing else of them.
+fn only_media_changes(was: &[Cd], now: &[Cd]) -> Result<(), &'static str> {
+    if was.len() == now.len() && was.iter().zip(now).all(|(was, now)| was.drivers == now.drivers) {
+        Ok(())
+    } else {
+        Err("stop the machine to add or remove a CD drive or to make one the drivers drive")
+    }
 }
 
 /// The disk's size for the guest and what it takes on the host, from `qemu-img info`; zeros
@@ -1529,9 +1676,10 @@ async fn run(program: &Path, args: &[&OsStr]) -> fdo::Result<String> {
 mod tests {
     use qvirt_lib::hardware::Nic;
     use qvirt_lib::network::Network;
+    use qvirt_lib::storage::Cd;
     use qvirt_lib::{MachineChanges, State};
 
-    use super::{allowed, follow_machine_model};
+    use super::{allowed, follow_machine_model, only_media_changes};
 
     #[test]
     fn a_card_on_the_machine_model_follows_it_when_it_changes() {
@@ -1545,17 +1693,28 @@ mod tests {
     #[test]
     fn what_a_machine_takes_in_each_state() {
         let name = MachineChanges { name: Some("b".into()), icon: Some("windows".into()), ..MachineChanges::default() };
-        let iso = MachineChanges { iso: Some(String::new()), ..MachineChanges::default() };
+        // The drives are decided once they are read.
+        let cds = MachineChanges { cds: Some(Vec::new()), ..MachineChanges::default() };
         let memory = MachineChanges { memory_mib: Some(1024), ..MachineChanges::default() };
         let bus = MachineChanges { disk_bus: Some("sata".into()), ..MachineChanges::default() };
-        for changes in [&name, &iso, &memory, &bus] {
+        let disks = MachineChanges { disks: Some(Vec::new()), ..MachineChanges::default() };
+        for changes in [&name, &cds, &memory, &bus, &disks] {
             assert_eq!(allowed(State::Stopped, changes), Ok(()));
         }
         for state in [State::Running, State::Paused] {
-            assert!(allowed(state, &name).is_ok() && allowed(state, &iso).is_ok());
-            assert!(allowed(state, &memory).is_err() && allowed(state, &bus).is_err());
+            assert!(allowed(state, &name).is_ok() && allowed(state, &cds).is_ok());
+            assert!(allowed(state, &memory).is_err() && allowed(state, &bus).is_err() && allowed(state, &disks).is_err());
         }
-        assert!(allowed(State::Saved, &name).is_ok());
-        assert!(allowed(State::Saved, &iso).is_err() && allowed(State::Saved, &memory).is_err());
+        assert!(allowed(State::Saved, &name).is_ok() && allowed(State::Saved, &cds).is_ok());
+        assert!(allowed(State::Saved, &memory).is_err() && allowed(State::Saved, &disks).is_err());
+    }
+
+    #[test]
+    fn a_running_machine_changes_only_the_images_in_its_drives() {
+        let cd = |iso: Option<&str>, drivers| Cd { iso: iso.map(Into::into), drivers };
+        let was = [cd(None, false), cd(None, true)];
+        assert!(only_media_changes(&was, &[cd(Some("/a.iso"), false), cd(None, true)]).is_ok());
+        assert!(only_media_changes(&was, &[cd(None, false)]).is_err());
+        assert!(only_media_changes(&was, &[cd(None, false), cd(None, false)]).is_err());
     }
 }

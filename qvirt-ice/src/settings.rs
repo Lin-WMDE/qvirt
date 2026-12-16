@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The Settings section: the selected machine's name, group, icon, image, memory, processors,
-//! disk, hardware and network as fields, and what of them changed, for `UpdateMachine`.
+//! The fields of the Settings and Hardware sections: the selected machine's name, group, icon,
+//! memory, processors, hardware, disks, CD drives and network cards, and what of them changed,
+//! for `UpdateMachine`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use qvirt_lib::hardware::{Conflict, Hardware, Nic};
+use qvirt_lib::hardware::{Conflict, DiskBus, Hardware, Nic};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
+use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::{MachineChanges, MachineDetails};
 
 use crate::names;
 
-const GIB: u64 = 1024 * 1024 * 1024;
+/// The size a new disk starts with, in GiB.
+const NEW_DISK_GIB: u64 = 16;
 
 /// What the machine has, to compare the fields with and to go back to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,12 +22,102 @@ struct Machine {
     name: String,
     group: String,
     icon: String,
-    iso: Option<PathBuf>,
     memory_mib: u32,
     cpus: u32,
-    disk_gib: u32,
     hardware: Hardware,
+    disks: Vec<DiskFields>,
+    cds: Vec<Cd>,
     networks: Vec<NetworkFields>,
+}
+
+/// A disk as the fields have it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskFields {
+    /// The image's absolute path; empty for a disk to be made.
+    pub file: String,
+    /// The image's format; none for an image the daemon is yet to look at.
+    pub format: Option<Format>,
+    pub bus: DiskBus,
+    pub read_only: bool,
+    /// The size as typed, in GiB; an image given to the machine keeps its own.
+    pub size_gib: String,
+    /// The size the disk has, in bytes; 0 for one not made or given yet, or one whose size
+    /// could not be read.
+    pub size: u64,
+    /// What the image takes on the host, in bytes.
+    pub used: u64,
+    /// QVirt made the disk, in the machine's directory, or is to make it.
+    pub own: bool,
+    /// The disk is not the machine's yet: it is made or given on Apply.
+    pub new: bool,
+}
+
+impl DiskFields {
+    fn of(info: &DiskInfo) -> Self {
+        Self {
+            file: info.file.clone(),
+            format: Format::parse(&info.format),
+            bus: DiskBus::parse(&info.bus).unwrap_or_default(),
+            read_only: info.read_only,
+            size_gib: info.size.div_ceil(GIB).to_string(),
+            size: info.size,
+            used: info.used,
+            own: info.own,
+            new: false,
+        }
+    }
+
+    /// The size field changes the disk: one to be made, or one of the machine's that grows.
+    pub fn sized(&self) -> bool {
+        if self.new { self.file.is_empty() } else { self.size > 0 && self.format.is_some_and(Format::grows) }
+    }
+
+    /// The disk as `UpdateMachine` takes it; a size field that makes no size is refused.
+    fn info(&self) -> Result<DiskInfo, Invalid> {
+        let size = if self.sized() {
+            let gib = self.size_gib.trim().parse::<u64>().ok().filter(|gib| *gib > 0).ok_or(Invalid::Number)?;
+            // The size as it is when the field says what it said: a size that is not whole GiB
+            // stays.
+            if !self.new && gib == self.size.div_ceil(GIB) { self.size } else { gib * GIB }
+        } else {
+            self.size
+        };
+        if !self.new && size < self.size {
+            return Err(Invalid::Shrink);
+        }
+        Ok(DiskInfo {
+            file: self.file.clone(),
+            format: self.format.map(Format::as_str).unwrap_or_default().to_owned(),
+            bus: self.bus.as_str().to_owned(),
+            read_only: self.read_only,
+            size,
+            used: self.used,
+            own: self.own,
+        })
+    }
+
+    /// The image's file name; none for a disk to be made.
+    pub fn file_name(&self) -> Option<String> {
+        (!self.file.is_empty()).then(|| Path::new(&self.file).file_name().map_or_else(|| self.file.clone(), |name| name.to_string_lossy().into_owned()))
+    }
+}
+
+/// A change to a disk's fields.
+#[derive(Clone, Debug)]
+pub enum DiskEdit {
+    /// The size in GiB, as typed.
+    Size(String),
+    Bus(DiskBus),
+    ReadOnly(bool),
+}
+
+/// A change to a CD drive's fields.
+#[derive(Clone, Debug)]
+pub enum CdEdit {
+    /// An image put in, or none: the drive is emptied.
+    Iso(Option<PathBuf>),
+    /// The drive becomes the drivers drive, or stops being it.
+    Drivers(bool),
 }
 
 /// A port forward as typed.
@@ -194,10 +287,10 @@ impl NetworkEdit {
 pub enum Device {
     Memory,
     Cpus,
-    Disk,
-    Cd,
-    /// The virtio-win drivers drive.
-    Drivers,
+    /// The disk of this position, from 0.
+    Disk(usize),
+    /// The CD drive of this position, from 0.
+    Cd(usize),
     /// The network card of this position, from 0.
     Network(usize),
     Video,
@@ -206,11 +299,23 @@ pub enum Device {
 }
 
 impl Device {
-    /// A device the machine may have or not: the network cards, the drivers drive, the TPM; it
-    /// always has the others.
+    /// A device the machine may have or not: the disks, the CD drives, the network cards, the
+    /// TPM; it always has the others.
     pub fn optional(self) -> bool {
-        matches!(self, Device::Network(_) | Device::Drivers | Device::Tpm)
+        matches!(self, Device::Disk(_) | Device::Cd(_) | Device::Network(_) | Device::Tpm)
     }
+}
+
+/// What the Hardware section's Add menu puts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewDevice {
+    /// An empty qcow2 disk the daemon makes.
+    Disk,
+    /// An image chosen in the file chooser.
+    Image,
+    Cd,
+    Network,
+    Tpm,
 }
 
 pub struct SettingsForm {
@@ -221,11 +326,14 @@ pub struct SettingsForm {
     pub group: String,
     /// One of `qvirt_lib::icons::ICONS`.
     pub icon: String,
-    pub iso: Option<PathBuf>,
     pub memory_mib: String,
     pub cpus: String,
-    pub disk_gib: String,
+    /// The disk bus and `drivers` are the disks' and the CD drives', see [`Self::hardware`].
     pub hardware: Hardware,
+    /// The disks in order.
+    pub disks: Vec<DiskFields>,
+    /// The CD drives in order.
+    pub cds: Vec<Cd>,
     /// The network cards in order.
     pub networks: Vec<NetworkFields>,
     /// Where each card of the machine records its traffic.
@@ -244,8 +352,10 @@ pub struct SettingsForm {
 pub enum Invalid {
     /// A number field is not a positive whole number.
     Number,
-    /// The disk would shrink.
+    /// A disk would shrink.
     Shrink,
+    /// The disks and the CD drives do not hold together (`storage::check`).
+    Storage,
     /// The group has a control character or is too long.
     Group,
     Conflict(Conflict),
@@ -256,17 +366,17 @@ pub enum Invalid {
 
 impl SettingsForm {
     /// The fields of a machine; `name` and `icon` come from the list, the cards from
-    /// `MachineNetworks`, the rest from its details.
-    pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails, networks: &[NetworkInfo]) -> Self {
+    /// `MachineNetworks`, the disks and drives from `MachineStorage`, the rest from its details.
+    pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails, networks: &[NetworkInfo], storage: &Storage) -> Self {
         let machine = Machine {
             name,
             group: details.group.clone(),
             icon,
-            iso: (!details.iso.is_empty()).then(|| PathBuf::from(&details.iso)),
             memory_mib: details.memory_mib,
             cpus: details.cpus,
-            disk_gib: u32::try_from(details.disk_bytes.div_ceil(GIB)).unwrap_or(u32::MAX),
             hardware: names::details_hardware(details),
+            disks: storage.disks.iter().map(DiskFields::of).collect(),
+            cds: storage.cds.iter().filter_map(|info| info.to_cd().ok()).collect(),
             networks: networks.iter().map(NetworkFields::of).collect(),
         };
         let mut settings = Self {
@@ -274,11 +384,11 @@ impl SettingsForm {
             name: String::new(),
             group: String::new(),
             icon: String::new(),
-            iso: None,
             memory_mib: String::new(),
             cpus: String::new(),
-            disk_gib: String::new(),
             hardware: Hardware::default(),
+            disks: Vec::new(),
+            cds: Vec::new(),
             networks: machine.networks.clone(),
             capture_files: networks.iter().map(|info| info.capture_file.clone()).collect(),
             busy: false,
@@ -296,12 +406,75 @@ impl SettingsForm {
         self.name.clone_from(&machine.name);
         self.group.clone_from(&machine.group);
         self.icon.clone_from(&machine.icon);
-        self.iso.clone_from(&machine.iso);
         self.memory_mib = machine.memory_mib.to_string();
         self.cpus = machine.cpus.to_string();
-        self.disk_gib = machine.disk_gib.to_string();
         self.hardware = machine.hardware;
+        self.disks.clone_from(&machine.disks);
+        self.cds.clone_from(&machine.cds);
         self.networks.clone_from(&machine.networks);
+    }
+
+    /// The hardware as the fields have it: the machine's bus is the first disk's, `drivers` says
+    /// whether a CD drive is the drivers drive.
+    pub fn effective_hardware(&self) -> Hardware {
+        Hardware {
+            disk_bus: self.disks.first().map_or(self.hardware.disk_bus, |disk| disk.bus),
+            drivers: self.cds.iter().any(|cd| cd.drivers),
+            ..self.hardware
+        }
+    }
+
+    /// The buses disk `index` may be on: the first any, as the machine's bus is its; another
+    /// virtio or the controller the machine has.
+    pub fn bus_choices(&self, index: usize) -> Vec<DiskBus> {
+        if index == 0 {
+            DiskBus::ALL.to_vec()
+        } else {
+            vec![DiskBus::Virtio, storage::controller(&self.effective_hardware())]
+        }
+    }
+
+    /// Changes disk `index`. The first disk's bus is the machine's: a disk on the controller
+    /// moves with it to the controller the new bus makes, as the daemon moves it. Only a virtio
+    /// disk is read-only.
+    pub fn edit_disk(&mut self, index: usize, edit: DiskEdit) {
+        let before = storage::controller(&self.effective_hardware());
+        let Some(disk) = self.disks.get_mut(index) else {
+            return;
+        };
+        match edit {
+            DiskEdit::Size(text) => disk.size_gib = text,
+            DiskEdit::Bus(bus) => {
+                disk.bus = bus;
+                disk.read_only &= bus == DiskBus::Virtio;
+                let after = storage::controller(&self.effective_hardware());
+                for other in self.disks.iter_mut().skip(1) {
+                    if other.bus == before && before != after {
+                        other.bus = after;
+                    }
+                }
+            }
+            DiskEdit::ReadOnly(on) => disk.read_only = on && disk.bus == DiskBus::Virtio,
+        }
+    }
+
+    /// Changes CD drive `index`. A machine has one drivers drive, which holds no image of its own.
+    pub fn edit_cd(&mut self, index: usize, edit: CdEdit) {
+        if index >= self.cds.len() {
+            return;
+        }
+        match edit {
+            CdEdit::Iso(iso) => self.cds[index].iso = iso,
+            CdEdit::Drivers(on) => {
+                if on {
+                    for cd in &mut self.cds {
+                        cd.drivers = false;
+                    }
+                    self.cds[index].iso = None;
+                }
+                self.cds[index].drivers = on;
+            }
+        }
     }
 
     /// What differs from the machine, or why the fields cannot go as they are. Nothing that
@@ -311,11 +484,7 @@ impl SettingsForm {
         let machine = &self.machine;
         let memory_mib = number(&self.memory_mib)?;
         let cpus = number(&self.cpus)?;
-        let disk_gib = number(&self.disk_gib)?;
-        if disk_gib < machine.disk_gib {
-            return Err(Invalid::Shrink);
-        }
-        if let Some(conflict) = self.hardware.conflict() {
+        if let Some(conflict) = self.effective_hardware().conflict() {
             return Err(Invalid::Conflict(conflict));
         }
         let group = qvirt_lib::group::normalize(&self.group).map_err(|_| Invalid::Group)?;
@@ -330,24 +499,49 @@ impl SettingsForm {
         if self.icon != machine.icon {
             changes.icon = Some(self.icon.clone());
         }
-        if self.iso != machine.iso {
-            changes.iso = Some(self.iso.as_ref().map(|iso| iso.to_string_lossy().into_owned()).unwrap_or_default());
-        }
         changes.memory_mib = (memory_mib != machine.memory_mib).then_some(memory_mib);
         changes.cpus = (cpus != machine.cpus).then_some(cpus);
-        changes.disk_gib = (disk_gib != machine.disk_gib).then_some(disk_gib);
+        // The disk bus goes with the disks, `drivers` with the CD drives.
         let (new, old) = (self.hardware, machine.hardware);
         changes.firmware = (new.firmware != old.firmware).then(|| new.firmware.as_str().to_owned());
-        changes.disk_bus = (new.disk_bus != old.disk_bus).then(|| new.disk_bus.as_str().to_owned());
         changes.nic = (new.nic != old.nic).then(|| new.nic.as_str().to_owned());
         changes.video = (new.video != old.video).then(|| new.video.as_str().to_owned());
         changes.usb = (new.usb != old.usb).then(|| new.usb.as_str().to_owned());
         changes.tpm = (new.tpm != old.tpm).then_some(new.tpm);
-        changes.drivers = (new.drivers != old.drivers).then_some(new.drivers);
         changes.clock = (new.clock != old.clock).then(|| new.clock.as_str().to_owned());
         changes.hyperv = (new.hyperv != old.hyperv).then_some(new.hyperv);
+        self.storage_changes(&mut changes)?;
         self.network_changes(&mut changes)?;
         Ok(changes)
+    }
+
+    /// The disks' and the CD drives' part of `changes`: all disks when one of them differs, all
+    /// drives when one of them does. They are checked as the daemon checks them.
+    fn storage_changes(&self, changes: &mut MachineChanges) -> Result<(), Invalid> {
+        let disks: Vec<DiskInfo> = self.disks.iter().map(DiskFields::info).collect::<Result<_, _>>()?;
+        let before: Vec<DiskInfo> = self.machine.disks.iter().filter_map(|disk| disk.info().ok()).collect();
+        let hardware = self.effective_hardware();
+        // A disk to be made has no file yet: a name of its own stands for it.
+        let mut planned: Vec<Disk> = self
+            .disks
+            .iter()
+            .enumerate()
+            .map(|(index, disk)| Disk {
+                file: if disk.file.is_empty() { PathBuf::from(format!("new-{index}.qcow2")) } else { PathBuf::from(&disk.file) },
+                format: disk.format.unwrap_or_default(),
+                bus: Some(disk.bus),
+                read_only: disk.read_only,
+            })
+            .collect();
+        storage::settle_buses(&mut planned, &self.machine.hardware, &hardware);
+        storage::check(&hardware, &planned, &self.cds).map_err(|_| Invalid::Storage)?;
+        if disks != before {
+            changes.disks = Some(disks);
+        }
+        if self.cds != self.machine.cds {
+            changes.cds = Some(self.cds.iter().map(CdInfo::of).collect());
+        }
+        Ok(())
     }
 
     /// The network's part of `changes`: every card, when one of them differs. The cards are
@@ -371,47 +565,92 @@ impl SettingsForm {
     /// The machine's devices as the fields have them, in the list's order: a device added or
     /// removed in the fields shows before it is applied.
     pub fn devices(&self) -> Vec<Device> {
-        [
-            Device::Memory,
-            Device::Cpus,
-            Device::Disk,
-            Device::Cd,
-            Device::Drivers,
-        ]
-        .into_iter()
-        .chain((0..self.networks.len()).map(Device::Network))
-        .chain([Device::Video, Device::Usb, Device::Tpm])
-        .filter(|device| self.has(*device))
-        .collect()
+        [Device::Memory, Device::Cpus]
+            .into_iter()
+            .chain((0..self.disks.len()).map(Device::Disk))
+            .chain((0..self.cds.len()).map(Device::Cd))
+            .chain((0..self.networks.len()).map(Device::Network))
+            .chain([Device::Video, Device::Usb, Device::Tpm])
+            .filter(|device| self.has(*device))
+            .collect()
     }
 
     pub fn has(&self, device: Device) -> bool {
         match device {
-            Device::Drivers => self.hardware.drivers,
+            Device::Disk(index) => index < self.disks.len(),
+            Device::Cd(index) => index < self.cds.len(),
             Device::Network(index) => index < self.networks.len(),
             Device::Tpm => self.hardware.tpm,
             _ => true,
         }
     }
 
-    /// What the Add menu offers, in its order: another network card while there are fewer than
-    /// `MAX_CARDS`, the drivers drive and the TPM while there are none.
-    pub fn addable(&self) -> Vec<Device> {
+    /// What the Add menu offers, in its order: a new disk and an image while there are fewer
+    /// disks than `MAX_DISKS`, a CD drive, a network card, the TPM while there is none.
+    pub fn addable(&self) -> Vec<NewDevice> {
         let mut addable = Vec::new();
-        if self.networks.len() < network::MAX_CARDS {
-            addable.push(Device::Network(self.networks.len()));
+        if self.disks.len() < storage::MAX_DISKS {
+            addable.extend([NewDevice::Disk, NewDevice::Image]);
         }
-        addable.extend([Device::Drivers, Device::Tpm].into_iter().filter(|device| !self.has(*device)));
+        if self.cds.len() < storage::MAX_CDS {
+            addable.push(NewDevice::Cd);
+        }
+        if self.networks.len() < network::MAX_CARDS {
+            addable.push(NewDevice::Network);
+        }
+        if !self.hardware.tpm {
+            addable.push(NewDevice::Tpm);
+        }
         addable
     }
 
-    /// Puts an optional device in: a network card after the others, on NAT with the machine's
-    /// model and a MAC address of its own that no other card has, so it keeps it when cards
-    /// before it go; the drivers drive; a TPM.
-    pub fn add(&mut self, device: Device) {
+    /// Puts a disk in for the image at `path`, after the others, on the machine's bus; the
+    /// daemon finds its format. Returns the device to select.
+    pub fn add_image(&mut self, path: &Path) -> Option<Device> {
+        if self.disks.len() >= storage::MAX_DISKS {
+            return None;
+        }
+        let bus = self.effective_hardware().disk_bus;
+        self.disks.push(DiskFields {
+            file: path.to_string_lossy().into_owned(),
+            format: None,
+            bus,
+            read_only: false,
+            size_gib: String::new(),
+            size: 0,
+            used: 0,
+            own: false,
+            new: true,
+        });
+        Some(Device::Disk(self.disks.len() - 1))
+    }
+
+    /// Puts a device in, after the others of its kind, and returns it to select: an empty disk
+    /// on the machine's bus; an empty CD drive; a network card on NAT with the machine's model
+    /// and a MAC address of its own that no other card has, so it keeps it when cards before it
+    /// go; a TPM. An image comes through [`Self::add_image`].
+    pub fn add(&mut self, device: NewDevice) -> Option<Device> {
         match device {
-            Device::Drivers => self.hardware.drivers = true,
-            Device::Network(_) if self.networks.len() < network::MAX_CARDS => {
+            NewDevice::Disk if self.disks.len() < storage::MAX_DISKS => {
+                let bus = self.effective_hardware().disk_bus;
+                self.disks.push(DiskFields {
+                    file: String::new(),
+                    format: Some(Format::Qcow2),
+                    bus,
+                    read_only: false,
+                    size_gib: NEW_DISK_GIB.to_string(),
+                    size: 0,
+                    used: 0,
+                    own: true,
+                    new: true,
+                });
+                Some(Device::Disk(self.disks.len() - 1))
+            }
+            NewDevice::Cd if self.cds.len() < storage::MAX_CDS => {
+                self.cds.push(Cd::default());
+                Some(Device::Cd(self.cds.len() - 1))
+            }
+            NewDevice::Network if self.networks.len() < network::MAX_CARDS => {
                 let taken: Vec<String> = self.networks.iter().map(|card| card.mac.clone()).collect();
                 let mac = network::free_mac(&self.uuid, self.networks.len(), &taken);
                 self.networks.push(NetworkFields {
@@ -426,16 +665,27 @@ impl SettingsForm {
                     link: true,
                     capture: false,
                 });
+                Some(Device::Network(self.networks.len() - 1))
             }
-            Device::Tpm => self.hardware.tpm = true,
-            _ => {}
+            NewDevice::Tpm => {
+                self.hardware.tpm = true;
+                Some(Device::Tpm)
+            }
+            _ => None,
         }
     }
 
-    /// Takes an optional device out; the cards after a removed one move up a place.
+    /// Takes an optional device out; the ones after it move up a place. A disk's image stays on
+    /// the host.
     pub fn remove(&mut self, device: Device) {
         match device {
-            Device::Drivers => self.hardware.drivers = false,
+            // Without disks the machine keeps the bus it has, as the daemon keeps it.
+            Device::Disk(index) if index < self.disks.len() => {
+                self.disks.remove(index);
+            }
+            Device::Cd(index) if index < self.cds.len() => {
+                self.cds.remove(index);
+            }
             Device::Network(index) if index < self.networks.len() => {
                 self.networks.remove(index);
             }
@@ -452,11 +702,14 @@ impl SettingsForm {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use qvirt_lib::hardware::DiskBus;
     use qvirt_lib::network::{Forward, NetworkInfo, default_mac};
+    use qvirt_lib::storage::{CdInfo, DiskInfo, GIB, Storage};
     use qvirt_lib::{MachineChanges, MachineDetails};
 
-    use super::{Device, Invalid, NetworkEdit, SettingsForm};
+    use super::{CdEdit, Device, DiskEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
 
     fn network() -> NetworkInfo {
         NetworkInfo {
@@ -468,6 +721,25 @@ mod tests {
             link: true,
             ..NetworkInfo::default()
         }
+    }
+
+    fn storage() -> Storage {
+        Storage {
+            disks: vec![DiskInfo {
+                file: "/m/u/disk.qcow2".into(),
+                format: "qcow2".into(),
+                bus: "virtio".into(),
+                read_only: false,
+                size: 20 * GIB,
+                used: GIB,
+                own: true,
+            }],
+            cds: vec![CdInfo { iso: "/home/u/alpine.iso".into(), drivers: false }],
+        }
+    }
+
+    fn form() -> SettingsForm {
+        SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()], &storage())
     }
 
     fn details() -> MachineDetails {
@@ -496,11 +768,11 @@ mod tests {
 
     #[test]
     fn only_what_differs_is_sent() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "distributor-logo".into(), &details(), &[network()]);
+        let mut settings = form();
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
         assert!(!settings.dirty());
         settings.memory_mib = "4096".into();
-        settings.iso = None;
+        settings.edit_cd(0, CdEdit::Iso(None));
         settings.name = " beta ".into();
         settings.icon = "windows".into();
         settings.group = " Servers ".into();
@@ -511,7 +783,7 @@ mod tests {
                 group: Some("Servers".into()),
                 icon: Some("windows".into()),
                 memory_mib: Some(4096),
-                iso: Some(String::new()),
+                cds: Some(vec![CdInfo::default()]),
                 ..MachineChanges::default()
             })
         );
@@ -521,19 +793,67 @@ mod tests {
 
     #[test]
     fn a_disk_does_not_shrink_and_uefi_needs_no_ide() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()]);
-        settings.disk_gib = "10".into();
+        let mut settings = form();
+        settings.edit_disk(0, DiskEdit::Size("10".into()));
         assert_eq!(settings.changes(), Err(Invalid::Shrink));
-        settings.disk_gib = "20".into();
-        settings.hardware.disk_bus = DiskBus::Ide;
+        settings.edit_disk(0, DiskEdit::Size("24".into()));
+        assert_eq!(settings.changes().unwrap().disks.unwrap()[0].size, 24 * GIB);
+        settings.edit_disk(0, DiskEdit::Size("20".into()));
+        settings.edit_disk(0, DiskEdit::Bus(DiskBus::Ide));
         assert!(matches!(settings.changes(), Err(Invalid::Conflict(_))));
-        settings.disk_gib = "lots".into();
+        settings.edit_disk(0, DiskEdit::Bus(DiskBus::Virtio));
+        settings.edit_disk(0, DiskEdit::Size("lots".into()));
         assert_eq!(settings.changes(), Err(Invalid::Number));
     }
 
     #[test]
+    fn disks_and_drives_come_and_go_in_the_fields() {
+        let mut settings = form();
+        assert_eq!(settings.addable(), [NewDevice::Disk, NewDevice::Image, NewDevice::Cd, NewDevice::Network, NewDevice::Tpm]);
+        assert_eq!(settings.add(NewDevice::Disk), Some(Device::Disk(1)));
+        assert_eq!(settings.add_image(Path::new("/srv/old.vdi")), Some(Device::Disk(2)));
+        assert_eq!(settings.add(NewDevice::Cd), Some(Device::Cd(1)));
+        settings.edit_cd(1, CdEdit::Drivers(true));
+        settings.edit_disk(2, DiskEdit::ReadOnly(true));
+        let changes = settings.changes().unwrap();
+        let disks = changes.disks.unwrap();
+        // A new disk has its size and no file; a given image its path and no size.
+        assert_eq!((disks[1].file.as_str(), disks[1].size, disks[1].bus.as_str()), ("", 16 * GIB, "virtio"));
+        assert_eq!((disks[2].file.as_str(), disks[2].size, disks[2].read_only), ("/srv/old.vdi", 0, true));
+        assert_eq!(changes.cds.unwrap()[1], CdInfo { iso: String::new(), drivers: true });
+        // The first disk's bus is the machine's: SATA, and a SATA disk is never read-only.
+        assert_eq!(settings.bus_choices(1), [DiskBus::Virtio, DiskBus::Sata]);
+        settings.edit_disk(1, DiskEdit::Bus(DiskBus::Sata));
+        settings.edit_disk(0, DiskEdit::Bus(DiskBus::Sata));
+        settings.edit_disk(0, DiskEdit::ReadOnly(true));
+        assert!(!settings.disks[0].read_only);
+        // BIOS and IDE: the disk on SATA goes over to IDE with the machine.
+        settings.hardware.firmware = qvirt_lib::hardware::Firmware::Bios;
+        settings.edit_disk(0, DiskEdit::Bus(DiskBus::Ide));
+        assert_eq!(settings.disks[1].bus, DiskBus::Ide);
+        assert_eq!(settings.bus_choices(2), [DiskBus::Virtio, DiskBus::Ide]);
+        // IDE has four places: two IDE disks and three drives are one too many.
+        assert!(settings.changes().is_ok());
+        settings.add(NewDevice::Cd);
+        assert_eq!(settings.changes(), Err(Invalid::Storage));
+        settings.remove(Device::Cd(0));
+        assert!(settings.changes().is_ok());
+        // Everything goes; the machine keeps the bus it has.
+        for _ in 0..3 {
+            settings.remove(Device::Disk(0));
+        }
+        for _ in 0..2 {
+            settings.remove(Device::Cd(0));
+        }
+        assert_eq!(settings.devices()[..2], [Device::Memory, Device::Cpus]);
+        assert_eq!(settings.effective_hardware().disk_bus, DiskBus::Virtio);
+        let changes = settings.changes().unwrap();
+        assert_eq!((changes.disks, changes.cds), (Some(Vec::new()), Some(Vec::new())));
+    }
+
+    #[test]
     fn the_network_sends_what_differs_and_checks_it() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()]);
+        let mut settings = form();
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
         let card = |settings: &mut SettingsForm, edit: NetworkEdit| edit.apply(&mut settings.networks[0]);
         card(&mut settings, NetworkEdit::AddForward);
@@ -567,22 +887,20 @@ mod tests {
 
     #[test]
     fn optional_devices_come_and_go_in_the_fields() {
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()]);
+        let mut settings = form();
         assert_eq!(
             settings.devices(),
-            [Device::Memory, Device::Cpus, Device::Disk, Device::Cd, Device::Network(0), Device::Video, Device::Usb]
+            [Device::Memory, Device::Cpus, Device::Disk(0), Device::Cd(0), Device::Network(0), Device::Video, Device::Usb]
         );
-        assert_eq!(settings.addable(), [Device::Network(1), Device::Drivers, Device::Tpm]);
-        settings.add(Device::Tpm);
-        settings.add(Device::Drivers);
-        settings.add(Device::Network(1));
+        assert_eq!(settings.add(NewDevice::Tpm), Some(Device::Tpm));
+        assert_eq!(settings.add(NewDevice::Network), Some(Device::Network(1)));
         // The new card is NAT with the machine's model and a MAC address the first does not have.
         let second = &settings.networks[1];
         assert_eq!((second.mode, second.nic), (qvirt_lib::network::Mode::Nat, qvirt_lib::hardware::Nic::Virtio));
         assert_ne!(second.mac, settings.networks[0].mac);
-        assert_eq!(settings.addable(), [Device::Network(2)]);
+        assert!(!settings.addable().contains(&NewDevice::Tpm));
         let changes = settings.changes().unwrap();
-        assert_eq!((changes.tpm, changes.drivers), (Some(true), Some(true)));
+        assert_eq!(changes.tpm, Some(true));
         assert_eq!(changes.networks.map(|cards| cards.len()), Some(2));
         // The first card goes; the second moves up and keeps its MAC address.
         let mac = settings.networks[1].mac.clone();
@@ -592,7 +910,7 @@ mod tests {
         settings.remove(Device::Network(0));
         assert_eq!(settings.changes().unwrap().networks, Some(Vec::new()));
         // A device every machine has cannot go.
-        settings.remove(Device::Disk);
-        assert!(settings.devices().contains(&Device::Disk));
+        settings.remove(Device::Video);
+        assert!(settings.devices().contains(&Device::Video));
     }
 }

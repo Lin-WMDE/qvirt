@@ -7,8 +7,9 @@ use std::path::Path;
 
 use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::network::{Mode, Network, parse_remote};
+use qvirt_lib::storage::{self, Cd, Place};
 
-use crate::machine::{DISK, EFIVARS, Machine};
+use crate::machine::{EFIVARS, Machine};
 
 /// The emulator of a guest architecture.
 pub fn binary(arch: &str) -> String {
@@ -17,7 +18,7 @@ pub fn binary(arch: &str) -> String {
 
 /// What the command line depends on besides the machine.
 pub struct Host<'a> {
-    /// The machine's directory, with the disk and the UEFI variables.
+    /// The machine's directory, with the disks QVirt made and the UEFI variables.
     pub dir: &'a Path,
     /// The QMP socket QEMU listens on.
     pub qmp: &'a Path,
@@ -42,11 +43,11 @@ pub struct Host<'a> {
 /// The arguments after the binary.
 ///
 /// No defaults (`-nodefaults`): every device the guest sees is named here, as the machine's
-/// `[hardware]` says. The firmware, the disk and the ISO are `-blockdev` nodes; the disk boots
-/// first, the ISO second, so an installed system starts from its disk while the ISO is still
-/// attached. The CD drive `cdrom` is there with no ISO too, empty, so that an image can go in
-/// while the machine runs; so is the drivers drive of a machine that has one, until the image is
-/// downloaded. Every machine has the guest agent's channel: a guest with an agent finds it, a
+/// `[hardware]`, disks and CD drives say. The firmware, the disks and the images are `-blockdev`
+/// nodes in their formats; the first disk boots first, the first CD drive second, so an
+/// installed system starts from its disk while the ISO is still attached. A CD drive is there
+/// with no image too, empty, so that an image can go in while the machine runs; so is the
+/// drivers drive until the image is downloaded. Every machine has the guest agent's channel: a guest with an agent finds it, a
 /// guest without one never opens it.
 #[allow(clippy::too_many_lines)] // one device after another, in the order QEMU gets them
 pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
@@ -103,47 +104,61 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         push(&["-blockdev", &format!("driver=file,node-name=fw-vars-file,filename={vars}")]);
         push(&["-blockdev", "driver=qcow2,node-name=fw-vars,file=fw-vars-file"]);
     }
-    let disk = escape(&host.dir.join(DISK).to_string_lossy());
-    push(&["-blockdev", &format!("driver=file,node-name=disk-file,filename={disk}")]);
-    push(&["-blockdev", &format!("driver=qcow2,node-name={DISK_NODE},file=disk-file")]);
-    // On q35 the ide buses are the AHCI ports, on i440FX the PIIX channels: the disk takes the
-    // first, the CD drive the second. A virtio disk leaves the drive to the first free port.
-    // The drivers drive takes the place after the CD drive.
-    let (disk_device, cd_place, drivers_place) = match hardware.disk_bus {
-        DiskBus::Virtio => ("virtio-blk-pci,drive=disk,bootindex=1", "", ""),
-        DiskBus::Sata => ("ide-hd,drive=disk,bus=ide.0,bootindex=1", ",bus=ide.1", ",bus=ide.2"),
-        DiskBus::Ide => (
-            "ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1",
-            ",bus=ide.1,unit=0",
-            ",bus=ide.1,unit=1",
-        ),
-    };
-    push(&["-device", disk_device]);
-    let mut cd_medium = "";
-    if let Some(iso) = &machine.iso {
-        let iso = escape(&iso.to_string_lossy());
-        push(&[
-            "-blockdev",
-            &format!("driver=file,node-name=cd-file,filename={iso},read-only=on"),
+    // The first disk, the CD drives, the other disks: the order of their places on the
+    // controller (`storage::places`). A q35 machine whose first disk is on VirtIO leaves the
+    // places to QEMU, which takes them in this same order, as it always did.
+    let (disk_places, cd_places) = storage::places(&hardware, &machine.disks, &machine.cds)
+        .unwrap_or_else(|_| (vec![None; machine.disks.len()], Vec::new()));
+    let explicit = hardware.disk_bus != DiskBus::Virtio;
+    let place = |place: Option<Place>| place.filter(|_| explicit).map(Place::properties).unwrap_or_default();
+    let disk = |args: &mut Vec<String>, index: usize| {
+        let disk = &machine.disks[index];
+        let node = disk_node(index);
+        let read_only = if disk.read_only { ",read-only=on" } else { "" };
+        let file = escape(&disk.path(host.dir).to_string_lossy());
+        args.extend([
+            "-blockdev".to_owned(),
+            format!("driver=file,node-name={node}-file,filename={file}{read_only}"),
+            "-blockdev".to_owned(),
+            format!("driver={},node-name={node},file={node}-file{read_only}", disk.format.as_str()),
         ]);
-        push(&["-blockdev", "driver=raw,node-name=cd,file=cd-file,read-only=on"]);
-        cd_medium = ",drive=cd";
+        let boot = if index == 0 { ",bootindex=1" } else { "" };
+        let device = if storage::bus_of(&hardware, index, disk) == DiskBus::Virtio {
+            format!("virtio-blk-pci,drive={node}{boot}")
+        } else {
+            format!("ide-hd,drive={node}{}{boot}", place(disk_places.get(index).copied().flatten()))
+        };
+        args.extend(["-device".to_owned(), device]);
+    };
+    if !machine.disks.is_empty() {
+        disk(&mut args, 0);
     }
-    push(&["-device", &format!("ide-cd,id={CDROM}{cd_medium}{cd_place},bootindex=2")]);
-    if hardware.drivers {
-        // Never booted from: it is for the installed system to take its drivers from.
-        let mut drivers_medium = "";
-        if let Some(image) = host.drivers {
+    for (index, cd) in machine.cds.iter().enumerate() {
+        let id = cd_id(&machine.cds, index);
+        let (file_node, medium) = cd_nodes(&machine.cds, index);
+        // The drivers drive holds the image once it is downloaded, a drive its ISO; an empty
+        // drive is there too, so that an image can go in while the machine runs.
+        let image = if cd.drivers { host.drivers.map(Path::to_path_buf) } else { cd.iso.clone() };
+        let mut drive = String::new();
+        if let Some(image) = image {
             let image = escape(&image.to_string_lossy());
-            push(&[
-                "-blockdev",
-                &format!("driver=file,node-name=drivers-file,filename={image},read-only=on"),
+            args.extend([
+                "-blockdev".to_owned(),
+                format!("driver=file,node-name={file_node},filename={image},read-only=on"),
+                "-blockdev".to_owned(),
+                format!("driver=raw,node-name={medium},file={file_node},read-only=on"),
             ]);
-            push(&["-blockdev", "driver=raw,node-name=drivers-medium,file=drivers-file,read-only=on"]);
-            drivers_medium = ",drive=drivers-medium";
+            drive = format!(",drive={medium}");
         }
-        push(&["-device", &format!("ide-cd,id={DRIVERS}{drivers_medium}{drivers_place}")]);
+        // The drivers drive is never booted from: it is for the installed system.
+        let boot = if index == 0 && !cd.drivers { ",bootindex=2" } else { "" };
+        let at = place(cd_places.get(index).copied());
+        args.extend(["-device".to_owned(), format!("ide-cd,id={id}{drive}{at}{boot}")]);
     }
+    for index in 1..machine.disks.len() {
+        disk(&mut args, index);
+    }
+    let mut push = |items: &[&str]| args.extend(items.iter().map(|item| (*item).to_owned()));
 
     for (index, card) in machine.networks.iter().enumerate() {
         let Some(netdev) = netdev(card, index, host) else {
@@ -203,8 +218,48 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     args
 }
 
-/// The disk's node name, which `query-blockstats` gives for it.
+/// The first disk's node name, which `query-blockstats` gives for it.
 pub const DISK_NODE: &str = "disk";
+
+/// Disk `index`'s node name: `disk` for the first, as before there were several, then `disk1`
+/// and on; its file's node has `-file` after it.
+pub fn disk_node(index: usize) -> String {
+    if index == 0 { DISK_NODE.to_owned() } else { format!("{DISK_NODE}{index}") }
+}
+
+/// A node name of a disk, as [`disk_node`] gives it.
+pub fn is_disk_node(name: &str) -> bool {
+    name.strip_prefix(DISK_NODE).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// CD drive `index`'s id, which QMP's medium commands name: `drivers` for the drivers drive,
+/// `cdrom` for the first drive, as before there were several, then `cdrom1` and on.
+pub fn cd_id(cds: &[Cd], index: usize) -> String {
+    if cds.get(index).is_some_and(|cd| cd.drivers) {
+        DRIVERS.to_owned()
+    } else if index == 0 {
+        CDROM.to_owned()
+    } else {
+        format!("{CDROM}{index}")
+    }
+}
+
+/// An id of a CD drive that is not the drivers drive, as [`cd_id`] gives it.
+pub fn is_cd_id(id: &str) -> bool {
+    id.strip_prefix(CDROM).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The node names of CD drive `index`'s file and medium: those of before for the first drive
+/// and the drivers drive, `cd1-file` and `cd1` and on for the others.
+fn cd_nodes(cds: &[Cd], index: usize) -> (String, String) {
+    if cds.get(index).is_some_and(|cd| cd.drivers) {
+        ("drivers-file".to_owned(), "drivers-medium".to_owned())
+    } else if index == 0 {
+        ("cd-file".to_owned(), "cd".to_owned())
+    } else {
+        (format!("cd{index}-file"), format!("cd{index}"))
+    }
+}
 /// Card `index`'s backend id, which `set_link`, `hostfwd_add` and the capture name: `net0` for the
 /// first card, as before there were several, then `net1` and on.
 pub fn netdev_id(index: usize) -> String {
@@ -301,6 +356,8 @@ pub fn kvm_usable() -> bool {
 mod tests {
     use std::path::Path;
 
+    use qvirt_lib::hardware::DiskBus;
+    use qvirt_lib::storage::{Cd, Disk, Format};
     use qvirt_lib::template;
 
     use super::{Host, args, escape, resolve_alias};
@@ -315,9 +372,10 @@ mod tests {
             machine_type: "pc-q35-11.1".into(),
             cpus: 2,
             memory_mib: 512,
-            iso: iso.map(Into::into),
             os: String::new(),
             icon: String::new(),
+            disks: vec![Disk::first()],
+            cds: vec![Cd { iso: iso.map(Into::into), drivers: false }],
             hardware: qvirt_lib::hardware::Hardware::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
@@ -330,9 +388,14 @@ mod tests {
     /// A machine of a template, with an ISO; `firmware` is the UEFI code it would get.
     fn from_template(id: &str, machine_type: &str, firmware: Option<&str>) -> Machine {
         let template = template::find(id).unwrap();
+        let mut cds = vec![Cd { iso: Some("/home/u/setup.iso".into()), drivers: false }];
+        if template.hardware.drivers {
+            cds.push(Cd { iso: None, drivers: true });
+        }
         Machine {
             os: id.into(),
             machine_type: machine_type.into(),
+            cds,
             hardware: template.hardware,
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: firmware.map(|code| Firmware { code: code.into(), code_format: "raw".into() }),
@@ -464,16 +527,60 @@ mod tests {
         ));
 
         let mut ide = from_template("windowsxp", "pc-i440fx-11.1", None);
-        ide.hardware.drivers = true;
+        ide.cds.push(Cd { iso: None, drivers: true });
         assert!(values(&super::args(&ide, &host(true)), "-device").contains(&"ide-cd,id=drivers,bus=ide.1,unit=1"));
 
         let mut virtio = machine(None);
-        virtio.hardware.drivers = true;
+        virtio.cds.push(Cd { iso: None, drivers: true });
         assert!(values(&super::args(&virtio, &host(true)), "-device").contains(&"ide-cd,id=drivers"));
 
         // Without the drive the image is not attached even when it is there.
         let args = super::args(&machine(None), &with_image);
         assert!(!args.iter().any(|arg| arg.contains("drivers")));
+    }
+
+    #[test]
+    fn more_disks_and_cd_drives_come_after_the_first() {
+        let mut machine = machine(Some("/home/u/alpine.iso"));
+        machine.disks.push(Disk { file: "disk-2.qcow2".into(), bus: Some(DiskBus::Sata), ..Disk::first() });
+        machine.disks.push(Disk { file: "/srv/old.vdi".into(), format: Format::Vdi, bus: None, read_only: true });
+        machine.cds.push(Cd { iso: Some("/home/u/tools.iso".into()), drivers: false });
+        let args = args(&machine, &host(true));
+        let blockdevs = values(&args, "-blockdev");
+        assert!(blockdevs.ends_with(&[
+            "driver=file,node-name=cd1-file,filename=/home/u/tools.iso,read-only=on",
+            "driver=raw,node-name=cd1,file=cd1-file,read-only=on",
+            "driver=file,node-name=disk1-file,filename=/home/u/.qvirt/machines/0f4c/disk-2.qcow2",
+            "driver=qcow2,node-name=disk1,file=disk1-file",
+            "driver=file,node-name=disk2-file,filename=/srv/old.vdi,read-only=on",
+            "driver=vdi,node-name=disk2,file=disk2-file,read-only=on",
+        ]));
+        // A VirtIO first disk leaves the ports to QEMU, which takes them in this order.
+        assert_eq!(values(&args, "-device")[..5], [
+            "virtio-blk-pci,drive=disk,bootindex=1",
+            "ide-cd,id=cdrom,drive=cd,bootindex=2",
+            "ide-cd,id=cdrom1,drive=cd1",
+            "ide-hd,drive=disk1",
+            "virtio-blk-pci,drive=disk2",
+        ]);
+        // On SATA every place is named.
+        machine.hardware.disk_bus = DiskBus::Sata;
+        machine.disks[2].read_only = false;
+        machine.disks[2].bus = Some(DiskBus::Virtio);
+        machine.disks[1].bus = None;
+        let args = super::args(&machine, &host(true));
+        assert_eq!(values(&args, "-device")[..5], [
+            "ide-hd,drive=disk,bus=ide.0,bootindex=1",
+            "ide-cd,id=cdrom,drive=cd,bus=ide.1,bootindex=2",
+            "ide-cd,id=cdrom1,drive=cd1,bus=ide.2",
+            "ide-hd,drive=disk1,bus=ide.3",
+            "virtio-blk-pci,drive=disk2",
+        ]);
+        // No disk and no drive: nothing of either.
+        machine.disks.clear();
+        machine.cds.clear();
+        let args = super::args(&machine, &host(true));
+        assert!(!args.iter().any(|arg| arg.contains("drive=") || arg.contains("ide-cd")));
     }
 
     #[test]

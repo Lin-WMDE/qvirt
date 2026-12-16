@@ -34,6 +34,7 @@ use qvirt_lib::display::Display;
 use qvirt_lib::template::{self, TEMPLATES};
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::network::NetworkInfo;
+use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
 use crate::console::Console;
@@ -144,9 +145,9 @@ pub enum Message {
     Section(Section),
     /// A click on a section's tab.
     Tab(segmented_button::Entity),
-    /// The details and the network, which come together. Boxed: they are many times the size of
-    /// any other message.
-    Details(String, Result<Box<(MachineDetails, Vec<NetworkInfo>)>, String>),
+    /// The details, the network and the drives, which come together. Boxed: they are many times
+    /// the size of any other message.
+    Details(String, Result<Box<(MachineDetails, Vec<NetworkInfo>, Storage)>, String>),
     Log(String, Result<Vec<String>, String>),
     RefreshLog,
     /// Time for the next reading of the load the Overview shows.
@@ -203,15 +204,21 @@ pub enum Message {
     Device(settings::Device),
     /// Opens or closes the Add menu of the Hardware section.
     DeviceMenu(bool),
-    AddDevice(settings::Device),
+    AddDevice(settings::NewDevice),
+    /// The image chosen for a disk to add; `None` when nothing was chosen.
+    ImageChosen(Option<PathBuf>),
     /// The chosen device goes, if it may.
     RemoveDevice,
     SettingsMemory(String),
     SettingsCpus(String),
-    SettingsDisk(String),
-    SettingsChooseIso,
-    SettingsIso(Option<PathBuf>),
-    SettingsEject,
+    /// A change to the disk of this position.
+    SettingsDisk(usize, settings::DiskEdit),
+    /// A change to the CD drive of this position.
+    SettingsCd(usize, settings::CdEdit),
+    /// Opens the file chooser for the image of the CD drive of this position.
+    SettingsChooseIso(usize),
+    /// The image chosen for the CD drive of this position; `None` when nothing was chosen.
+    SettingsIso(usize, Option<PathBuf>),
     SettingsHardware(fields::HardwareField),
     /// A change to the network card of this position.
     SettingsNetwork(usize, settings::NetworkEdit),
@@ -220,12 +227,14 @@ pub enum Message {
     SettingsApplied(Result<(), String>),
     FormChooseIso,
     FormIso(Option<PathBuf>),
-    /// The Overview's button: an image for the selected machine's CD drive, put in at once.
-    ChooseIso,
-    /// The image chosen for the machine with this uuid; `None` when nothing was chosen.
-    IsoChosen(String, Option<PathBuf>),
-    /// The Overview's button: the selected machine's CD drive is emptied at once.
-    EjectIso,
+    /// The Overview's button: an image for the selected machine's CD drive of this position,
+    /// put in at once.
+    ChooseIso(usize),
+    /// The image chosen for the CD drive of this position of the machine with this uuid; `None`
+    /// when nothing was chosen.
+    IsoChosen(String, usize, Option<PathBuf>),
+    /// The Overview's button: the selected machine's CD drive of this position is emptied at once.
+    EjectIso(usize),
     FormSubmit,
     Created(Result<String, String>),
 
@@ -281,6 +290,8 @@ struct App {
     details: Option<(String, MachineDetails)>,
     /// The selected machine's network cards, loaded with its details.
     networks: Option<Vec<NetworkInfo>>,
+    /// The selected machine's disks and CD drives, loaded with its details.
+    storage: Option<Storage>,
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
@@ -349,10 +360,24 @@ impl App {
 
     /// Changes the image in the machine's CD drive at once, a running machine's too; an empty
     /// `iso` takes it out. The Overview follows on the daemon's `MachinesChanged`.
-    fn change_iso(&mut self, uuid: String, iso: String) -> Task<Message> {
+    /// Puts `iso` into CD drive `index` of the machine `uuid` at once, empty for none: every
+    /// drive goes, as the Overview shows them, with that one changed.
+    fn change_iso(&mut self, uuid: String, index: usize, iso: String) -> Task<Message> {
+        let Some(mut cds) = self
+            .storage
+            .as_ref()
+            .filter(|_| self.selected.as_ref() == Some(&uuid))
+            .map(|storage| storage.cds.clone())
+        else {
+            return Task::none();
+        };
+        let Some(cd) = cds.get_mut(index) else {
+            return Task::none();
+        };
+        cd.iso = iso;
         self.busy = true;
         let changes = qvirt_lib::MachineChanges {
-            iso: Some(iso),
+            cds: Some(cds),
             ..Default::default()
         };
         self.call(
@@ -372,7 +397,8 @@ impl App {
             let details = async {
                 let details = manager.machine_details(&uuid).await?;
                 let networks = manager.machine_networks(&uuid).await?;
-                Ok::<_, zbus::Error>(Box::new((details, networks)))
+                let storage = manager.machine_storage(&uuid).await?;
+                Ok::<_, zbus::Error>(Box::new((details, networks, storage)))
             }
             .await
             .map_err(|error| describe(&error));
@@ -399,6 +425,7 @@ impl App {
         self.selected = uuid;
         self.details = None;
         self.networks = None;
+        self.storage = None;
         self.settings = None;
         self.log = None;
         Task::batch([self.load_section(), self.sync_screen(), self.sync_title()])
@@ -807,7 +834,7 @@ impl App {
                 return Task::batch([self.load_section(), self.sync_screen()]);
             }
             Message::Details(uuid, Ok(loaded)) => {
-                let (details, networks) = *loaded;
+                let (details, networks, storage) = *loaded;
                 if self.selected.as_ref() == Some(&uuid) {
                     // The fields follow the machine unless someone is editing them.
                     let keep = self
@@ -819,10 +846,11 @@ impl App {
                             .selected_machine()
                             .map(|machine| (machine.name.clone(), machine.icon.clone()))
                             .unwrap_or_default();
-                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details, &networks));
+                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details, &networks, &storage));
                     }
                     self.details = Some((uuid, details));
                     self.networks = Some(networks);
+                    self.storage = Some(storage);
                 }
             }
             Message::Log(uuid, Ok(lines)) => {
@@ -1022,11 +1050,23 @@ impl App {
                     settings.device_menu = open;
                 }
             }
+            Message::AddDevice(settings::NewDevice::Image) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.device_menu = false;
+                }
+                return choose_image(Message::ImageChosen);
+            }
             Message::AddDevice(device) => {
                 if let Some(settings) = self.settings.as_mut() {
                     settings.device_menu = false;
-                    settings.add(device);
-                    self.device = device;
+                    if let Some(added) = settings.add(device) {
+                        self.device = added;
+                    }
+                }
+            }
+            Message::ImageChosen(Some(path)) => {
+                if let Some(added) = self.settings.as_mut().and_then(|settings| settings.add_image(&path)) {
+                    self.device = added;
                 }
             }
             Message::RemoveDevice => {
@@ -1034,7 +1074,7 @@ impl App {
                     && self.device.optional()
                 {
                     settings.remove(self.device);
-                    self.device = settings::Device::Disk;
+                    self.device = settings::Device::Memory;
                 }
             }
             Message::SettingsIconPicker(open) => {
@@ -1052,20 +1092,20 @@ impl App {
                     settings.cpus = text;
                 }
             }
-            Message::SettingsDisk(text) => {
+            Message::SettingsDisk(index, edit) => {
                 if let Some(settings) = self.settings.as_mut() {
-                    settings.disk_gib = text;
+                    settings.edit_disk(index, edit);
                 }
             }
-            Message::SettingsChooseIso => return choose_iso(Message::SettingsIso),
-            Message::SettingsIso(Some(iso)) => {
+            Message::SettingsCd(index, edit) => {
                 if let Some(settings) = self.settings.as_mut() {
-                    settings.iso = Some(iso);
+                    settings.edit_cd(index, edit);
                 }
             }
-            Message::SettingsEject => {
+            Message::SettingsChooseIso(index) => return choose_iso(move |iso| Message::SettingsIso(index, iso)),
+            Message::SettingsIso(index, Some(iso)) => {
                 if let Some(settings) = self.settings.as_mut() {
-                    settings.iso = None;
+                    settings.edit_cd(index, settings::CdEdit::Iso(Some(iso)));
                 }
             }
             Message::SettingsNetwork(card, edit) => {
@@ -1123,24 +1163,24 @@ impl App {
                     form.iso = Some(iso);
                 }
             }
-            Message::ChooseIso => {
-                // The image goes to the machine the chooser was opened for, whichever is
-                // selected when it closes.
+            Message::ChooseIso(index) => {
+                // The image goes to the machine the chooser was opened for; it is put in only
+                // while that machine is still the selected one, whose drives the window knows.
                 let Some(uuid) = self.selected.clone() else {
                     return Task::none();
                 };
-                return choose_iso(move |iso| Message::IsoChosen(uuid, iso));
+                return choose_iso(move |iso| Message::IsoChosen(uuid, index, iso));
             }
-            Message::IsoChosen(uuid, Some(iso)) => {
-                return self.change_iso(uuid, iso.to_string_lossy().into_owned());
+            Message::IsoChosen(uuid, index, Some(iso)) => {
+                return self.change_iso(uuid, index, iso.to_string_lossy().into_owned());
             }
-            Message::EjectIso => {
+            Message::EjectIso(index) => {
                 if let Some(uuid) = self.selected.clone() {
-                    return self.change_iso(uuid, String::new());
+                    return self.change_iso(uuid, index, String::new());
                 }
             }
             // Nothing chosen in the file chooser.
-            Message::FormIso(None) | Message::SettingsIso(None) | Message::IsoChosen(_, None) => {}
+            Message::FormIso(None) | Message::SettingsIso(_, None) | Message::IsoChosen(_, _, None) | Message::ImageChosen(None) => {}
             Message::FormSubmit => {
                 let Some(form) = self.form.as_mut() else {
                     return Task::none();
@@ -1336,13 +1376,14 @@ impl cosmic::Application for App {
             expert_mode: false,
             details: None,
             networks: None,
+            storage: None,
             log: None,
             monitor: Monitor::default(),
             guest: Guest::default(),
             drivers: None,
             screenshot: None,
             settings: None,
-            device: settings::Device::Disk,
+            device: settings::Device::Disk(0),
             screen: Screen::Closed,
             captured: false,
             windows: HashMap::new(),
@@ -1438,9 +1479,18 @@ fn restart_window() -> std::io::Error {
 /// Asks for an installation image through the file chooser portal; `done` gets the path, or
 /// `None` when nothing was chosen.
 fn choose_iso(done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
+    choose_file(fl!("choose-iso-title"), done)
+}
+
+/// Asks for a disk image to give the machine, as `choose_iso` asks for an ISO.
+fn choose_image(done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
+    choose_file(fl!("choose-image-title"), done)
+}
+
+fn choose_file(title: String, done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
     cosmic::task::future(async move {
         let chosen = cosmic::dialog::file_chooser::open::Dialog::new()
-            .title(fl!("choose-iso-title"))
+            .title(title)
             .modal(true)
             .open_file()
             .await

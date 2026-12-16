@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A machine on disk: `~/.qvirt/machines/<uuid>/` holds `machine.toml`, the disk and the UEFI
-//! variables. What runs lives apart, under `$XDG_RUNTIME_DIR/qvirt/<uuid>/`.
+//! A machine on disk: `~/.qvirt/machines/<uuid>/` holds `machine.toml`, the disks QVirt made
+//! for it and the UEFI variables. What runs lives apart, under `$XDG_RUNTIME_DIR/qvirt/<uuid>/`.
 
 use std::path::{Path, PathBuf};
 
 use qvirt_lib::hardware::Hardware;
 use qvirt_lib::network::{Mode, Network};
+use qvirt_lib::storage::{Cd, Disk};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub const CONFIG: &str = "machine.toml";
-pub const DISK: &str = "disk.qcow2";
 /// The recorded traffic of a machine's first network card; card N records to `network-N.pcap`.
 pub const CAPTURE: &str = "network.pcap";
 
@@ -34,6 +34,7 @@ pub const SCREENSHOT: &str = "screen.png";
 pub const TPM_STATE: &str = "tpm";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "MachineFile")]
 pub struct Machine {
     pub name: String,
     /// The group's name, see `qvirt_lib::group`; empty for no group, and then not written.
@@ -49,8 +50,6 @@ pub struct Machine {
     pub machine_type: String,
     pub cpus: u32,
     pub memory_mib: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub iso: Option<PathBuf>,
     /// The template the machine was made from (`qvirt_lib::template`); empty for a machine
     /// made before there were templates.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -59,24 +58,108 @@ pub struct Machine {
     /// were icons, which wears its template's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
-    // Tables: TOML wants them after every plain value. A machine without `[hardware]` has the
-    // hardware every machine had before there was a choice.
-    #[serde(default)]
+    /// The disks in order, `[[disk]]`; `[hardware] disk_bus` is the first one's bus. A machine
+    /// with its one `disk.qcow2` writes none.
+    #[serde(rename = "disk", skip_serializing_if = "is_the_first_disk")]
+    pub disks: Vec<Disk>,
+    /// The CD drives in order, `[[cd]]`. A machine with one drive and no image in it writes none.
+    #[serde(rename = "cd", skip_serializing_if = "is_one_empty_cd")]
+    pub cds: Vec<Cd>,
+    /// `drivers` is whether a CD drive is the drivers drive: it follows `cds`.
     pub hardware: Hardware,
     /// The network cards in order: one is the `[network]` table, as before there were several,
     /// several are `[[network]]` tables, none is a `[network]` with `mode = "none"`. A machine
     /// with no key has one NAT card and writes none.
-    #[serde(
-        rename = "network",
-        default = "one_nat_card",
-        skip_serializing_if = "is_one_nat_card",
-        serialize_with = "write_cards",
-        deserialize_with = "read_cards"
-    )]
+    #[serde(rename = "network", skip_serializing_if = "is_one_nat_card", serialize_with = "write_cards")]
     pub networks: Vec<Network>,
     /// The UEFI code; none for a BIOS machine.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub firmware: Option<Firmware>,
+}
+
+/// `machine.toml` as it is read: what a machine made before there were several disks and CD
+/// drives wrote reads too.
+#[derive(Deserialize)]
+struct MachineFile {
+    name: String,
+    #[serde(default)]
+    group: String,
+    uuid: String,
+    arch: String,
+    #[serde(rename = "machine")]
+    machine_type: String,
+    cpus: u32,
+    memory_mib: u32,
+    /// The image in the one CD drive machines had before there were several.
+    iso: Option<PathBuf>,
+    #[serde(default)]
+    os: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(rename = "disk")]
+    disks: Option<Vec<Disk>>,
+    #[serde(rename = "cd")]
+    cds: Option<Vec<Cd>>,
+    /// A machine without `[hardware]` has the hardware every machine had before there was a
+    /// choice.
+    #[serde(default)]
+    hardware: Hardware,
+    #[serde(rename = "network", default = "one_nat_card", deserialize_with = "read_cards")]
+    networks: Vec<Network>,
+    firmware: Option<Firmware>,
+}
+
+impl From<MachineFile> for Machine {
+    fn from(file: MachineFile) -> Self {
+        let mut hardware = file.hardware;
+        // Before there were several: one drive with `iso`, then the drivers drive if
+        // `[hardware]` had one.
+        let cds = file.cds.unwrap_or_else(|| {
+            let mut cds = vec![Cd { iso: file.iso, drivers: false }];
+            if hardware.drivers {
+                cds.push(Cd { iso: None, drivers: true });
+            }
+            cds
+        });
+        hardware.drivers = cds.iter().any(|cd| cd.drivers);
+        Self {
+            name: file.name,
+            group: file.group,
+            uuid: file.uuid,
+            arch: file.arch,
+            machine_type: file.machine_type,
+            cpus: file.cpus,
+            memory_mib: file.memory_mib,
+            os: file.os,
+            icon: file.icon,
+            disks: file.disks.unwrap_or_else(|| vec![Disk::first()]),
+            cds,
+            hardware,
+            networks: file.networks,
+            firmware: file.firmware,
+        }
+    }
+}
+
+// reason: serde's skip_serializing_if hands the field as it is, a `&Vec`.
+#[allow(clippy::ptr_arg)]
+fn is_the_first_disk(disks: &Vec<Disk>) -> bool {
+    *disks == [Disk::first()]
+}
+
+#[allow(clippy::ptr_arg)]
+fn is_one_empty_cd(cds: &Vec<Cd>) -> bool {
+    *cds == [Cd::default()]
+}
+
+/// The file of a new disk QVirt makes in the machine's directory `dir`: `disk-2.qcow2` and on,
+/// the first that is neither there nor one of `disks`.
+pub fn new_disk_file(dir: &Path, disks: &[Disk]) -> PathBuf {
+    // Far more than a machine ever has, its disks left out included.
+    (2..10_000)
+        .map(|number| PathBuf::from(format!("disk-{number}.qcow2")))
+        .find(|file| !dir.join(file).exists() && !disks.iter().any(|disk| disk.file == *file))
+        .unwrap_or_default()
 }
 
 /// The UEFI code the machine boots; its variables are the machine's own `efivars.qcow2`.
@@ -90,7 +173,6 @@ fn one_nat_card() -> Vec<Network> {
     vec![Network::default()]
 }
 
-// reason: serde's skip_serializing_if hands the field as it is, a `&Vec`.
 #[allow(clippy::ptr_arg)]
 fn is_one_nat_card(cards: &Vec<Network>) -> bool {
     *cards == one_nat_card()
@@ -125,7 +207,9 @@ impl Machine {
     ///
     /// Never for a machine built here; the error is TOML's own.
     pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
-        toml::to_string(self)
+        // Through a value, which writes plain values first and tables after: an empty list of
+        // disks or CD drives is a plain value wherever it stands.
+        toml::to_string(&toml::Value::try_from(self)?)
     }
 
     /// # Errors
@@ -280,8 +364,9 @@ pub fn valid_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use qvirt_lib::hardware::{DiskBus, Firmware as Boot, Hardware, Nic};
+    use qvirt_lib::storage::{Cd, Disk, Format};
 
-    use super::{Firmware, Machine, valid_name};
+    use super::{Firmware, Machine, new_disk_file, valid_name};
 
     fn machine(iso: Option<&str>) -> Machine {
         Machine {
@@ -292,9 +377,10 @@ mod tests {
             machine_type: "pc-q35-11.1".into(),
             cpus: 2,
             memory_mib: 512,
-            iso: iso.map(Into::into),
             os: String::new(),
             icon: String::new(),
+            disks: vec![Disk::first()],
+            cds: vec![Cd { iso: iso.map(Into::into), drivers: false }],
             hardware: Hardware::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
@@ -343,6 +429,60 @@ mod tests {
         let text = machine.to_toml().unwrap();
         assert!(text.contains("[network]") && text.contains("mode = \"none\""));
         assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+    }
+
+    #[test]
+    fn disks_and_cd_drives_survive_their_file() {
+        let mut machine = machine(None);
+        let text = machine.to_toml().unwrap();
+        assert!(!text.contains("[[disk]]") && !text.contains("[[cd]]"));
+        machine.disks.push(Disk { file: "/srv/w.vdi".into(), format: Format::Vdi, bus: Some(DiskBus::Sata), read_only: false });
+        machine.cds = vec![Cd { iso: Some("/home/u/a.iso".into()), drivers: false }, Cd { iso: None, drivers: true }];
+        machine.hardware.drivers = true;
+        let text = machine.to_toml().unwrap();
+        assert_eq!((text.matches("[[disk]]").count(), text.matches("[[cd]]").count()), (2, 2));
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+        // None of either: plain empty lists, written before the tables.
+        machine.disks.clear();
+        machine.cds.clear();
+        machine.hardware.drivers = false;
+        let text = machine.to_toml().unwrap();
+        assert!(text.contains("disk = []") && text.contains("cd = []"));
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+    }
+
+    #[test]
+    fn a_file_of_before_gets_its_drives() {
+        let text = r#"
+            name = "w10"
+            uuid = "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"
+            arch = "x86_64"
+            machine = "pc-q35-11.1"
+            cpus = 2
+            memory_mib = 512
+            iso = "/home/u/w10.iso"
+
+            [hardware]
+            drivers = true
+        "#;
+        let machine = Machine::from_toml(text).unwrap();
+        assert_eq!(machine.disks, [Disk::first()]);
+        assert_eq!(machine.cds, [Cd { iso: Some("/home/u/w10.iso".into()), drivers: false }, Cd { iso: None, drivers: true }]);
+        assert!(machine.hardware.drivers);
+        // The drives decide: without a drivers drive `drivers` is off.
+        let text = text.replace("iso = \"/home/u/w10.iso\"", "cd = []");
+        let machine = Machine::from_toml(&text).unwrap();
+        assert!(machine.cds.is_empty() && !machine.hardware.drivers);
+    }
+
+    #[test]
+    fn a_new_disk_takes_a_free_name() {
+        let dir = std::env::temp_dir().join(format!("qvirt-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("disk-2.qcow2"), b"").unwrap();
+        let disks = [Disk::first(), Disk { file: "disk-3.qcow2".into(), ..Disk::first() }];
+        assert_eq!(new_disk_file(&dir, &disks), std::path::PathBuf::from("disk-4.qcow2"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

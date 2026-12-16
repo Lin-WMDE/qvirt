@@ -184,7 +184,6 @@ field-network-n = Мережа { $number }
 device-video = Відеокарта
 device-usb = USB
 device-network-hint = NAT, внутрішня мережа або тунель
-device-drivers-hint = virtio-win: драйвери й агент для Windows
 device-tpm-hint = потрібен Windows 11
 group-medium = Носій
 group-connection = Підключення

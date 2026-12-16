@@ -41,19 +41,19 @@ pub fn disk_totals(blockstats: &Value) -> (u64, u64) {
     (total("rd_bytes"), total("wr_bytes"))
 }
 
-/// The requests each of the machine's drives served, from the answer to QMP
-/// `query-blockstats`, the disk first. The disk is known by its node name, which stays; the CD
-/// drives by their device ids, as a changed medium gets a node name of QEMU's choosing. The
-/// firmware's flash and anything else is left out.
+/// The requests the machine's drives served, from the answer to QMP `query-blockstats`: its
+/// disks together, its CD drives together, its drivers drive, in this order. A disk is known by
+/// its node name, which stays; a CD drive by its device id, as a changed medium gets a node name
+/// of QEMU's choosing. The firmware's flash and anything else is left out.
 pub fn drive_activity(blockstats: &Value) -> Vec<DriveActivity> {
     let Some(devices) = blockstats.as_array() else {
         return Vec::new();
     };
     let which = |device: &Value| {
         let field = |key: &str| device.get(key).and_then(Value::as_str).unwrap_or_default();
-        if field("node-name") == qemu::DISK_NODE {
+        if qemu::is_disk_node(field("node-name")) {
             Some(drive::DISK)
-        } else if field("qdev") == qemu::CDROM {
+        } else if qemu::is_cd_id(field("qdev")) {
             Some(drive::CD)
         } else if field("qdev") == qemu::DRIVERS {
             Some(drive::DRIVERS)
@@ -61,20 +61,18 @@ pub fn drive_activity(blockstats: &Value) -> Vec<DriveActivity> {
             None
         }
     };
-    let mut drives: Vec<DriveActivity> = devices
-        .iter()
-        .filter_map(|device| {
+    let mut drives: Vec<DriveActivity> = Vec::new();
+    for kind in [drive::DISK, drive::CD, drive::DRIVERS] {
+        let mut total: Option<DriveActivity> = None;
+        for device in devices.iter().filter(|device| which(device) == Some(kind)) {
             let stats = device.get("stats");
             let count = |key: &str| stats.and_then(|stats| stats.get(key)).and_then(Value::as_u64).unwrap_or(0);
-            Some(DriveActivity {
-                drive: which(device)?.to_owned(),
-                reads: count("rd_operations"),
-                writes: count("wr_operations"),
-            })
-        })
-        .collect();
-    let order = [drive::DISK, drive::CD, drive::DRIVERS];
-    drives.sort_by_key(|activity| order.iter().position(|name| *name == activity.drive));
+            let sum = total.get_or_insert_with(|| DriveActivity { drive: kind.to_owned(), reads: 0, writes: 0 });
+            sum.reads += count("rd_operations");
+            sum.writes += count("wr_operations");
+        }
+        drives.extend(total);
+    }
     drives
 }
 
@@ -141,6 +139,15 @@ mod tests {
             drive_activity(&answer),
             vec![activity("disk", 1200, 340), activity("cd", 30, 0), activity("drivers", 7, 0)]
         );
+        // Several disks and drives count together.
+        let more = json!([
+            {"device": "", "qdev": "cdrom1", "node-name": "cd1", "stats": {"rd_operations": 5, "wr_operations": 0}},
+            {"device": "", "qdev": "/machine/peripheral-anon/device[3]/virtio-backend", "node-name": "disk2", "stats": {"rd_operations": 1, "wr_operations": 2}},
+            {"device": "", "qdev": "cdrom", "node-name": "cd", "stats": {"rd_operations": 1, "wr_operations": 0}},
+            {"device": "", "qdev": "x", "node-name": "disk-file", "stats": {"rd_operations": 9, "wr_operations": 9}},
+            {"device": "", "qdev": "y", "node-name": "disk", "stats": {"rd_operations": 3, "wr_operations": 4}}
+        ]);
+        assert_eq!(drive_activity(&more), vec![activity("disk", 4, 6), activity("cd", 6, 0)]);
         // An empty CD drive has no node and still counts.
         let empty = json!([{"device": "", "qdev": "cdrom", "stats": {}}]);
         assert_eq!(drive_activity(&empty), vec![activity("cd", 0, 0)]);

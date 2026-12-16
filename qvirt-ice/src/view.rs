@@ -14,9 +14,10 @@ use cosmic::widget;
 use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
-use qvirt_lib::hardware::Nic;
+use qvirt_lib::hardware::{DiskBus, Nic};
 use qvirt_lib::network::{self, Mode};
 use qvirt_lib::stats::drive;
+use qvirt_lib::storage::{self, DiskInfo};
 use qvirt_lib::template;
 use qvirt_lib::{MachineInfo, State};
 
@@ -25,7 +26,7 @@ use crate::create::Form;
 use crate::fl;
 use crate::fields;
 use crate::monitor;
-use crate::settings::{Device, Invalid, NetworkEdit, SettingsForm};
+use crate::settings::{CdEdit, Device, DiskEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
 use crate::names;
 use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
@@ -211,20 +212,6 @@ impl App {
         };
         let hardware = names::details_hardware(details);
         let mib = u64::from(details.memory_mib) * 1024 * 1024;
-        let disk = if details.disk_bytes == 0 {
-            fl!("unknown")
-        } else {
-            fl!(
-                "disk-usage",
-                size = cosmic::units::size(details.disk_bytes),
-                used = cosmic::units::size(details.disk_used_bytes)
-            )
-        };
-        let iso = if details.iso.is_empty() {
-            fl!("no-iso")
-        } else {
-            file_name(&details.iso)
-        };
         // A BIOS machine has no UEFI code: it boots QEMU's SeaBIOS.
         let firmware_file = if details.firmware.is_empty() {
             "SeaBIOS".to_owned()
@@ -249,35 +236,50 @@ impl App {
             ),
             ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
         ]);
-        // The image changes here at once, as in a real drive, a running machine's too; a saved
-        // machine keeps the one it was saved with.
+        // An image changes here at once, as in a real drive, a running machine's too; a saved
+        // machine keeps the ones it was saved with.
         let iso_free = !self.busy && matches!(machine.state(), Some(State::Stopped | State::Running | State::Paused));
-        let iso_line = widget::row::with_children(vec![
-            widget::text::body(iso).into(),
-            widget::row::with_children(vec![
-                line_tool(
-                    "media-optical-symbolic",
-                    fl!("iso-choose"),
-                    iso_free.then_some(Message::ChooseIso),
-                ),
-                line_tool(
-                    "media-eject-symbolic",
-                    fl!("iso-eject"),
-                    (iso_free && !details.iso.is_empty()).then_some(Message::EjectIso),
-                ),
-            ])
-            .into(),
-        ])
-        .spacing(spacing.space_xxs)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-        let mut storage_lines = texts(vec![(
-            fl!("field-disk-size"),
-            format!("{disk}, {}", names::disk_bus(hardware.disk_bus)),
-        )]);
-        storage_lines.push((fl!("field-iso"), iso_line.into()));
-        if details.drivers {
-            storage_lines.extend(texts(vec![(fl!("field-drivers-image"), drivers_text(self.drivers.as_ref()))]));
+        let mut storage_lines = Vec::new();
+        if let Some(storage) = &self.storage {
+            if storage.disks.is_empty() {
+                storage_lines.extend(texts(vec![(fl!("field-disk-size"), fl!("no-disk"))]));
+            }
+            for (index, disk) in storage.disks.iter().enumerate() {
+                let label = if storage.disks.len() > 1 {
+                    fl!("device-disk-n", number = (index + 1).to_string())
+                } else {
+                    fl!("field-disk-size")
+                };
+                storage_lines.extend(texts(vec![(label, disk_line(disk))]));
+            }
+            for (index, cd) in storage.cds.iter().enumerate() {
+                let label = if storage.cds.len() > 1 {
+                    fl!("device-cd-n", number = (index + 1).to_string())
+                } else {
+                    fl!("field-iso")
+                };
+                if cd.drivers {
+                    storage_lines.extend(texts(vec![(label, drivers_text(self.drivers.as_ref()))]));
+                    continue;
+                }
+                let iso = if cd.iso.is_empty() { fl!("no-iso") } else { file_name(&cd.iso) };
+                let iso_line = widget::row::with_children(vec![
+                    widget::text::body(iso).into(),
+                    widget::row::with_children(vec![
+                        line_tool("media-optical-symbolic", fl!("iso-choose"), iso_free.then_some(Message::ChooseIso(index))),
+                        line_tool(
+                            "media-eject-symbolic",
+                            fl!("iso-eject"),
+                            (iso_free && !cd.iso.is_empty()).then_some(Message::EjectIso(index)),
+                        ),
+                    ])
+                    .into(),
+                ])
+                .spacing(spacing.space_xxs)
+                .align_y(Alignment::Center)
+                .width(Length::Fill);
+                storage_lines.push((label, iso_line.into()));
+            }
         }
         let groups = widget::column::with_children(vec![
             facts(fl!("group-system"), texts(system_lines)),
@@ -617,13 +619,13 @@ impl App {
         let idle = !settings.busy;
         let hardware_free = idle && !alive && !saved;
         let devices = settings.devices();
-        let device = if devices.contains(&self.device) { self.device } else { Device::Disk };
+        let device = if devices.contains(&self.device) { self.device } else { Device::Memory };
         let rows: Vec<Element<'a, Message>> = devices
             .iter()
             .map(|each| {
                 sidebar::entry_with_detail(
                     widget::icon::from_name(device_icon(*each)).handle(),
-                    device_name(*each, settings.networks.len()),
+                    device_name(*each, settings),
                     self.device_detail(settings, *each),
                     *each == device,
                     Message::Device(*each),
@@ -643,10 +645,10 @@ impl App {
                 .map(|each| {
                     widget::button::custom(
                         widget::row::with_children(vec![
-                            widget::icon::from_name(device_icon(*each)).size(LINE_ICON).into(),
+                            widget::icon::from_name(new_device_icon(*each)).size(LINE_ICON).into(),
                             widget::column::with_children(vec![
-                                widget::text::body(device_name(*each, 1)).into(),
-                                widget::text::caption(device_hint(*each)).into(),
+                                widget::text::body(new_device_name(*each)).into(),
+                                widget::text::caption(new_device_hint(*each)).into(),
                             ])
                             .spacing(spacing.space_xxxs)
                             .into(),
@@ -703,16 +705,33 @@ impl App {
             Device::Memory => number(&settings.memory_mib)
                 .map_or_else(|| settings.memory_mib.clone(), |mib| cosmic::units::size(mib * MIB)),
             Device::Cpus => settings.cpus.trim().to_owned(),
-            Device::Disk => {
-                let size = number(&settings.disk_gib)
-                    .map_or_else(|| settings.disk_gib.clone(), |gib| cosmic::units::size(gib * 1024 * MIB));
-                format!("{size}, {}", names::disk_bus(settings.hardware.disk_bus))
+            Device::Disk(index) => {
+                let Some(disk) = settings.disks.get(index) else {
+                    return String::new();
+                };
+                let mut parts = Vec::new();
+                if disk.sized() {
+                    parts.push(number(&disk.size_gib).map_or_else(|| disk.size_gib.clone(), |gib| cosmic::units::size(gib * 1024 * MIB)));
+                } else if disk.size > 0 {
+                    parts.push(cosmic::units::size(disk.size));
+                }
+                parts.push(names::disk_bus(disk.bus).to_owned());
+                if !disk.own {
+                    parts.extend(disk.file_name());
+                }
+                if disk.read_only {
+                    parts.push(fl!("read-only-mark"));
+                }
+                parts.join(", ")
             }
-            Device::Cd => settings.iso.as_ref().map_or_else(
-                || fl!("no-iso"),
-                |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
-            ),
-            Device::Drivers => drivers_text(self.drivers.as_ref()),
+            Device::Cd(index) => match settings.cds.get(index) {
+                Some(cd) if cd.drivers => drivers_text(self.drivers.as_ref()),
+                Some(cd) => cd.iso.as_ref().map_or_else(
+                    || fl!("no-iso"),
+                    |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
+                ),
+                None => String::new(),
+            },
             Device::Network(card) => {
                 let Some(fields) = settings.networks.get(card) else {
                     return String::new();
@@ -749,7 +768,7 @@ impl App {
         let head: Element<'a, Message> = widget::row::with_children(vec![
             widget::icon::from_name(device_icon(device)).size(32).into(),
             widget::column::with_children(vec![
-                widget::text::title4(device_name(device, settings.networks.len())).into(),
+                widget::text::title4(device_name(device, settings)).into(),
                 widget::text::body(self.device_detail(settings, device)).into(),
             ])
             .spacing(spacing.space_xxxs)
@@ -760,62 +779,20 @@ impl App {
         .into();
         let card = |title: String| widget::settings::section().title(title);
         let cards: Vec<widget::settings::Section<'a, Message>> = match device {
-            Device::Memory => vec![card(device_name(device, settings.networks.len())).add(widget::settings::item(
+            Device::Memory => vec![card(device_name(device, settings)).add(widget::settings::item(
                 fl!("field-memory"),
                 input(&settings.memory_mib, Message::SettingsMemory),
             ))],
-            Device::Cpus => vec![card(device_name(device, settings.networks.len())).add(widget::settings::item(
+            Device::Cpus => vec![card(device_name(device, settings)).add(widget::settings::item(
                 fl!("field-cpus"),
                 input(&settings.cpus, Message::SettingsCpus),
             ))],
-            Device::Disk => {
-                let used = self
-                    .details
-                    .as_ref()
-                    .filter(|(of, _)| *of == settings.uuid)
-                    .map(|(_, details)| details.disk_used_bytes)
-                    .filter(|used| *used > 0)
-                    .map_or_else(|| fl!("unknown"), cosmic::units::size);
-                vec![
-                    card(fl!("group-medium"))
-                        .add(widget::settings::item(fl!("field-disk"), input(&settings.disk_gib, Message::SettingsDisk)))
-                        .add(widget::settings::item(fl!("field-disk-used"), widget::text::body(used))),
-                    card(fl!("group-connection")).add(hardware(fields::Part::DiskBus)),
-                ]
-            }
-            Device::Cd => {
-                let iso = settings.iso.as_ref().map_or_else(
-                    || fl!("no-iso"),
-                    |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
-                );
-                vec![card(fl!("group-medium")).add(widget::settings::item(
-                    fl!("field-iso"),
-                    // The file's name above its two buttons: in one row they do not fit a column.
-                    widget::column::with_children(vec![
-                        widget::text::body(iso).into(),
-                        widget::row::with_children(vec![
-                            widget::button::standard(fl!("choose-iso"))
-                                .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso))
-                                .into(),
-                            widget::button::standard(fl!("eject"))
-                                .on_press_maybe((iso_free && settings.iso.is_some()).then_some(Message::SettingsEject))
-                                .into(),
-                        ])
-                        .spacing(spacing.space_xs)
-                        .into(),
-                    ])
-                    .spacing(spacing.space_xxs)
-                    .align_x(Alignment::End),
-                ))]
-            }
-            Device::Drivers => vec![card(fl!("group-medium")).add(widget::settings::item(
-                fl!("field-drivers-image"),
-                widget::text::body(drivers_text(self.drivers.as_ref())),
-            ))],
+            Device::Disk(index) => disk_sections(settings, index, stopped),
+            Device::Cd(index) => cd_sections(settings, index, stopped, iso_free, self.drivers.as_ref()),
             Device::Network(card) => network_sections(settings, card, stopped, idle),
-            Device::Video => vec![card(device_name(device, settings.networks.len())).add(hardware(fields::Part::Video))],
-            Device::Usb => vec![card(device_name(device, settings.networks.len())).add(hardware(fields::Part::Usb))],
-            Device::Tpm => vec![card(device_name(device, settings.networks.len())).add(widget::settings::item(
+            Device::Video => vec![card(device_name(device, settings)).add(hardware(fields::Part::Video))],
+            Device::Usb => vec![card(device_name(device, settings)).add(hardware(fields::Part::Usb))],
+            Device::Tpm => vec![card(device_name(device, settings)).add(widget::settings::item(
                 fl!("field-tpm-kind"),
                 widget::text::body(fl!("device-tpm-detail")),
             ))],
@@ -1396,6 +1373,7 @@ fn with_changes_bar<'a>(settings: &'a SettingsForm, body: Element<'a, Message>) 
             Err(Invalid::Group) => fl!("settings-group-bad"),
             Err(Invalid::Conflict(_)) => fl!("conflict-uefi-ide"),
             Err(Invalid::Network) => fl!("settings-network-bad"),
+            Err(Invalid::Storage) => fl!("settings-storage-bad"),
             Err(Invalid::Number) | Ok(_) => fl!("settings-unsaved"),
         };
         let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());
@@ -1425,14 +1403,16 @@ fn with_changes_bar<'a>(settings: &'a SettingsForm, body: Element<'a, Message>) 
 
 /// What a device is called in the Hardware list and its Add menu; network cards are numbered
 /// while there are `cards` > 1 of them.
-fn device_name(device: Device, cards: usize) -> String {
+fn device_name(device: Device, settings: &SettingsForm) -> String {
+    let number = |index: usize| (index + 1).to_string();
     match device {
-        Device::Network(card) if cards > 1 => fl!("device-network-n", number = (card + 1).to_string()),
+        Device::Disk(index) if settings.disks.len() > 1 => fl!("device-disk-n", number = number(index)),
+        Device::Cd(index) if settings.cds.len() > 1 => fl!("device-cd-n", number = number(index)),
+        Device::Network(card) if settings.networks.len() > 1 => fl!("device-network-n", number = number(card)),
         Device::Memory => fl!("device-memory"),
         Device::Cpus => fl!("device-cpus"),
-        Device::Disk => fl!("device-disk"),
-        Device::Cd => fl!("device-cd"),
-        Device::Drivers => fl!("device-drivers"),
+        Device::Disk(_) => fl!("device-disk"),
+        Device::Cd(_) => fl!("device-cd"),
         Device::Network(_) => fl!("device-network"),
         Device::Video => fl!("device-video"),
         Device::Usb => fl!("device-usb"),
@@ -1440,13 +1420,34 @@ fn device_name(device: Device, cards: usize) -> String {
     }
 }
 
-/// The line under an optional device in the Add menu.
-fn device_hint(device: Device) -> String {
+/// What the Add menu calls a device it puts in.
+fn new_device_name(device: NewDevice) -> String {
     match device {
-        Device::Network(_) => fl!("device-network-hint"),
-        Device::Drivers => fl!("device-drivers-hint"),
-        Device::Tpm => fl!("device-tpm-hint"),
-        _ => String::new(),
+        NewDevice::Disk => fl!("device-new-disk"),
+        NewDevice::Image => fl!("device-image"),
+        NewDevice::Cd => fl!("device-cd"),
+        NewDevice::Network => fl!("device-network"),
+        NewDevice::Tpm => "TPM 2.0".to_owned(),
+    }
+}
+
+/// The line under a device in the Add menu.
+fn new_device_hint(device: NewDevice) -> String {
+    match device {
+        NewDevice::Disk => fl!("device-new-disk-hint"),
+        NewDevice::Image => fl!("device-image-hint"),
+        NewDevice::Cd => fl!("device-cd-hint"),
+        NewDevice::Network => fl!("device-network-hint"),
+        NewDevice::Tpm => fl!("device-tpm-hint"),
+    }
+}
+
+fn new_device_icon(device: NewDevice) -> &'static str {
+    match device {
+        NewDevice::Disk | NewDevice::Image => device_icon(Device::Disk(0)),
+        NewDevice::Cd => device_icon(Device::Cd(0)),
+        NewDevice::Network => device_icon(Device::Network(0)),
+        NewDevice::Tpm => device_icon(Device::Tpm),
     }
 }
 
@@ -1455,13 +1456,135 @@ fn device_icon(device: Device) -> &'static str {
     match device {
         Device::Memory => "media-memory-symbolic",
         Device::Cpus => "computer-chip-symbolic",
-        Device::Disk => "drive-harddisk-symbolic",
-        Device::Cd | Device::Drivers => "media-optical-symbolic",
+        Device::Disk(_) => "drive-harddisk-symbolic",
+        Device::Cd(_) => "media-optical-symbolic",
         Device::Network(_) => "network-wired-symbolic",
         Device::Video => "video-display-symbolic",
         Device::Usb => "media-removable-symbolic",
         Device::Tpm => "security-high-symbolic",
     }
+}
+
+/// The Overview's line of a disk: its size and what it takes on the host, its bus, the image's
+/// name for one the machine was given, and whether it is read-only.
+fn disk_line(disk: &DiskInfo) -> String {
+    let mut parts = vec![if disk.size == 0 {
+        fl!("unknown")
+    } else {
+        fl!("disk-usage", size = cosmic::units::size(disk.size), used = cosmic::units::size(disk.used))
+    }];
+    parts.push(DiskBus::parse(&disk.bus).map_or_else(|| disk.bus.clone(), |bus| names::disk_bus(bus).to_owned()));
+    if !disk.own {
+        parts.push(file_name(&disk.file));
+    }
+    if disk.read_only {
+        parts.push(fl!("read-only-mark"));
+    }
+    parts.join(", ")
+}
+
+/// A disk's cards in the Hardware section: its medium - the file, the format, the size and
+/// what it takes on the host - and how it is connected - the bus and whether the guest may
+/// write it. The size changes for a disk to be made and for one that grows; read-only is for a
+/// virtio disk.
+fn disk_sections(settings: &SettingsForm, index: usize, stopped: bool) -> Vec<widget::settings::Section<'_, Message>> {
+    let Some(disk) = settings.disks.get(index) else {
+        return Vec::new();
+    };
+    let file = if disk.file.is_empty() { fl!("disk-file-new") } else { disk.file.clone() };
+    let format = disk.format.map_or_else(|| fl!("format-unknown"), |format| names::disk_format(format).to_owned());
+    let size: Element<'_, Message> = if stopped && disk.sized() {
+        widget::text_input("", disk.size_gib.clone())
+            .on_input(move |text| Message::SettingsDisk(index, DiskEdit::Size(text)))
+            .width(Length::Fixed(120.0))
+            .into()
+    } else if disk.size > 0 {
+        widget::text::body(cosmic::units::size(disk.size)).into()
+    } else {
+        widget::text::body(fl!("unknown")).into()
+    };
+    let mut medium = widget::settings::section()
+        .title(fl!("group-medium"))
+        .add(widget::settings::item(fl!("field-disk-file"), widget::text::caption(file)))
+        .add(widget::settings::item(fl!("field-disk-format"), widget::text::body(format)))
+        .add(widget::settings::item(fl!("field-disk"), size));
+    if !disk.new {
+        let used = if disk.used > 0 { cosmic::units::size(disk.used) } else { fl!("unknown") };
+        medium = medium.add(widget::settings::item(fl!("field-disk-used"), widget::text::body(used)));
+    }
+    let choices = settings.bus_choices(index);
+    let bus: Element<'_, Message> = if stopped {
+        let position = choices.iter().position(|bus| *bus == disk.bus);
+        let names = names::list(&choices, names::disk_bus);
+        widget::dropdown(names, position, move |picked| Message::SettingsDisk(index, DiskEdit::Bus(choices[picked]))).into()
+    } else {
+        widget::text::body(names::disk_bus(disk.bus)).into()
+    };
+    let read_only: Element<'_, Message> = if stopped && disk.bus == DiskBus::Virtio {
+        widget::toggler(disk.read_only).on_toggle(move |on| Message::SettingsDisk(index, DiskEdit::ReadOnly(on))).into()
+    } else {
+        widget::text::body(if disk.read_only { fl!("on") } else { fl!("off") }).into()
+    };
+    let connection = widget::settings::section()
+        .title(fl!("group-connection"))
+        .add(widget::settings::item(fl!("field-disk-bus"), bus))
+        .add(widget::settings::item(fl!("field-read-only"), read_only));
+    vec![medium, connection]
+}
+
+/// A CD drive's cards in the Hardware section: the image in it, with Choose and Eject, or the
+/// drivers image of the drivers drive and the switch that makes the drive one; the controller
+/// it is on.
+fn cd_sections<'a>(
+    settings: &'a SettingsForm,
+    index: usize,
+    stopped: bool,
+    iso_free: bool,
+    drivers: Option<&qvirt_lib::DriversStatus>,
+) -> Vec<widget::settings::Section<'a, Message>> {
+    let spacing = cosmic::theme::spacing();
+    let Some(cd) = settings.cds.get(index) else {
+        return Vec::new();
+    };
+    let mut medium = widget::settings::section().title(fl!("group-medium"));
+    if cd.drivers {
+        medium = medium.add(widget::settings::item(fl!("field-drivers-image"), widget::text::body(drivers_text(drivers))));
+    } else {
+        let iso = cd.iso.as_ref().map_or_else(
+            || fl!("no-iso"),
+            |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
+        );
+        medium = medium.add(widget::settings::item(
+            fl!("field-iso"),
+            // The file's name above its two buttons: in one row they do not fit a column.
+            widget::column::with_children(vec![
+                widget::text::body(iso).into(),
+                widget::row::with_children(vec![
+                    widget::button::standard(fl!("choose-iso"))
+                        .on_press_maybe(iso_free.then_some(Message::SettingsChooseIso(index)))
+                        .into(),
+                    widget::button::standard(fl!("eject"))
+                        .on_press_maybe((iso_free && cd.iso.is_some()).then_some(Message::SettingsCd(index, CdEdit::Iso(None))))
+                        .into(),
+                ])
+                .spacing(spacing.space_xs)
+                .into(),
+            ])
+            .spacing(spacing.space_xxs)
+            .align_x(Alignment::End),
+        ));
+    }
+    let switch: Element<'a, Message> = if stopped {
+        widget::toggler(cd.drivers).on_toggle(move |on| Message::SettingsCd(index, CdEdit::Drivers(on))).into()
+    } else {
+        widget::text::body(if cd.drivers { fl!("on") } else { fl!("off") }).into()
+    };
+    medium = medium.add(widget::settings::item(fl!("field-drivers"), switch));
+    let controller = storage::controller(&settings.effective_hardware());
+    let connection = widget::settings::section()
+        .title(fl!("group-connection"))
+        .add(widget::settings::item(fl!("field-disk-bus"), widget::text::body(names::disk_bus(controller))));
+    vec![medium, connection]
 }
 
 /// The lines of the Overview's devices that tell one network card under `label`: its model and

@@ -18,6 +18,7 @@ pub mod iso;
 pub mod keymap;
 pub mod network;
 pub mod stats;
+pub mod storage;
 pub mod template;
 
 #[cfg(feature = "display")]
@@ -120,9 +121,9 @@ pub struct CreateOptions {
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
 /// daemon does not know is refused. What may change depends on the machine's state: a stopped
-/// machine takes everything, a running or paused one `name`, `group`, `icon`, `iso` and of
-/// `networks` the forwards, the cable and the recording of each card, a saved one the same but
-/// `iso`. The system stays what the machine was made as.
+/// machine takes everything, a running or paused one `name`, `group`, `icon`, of `cds` the image
+/// in each drive and of `networks` the forwards, the cable and the recording of each card, a
+/// saved one the same but the images. The system stays what the machine was made as.
 #[derive(Clone, Debug, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}", deny_unknown_fields)]
 pub struct MachineChanges {
@@ -133,13 +134,10 @@ pub struct MachineChanges {
     pub icon: Option<String>,
     pub memory_mib: Option<u32>,
     pub cpus: Option<u32>,
-    /// The disk's new size; it only grows.
-    pub disk_gib: Option<u32>,
-    /// An absolute path of an image; empty takes the image out.
-    pub iso: Option<String>,
     /// [`hardware::Firmware`]
     pub firmware: Option<String>,
-    /// [`hardware::DiskBus`]
+    /// [`hardware::DiskBus`]: the machine's bus, the first disk's. `disks` names it too: its
+    /// first disk's bus is the one that counts.
     pub disk_bus: Option<String>,
     /// [`hardware::Nic`]
     pub nic: Option<String>,
@@ -148,32 +146,36 @@ pub struct MachineChanges {
     /// [`hardware::Usb`]
     pub usb: Option<String>,
     pub tpm: Option<bool>,
-    /// The virtio-win drivers drive, see [`hardware::Hardware::drivers`].
-    pub drivers: Option<bool>,
     /// [`hardware::Clock`].
     pub clock: Option<String>,
     /// The Hyper-V enlightenments, see [`hardware::Hardware::hyperv`].
     pub hyperv: Option<bool>,
+    /// Every disk as it is to be, in order, replacing the ones there are, see
+    /// [`storage::DiskInfo`]. A disk left out stays on the host: one QVirt made stays in the
+    /// machine's directory until the machine goes.
+    pub disks: Option<Vec<storage::DiskInfo>>,
+    /// Every CD drive as it is to be, in order, replacing the ones there are, see
+    /// [`storage::CdInfo`].
+    pub cds: Option<Vec<storage::CdInfo>>,
     /// Every network card as it is to be, in order, replacing the ones there are; an empty list
     /// leaves the machine without a network. See [`network::NetworkInfo::to_card`].
     pub networks: Option<Vec<network::NetworkInfo>>,
 }
 
 impl MachineChanges {
-    /// Something a QEMU that runs cannot take: the memory, the processors, the disk or the
-    /// hardware.
+    /// Something a QEMU that runs cannot take: the memory, the processors, the disks or the
+    /// hardware. The CD drives and the network cards say it by what changes in them.
     #[must_use]
     pub fn needs_stopped(&self) -> bool {
         self.memory_mib.is_some()
             || self.cpus.is_some()
-            || self.disk_gib.is_some()
+            || self.disks.is_some()
             || self.firmware.is_some()
             || self.disk_bus.is_some()
             || self.nic.is_some()
             || self.video.is_some()
             || self.usb.is_some()
             || self.tpm.is_some()
-            || self.drivers.is_some()
             || self.clock.is_some()
             || self.hyperv.is_some()
     }
@@ -185,11 +187,12 @@ pub struct MachineDetails {
     pub group: String,
     pub cpus: u32,
     pub memory_mib: u32,
-    /// The disk's size as the guest sees it, in bytes; 0 if it could not be read.
+    /// The first disk's size as the guest sees it, in bytes; 0 if it could not be read or the
+    /// machine has no disk. Every disk: `MachineStorage`.
     pub disk_bytes: u64,
-    /// What the disk takes on the host, in bytes; 0 if it could not be read.
+    /// What the first disk takes on the host, in bytes; 0 if it could not be read.
     pub disk_used_bytes: u64,
-    /// The ISO's path, or empty.
+    /// The image in the first CD drive, or empty.
     pub iso: String,
     /// The versioned machine type, `pc-q35-11.1`.
     pub machine_type: String,
@@ -205,7 +208,7 @@ pub struct MachineDetails {
     pub video: String,
     pub usb: String,
     pub tpm: bool,
-    /// The machine has the virtio-win drivers drive.
+    /// The machine has a drivers drive, see [`storage::Cd::drivers`].
     pub drivers: bool,
     /// [`hardware::Clock`].
     pub clock: String,
@@ -339,8 +342,12 @@ pub trait Manager {
     /// without a network.
     fn machine_networks(&self, uuid: &str) -> zbus::Result<Vec<network::NetworkInfo>>;
 
-    /// The requests each drive of a running or paused machine served, see
-    /// [`stats::DriveActivity`]: the disk, the CD drive and the drivers drive if it has one.
+    /// The machine's disks and CD drives in order, see [`storage::Storage`].
+    fn machine_storage(&self, uuid: &str) -> zbus::Result<storage::Storage>;
+
+    /// The requests the drives of a running or paused machine served, see
+    /// [`stats::DriveActivity`]: its disks together, its CD drives together and its drivers
+    /// drive if it has one.
     fn drive_activity(&self, uuid: &str) -> zbus::Result<Vec<stats::DriveActivity>>;
 
     /// Creates a machine for the template `os` (see [`template`]) and returns its uuid; the

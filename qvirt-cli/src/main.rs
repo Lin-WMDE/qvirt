@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
+use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB};
 use qvirt_lib::template::{self, Family, TEMPLATES};
 use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, describe};
 
@@ -24,18 +25,25 @@ Commands:
                   a new machine from a template (see templates); without --os the
                   template the ISO's label names, or linux. The rest overrides the template
   templates       the templates of guest systems and what they give a machine
-  set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--disk GIB]
-           [--iso PATH | --eject] [--firmware ..] [--disk-bus ..] [--nic ..]
-           [--video ..] [--usb ..] [--tpm|--no-tpm] [--drivers|--no-drivers]
+  set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N]
+           [--firmware ..] [--nic ..] [--video ..] [--usb ..] [--tpm|--no-tpm]
            [--clock utc|localtime] [--hyperv|--no-hyperv]
+           [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N]
+           [--disk GIB] [--disk-bus ..] [--read-only|--writable]
+           [--add-cd] [--remove-cd N] [--cd N] [--iso PATH | --eject] [--drivers|--no-drivers]
            [--add-card] [--remove-card N] [--card N]
            [--network nat|internal|tunnel|none] [--nat-net A.B.C.D/N|default]
            [--forward [tcp|udp:][ADDR:]HOST:GUEST].. [--no-forward [tcp|udp:]HOST]..
            [--no-forwards] [--internal NETWORK] [--tunnel PORT:HOST:PORT] [--mac MAC|auto]
            [--link|--no-link] [--capture|--no-capture]
-                  change a machine; a running one takes --name, --group, --icon, the image,
+                  change a machine; a running one takes --name, --group, --icon, the images,
                   the forwards, the cable and the capture only; a saved one the same but the
-                  image. The network options change card N of --card, the first without it;
+                  images. --disk grows disk N of --disk-number, the first without it, and
+                  --disk-bus and --read-only change it; the first disk's bus is the machine's.
+                  New and attached disks go after the others first, --remove-disk takes one
+                  away last and leaves its image where it is. --iso and --eject change CD
+                  drive N of --cd; --drivers adds the drivers drive, --no-drivers takes it
+                  away. The network options change card N of --card, the first without it;
                   --add-card puts a NAT card after the others first, --remove-card takes one
                   away last, --network none takes the card away. A forward listens on
                   127.0.0.1 unless ADDR says otherwise
@@ -51,6 +59,8 @@ Commands:
   discard NAME    throw away a saved state; the next start boots afresh
   stats NAME      one reading of a running machine's load: processor time, memory, disk
   guest NAME      what the guest agent of a running machine says: its host name and addresses
+  storage NAME    a machine's disks and CD drives: each disk's image, format, bus and size,
+                  each drive's image
   network NAME    a machine's network cards: each one's mode, model, addresses, forwards and MAC
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
@@ -80,12 +90,13 @@ enum Command {
     },
     Set {
         name: String,
-        /// An image to put in; the path becomes absolute when the command runs.
-        iso: Option<PathBuf>,
         /// Boxed for the size, as `Create`'s options.
         changes: Box<MachineChanges>,
         /// Changes to the network cards, made to the ones the machine has when the command runs.
         network: CardEdits,
+        /// Changes to the disks and CD drives, made to the ones the machine has then. Boxed for
+        /// the size, as the changes.
+        drives: Box<DriveEdits>,
     },
     Move(String, String),
     Delete(String),
@@ -98,10 +109,142 @@ enum Command {
     Discard(String),
     Stats(String),
     Guest(String),
+    Storage(String),
     Network(String),
     Drivers {
         download: bool,
     },
+}
+
+/// What `set` does to a machine's disks and CD drives: `UpdateMachine` takes all of either.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DriveEdits {
+    /// `--disk-number`: the disk, from 1, the disk options change; the first without it.
+    disk: Option<usize>,
+    /// `--disk`: the size the disk grows to.
+    grow_gib: Option<u64>,
+    /// `--disk-bus` for the disk of `--disk-number`.
+    bus: Option<String>,
+    /// `--read-only`, `--writable`.
+    read_only: Option<bool>,
+    /// `--add-disk`: new disks of these sizes, put after the others first.
+    add: Vec<u64>,
+    /// `--attach-disk`: images the machine is given, after the new disks.
+    attach: Vec<PathBuf>,
+    /// `--remove-disk`: this disk, from 1, goes after the options applied; its image stays.
+    remove: Option<usize>,
+    /// `--cd`: the drive, from 1, `--iso` and `--eject` change; the first without it.
+    cd: Option<usize>,
+    /// `--iso` or `--eject`.
+    iso: Option<Medium>,
+    /// `--add-cd`: an empty drive after the others, first.
+    add_cd: bool,
+    /// `--remove-cd`: this drive, from 1, goes last.
+    remove_cd: Option<usize>,
+    /// `--drivers` adds the drivers drive if there is none, `--no-drivers` takes it away.
+    drivers: Option<bool>,
+}
+
+/// What goes into a CD drive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Medium {
+    Image(PathBuf),
+    /// The drive is emptied.
+    Eject,
+}
+
+impl DriveEdits {
+    fn touches_disks(&self) -> bool {
+        self.disk.is_some()
+            || self.grow_gib.is_some()
+            || self.bus.is_some()
+            || self.read_only.is_some()
+            || !self.add.is_empty()
+            || !self.attach.is_empty()
+            || self.remove.is_some()
+    }
+
+    fn touches_cds(&self) -> bool {
+        self.cd.is_some() || self.iso.is_some() || self.add_cd || self.remove_cd.is_some() || self.drivers.is_some()
+    }
+
+    /// The paths as the daemon takes them: absolute, as it has a working directory of its own.
+    fn absolute(mut self) -> Result<Self, String> {
+        let absolute = |path: &PathBuf| std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()));
+        self.attach = self.attach.iter().map(absolute).collect::<Result<_, _>>()?;
+        if let Some(Medium::Image(iso)) = &self.iso {
+            self.iso = Some(Medium::Image(absolute(iso)?));
+        }
+        Ok(self)
+    }
+
+    /// The machine's disks after the edits: disks added and attached on the machine's bus
+    /// `bus`, the options on disk `--disk-number`, a disk removed, in that order.
+    fn apply_disks(&self, mut disks: Vec<DiskInfo>, bus: &str) -> Result<Vec<DiskInfo>, String> {
+        for gib in &self.add {
+            disks.push(DiskInfo { format: Format::Qcow2.as_str().to_owned(), bus: bus.to_owned(), size: gib * GIB, ..DiskInfo::default() });
+        }
+        for path in &self.attach {
+            disks.push(DiskInfo { file: path.to_string_lossy().into_owned(), bus: bus.to_owned(), ..DiskInfo::default() });
+        }
+        let number = self.disk.unwrap_or(1);
+        if self.grow_gib.is_some() || self.bus.is_some() || self.read_only.is_some() {
+            let disk = number
+                .checked_sub(1)
+                .and_then(|index| disks.get_mut(index))
+                .ok_or_else(|| format!("the machine has no disk {number}"))?;
+            if let Some(gib) = self.grow_gib {
+                disk.size = gib * GIB;
+            }
+            if let Some(bus) = &self.bus {
+                bus.clone_into(&mut disk.bus);
+            }
+            if let Some(read_only) = self.read_only {
+                disk.read_only = read_only;
+            }
+        }
+        if let Some(number) = self.remove {
+            if number == 0 || number > disks.len() {
+                return Err(format!("the machine has no disk {number}"));
+            }
+            disks.remove(number - 1);
+        }
+        Ok(disks)
+    }
+
+    /// The machine's CD drives after the edits: a drive added, the image of drive `--cd`, the
+    /// drivers drive, a drive removed, in that order.
+    fn apply_cds(&self, mut cds: Vec<CdInfo>) -> Result<Vec<CdInfo>, String> {
+        if self.add_cd {
+            cds.push(CdInfo::default());
+        }
+        if let Some(iso) = &self.iso {
+            let number = self.cd.unwrap_or(1);
+            let cd = number
+                .checked_sub(1)
+                .and_then(|index| cds.get_mut(index))
+                .ok_or_else(|| format!("the machine has no CD drive {number}"))?;
+            if cd.drivers {
+                return Err(format!("CD drive {number} is the drivers drive"));
+            }
+            cd.iso = match iso {
+                Medium::Image(iso) => iso.to_string_lossy().into_owned(),
+                Medium::Eject => String::new(),
+            };
+        }
+        match self.drivers {
+            Some(true) if !cds.iter().any(|cd| cd.drivers) => cds.push(CdInfo { iso: String::new(), drivers: true }),
+            Some(false) => cds.retain(|cd| !cd.drivers),
+            _ => {}
+        }
+        if let Some(number) = self.remove_cd {
+            if number == 0 || number > cds.len() {
+                return Err(format!("the machine has no CD drive {number}"));
+            }
+            cds.remove(number - 1);
+        }
+        Ok(cds)
+    }
 }
 
 /// What `set` does to a machine's network cards: `UpdateMachine` takes all of them.
@@ -322,7 +465,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             Command::Move(name, group)
         }
         "delete" | "start" | "stop" | "kill" | "pause" | "resume" | "save" | "discard" | "stats" | "guest"
-        | "network" => {
+        | "storage" | "network" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
             match word.as_str() {
                 "delete" => Command::Delete(name),
@@ -334,6 +477,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 "discard" => Command::Discard(name),
                 "stats" => Command::Stats(name),
                 "guest" => Command::Guest(name),
+                "storage" => Command::Storage(name),
                 "network" => Command::Network(name),
                 _ => Command::Kill(name),
             }
@@ -347,8 +491,9 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
 }
 
 /// `set NAME` and what follows it.
+#[allow(clippy::too_many_lines)] // one arm per option
 fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Command, String> {
-    let (mut iso, mut changes, mut network) = (None, MachineChanges::default(), CardEdits::default());
+    let (mut changes, mut network, mut drives) = (MachineChanges::default(), CardEdits::default(), DriveEdits::default());
     while let Some(option) = args.next() {
         match option.as_str() {
             "--link" | "--no-link" => {
@@ -376,11 +521,22 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                 continue;
             }
             "--drivers" | "--no-drivers" => {
-                changes.drivers = Some(option == "--drivers");
+                drives.drivers = Some(option == "--drivers");
                 continue;
             }
             "--eject" => {
-                changes.iso = Some(String::new());
+                if drives.iso.is_some() {
+                    return Err("--iso and --eject together".into());
+                }
+                drives.iso = Some(Medium::Eject);
+                continue;
+            }
+            "--read-only" | "--writable" => {
+                drives.read_only = Some(option == "--read-only");
+                continue;
+            }
+            "--add-cd" => {
+                drives.add_cd = true;
                 continue;
             }
             _ => {}
@@ -390,8 +546,28 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             "--name" => changes.name = Some(value),
             "--icon" => changes.icon = Some(value),
         "--group" => changes.group = Some(value),
-            "--iso" => iso = Some(PathBuf::from(value)),
-            "--disk" => changes.disk_gib = Some(number(&option, &value)?),
+            "--iso" => {
+                if drives.iso.is_some() {
+                    return Err("--iso and --eject together".into());
+                }
+                drives.iso = Some(Medium::Image(PathBuf::from(value)));
+            }
+            "--disk" => drives.grow_gib = Some(u64::from(number(&option, &value)?)),
+            "--add-disk" => drives.add.push(u64::from(number(&option, &value)?)),
+            "--attach-disk" => drives.attach.push(PathBuf::from(value)),
+            "--disk-number" | "--remove-disk" | "--cd" | "--remove-cd" => {
+                let number = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|number| *number > 0)
+                    .ok_or_else(|| format!("{option} takes a number from 1, not '{value}'"))?;
+                match option.as_str() {
+                    "--disk-number" => drives.disk = Some(number),
+                    "--remove-disk" => drives.remove = Some(number),
+                    "--cd" => drives.cd = Some(number),
+                    _ => drives.remove_cd = Some(number),
+                }
+            }
             "--memory" => changes.memory_mib = Some(number(&option, &value)?),
             "--cpus" => changes.cpus = Some(number(&option, &value)?),
             "--firmware" => changes.firmware = Some(value),
@@ -441,13 +617,19 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             other => return Err(format!("unknown option '{other}'")),
         }
     }
-    if iso.is_some() && changes.iso.is_some() {
-        return Err("--iso and --eject together".into());
+    // The bus of a disk named by number, or of the first when the disks change anyway: it goes
+    // with the disks; alone it is the machine's.
+    if let Some(bus) = changes.disk_bus.take() {
+        if drives.touches_disks() {
+            drives.bus = Some(bus);
+        } else {
+            changes.disk_bus = Some(bus);
+        }
     }
-    if iso.is_none() && changes == MachineChanges::default() && network.is_empty() {
+    if changes == MachineChanges::default() && network.is_empty() && drives == DriveEdits::default() {
         return Err("set needs something to change".into());
     }
-    Ok(Command::Set { name, iso, changes: Box::new(changes), network })
+    Ok(Command::Set { name, changes: Box::new(changes), network, drives: Box::new(drives) })
 }
 
 /// A template's name in English: its own, or what the generic ones stand for.
@@ -460,6 +642,23 @@ fn template_name(template: &template::Template) -> String {
         format!("{name} (32-bit)")
     } else {
         name.to_owned()
+    }
+}
+
+/// A size in bytes for a person: in the largest binary unit it has one of, with a decimal below 10.
+fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut unit = 0;
+    let mut value = bytes;
+    while value >= 1024 && unit < UNITS.len() - 1 {
+        value /= 1024;
+        unit += 1;
+    }
+    if unit > 0 && value < 10 {
+        let tenths = bytes * 10 / (1u64 << (10 * unit)) % 10;
+        format!("{value}.{tenths} {}", UNITS[unit])
+    } else {
+        format!("{value} {}", UNITS[unit])
     }
 }
 
@@ -539,16 +738,22 @@ async fn execute(command: Command) -> Result<(), String> {
             let uuid = manager.create_machine(&name, &os, *options).await.map_err(call)?;
             println!("created {name} ({uuid}) from template {os}");
         }
-        Command::Set { name, iso, mut changes, network } => {
-            if let Some(iso) = iso {
-                // The daemon has a working directory of its own: it gets an absolute path.
-                let iso = std::fs::canonicalize(&iso).map_err(|error| format!("{}: {error}", iso.display()))?;
-                changes.iso = Some(iso.to_string_lossy().into_owned());
-            }
+        Command::Set { name, mut changes, network, drives } => {
+            let drives = drives.absolute()?;
             let uuid = uuid(&manager, &name).await?;
             if !network.is_empty() {
                 let now = manager.machine_networks(&uuid).await.map_err(call)?;
                 changes.networks = Some(network.apply(now, &uuid)?);
+            }
+            if drives.touches_disks() || drives.touches_cds() {
+                let storage = manager.machine_storage(&uuid).await.map_err(call)?;
+                if drives.touches_disks() {
+                    let bus = manager.machine_details(&uuid).await.map_err(call)?.disk_bus;
+                    changes.disks = Some(drives.apply_disks(storage.disks, &bus)?);
+                }
+                if drives.touches_cds() {
+                    changes.cds = Some(drives.apply_cds(storage.cds)?);
+                }
             }
             manager.update_machine(&uuid, *changes).await.map_err(call)?;
         }
@@ -584,6 +789,35 @@ async fn execute(command: Command) -> Result<(), String> {
             println!("agent      answers");
             println!("hostname   {}", guest.hostname);
             println!("addresses  {}", guest.addresses.join(" "));
+        }
+        Command::Storage(name) => {
+            let uuid = uuid(&manager, &name).await?;
+            let storage = manager.machine_storage(&uuid).await.map_err(call)?;
+            if storage.disks.is_empty() {
+                println!("no disk");
+            }
+            for (index, disk) in storage.disks.iter().enumerate() {
+                if index > 0 {
+                    println!();
+                }
+                println!("disk       {}", index + 1);
+                println!("file       {}", disk.file);
+                println!("format     {}", disk.format);
+                println!("bus        {}", disk.bus);
+                println!("size       {}, {} on the host", size(disk.size), size(disk.used));
+                println!("read-only  {}", if disk.read_only { "on" } else { "off" });
+            }
+            for (index, cd) in storage.cds.iter().enumerate() {
+                println!();
+                println!("cd         {}", index + 1);
+                if cd.drivers {
+                    println!("image      virtio-win, the drivers drive");
+                } else if cd.iso.is_empty() {
+                    println!("image      none");
+                } else {
+                    println!("image      {}", cd.iso);
+                }
+            }
         }
         Command::Network(name) => {
             let uuid = uuid(&manager, &name).await?;
@@ -655,8 +889,9 @@ async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{CardEdits, Command, ForwardEdits, parse};
+    use super::{CardEdits, Command, DriveEdits, ForwardEdits, Medium, parse, size};
     use qvirt_lib::network::NetworkInfo;
+    use qvirt_lib::storage::{CdInfo, DiskInfo, GIB};
     use qvirt_lib::network::Forward;
     use qvirt_lib::{CreateOptions, MachineChanges};
 
@@ -692,9 +927,9 @@ mod tests {
             parse(words("set win --drivers")),
             Ok(Command::Set {
                 name: "win".into(),
-                iso: None,
-                changes: Box::new(MachineChanges { drivers: Some(true), ..MachineChanges::default() }),
+                changes: Box::new(MachineChanges::default()),
                 network: CardEdits::default(),
+                drives: Box::new(DriveEdits { drivers: Some(true), ..DriveEdits::default() }),
             })
         );
         let Ok(Command::Create { options, .. }) = parse(words("create win --os windows10 --no-drivers")) else {
@@ -728,20 +963,63 @@ mod tests {
             parse(words("set alpine --memory 1024 --eject --name beta --no-tpm --icon windows")),
             Ok(Command::Set {
                 name: "alpine".into(),
-                iso: None,
                 changes: Box::new(MachineChanges {
                     name: Some("beta".into()),
                     icon: Some("windows".into()),
                     memory_mib: Some(1024),
-                    iso: Some(String::new()),
                     tpm: Some(false),
                     ..MachineChanges::default()
                 }),
                 network: CardEdits::default(),
+                drives: Box::new(DriveEdits { iso: Some(Medium::Eject), ..DriveEdits::default() }),
             })
         );
         assert!(parse(words("set alpine")).is_err());
         assert!(parse(words("set alpine --iso a.iso --eject")).is_err());
+    }
+
+    #[test]
+    fn set_takes_the_disks_and_drives() {
+        let Ok(Command::Set { changes, drives, .. }) = parse(words(
+            "set alpine --add-disk 20 --attach-disk old.vdi --disk-number 2 --disk-bus sata --read-only \
+             --remove-disk 1 --cd 2 --iso tools.iso --add-cd --no-drivers",
+        )) else {
+            panic!("set did not parse");
+        };
+        assert_eq!(changes.disk_bus, None);
+        assert_eq!((drives.add.as_slice(), drives.attach.len(), drives.disk, drives.bus.as_deref()), (&[20][..], 1, Some(2), Some("sata")));
+        assert_eq!((drives.read_only, drives.remove, drives.cd, drives.add_cd, drives.drivers), (Some(true), Some(1), Some(2), true, Some(false)));
+        // Alone, the bus is the machine's.
+        let Ok(Command::Set { changes, drives, .. }) = parse(words("set alpine --disk-bus ide")) else {
+            panic!("set did not parse");
+        };
+        assert_eq!((changes.disk_bus.as_deref(), *drives), (Some("ide"), DriveEdits::default()));
+        assert!(parse(words("set alpine --remove-cd 0")).is_err());
+    }
+
+    #[test]
+    fn drive_edits_go_onto_the_drives_the_machine_has() {
+        let disk = |file: &str| DiskInfo { file: file.into(), format: "qcow2".into(), bus: "virtio".into(), size: 2 * GIB, ..DiskInfo::default() };
+        let now = vec![disk("/m/disk.qcow2")];
+        let edits = DriveEdits { add: vec![8], attach: vec!["/srv/a.vdi".into()], disk: Some(3), read_only: Some(true), remove: Some(1), ..DriveEdits::default() };
+        let after = edits.apply_disks(now.clone(), "sata").unwrap();
+        assert_eq!(after.len(), 2);
+        assert_eq!((after[0].file.as_str(), after[0].size, after[0].bus.as_str()), ("", 8 * GIB, "sata"));
+        assert_eq!((after[1].file.as_str(), after[1].read_only), ("/srv/a.vdi", true));
+        let grow = DriveEdits { grow_gib: Some(4), ..DriveEdits::default() };
+        assert_eq!(grow.apply_disks(now.clone(), "virtio").unwrap()[0].size, 4 * GIB);
+        assert!(DriveEdits { disk: Some(2), grow_gib: Some(4), ..DriveEdits::default() }.apply_disks(now, "virtio").is_err());
+
+        let drivers = CdInfo { iso: String::new(), drivers: true };
+        let cds = vec![CdInfo::default(), drivers.clone()];
+        let eject = DriveEdits { iso: Some(Medium::Image("/a.iso".into())), add_cd: true, cd: Some(3), ..DriveEdits::default() };
+        assert_eq!(eject.apply_cds(cds.clone()).unwrap()[2].iso, "/a.iso");
+        assert!(DriveEdits { iso: Some(Medium::Eject), cd: Some(2), ..DriveEdits::default() }.apply_cds(cds.clone()).is_err());
+        assert_eq!(DriveEdits { drivers: Some(false), ..DriveEdits::default() }.apply_cds(cds.clone()).unwrap(), [CdInfo::default()]);
+        assert_eq!(DriveEdits { drivers: Some(true), ..DriveEdits::default() }.apply_cds(cds.clone()).unwrap(), cds);
+        assert_eq!(size(0), "0 B");
+        assert_eq!(size(3 * GIB / 2), "1.5 GiB");
+        assert_eq!(size(20 * GIB), "20 GiB");
     }
 
     #[test]
