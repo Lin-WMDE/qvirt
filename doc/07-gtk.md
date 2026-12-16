@@ -58,7 +58,9 @@ daemon with its refusal through `describe`. `daemon::changes` subscribes on a co
 to `StateChanged` and `MachinesChanged` and gives one message per signal through a
 `tokio::sync::mpsc` channel; the window lists the machines again on each.
 
-The window's state is `App` behind an `Rc` on the main thread; the widgets' closures hold it weakly.
+The window's state is `App` behind an `Rc` on the main thread. The widgets' closures hold it
+weakly; the window's `close-request` handler holds it strongly, so it lives as long as the window,
+and closing the window closes the screen first, the keys the guest holds released.
 
 ## Window
 
@@ -69,7 +71,8 @@ the first list, `no-machines` when there are no machines, otherwise the list on 
 | Place | How |
 |---|---|
 | strip | flat buttons with an icon and the action's name; `power-off` and `discard-state` are icons with the name in a tooltip. Order, icons, the states that allow each action, and `busy` as in the WMDE window, without `new-machine` |
-| list | a `gtk::ListBox` of style `navigation-sidebar`. A group's heading is its name in bold and selects nothing; a machine row is its icon of 24 px - `MachineInfo::icon` when the icon theme has it, else `computer` - its name, and under it `machine-summary` in small dim text. The list is built anew on every re-read; the selection stays on its uuid, else goes to the first machine of `group::arrange` |
+| missing icons | no button is blank and no icon is GTK's missing image when the icon theme lacks one (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): `power-off` and `discard-state` show their name in place of the icon, the other strip buttons their name alone |
+| list | a `gtk::ListBox` of style `navigation-sidebar`. A group's heading is its name in bold and selects nothing; a machine row is its icon of 24 px - `MachineInfo::icon`, else the first of `computer` and `computer-symbolic` the theme has, else none - its name, and under it `machine-summary` in small dim text. The list is built anew on every re-read; the selection stays on its uuid, else goes to the first machine of `group::arrange` |
 | errors | `gtk::AlertDialog` `error-title` with the text and `ok`. One at a time: an error while one is open goes to the log at `warn`. Closing it checks the screen again |
 | another build | after connecting, `Version` against `qvirt_lib::BUILD`, and the text `OUTDATED`: a dialog `outdated-title` with the one button `restart`, which restarts as the WMDE window does |
 | delete | a dialog `delete-title`, `delete-body` with `cancel` (the default) and `delete` |
@@ -94,10 +97,12 @@ waits for is dropped; an opening error is a dialog, and closing it tries again.
 
 The screen gets keys only after a press of the left button on it, which also goes to the guest.
 The grab (`App::capture`) gives the screen the focus and calls `gdk::Toplevel::inhibit_system_shortcuts`
-with the press: under X11 GDK grabs the keyboard, so the desktop's shortcuts (Alt+Tab, the menu key)
-go to the guest too; under Wayland it asks the compositor through `keyboard-shortcuts-inhibit`, and a
-compositor without it keeps its own shortcuts while every other key still goes to the guest. The
-hint under the screen is then `screen-hint-captured`.
+with the press: under X11 GDK grabs the keyboard, so the window manager's shortcuts (Alt+Tab,
+Alt+F4) go to the guest too; under Wayland it asks the compositor through
+`keyboard-shortcuts-inhibit`, and a compositor without it keeps its own shortcuts while every other
+key still goes to the guest. Under XWayland the X11 grab holds the X server's keys only: the Wayland
+compositor's shortcuts stay the compositor's. The hint under the screen is then
+`screen-hint-captured`.
 
 A key controller of the whole window, in the capture phase, takes every key while the keyboard is
 grabbed and stops it there: no focus moves and no shortcut of the window fires. GDK's hardware key
@@ -123,17 +128,23 @@ recipes and the package. The window builds with GTK 4's development files, which
 carries; it needs no libcosmic.
 
 On the VM, with the packages installed and the machines of the general verification
-([04-build-and-verify.md](04-build-and-verify.md)) made, run in the user's session once as it is,
-under Wayland, and once with `GDK_BACKEND=x11`:
+([04-build-and-verify.md](04-build-and-verify.md)) made, run once in the user's Wayland session and
+once on an X server of its own, as a desktop on X11 has: `Xvfb :5` with a window manager
+(`openbox`), `DISPLAY=:5 GDK_BACKEND=x11 qvirt-gtk`, input through `xdotool` and pictures through
+`import -window root`. `GDK_BACKEND=x11` in the WMDE session goes through XWayland, which there
+gives the X11 window a pointer leave right after every enter, so its clicks are lost: no test of
+X11 there.
 
 1. `qvirt-gtk`: the list as in the WMDE window - `solo` at the top without a heading, then "Тест"
    with `alpine` and "Тест/Linux" with `spare`; the title follows the selection,
    `alpine [Працює] - QVirt`.
 2. Actions on `alpine`: "Пауза" makes it `На паузі` and the first button "Продовжити"; "Зберегти
-   стан" makes it `Стан збережено` and gives the icon "Скинути збережений стан"; "Запустити" brings
-   it back. On a stopped machine "Видалити" asks first, "Скасувати" keeps it.
-3. "Екран" of a running machine: the guest's screen, scaled with its proportions kept; the pointer
-   moves the guest's; a click grabs the keyboard and the hint says so; typing reaches the guest in
-   its own layout; Alt+Tab goes to the guest under X11; the right Ctrl gives the keyboard back, and
-   then Tab moves the window's focus again. "Ctrl+Alt+Del" reaches the guest.
-4. "Журнал": the unit's lines; "Оновити" reads them again.
+   стан" makes it `Стан збережено` and makes "Скинути збережений стан" available; "Запустити" on
+   the strip or on the page brings it back where it was. On a stopped machine "Видалити" asks first, "Скасувати" keeps it.
+3. "Екран" of a running machine: the guest's screen, scaled with its proportions kept; a click
+   grabs the keyboard and the hint says so; typing reaches the guest in its own layout - `root` at
+   the login, then `ech`, Tab and the guest's shell completes `echo`; the right Ctrl gives the
+   keyboard back, and what is typed then does not reach the guest. Under X11, Alt+F4 with the
+   keyboard grabbed leaves the window open, without the grab it closes it.
+4. "Журнал": the unit's lines; "Оновити" reads them again; a machine without lines shows
+   "Записів немає".
