@@ -7,67 +7,10 @@
 use cosmic::prelude::*;
 use cosmic::widget;
 
-use qvirt_lib::hardware::{Board, Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Board, Clock, Firmware, Hardware, Nic, Usb, Video};
+pub use qvirt_ui::fields::{HardwareField, MACHINE_BUSES, Part};
 
 use crate::{Message, fl, names};
-
-/// One hardware row changed: a position in the choice's `ALL`, or the TPM switch.
-#[derive(Clone, Copy, Debug)]
-pub enum HardwareField {
-    Firmware(usize),
-    DiskBus(usize),
-    Nic(usize),
-    Video(usize),
-    Usb(usize),
-    Tpm(bool),
-    Drivers(bool),
-    Clock(usize),
-    Hyperv(bool),
-}
-
-impl HardwareField {
-    /// Writes the change into `hardware`; a position outside the list changes nothing.
-    pub fn apply(self, hardware: &mut Hardware) {
-        match self {
-            Self::Firmware(index) => set(&mut hardware.firmware, Firmware::ALL, index),
-            Self::DiskBus(index) => set(&mut hardware.disk_bus, DiskBus::ALL, index),
-            Self::Nic(index) => set(&mut hardware.nic, Nic::ALL, index),
-            Self::Video(index) => set(&mut hardware.video, Video::ALL, index),
-            Self::Usb(index) => set(&mut hardware.usb, Usb::ALL, index),
-            Self::Tpm(on) => hardware.tpm = on,
-            Self::Drivers(on) => hardware.drivers = on,
-            Self::Clock(index) => set(&mut hardware.clock, Clock::ALL, index),
-            Self::Hyperv(on) => hardware.hyperv = on,
-        }
-    }
-}
-
-fn set<T: Copy>(value: &mut T, all: &[T], index: usize) {
-    if let Some(choice) = all.get(index) {
-        *value = *choice;
-    }
-}
-
-/// One hardware row, for placing the rows in groups of their own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    Firmware,
-    DiskBus,
-    Nic,
-    Video,
-    Usb,
-    Tpm,
-    Drivers,
-    /// Only in Settings: the New dialog takes the template's.
-    Clock,
-    /// Only in Settings, as `Clock`.
-    Hyperv,
-}
-
-impl Part {
-    /// In the order the New dialog shows them.
-    pub const ALL: [Part; 7] = [Part::Firmware, Part::DiskBus, Part::Nic, Part::Video, Part::Usb, Part::Tpm, Part::Drivers];
-}
 
 /// The row of `part`; with `on_change` it can be changed, without it it is text.
 pub fn item<'a>(part: Part, hardware: Hardware, on_change: Option<fn(HardwareField) -> Message>) -> Element<'a, Message> {
@@ -139,9 +82,6 @@ fn switch<'a>(
     widget::settings::item(label, control).into()
 }
 
-/// The buses a machine's first disk takes: all but SD, which is a board's alone and the last of
-/// `DiskBus::ALL`, so a position here is one there.
-const MACHINE_BUSES: &[DiskBus] = &[DiskBus::Virtio, DiskBus::Sata, DiskBus::Ide];
 
 /// A board's rows: the board, and how it starts. Its hardware is its own.
 pub fn board_rows<'a>(board: Board) -> widget::settings::Section<'a, Message> {
@@ -164,15 +104,4 @@ pub fn rows<'a>(hardware: Hardware, on_change: Option<fn(HardwareField) -> Messa
 /// Where `value` stands in `all`, for a dropdown's selection.
 fn position<T: PartialEq + Copy>(all: &[T], value: T) -> Option<usize> {
     all.iter().position(|item| *item == value)
-}
-
-#[cfg(test)]
-mod tests {
-    use qvirt_lib::hardware::DiskBus;
-
-    #[test]
-    fn a_machine_s_buses_are_the_first_of_all() {
-        assert_eq!(super::MACHINE_BUSES, &DiskBus::ALL[..DiskBus::ALL.len() - 1]);
-        assert_eq!(DiskBus::ALL.last(), Some(&DiskBus::Sd));
-    }
 }

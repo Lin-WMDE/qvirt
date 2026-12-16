@@ -4,7 +4,6 @@
 //! dialogs, the New form and a screen in a window of its own.
 
 use std::borrow::Cow;
-use std::path::Path;
 
 use cosmic::app::Chrome;
 use cosmic::iced::{Alignment, Color, ContentFit, Length, Point, mouse, window};
@@ -18,8 +17,7 @@ use qvirt_lib::boot::BootDevice;
 use qvirt_lib::hardware::{Board, DiskBus, Nic};
 use qvirt_lib::network::{self, Mode};
 use qvirt_lib::stats::drive;
-use qvirt_lib::storage::{self, DiskInfo};
-use qvirt_lib::template;
+use qvirt_lib::storage;
 use qvirt_lib::{MachineInfo, State};
 
 use crate::console::Console;
@@ -27,8 +25,12 @@ use crate::create::Form;
 use crate::fl;
 use crate::fields;
 use crate::monitor;
-use crate::settings::{BootEdit, CdEdit, Device, DiskEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
+use crate::settings::{BootEdit, CdEdit, Device, DiskEdit, Invalid, NetworkEdit, SettingsForm};
 use crate::names;
+use qvirt_ui::text::{
+    self, device_icon, device_name, disk_line, drivers_text, file_name, network_lines, new_device_hint, new_device_icon,
+    new_device_name, os_name, summary,
+};
 use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
 /// The height of a load graph in the Overview: a line of its own beside the name and value.
@@ -121,7 +123,7 @@ impl App {
             }
             for machine in members {
                 column = column.push(sidebar::entry_with_detail(
-                    names::icon_handle(machine_icon(machine)),
+                    names::machine_icon_handle(machine_icon(machine)),
                     machine.name.clone(),
                     summary(machine),
                     self.selected.as_ref() == Some(&machine.uuid),
@@ -225,7 +227,7 @@ impl App {
             system_lines.push((fl!("field-addresses"), guest.addresses.join(", ")));
         }
         let board = hardware.board != Board::Generic;
-        system_lines.extend([(fl!("field-cpus"), details.cpus.to_string()), (fl!("field-memory-size"), cosmic::units::size(mib))]);
+        system_lines.extend([(fl!("field-cpus"), details.cpus.to_string()), (fl!("field-memory-size"), qvirt_ui::units::size(mib))]);
         if board {
             // A board starts the kernel on its card and has no TPM.
             system_lines.extend([
@@ -404,15 +406,15 @@ impl App {
             load.map(|load| {
                 fl!(
                     "memory-of",
-                    used = cosmic::units::size(load.memory_bytes),
-                    total = cosmic::units::size(given)
+                    used = qvirt_ui::units::size(load.memory_bytes),
+                    total = qvirt_ui::units::size(given)
                 )
             }),
             load.map(|load| {
                 fl!(
                     "disk-rates",
-                    read = cosmic::units::rate(load.disk_read_per_second),
-                    write = cosmic::units::rate(load.disk_write_per_second)
+                    read = qvirt_ui::units::rate(load.disk_read_per_second),
+                    write = qvirt_ui::units::rate(load.disk_write_per_second)
                 )
             }),
         ];
@@ -651,7 +653,7 @@ impl App {
                 widget::icon::from_name(device_icon(shown)).size(LINE_ICON).into(),
                 widget::column::with_children(vec![
                     widget::text::body(device_name(shown, settings)).into(),
-                    widget::text::caption(self.device_detail(settings, shown)).into(),
+                    widget::text::caption(text::device_detail(settings, shown, self.drivers.as_ref())).into(),
                 ])
                 .width(Length::Fill)
                 .into(),
@@ -691,7 +693,7 @@ impl App {
                 sidebar::entry_with_detail(
                     widget::icon::from_name(device_icon(*each)).handle(),
                     device_name(*each, settings),
-                    self.device_detail(settings, *each),
+                    text::device_detail(settings, *each, self.drivers.as_ref()),
                     *each == device,
                     Message::Device(*each),
                 )
@@ -762,56 +764,6 @@ impl App {
         with_changes_bar(settings, body.into())
     }
 
-    /// The line under a device's name in the Hardware list, from the fields.
-    fn device_detail(&self, settings: &SettingsForm, device: Device) -> String {
-        const MIB: u64 = 1024 * 1024;
-        let number = |text: &str| text.trim().parse::<u64>().ok();
-        match device {
-            Device::Memory => number(&settings.memory_mib)
-                .map_or_else(|| settings.memory_mib.clone(), |mib| cosmic::units::size(mib * MIB)),
-            Device::Cpus => settings.cpus.trim().to_owned(),
-            Device::Disk(index) => {
-                let Some(disk) = settings.disks.get(index) else {
-                    return String::new();
-                };
-                let mut parts = Vec::new();
-                if disk.sized() {
-                    parts.push(number(&disk.size_gib).map_or_else(|| disk.size_gib.clone(), |gib| cosmic::units::size(gib * 1024 * MIB)));
-                } else if disk.size > 0 {
-                    parts.push(cosmic::units::size(disk.size));
-                }
-                parts.push(names::disk_bus(disk.bus).to_owned());
-                if !disk.own {
-                    parts.extend(disk.file_name());
-                }
-                if disk.read_only {
-                    parts.push(fl!("read-only-mark"));
-                }
-                parts.join(", ")
-            }
-            Device::Cd(index) => match settings.cds.get(index) {
-                Some(cd) if cd.drivers => drivers_text(self.drivers.as_ref()),
-                Some(cd) => cd.iso.as_ref().map_or_else(
-                    || fl!("no-iso"),
-                    |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
-                ),
-                None => String::new(),
-            },
-            Device::Network(card) => {
-                let Some(fields) = settings.networks.get(card) else {
-                    return String::new();
-                };
-                let mode = match fields.mode {
-                    Mode::Internal => fl!("network-summary-internal", name = fields.internal.trim().to_owned()),
-                    mode => names::network_mode(mode),
-                };
-                format!("{}, {mode}", names::nic(fields.nic))
-            }
-            Device::Video => names::video(settings.hardware.video).to_owned(),
-            Device::Usb => names::usb(settings.hardware.usb).to_owned(),
-            Device::Tpm => "swtpm".to_owned(),
-        }
-    }
 
     /// The chosen device's fields: its name and line, then its cards. What the machine's state
     /// does not let change is text, as in Settings.
@@ -835,7 +787,7 @@ impl App {
             widget::icon::from_name(device_icon(device)).size(32).into(),
             widget::column::with_children(vec![
                 widget::text::title4(device_name(device, settings)).into(),
-                widget::text::body(self.device_detail(settings, device)).into(),
+                widget::text::body(text::device_detail(settings, device, self.drivers.as_ref())).into(),
             ])
             .spacing(spacing.space_xxxs)
             .into(),
@@ -1067,9 +1019,9 @@ impl App {
                 widget::column::with_children(vec![
                     widget::text::caption(fl!(
                         "template-summary",
-                        memory = cosmic::units::size(u64::from(template.memory_mib) * 1024 * 1024),
+                        memory = qvirt_ui::units::size(u64::from(template.memory_mib) * 1024 * 1024),
                         cpus = template.cpus,
-                        disk = cosmic::units::size(u64::from(template.disk_gib) * 1024 * 1024 * 1024)
+                        disk = qvirt_ui::units::size(u64::from(template.disk_gib) * 1024 * 1024 * 1024)
                     ))
                     .into(),
                     widget::text::caption(names::hardware(template.hardware)).into(),
@@ -1249,11 +1201,6 @@ fn centered(children: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     .into()
 }
 
-fn file_name(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
-}
 
 /// A button of the strip under the title with its icon and name; `None` greys it out.
 fn action(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
@@ -1265,8 +1212,12 @@ fn action(icon: &'static str, name: String, on_press: Option<Message>) -> Elemen
         .into()
 }
 
-/// An icon button of the strip under the title, its name in a tooltip; `None` greys it out.
+/// An icon button of the strip under the title, its name in a tooltip; `None` greys it out. An
+/// icon the theme has not gives the button its name instead, as a text button of the strip.
 fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
+    if !names::has_icon(icon) {
+        return widget::button::text(name).on_press_maybe(on_press).class(cosmic::theme::Button::Icon).into();
+    }
     widget::tooltip(
         widget::button::icon(widget::icon::from_name(icon))
             .on_press_maybe(on_press)
@@ -1481,87 +1432,11 @@ fn with_changes_bar<'a>(settings: &'a SettingsForm, body: Element<'a, Message>) 
     widget::column::with_children(page).into()
 }
 
-/// What a device is called in the Hardware list and its Add menu; network cards are numbered
-/// while there are `cards` > 1 of them.
-fn device_name(device: Device, settings: &SettingsForm) -> String {
-    let number = |index: usize| (index + 1).to_string();
-    match device {
-        Device::Disk(index) if settings.disks.len() > 1 => fl!("device-disk-n", number = number(index)),
-        Device::Cd(index) if settings.cds.len() > 1 => fl!("device-cd-n", number = number(index)),
-        Device::Network(card) if settings.networks.len() > 1 => fl!("device-network-n", number = number(card)),
-        Device::Memory => fl!("device-memory"),
-        Device::Cpus => fl!("device-cpus"),
-        Device::Disk(_) => fl!("device-disk"),
-        Device::Cd(_) => fl!("device-cd"),
-        Device::Network(_) => fl!("device-network"),
-        Device::Video => fl!("device-video"),
-        Device::Usb => fl!("device-usb"),
-        Device::Tpm => "TPM 2.0".to_owned(),
-    }
-}
 
-/// What the Add menu calls a device it puts in.
-fn new_device_name(device: NewDevice) -> String {
-    match device {
-        NewDevice::Disk => fl!("device-new-disk"),
-        NewDevice::Image => fl!("device-image"),
-        NewDevice::Cd => fl!("device-cd"),
-        NewDevice::Network => fl!("device-network"),
-        NewDevice::Tpm => "TPM 2.0".to_owned(),
-    }
-}
 
-/// The line under a device in the Add menu.
-fn new_device_hint(device: NewDevice) -> String {
-    match device {
-        NewDevice::Disk => fl!("device-new-disk-hint"),
-        NewDevice::Image => fl!("device-image-hint"),
-        NewDevice::Cd => fl!("device-cd-hint"),
-        NewDevice::Network => fl!("device-network-hint"),
-        NewDevice::Tpm => fl!("device-tpm-hint"),
-    }
-}
 
-fn new_device_icon(device: NewDevice) -> &'static str {
-    match device {
-        NewDevice::Disk | NewDevice::Image => device_icon(Device::Disk(0)),
-        NewDevice::Cd => device_icon(Device::Cd(0)),
-        NewDevice::Network => device_icon(Device::Network(0)),
-        NewDevice::Tpm => device_icon(Device::Tpm),
-    }
-}
 
-/// A device's symbolic icon from the theme.
-fn device_icon(device: Device) -> &'static str {
-    match device {
-        Device::Memory => "media-memory-symbolic",
-        Device::Cpus => "computer-chip-symbolic",
-        Device::Disk(_) => "drive-harddisk-symbolic",
-        Device::Cd(_) => "media-optical-symbolic",
-        Device::Network(_) => "network-wired-symbolic",
-        Device::Video => "video-display-symbolic",
-        Device::Usb => "media-removable-symbolic",
-        Device::Tpm => "security-high-symbolic",
-    }
-}
 
-/// The Overview's line of a disk: its size and what it takes on the host, its bus, the image's
-/// name for one the machine was given, and whether it is read-only.
-fn disk_line(disk: &DiskInfo) -> String {
-    let mut parts = vec![if disk.size == 0 {
-        fl!("unknown")
-    } else {
-        fl!("disk-usage", size = cosmic::units::size(disk.size), used = cosmic::units::size(disk.used))
-    }];
-    parts.push(DiskBus::parse(&disk.bus).map_or_else(|| disk.bus.clone(), |bus| names::disk_bus(bus).to_owned()));
-    if !disk.own {
-        parts.push(file_name(&disk.file));
-    }
-    if disk.read_only {
-        parts.push(fl!("read-only-mark"));
-    }
-    parts.join(", ")
-}
 
 /// A disk's cards in the Hardware section: its medium - the file, the format, the size and
 /// what it takes on the host - and how it is connected - the bus and whether the guest may
@@ -1579,7 +1454,7 @@ fn disk_sections(settings: &SettingsForm, index: usize, stopped: bool) -> Vec<wi
             .width(Length::Fixed(120.0))
             .into()
     } else if disk.size > 0 {
-        widget::text::body(cosmic::units::size(disk.size)).into()
+        widget::text::body(qvirt_ui::units::size(disk.size)).into()
     } else {
         widget::text::body(fl!("unknown")).into()
     };
@@ -1589,7 +1464,7 @@ fn disk_sections(settings: &SettingsForm, index: usize, stopped: bool) -> Vec<wi
         .add(widget::settings::item(fl!("field-disk-format"), widget::text::body(format)))
         .add(widget::settings::item(fl!("field-disk"), size));
     if !disk.new {
-        let used = if disk.used > 0 { cosmic::units::size(disk.used) } else { fl!("unknown") };
+        let used = if disk.used > 0 { qvirt_ui::units::size(disk.used) } else { fl!("unknown") };
         medium = medium.add(widget::settings::item(fl!("field-disk-used"), widget::text::body(used)));
     }
     let choices = settings.bus_choices(index);
@@ -1667,51 +1542,13 @@ fn cd_sections<'a>(
     vec![medium, connection]
 }
 
-/// The lines of the Overview's devices that tell one network card under `label`: its model and
-/// how it is plugged in, its forwards, its MAC address and where its traffic goes.
-fn network_lines(info: &qvirt_lib::network::NetworkInfo, label: String, board: bool) -> Vec<(String, String)> {
-    let mode = Mode::parse(&info.mode).unwrap_or_default();
-    let mut summary = match mode {
-        Mode::Nat => fl!("network-summary-nat", net = info.nat_net.clone()),
-        Mode::Internal => fl!("network-summary-internal", name = info.internal.clone()),
-        Mode::Tunnel => fl!("network-summary-tunnel", port = info.tunnel_port, remote = info.tunnel_remote.clone()),
-        Mode::None => names::network_mode(mode),
-    };
-    if !info.link {
-        summary = format!("{summary}, {}", fl!("network-unplugged"));
-    }
-    let nic = if board {
-        names::BOARD_NIC.to_owned()
-    } else {
-        Nic::parse(&info.nic).map_or_else(|| info.nic.clone(), |nic| names::nic(nic).to_owned())
-    };
-    let mut lines = vec![(label, format!("{nic}, {summary}"))];
-    if mode == Mode::Nat && !info.forwards.is_empty() {
-        let forwards: Vec<String> = info
-            .forwards
-            .iter()
-            .map(|forward| {
-                format!(
-                    "{} {}:{} -> {}",
-                    forward.protocol.to_ascii_uppercase(),
-                    forward.host_addr,
-                    forward.host_port,
-                    forward.guest_port
-                )
-            })
-            .collect();
-        lines.push((fl!("field-forwards"), forwards.join(", ")));
-    }
-    lines.push((fl!("field-mac"), info.mac.clone()));
-    if info.capture {
-        lines.push((fl!("field-capture-file"), info.capture_file.clone()));
-    }
-    lines
-}
 
 /// A small icon button at the end of a line of `facts`, its name in a tooltip; `None` greys it
-/// out. It is as tall as the line.
+/// out. It is as tall as the line. An icon the theme has not gives it its name instead.
 fn line_tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<'static, Message> {
+    if !names::has_icon(icon) {
+        return widget::button::text(name).on_press_maybe(on_press).class(cosmic::theme::Button::Icon).into();
+    }
     widget::tooltip(
         widget::button::icon(widget::icon::from_name(icon))
             .on_press_maybe(on_press)
@@ -1731,21 +1568,12 @@ fn machine_icon(machine: &MachineInfo) -> &str {
     }
 }
 
-/// The line under a machine's name: its state and its system; the state alone when the system
-/// is not one of the templates.
-fn summary(machine: &MachineInfo) -> String {
-    let state = crate::state_name(machine.state());
-    match template::find(&machine.os) {
-        Some(template) => fl!("machine-summary", state = state, os = names::template(template)),
-        None => state,
-    }
-}
 
 /// The head of the Overview: the machine's icon, its name and under it its state and system.
 fn header(machine: &MachineInfo) -> Element<'_, Message> {
     let spacing = cosmic::theme::spacing();
     widget::row::with_children(vec![
-        widget::icon(names::icon_handle(machine_icon(machine))).size(48).into(),
+        widget::icon(names::machine_icon_handle(machine_icon(machine))).size(48).into(),
         widget::column::with_children(vec![
             widget::text::title3(machine.name.as_str()).into(),
             widget::text::body(summary(machine)).into(),
@@ -1758,25 +1586,6 @@ fn header(machine: &MachineInfo) -> Element<'_, Message> {
     .into()
 }
 
-/// Where the virtio-win image stands, in words.
-fn drivers_text(status: Option<&qvirt_lib::DriversStatus>) -> String {
-    use qvirt_lib::DriversState;
-    let Some(status) = status else {
-        return fl!("drivers-absent");
-    };
-    match status.state() {
-        Some(DriversState::Ready) if !status.label.is_empty() => status.label.clone(),
-        Some(DriversState::Ready) => "virtio-win".to_owned(),
-        Some(DriversState::Downloading) if status.total > 0 => fl!(
-            "drivers-downloading",
-            done = cosmic::units::size(status.done),
-            total = cosmic::units::size(status.total)
-        ),
-        Some(DriversState::Downloading) => fl!("drivers-downloading-unknown", done = cosmic::units::size(status.done)),
-        Some(DriversState::Failed) => fl!("drivers-failed"),
-        Some(DriversState::Absent) | None => fl!("drivers-absent"),
-    }
-}
 
 /// A titled list of what the machine is: a name and its value a line, the names in a column of
 /// their own. A line is at least as tall as a [`line_tool`], so a line with buttons stands
@@ -1810,7 +1619,3 @@ fn texts(lines: Vec<(String, String)>) -> Vec<(String, Element<'static, Message>
         .collect()
 }
 
-/// The name of the system a template id stands for.
-fn os_name(os: &str) -> String {
-    template::find(os).map_or_else(|| fl!("unknown"), names::template)
-}

@@ -19,13 +19,14 @@ libcosmic application id is taken on the bus by an application with the `single-
 
 ## Crates and packages
 
-Three Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-cli`; it
-builds anywhere and has neither libcosmic nor GTK in its graph. The window for WMDE is its own workspace in
+Three Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-cli`,
+`qvirt-mcp` and `qvirt-ui`, what the graphical frontends share without a toolkit; it builds
+anywhere and has neither libcosmic nor GTK in its graph. The window for WMDE is its own workspace in
 `frontends/wmde/Cargo.toml` (listed in `exclude` of the root one) with its own `Cargo.lock`; it
-takes `qvirt-lib` by the path `../../qvirt-lib` and libcosmic from git `Lin-WMDE/libcosmic`, branch
+takes `qvirt-lib` and `qvirt-ui` by the paths `../../qvirt-lib` and `../../qvirt-ui` and libcosmic from git `Lin-WMDE/libcosmic`, branch
 `wmde`, and builds only with the override to the local libcosmic WMDE (`QVIRT_LIBCOSMIC_PATH`,
 [04-build-and-verify.md](04-build-and-verify.md)). The GTK window is its own workspace in
-`frontends/gtk/Cargo.toml` (also in `exclude`) with its own `Cargo.lock`: `qvirt-lib` by path and
+`frontends/gtk/Cargo.toml` (also in `exclude`) with its own `Cargo.lock`: `qvirt-lib` and `qvirt-ui` by path and
 gtk4-rs from crates.io ([07-gtk.md](07-gtk.md)).
 
 | Directory | Crate | Binary | Package |
@@ -70,11 +71,19 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
 | `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
 | `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
-| `frontends/wmde/src/create.rs` | new machine form `Form`, its request `Request` |
-| `frontends/wmde/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit` |
-| `frontends/wmde/src/fields.rs` | hardware rows shared by the expert form and "Налаштування": `HardwareField`, `Part`, `item` - one row, `rows` - all in one card |
-| `frontends/wmde/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line |
+| `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
+| `frontends/wmde/src/fields.rs` | the hardware rows of the expert form and "Налаштування" drawn: `item` - one row, `rows` - all in one card, `board_rows` - a board's |
+| `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `template_icons`; the names are `qvirt_ui::names`' |
 | `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input, keys held down at the guest |
+| `qvirt-ui/src/localize.rs` | the interface text of every frontend, `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, `fl!` and `localize` |
+| `qvirt-ui/src/units.rs` | sizes and rates as the WMDE stack prints them: `size`, `rate` |
+| `qvirt-ui/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line, `board`, `BOARD_NIC` |
+| `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `drivers_text`, `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
+| `qvirt-ui/src/create.rs` | new machine form `Form` without a toolkit, its request `Request` |
+| `qvirt-ui/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit` |
+| `qvirt-ui/src/fields.rs` | hardware rows shared by the expert form and "Налаштування": `HardwareField` and its `apply`, `Part`, `MACHINE_BUSES` |
+| `qvirt-ui/src/sections.rs` | the sections of a machine `Section` and their names, `Outdated` |
+| `qvirt-ui/src/drives.rs` | the drive lights: `Drive`, `drives_after` |
 | `frontends/wmde/src/monitor.rs` | load of the selected machine `Monitor`: last reading, last load, rings and graph caches |
 
 | File | Installed to | Role |
@@ -542,7 +551,7 @@ The list goes in the order of `group::arrange`:
 |---|---|
 | machines without a group | at the top, without a header |
 | group header | `wmde_sidebar::header`: the group name in bold (`text::heading`), without an icon, with a padding on top; not clickable |
-| machine | `wmde_sidebar::entry_with_detail`: the colored machine icon `MachineInfo::icon` 24 px (`names::icon_handle`, `prefer_svg`; empty is `computer`), to the right the name and under it the label `machine-summary` - the state (`state_name`) and the system (`names::template`) separated by a comma: "Працює, Alpine Linux"; for a machine without a template, the state only; both lines in one line each with an ellipsis at the end. A click is `Message::Select` with the uuid |
+| machine | `wmde_sidebar::entry_with_detail`: the colored machine icon `MachineInfo::icon` 24 px (`names::machine_icon_handle`, `prefer_svg`; empty is `computer`; an icon the theme has not falls back to `computer`, then `computer-symbolic`, then none), to the right the name and under it the label `machine-summary` - the state (`state_name`) and the system (`names::template`) separated by a comma: "Працює, Alpine Linux"; for a machine without a template, the state only; both lines in one line each with an ellipsis at the end. A click is `Message::Select` with the uuid |
 
 The selected row has the background `primary.component.hover` of the theme, the text and icon
 `on_bg_color`, radius 2, the same on hover and on press; the other rows are `Button::ListItem` with
@@ -560,7 +569,9 @@ there is no selected machine or it has disappeared, the first machine of the lis
 The strip under the title bar consists of `button::text` buttons with an icon on the left and the
 action name in the color of the strip, not the accent (class `Button::Icon`, function `action` in
 `view.rs`); `power-off` and `discard-state` are `button::icon` icons with a padding of 8, the name
-is in a tooltip below (`tooltip`, `Position::Bottom`, function `tool`). An unavailable button is
+is in a tooltip below (`tooltip`, `Position::Bottom`, function `tool`). An icon the icon theme
+has not (`names::has_icon`: by its own name, without libcosmic's shorter fallbacks) gives the
+button its name as text instead, as on a desktop without the WMDE theme. An unavailable button is
 gray. Order from left to right: `new-machine`, a separator, `start` or `resume`, `pause`,
 `save-state`, `shutdown`, a separator, the icons `power-off` and `discard-state`, a spacer across
 the full width, `delete` at the right edge. The separator is `divider::vertical::default` of height
@@ -620,7 +631,7 @@ with the details. The image buttons change the image immediately, without "За�
 real drive: `UpdateMachine` with the key `cds` - all drives from `App::storage`, with the image of
 one changed (`App::change_iso` with the drive number), for a running machine too - the daemon
 changes the medium on the fly. `line_tool` is a `button::icon` with a `space_xxxs` padding and the
-name in a tooltip below. "Вибрати образ" (`Message::ChooseIso` with the drive number) opens the same
+name in a tooltip below; without its icon in the theme, a text button of its name. "Вибрати образ" (`Message::ChooseIso` with the drive number) opens the same
 dialog `choose_iso` as "Обладнання" and remembers the machine and the drive it is opened for
 (`Message::IsoChosen` with the uuid and the number): the image is sent only if that machine is still
 selected when the dialog closes, otherwise nothing changes. "Вийняти диск" (`Message::EjectIso`)
@@ -635,11 +646,11 @@ the daemon is an error dialog, like for the strip actions. "Огляд" shows th
 | `group-system` "Система" | `field-os` | "Операційна система" | the template name (`names::template`, with `os-32-bit` for a 32-bit one); no template - `unknown` |
 | | `field-addresses` | "IP-адреси" | `GuestInfo::addresses` separated by commas; there is no row until the agent of this machine has answered with addresses |
 | | `field-cpus` | "Процесори" | `cpus` |
-| | `field-memory-size` | "Памʼять" | `memory_mib` through `cosmic::units::size` |
+| | `field-memory-size` | "Памʼять" | `memory_mib` through `qvirt_ui::units::size` |
 | | `field-firmware` | "Прошивка" | `names::firmware` and, after a comma, the name of the UEFI code file; for a machine with BIOS - `SeaBIOS` |
 | | `field-machine-type` | "Тип машини" | the architecture and the machine type separated by a space |
 | | `TPM 2.0` | | `on` "Увімкнено" or `off` "Вимкнено" |
-| `group-storage` "Сховище" | `field-disk-size` | "Диск" | a row per disk (`disk_line`), with several disks the label `device-disk-n` "Диск 2": `disk-usage` (the size and the used amount through `cosmic::units::size`; with `size` = 0 - `unknown`), after a comma `names::disk_bus`, for an image handed to the machine the file name, for a read-only disk `read-only-mark` "лише читання". For a machine without disks, a single row `no-disk` "Немає" |
+| `group-storage` "Сховище" | `field-disk-size` | "Диск" | a row per disk (`disk_line`), with several disks the label `device-disk-n` "Диск 2": `disk-usage` (the size and the used amount through `qvirt_ui::units::size`; with `size` = 0 - `unknown`), after a comma `names::disk_bus`, for an image handed to the machine the file name, for a read-only disk `read-only-mark` "лише читання". For a machine without disks, a single row `no-disk` "Немає" |
 | | `field-iso` | "Образ ISO" | a row per CD drive, with several drives the label `device-cd-n` "CD/DVD 2": the ISO file name or `no-iso`, followed after `space_xxs` by two `line_tool` buttons: `iso-choose` "Вибрати образ" (`media-optical-symbolic`) and `iso-eject` "Вийняти диск" (`media-eject-symbolic`). The drivers drive has no buttons, the value is `drivers_text`: the image label; `drivers-downloading` "Завантажується: 312 МБ з 700 МБ" (without the size - `drivers-downloading-unknown`); `drivers-failed` "Не вдалося завантажити"; `drivers-absent` "Не завантажено" |
 | `group-devices` "Пристрої" | `field-nic` | "Мережева карта" | `names::nic` |
 | | `field-network` | "Мережа" | `network_lines` from `MachineNetworks`, one per card; with several cards the label `field-network-n` "Мережа 2". The value is the card model and, after a comma, the mode: for NAT `network-summary-nat` "NAT, 10.0.2.0/24", for an internal network `network-summary-internal` "Внутрішня мережа lab", for a tunnel `network-summary-tunnel` "UDP-тунель, порт 5000 -> host:5001"; with the cable unplugged, after a comma `network-unplugged` "кабель відʼєднано". For a machine without cards a single row `network-none` "Не підключено" |
@@ -660,7 +671,7 @@ holds `monitor::HISTORY` loads.
 | Name | uk string | `Kind`, style | Value |
 |---|---|---|---|
 | `load-cpu` | "Процесор" | `Cpu`, `Style::Curve` against 1.0 | `percent`: the share `Load::cpu` in whole percent |
-| `load-memory` | "Памʼять" | `Memory`, `Style::Curve` against 1.0 | `memory-of`: `memory_bytes` out of `memory_mib` of the machine, both through `cosmic::units::size` |
+| `load-memory` | "Памʼять" | `Memory`, `Style::Curve` against 1.0 | `memory-of`: `memory_bytes` out of `memory_mib` of the machine, both through `qvirt_ui::units::size` |
 | `load-disk` | "Диск" | `Disk`, `Style::Lines`: read solid, write dashed, the scale by the larger of the speeds in the window, no less than 1 MiB/s | `disk-rates`: both speeds through `cosmic::units::rate` |
 
 The load is `stats::load` between two adjacent reads of `MachineStats`: the processor share is
@@ -722,7 +733,7 @@ log again. The lines are in the format of `journalctl -o short-iso`.
 Both pages show the fields of one form of the selected machine and change it through
 `UpdateMachine`. The data are `MachineDetails`, `MachineNetworks` and `MachineStorage`: the window
 requests them in one task (`App::load_details`, `Message::Details`), "Огляд" takes the same ones;
-until the answer, `loading`. The form is `SettingsForm` (`frontends/wmde/src/settings.rs`), one per
+until the answer, `loading`. The form is `SettingsForm` (`qvirt-ui/src/settings.rs`), one per
 selected machine; a change of machine resets it. An edit on one page is visible on the other, they
 share the changes bar (`with_changes_bar`).
 
@@ -761,7 +772,7 @@ before "Застосувати".
 
 | Device (`settings::Device`) | Name | Icon | Summary | Panels on the right |
 |---|---|---|---|---|
-| `Memory` | `device-memory` "Памʼять" | `media-memory-symbolic` | memory through `cosmic::units::size` | the same: `field-memory` |
+| `Memory` | `device-memory` "Памʼять" | `media-memory-symbolic` | memory through `qvirt_ui::units::size` | the same: `field-memory` |
 | `Cpus` | `device-cpus` "Процесори" | `computer-chip-symbolic` | the number | the same: `field-cpus` |
 | `Disk(N)` | `device-disk` "Диск", with several `device-disk-n` "Диск 2" | `drive-harddisk-symbolic` | the size, the bus, for an image handed to the machine the file name, for a read-only disk `read-only-mark` | `disk_sections`, below |
 | `Cd(N)` | `device-cd` "Привід CD/DVD", with several `device-cd-n` "CD/DVD 2" | `media-optical-symbolic` | the ISO file name or `no-iso`; for the drivers drive `drivers_text` | `cd_sections`, below |
@@ -909,7 +920,7 @@ Basic mode:
 
 Under the fields are two `text::caption` rows: `template-summary` (the memory, processors and
 disk of the template, "{ memory } памʼяті, { N } процесор/процесори/процесорів, диск { size }", the
-sizes through `cosmic::units::size`) and the template hardware in one line `names::hardware`. Basic
+sizes through `qvirt_ui::units::size`) and the template hardware in one line `names::hardware`. Basic
 mode sends neither numbers nor hardware: `CreateOptions` carries `group`, `iso` and `image`, the
 rest the daemon takes from the template. A board's template without a system image shows
 `board-needs-image` under the fields and does not let the machine be created; its summary line is
@@ -924,7 +935,7 @@ Expert mode adds to the same fields:
 | `field-disk` | "Диск, ГБ" | text, the number from the template |
 
 The seven hardware rows (`fields::Part::ALL`) are drawn by `fields::rows` in
-`frontends/wmde/src/fields.rs`; the rows of the "Налаштування" and "Обладнання" pages are taken from
+`qvirt-ui/src/fields.rs` and drawn by `frontends/wmde/src/fields.rs`; the rows of the "Налаштування" and "Обладнання" pages are taken from
 the same place (`fields::item`). In the expert form they are always dropdowns and switches:
 
 | Field | uk string | What |
@@ -937,7 +948,7 @@ the same place (`fields::item`). In the expert form they are always dropdowns an
 | `TPM 2.0` | `TPM 2.0` | a switch |
 | `field-drivers` | "Диск драйверів virtio-win" | a switch: the drivers drive after the ISO drive |
 
-The hardware names are product names and are not translated (`frontends/wmde/src/names.rs`). Expert
+The hardware names are product names and are not translated (`qvirt-ui/src/names.rs`). Expert
 mode sends all numbers and all seven hardware values (`Form::request`).
 
 Choosing a system in the list (`Form::set_template`) puts the numbers and the hardware of the
@@ -964,9 +975,13 @@ The screen window is `CONSOLE_WINDOW` = `WindowPreset::utility` 1024x800, minimu
 indicators (`drive_lights`) with a `space_xxs` padding on top and bottom and `space_xs` on the
 sides.
 
-The strings are in `frontends/wmde/i18n/{en,uk}/wmde_qvirt.ftl`, domain `wmde_qvirt`
-(`frontends/wmde/i18n.toml`). The Fluent isolation marks are turned off (`set_use_isolating(false)`
-in `frontends/wmde/src/localize.rs`): the machine name is output in the strings without them.
+The strings are qvirt-ui's, one set for every graphical frontend:
+`qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, domain `qvirt_ui` (`qvirt-ui/i18n.toml`). The window calls
+`qvirt_ui::fl!`; the macro checks the message ids where it is expanded, so the window keeps an
+`i18n.toml` that names the same files and domain. The Fluent isolation marks are turned off
+(`set_use_isolating(false)` in `qvirt-ui/src/localize.rs`): the machine name is output in the
+strings without them. Sizes are `qvirt_ui::units`, the WMDE stack's format without ICU: the
+numbers stay below 1000, and the decimal sign is the numeric locale's.
 
 Desktop entry: `Name=QVirt` in all languages, `GenericName[uk]=Віртуальні машини`,
 `Categories=System;Emulator;`, `Keywords` starts with `WMDE;`.

@@ -17,6 +17,9 @@ from the daemon and talks to the display directly.
     qvirt-cli/       the command line, binary qvirt                    qvirt
     qvirt-mcp/       the MCP server for AI assistants,                 qvirt
                      binary qvirt-mcp
+    qvirt-ui/        what the graphical front ends share, without a    (built in)
+                     toolkit: the interface text, names, sizes, the
+                     forms of a new machine and of its settings
     frontends/wmde/  the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
 
 The root is QVirt's core, a Cargo workspace that builds anywhere: `just build-core`, `just test`.

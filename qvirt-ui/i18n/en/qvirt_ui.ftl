@@ -241,3 +241,11 @@ conflict-arm = An ARM machine boots UEFI without Secure Boot only and has VirtIO
 
 error-title = Something went wrong
 ok = OK
+
+# Sizes, as the WMDE stack prints them: powers of 1024, labelled as Windows labels them.
+size-b = { $value } B
+size-kb = { $value } KB
+size-mb = { $value } MB
+size-gb = { $value } GB
+size-tb = { $value } TB
+size-rate = { $size }/s

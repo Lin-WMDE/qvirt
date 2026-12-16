@@ -242,3 +242,11 @@ conflict-arm = Машина ARM завантажується лише з UEFI б
 
 error-title = Щось пішло не так
 ok = Гаразд
+
+# Sizes, as the WMDE stack prints them: powers of 1024, labelled as Windows labels them.
+size-b = { $value } Б
+size-kb = { $value } КБ
+size-mb = { $value } МБ
+size-gb = { $value } ГБ
+size-tb = { $value } ТБ
+size-rate = { $size }/с

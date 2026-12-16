@@ -63,10 +63,11 @@ check-window *args: patch-libcosmic
 check-gtk *args:
     cargo clippy --manifest-path {{gtk-manifest}} --all-targets {{args}} -- -W clippy::pedantic
 
-# Runs the test suite of the daemon, the command line, the MCP server and the library. The
-# window's tests (the Settings form) need a debug build of the whole toolkit: `just test-window`.
+# Runs the test suite of the daemon, the command line, the MCP server, the library and what the
+# graphical frontends share (qvirt-ui: the Settings form, the hardware rows, sizes). The WMDE
+# window's own tests need a debug build of the whole toolkit: `just test-window`.
 test *args:
-    cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp {{args}}
+    cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp -p qvirt-ui {{args}}
 
 # The window's tests.
 test-window *args: patch-libcosmic

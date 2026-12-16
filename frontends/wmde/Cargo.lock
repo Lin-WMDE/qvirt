@@ -3982,6 +3982,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "qvirt-ui"
+version = "1.12.1"
+dependencies = [
+ "i18n-embed",
+ "i18n-embed-fl",
+ "qvirt-lib",
+ "rust-embed",
+ "tracing",
+]
+
+[[package]]
 name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6357,7 +6368,7 @@ dependencies = [
  "image",
  "libcosmic",
  "qvirt-lib",
- "rust-embed",
+ "qvirt-ui",
  "tracing",
  "tracing-subscriber",
  "zbus 6.5.0",
