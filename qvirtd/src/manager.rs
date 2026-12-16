@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qvirt_lib::hardware::{Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
+use qvirt_lib::boot;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::{icons, template};
@@ -663,7 +664,7 @@ impl Manager {
             None => machine.disks.clone(),
         };
         storage::settle_buses(&mut disks, &before, &hardware);
-        let cds = match &changes.cds {
+        let mut cds = match &changes.cds {
             Some(infos) => infos.iter().map(CdInfo::to_cd).collect::<Result<Vec<_>, _>>().map_err(failed)?,
             None => machine.cds.clone(),
         };
@@ -708,7 +709,7 @@ impl Manager {
         }
 
         // The cards are checked with the rest, before anything is done to an image.
-        let cards = match &changes.networks {
+        let mut cards = match &changes.networks {
             Some(infos) => {
                 let mut cards = cards_of(infos, &uuid)?;
                 follow_machine_model(&mut cards, machine.hardware.nic, hardware.nic);
@@ -719,6 +720,14 @@ impl Manager {
             }
             None => None,
         };
+        // The boot places as one order gives them: closed up, none at all for the default order.
+        if changes.disks.is_some() || changes.cds.is_some() || cards.is_some() {
+            let mut all = cards.clone().unwrap_or_else(|| machine.networks.clone());
+            boot::Places::settle(&mut disks, &mut cds, &mut all);
+            if cards.is_some() || all != machine.networks {
+                cards = Some(all);
+            }
+        }
 
         for disk in planned.iter().flatten() {
             let path = disk.disk.path(&dir);
@@ -870,8 +879,8 @@ impl Manager {
             icon: template.icon.to_owned(),
             disks: vec![Disk::first()],
             // The installation image first, the drivers after it.
-            cds: std::iter::once(Cd { iso, drivers: false })
-                .chain(hardware.drivers.then_some(Cd { iso: None, drivers: true }))
+            cds: std::iter::once(Cd { iso, drivers: false, boot: 0 })
+                .chain(hardware.drivers.then_some(Cd { iso: None, drivers: true, boot: 0 }))
                 .collect(),
             hardware,
             networks: vec![qvirt_lib::network::Network::default()],
@@ -1362,7 +1371,7 @@ fn only_live_changes(before: &[Network], after: &[Network]) -> Result<(), &'stat
     if before.len() == after.len() && before.iter().zip(after).all(|(old, new)| fixed(old) == fixed(new)) {
         Ok(())
     } else {
-        Err("stop the machine to add or remove a network card or to change its mode, addresses, MAC address or model")
+        Err("stop the machine to add or remove a network card or to change its mode, addresses, MAC address, model or boot place")
     }
 }
 
@@ -1472,7 +1481,7 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
                 return Err(failed(format!("disk {number}: a new disk has 1 to {MAX_GIB} GiB")));
             }
             let taken: Vec<Disk> = machine.disks.iter().cloned().chain(planned.iter().map(|disk| disk.disk.clone())).collect();
-            let disk = Disk { file: machine::new_disk_file(&dir, &taken), format: Format::Qcow2, bus: Some(bus), read_only: info.read_only };
+            let disk = Disk { file: machine::new_disk_file(&dir, &taken), format: Format::Qcow2, bus: Some(bus), read_only: info.read_only, boot: info.boot };
             planned.push(PlannedDisk { disk, make: Some(gib), grow: None });
             continue;
         }
@@ -1494,7 +1503,7 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
             } else {
                 None
             };
-            let disk = Disk { bus: Some(bus), read_only: info.read_only, ..kept.clone() };
+            let disk = Disk { bus: Some(bus), read_only: info.read_only, boot: info.boot, ..kept.clone() };
             planned.push(PlannedDisk { disk, make: None, grow });
             continue;
         }
@@ -1517,7 +1526,7 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
             Some(name) if path.parent() == Some(dir.as_path()) => PathBuf::from(name),
             _ => path,
         };
-        planned.push(PlannedDisk { disk: Disk { file, format, bus: Some(bus), read_only: info.read_only }, make: None, grow: None });
+        planned.push(PlannedDisk { disk: Disk { file, format, bus: Some(bus), read_only: info.read_only, boot: info.boot }, make: None, grow: None });
     }
     Ok(planned)
 }
@@ -1572,10 +1581,10 @@ async fn change_medium(qmp: &Qmp, id: &str, iso: Option<&Path>) -> Result<serde_
 
 /// A machine with a QEMU changes the images in its CD drives and nothing else of them.
 fn only_media_changes(was: &[Cd], now: &[Cd]) -> Result<(), &'static str> {
-    if was.len() == now.len() && was.iter().zip(now).all(|(was, now)| was.drivers == now.drivers) {
+    if was.len() == now.len() && was.iter().zip(now).all(|(was, now)| was.drivers == now.drivers && was.boot == now.boot) {
         Ok(())
     } else {
-        Err("stop the machine to add or remove a CD drive or to make one the drivers drive")
+        Err("stop the machine to add or remove a CD drive, to make one the drivers drive or to change the boot order")
     }
 }
 
@@ -1724,10 +1733,11 @@ mod tests {
 
     #[test]
     fn a_running_machine_changes_only_the_images_in_its_drives() {
-        let cd = |iso: Option<&str>, drivers| Cd { iso: iso.map(Into::into), drivers };
+        let cd = |iso: Option<&str>, drivers| Cd { iso: iso.map(Into::into), drivers, boot: 0 };
         let was = [cd(None, false), cd(None, true)];
         assert!(only_media_changes(&was, &[cd(Some("/a.iso"), false), cd(None, true)]).is_ok());
         assert!(only_media_changes(&was, &[cd(None, false)]).is_err());
+        assert!(only_media_changes(&was, &[Cd { boot: 1, ..cd(None, false) }, cd(None, true)]).is_err());
         assert!(only_media_changes(&was, &[cd(None, false), cd(None, false)]).is_err());
     }
 }

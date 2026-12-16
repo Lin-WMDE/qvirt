@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use qvirt_lib::boot::{BootDevice, Places};
 use qvirt_lib::hardware::{Conflict, DiskBus, Hardware, Nic};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
@@ -28,6 +29,7 @@ struct Machine {
     disks: Vec<DiskFields>,
     cds: Vec<Cd>,
     networks: Vec<NetworkFields>,
+    boot: Option<Vec<BootDevice>>,
 }
 
 /// A disk as the fields have it.
@@ -93,6 +95,8 @@ impl DiskFields {
             size,
             used: self.used,
             own: self.own,
+            // The form's boot order says it.
+            boot: 0,
         })
     }
 
@@ -109,6 +113,17 @@ pub enum DiskEdit {
     Size(String),
     Bus(DiskBus),
     ReadOnly(bool),
+}
+
+/// A change to the boot order.
+#[derive(Clone, Copy, Debug)]
+pub enum BootEdit {
+    /// The device boots, after the others, or does not.
+    Boot(BootDevice, bool),
+    /// The device boots one place earlier.
+    Up(BootDevice),
+    /// The device boots one place later.
+    Down(BootDevice),
 }
 
 /// A change to a CD drive's fields.
@@ -201,6 +216,8 @@ impl NetworkFields {
             link: self.link,
             capture: self.capture,
             capture_file: String::new(),
+            // The form's boot order says it.
+            boot: 0,
         })
     }
 }
@@ -338,6 +355,9 @@ pub struct SettingsForm {
     pub networks: Vec<NetworkFields>,
     /// Where each card of the machine records its traffic.
     pub capture_files: Vec<String>,
+    /// The devices the machine boots from, in order; none for the default order, which follows
+    /// the devices (`Places::default_order`).
+    pub boot: Option<Vec<BootDevice>>,
     /// `UpdateMachine` is under way.
     pub busy: bool,
     /// The icon popup is open.
@@ -356,6 +376,8 @@ pub enum Invalid {
     Shrink,
     /// The disks and the CD drives do not hold together (`storage::check`).
     Storage,
+    /// The machine boots from nothing.
+    Boot,
     /// The group has a control character or is too long.
     Group,
     Conflict(Conflict),
@@ -378,6 +400,14 @@ impl SettingsForm {
             disks: storage.disks.iter().map(DiskFields::of).collect(),
             cds: storage.cds.iter().filter_map(|info| info.to_cd().ok()).collect(),
             networks: networks.iter().map(NetworkFields::of).collect(),
+            boot: {
+                let places = Places {
+                    disks: storage.disks.iter().map(|disk| disk.boot).collect(),
+                    cds: storage.cds.iter().map(|cd| (cd.boot, cd.drivers)).collect(),
+                    cards: networks.iter().map(|card| card.boot).collect(),
+                };
+                (!places.none()).then(|| places.order())
+            },
         };
         let mut settings = Self {
             uuid,
@@ -391,6 +421,7 @@ impl SettingsForm {
             cds: Vec::new(),
             networks: machine.networks.clone(),
             capture_files: networks.iter().map(|info| info.capture_file.clone()).collect(),
+            boot: None,
             busy: false,
             icon_picker: false,
             device_menu: false,
@@ -412,6 +443,79 @@ impl SettingsForm {
         self.disks.clone_from(&machine.disks);
         self.cds.clone_from(&machine.cds);
         self.networks.clone_from(&machine.networks);
+        self.boot.clone_from(&machine.boot);
+    }
+
+    /// The boot places that give `boot`, for these devices.
+    fn places(boot: Option<&Vec<BootDevice>>, disks: usize, cds: &[Cd], cards: usize) -> Places {
+        let mut places = Places { disks: vec![0; disks], cds: cds.iter().map(|cd| (0, cd.drivers)).collect(), cards: vec![0; cards] };
+        if let Some(order) = boot {
+            places.set(order);
+        }
+        places
+    }
+
+    /// The devices the machine boots from, in order, as the fields have them.
+    pub fn boot_order(&self) -> Vec<BootDevice> {
+        Self::places(self.boot.as_ref(), self.disks.len(), &self.cds, self.networks.len()).order()
+    }
+
+    /// The rows of the boot list: the devices the machine boots from in their order, then the
+    /// rest - disks, CD drives, network cards - each with whether it boots.
+    pub fn boot_rows(&self) -> Vec<(BootDevice, bool)> {
+        let order = self.boot_order();
+        let rest = (0..self.disks.len())
+            .map(BootDevice::Disk)
+            .chain((0..self.cds.len()).map(BootDevice::Cd))
+            .chain((0..self.networks.len()).map(BootDevice::Network))
+            .filter(|device| !order.contains(device))
+            .map(|device| (device, false));
+        order.iter().map(|device| (*device, true)).chain(rest).collect()
+    }
+
+    /// Changes the boot order. An order that is the default one is kept as none, so it goes on
+    /// following the devices.
+    pub fn edit_boot(&mut self, edit: BootEdit) {
+        let mut order = self.boot_order();
+        match edit {
+            BootEdit::Boot(device, true) if !order.contains(&device) => order.push(device),
+            BootEdit::Boot(device, false) => order.retain(|each| *each != device),
+            BootEdit::Up(device) => {
+                if let Some(place) = order.iter().position(|each| *each == device).filter(|place| *place > 0) {
+                    order.swap(place, place - 1);
+                }
+            }
+            BootEdit::Down(device) => {
+                if let Some(place) = order.iter().position(|each| *each == device).filter(|place| place + 1 < order.len()) {
+                    order.swap(place, place + 1);
+                }
+            }
+            BootEdit::Boot(..) => {}
+        }
+        self.set_boot(order);
+    }
+
+    fn set_boot(&mut self, order: Vec<BootDevice>) {
+        let default = Self::places(None, self.disks.len(), &self.cds, self.networks.len()).default_order();
+        self.boot = (order != default).then_some(order);
+    }
+
+    /// The boot order without `gone`; the devices of its kind after it move up a place.
+    /// An order left with nothing is the default one.
+    fn boot_without(&mut self, gone: BootDevice) {
+        let Some(order) = self.boot.take() else {
+            return;
+        };
+        let moved = |device: BootDevice| match (device, gone) {
+            (BootDevice::Disk(index), BootDevice::Disk(at)) if index > at => BootDevice::Disk(index - 1),
+            (BootDevice::Cd(index), BootDevice::Cd(at)) if index > at => BootDevice::Cd(index - 1),
+            (BootDevice::Network(index), BootDevice::Network(at)) if index > at => BootDevice::Network(index - 1),
+            _ => device,
+        };
+        let order: Vec<BootDevice> = order.into_iter().filter(|device| *device != gone).map(moved).collect();
+        if !order.is_empty() {
+            self.set_boot(order);
+        }
     }
 
     /// The hardware as the fields have it: the machine's bus is the first disk's, `drivers` says
@@ -510,16 +614,35 @@ impl SettingsForm {
         changes.tpm = (new.tpm != old.tpm).then_some(new.tpm);
         changes.clock = (new.clock != old.clock).then(|| new.clock.as_str().to_owned());
         changes.hyperv = (new.hyperv != old.hyperv).then_some(new.hyperv);
+        if self.boot.as_ref().is_some_and(Vec::is_empty) {
+            return Err(Invalid::Boot);
+        }
         self.storage_changes(&mut changes)?;
         self.network_changes(&mut changes)?;
         Ok(changes)
     }
 
+    /// The boot places of the fields and of the machine.
+    fn both_places(&self) -> (Places, Places) {
+        let machine = &self.machine;
+        (
+            Self::places(self.boot.as_ref(), self.disks.len(), &self.cds, self.networks.len()),
+            Self::places(machine.boot.as_ref(), machine.disks.len(), &machine.cds, machine.networks.len()),
+        )
+    }
+
     /// The disks' and the CD drives' part of `changes`: all disks when one of them differs, all
     /// drives when one of them does. They are checked as the daemon checks them.
     fn storage_changes(&self, changes: &mut MachineChanges) -> Result<(), Invalid> {
-        let disks: Vec<DiskInfo> = self.disks.iter().map(DiskFields::info).collect::<Result<_, _>>()?;
-        let before: Vec<DiskInfo> = self.machine.disks.iter().filter_map(|disk| disk.info().ok()).collect();
+        let (now, was) = self.both_places();
+        let mut disks: Vec<DiskInfo> = self.disks.iter().map(DiskFields::info).collect::<Result<_, _>>()?;
+        let mut before: Vec<DiskInfo> = self.machine.disks.iter().filter_map(|disk| disk.info().ok()).collect();
+        for (disk, place) in disks.iter_mut().zip(&now.disks) {
+            disk.boot = *place;
+        }
+        for (disk, place) in before.iter_mut().zip(&was.disks) {
+            disk.boot = *place;
+        }
         let hardware = self.effective_hardware();
         // A disk to be made has no file yet: a name of its own stands for it.
         let mut planned: Vec<Disk> = self
@@ -531,6 +654,7 @@ impl SettingsForm {
                 format: disk.format.unwrap_or_default(),
                 bus: Some(disk.bus),
                 read_only: disk.read_only,
+                boot: 0,
             })
             .collect();
         storage::settle_buses(&mut planned, &self.machine.hardware, &hardware);
@@ -538,8 +662,12 @@ impl SettingsForm {
         if disks != before {
             changes.disks = Some(disks);
         }
-        if self.cds != self.machine.cds {
-            changes.cds = Some(self.cds.iter().map(CdInfo::of).collect());
+        let cds_of = |cds: &[Cd], places: &Places| -> Vec<CdInfo> {
+            cds.iter().zip(&places.cds).map(|(cd, (place, _))| CdInfo { boot: *place, ..CdInfo::of(cd) }).collect()
+        };
+        let cds = cds_of(&self.cds, &now);
+        if cds != cds_of(&self.machine.cds, &was) {
+            changes.cds = Some(cds);
         }
         Ok(())
     }
@@ -547,7 +675,11 @@ impl SettingsForm {
     /// The network's part of `changes`: every card, when one of them differs. The cards are
     /// checked as the daemon checks them; a MAC address left empty is the card's own default.
     fn network_changes(&self, changes: &mut MachineChanges) -> Result<(), Invalid> {
-        let infos: Vec<NetworkInfo> = self.networks.iter().map(NetworkFields::info).collect::<Option<_>>().ok_or(Invalid::Network)?;
+        let (now, was) = self.both_places();
+        let mut infos: Vec<NetworkInfo> = self.networks.iter().map(NetworkFields::info).collect::<Option<_>>().ok_or(Invalid::Network)?;
+        for (info, place) in infos.iter_mut().zip(&now.cards) {
+            info.boot = *place;
+        }
         let cards: Vec<Network> = infos
             .iter()
             .enumerate()
@@ -555,7 +687,10 @@ impl SettingsForm {
             .collect::<Result<_, _>>()
             .map_err(|_| Invalid::Network)?;
         network::check_cards(&cards, &self.uuid).map_err(|_| Invalid::Network)?;
-        let before: Vec<NetworkInfo> = self.machine.networks.iter().filter_map(NetworkFields::info).collect();
+        let mut before: Vec<NetworkInfo> = self.machine.networks.iter().filter_map(NetworkFields::info).collect();
+        for (info, place) in before.iter_mut().zip(&was.cards) {
+            info.boot = *place;
+        }
         if infos != before {
             changes.networks = Some(infos);
         }
@@ -682,12 +817,15 @@ impl SettingsForm {
             // Without disks the machine keeps the bus it has, as the daemon keeps it.
             Device::Disk(index) if index < self.disks.len() => {
                 self.disks.remove(index);
+                self.boot_without(BootDevice::Disk(index));
             }
             Device::Cd(index) if index < self.cds.len() => {
                 self.cds.remove(index);
+                self.boot_without(BootDevice::Cd(index));
             }
             Device::Network(index) if index < self.networks.len() => {
                 self.networks.remove(index);
+                self.boot_without(BootDevice::Network(index));
             }
             Device::Tpm => self.hardware.tpm = false,
             _ => {}
@@ -709,7 +847,7 @@ mod tests {
     use qvirt_lib::storage::{CdInfo, DiskInfo, GIB, Storage};
     use qvirt_lib::{MachineChanges, MachineDetails};
 
-    use super::{CdEdit, Device, DiskEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
+    use super::{BootEdit, CdEdit, Device, DiskEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
 
     fn network() -> NetworkInfo {
         NetworkInfo {
@@ -733,8 +871,9 @@ mod tests {
                 size: 20 * GIB,
                 used: GIB,
                 own: true,
+                boot: 0,
             }],
-            cds: vec![CdInfo { iso: "/home/u/alpine.iso".into(), drivers: false }],
+            cds: vec![CdInfo { iso: "/home/u/alpine.iso".into(), ..CdInfo::default() }],
         }
     }
 
@@ -807,6 +946,45 @@ mod tests {
     }
 
     #[test]
+    fn the_boot_order_goes_with_the_devices() {
+        use qvirt_lib::boot::BootDevice::{Cd, Disk, Network};
+        let mut settings = form();
+        // The default: the disk, then the drive; the card does not boot.
+        assert_eq!(settings.boot_rows(), [(Disk(0), true), (Cd(0), true), (Network(0), false)]);
+        settings.edit_boot(BootEdit::Boot(Network(0), true));
+        settings.edit_boot(BootEdit::Up(Network(0)));
+        settings.edit_boot(BootEdit::Boot(Disk(0), false));
+        assert_eq!(settings.boot, Some(vec![Network(0), Cd(0)]));
+        let changes = settings.changes().unwrap();
+        // The lists whose places change go: the drive gets the second, the card the first; the
+        // disk had none before, as the default order has none.
+        assert_eq!(changes.disks, None);
+        assert_eq!(changes.cds.unwrap()[0].boot, 2);
+        assert_eq!(changes.networks.unwrap()[0].boot, 1);
+        // The default order is no order: nothing changes.
+        settings.edit_boot(BootEdit::Boot(Network(0), false));
+        settings.edit_boot(BootEdit::Boot(Disk(0), true));
+        settings.edit_boot(BootEdit::Up(Disk(0)));
+        assert_eq!(settings.boot, None);
+        assert_eq!(settings.changes(), Ok(MachineChanges::default()));
+        // Nothing to boot from is refused.
+        settings.edit_boot(BootEdit::Boot(Disk(0), false));
+        settings.edit_boot(BootEdit::Boot(Cd(0), false));
+        assert_eq!(settings.changes(), Err(Invalid::Boot));
+        // A device that goes leaves the order; the ones after it move up.
+        settings.reset();
+        settings.add(NewDevice::Disk);
+        settings.edit_boot(BootEdit::Boot(Disk(1), true));
+        settings.edit_boot(BootEdit::Up(Disk(1)));
+        settings.edit_boot(BootEdit::Up(Disk(1)));
+        assert_eq!(settings.boot, Some(vec![Disk(1), Disk(0), Cd(0)]));
+        settings.remove(Device::Disk(0));
+        // The new disk is now the first, and first in the order: the default one again.
+        assert_eq!(settings.boot, None);
+        assert_eq!(settings.boot_order(), [Disk(0), Cd(0)]);
+    }
+
+    #[test]
     fn disks_and_drives_come_and_go_in_the_fields() {
         let mut settings = form();
         assert_eq!(settings.addable(), [NewDevice::Disk, NewDevice::Image, NewDevice::Cd, NewDevice::Network, NewDevice::Tpm]);
@@ -820,7 +998,7 @@ mod tests {
         // A new disk has its size and no file; a given image its path and no size.
         assert_eq!((disks[1].file.as_str(), disks[1].size, disks[1].bus.as_str()), ("", 16 * GIB, "virtio"));
         assert_eq!((disks[2].file.as_str(), disks[2].size, disks[2].read_only), ("/srv/old.vdi", 0, true));
-        assert_eq!(changes.cds.unwrap()[1], CdInfo { iso: String::new(), drivers: true });
+        assert_eq!(changes.cds.unwrap()[1], CdInfo { drivers: true, ..CdInfo::default() });
         // The first disk's bus is the machine's: SATA, and a SATA disk is never read-only.
         assert_eq!(settings.bus_choices(1), [DiskBus::Virtio, DiskBus::Sata]);
         settings.edit_disk(1, DiskEdit::Bus(DiskBus::Sata));

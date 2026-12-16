@@ -14,6 +14,7 @@ use cosmic::widget;
 use cosmic::wmde_sidebar as sidebar;
 use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 
+use qvirt_lib::boot::BootDevice;
 use qvirt_lib::hardware::{DiskBus, Nic};
 use qvirt_lib::network::{self, Mode};
 use qvirt_lib::stats::drive;
@@ -26,7 +27,7 @@ use crate::create::Form;
 use crate::fl;
 use crate::fields;
 use crate::monitor;
-use crate::settings::{CdEdit, Device, DiskEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
+use crate::settings::{BootEdit, CdEdit, Device, DiskEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
 use crate::names;
 use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, Message, Screen, Section};
 
@@ -567,6 +568,7 @@ impl App {
         let clock = widget::settings::section()
             .title(fl!("group-clock"))
             .add(hardware(fields::Part::Clock));
+        let boot_order = self.boot_order(settings, hardware_free);
         // What the guest agent said last; the Settings section asks it once when it opens.
         let agent_state = match self.guest.info.as_ref().filter(|(of, _)| *of == machine.uuid) {
             _ if !alive => fl!("agent-off"),
@@ -587,7 +589,7 @@ impl App {
         content.push(
             widget::flex_row(vec![
                 column(vec![general.into(), clock.into(), agent.into()]),
-                column(vec![boot.into(), widget::text::caption(fl!("settings-devices-hint")).into()]),
+                column(vec![boot.into(), boot_order.into(), widget::text::caption(fl!("settings-devices-hint")).into()]),
             ])
             .min_item_width(SETTINGS_COLUMN)
             .column_spacing(spacing.space_m)
@@ -602,6 +604,44 @@ impl App {
         )
         .height(Length::Fill);
         with_changes_bar(settings, body.into())
+    }
+
+    /// The boot order of Settings: a row a device, first the ones the machine boots from in their
+    /// order, then the rest; a switch for whether it boots and Up and Down for its place. It
+    /// changes only while the machine is stopped.
+    fn boot_order<'a>(&'a self, settings: &'a SettingsForm, free: bool) -> widget::settings::Section<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let rows = settings.boot_rows();
+        let booting = rows.iter().filter(|(_, on)| *on).count();
+        let mut section = widget::settings::section().title(fl!("group-boot-order"));
+        for (place, (device, on)) in rows.into_iter().enumerate() {
+            let shown = match device {
+                BootDevice::Disk(index) => Device::Disk(index),
+                BootDevice::Cd(index) => Device::Cd(index),
+                BootDevice::Network(index) => Device::Network(index),
+            };
+            let check = widget::checkbox(on).on_toggle_maybe(free.then_some(move |on| Message::SettingsBoot(BootEdit::Boot(device, on))));
+            let row = widget::row::with_children(vec![
+                check.into(),
+                widget::icon::from_name(device_icon(shown)).size(LINE_ICON).into(),
+                widget::column::with_children(vec![
+                    widget::text::body(device_name(shown, settings)).into(),
+                    widget::text::caption(self.device_detail(settings, shown)).into(),
+                ])
+                .width(Length::Fill)
+                .into(),
+                line_tool("go-up-symbolic", fl!("boot-up"), (free && on && place > 0).then_some(Message::SettingsBoot(BootEdit::Up(device)))),
+                line_tool(
+                    "go-down-symbolic",
+                    fl!("boot-down"),
+                    (free && on && place + 1 < booting).then_some(Message::SettingsBoot(BootEdit::Down(device))),
+                ),
+            ])
+            .spacing(spacing.space_xs)
+            .align_y(Alignment::Center);
+            section = section.add(widget::container(row).padding([spacing.space_xxs, spacing.space_s]));
+        }
+        section
     }
 
     /// The Hardware section: the machine's devices as the fields have them in a list on the left,
@@ -1374,6 +1414,7 @@ fn with_changes_bar<'a>(settings: &'a SettingsForm, body: Element<'a, Message>) 
             Err(Invalid::Conflict(_)) => fl!("conflict-uefi-ide"),
             Err(Invalid::Network) => fl!("settings-network-bad"),
             Err(Invalid::Storage) => fl!("settings-storage-bad"),
+            Err(Invalid::Boot) => fl!("settings-boot-bad"),
             Err(Invalid::Number) | Ok(_) => fl!("settings-unsaved"),
         };
         let can_apply = idle && changes.is_ok_and(|changes| changes != qvirt_lib::MachineChanges::default());

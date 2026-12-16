@@ -215,6 +215,8 @@ pub enum Message {
     SettingsDisk(usize, settings::DiskEdit),
     /// A change to the CD drive of this position.
     SettingsCd(usize, settings::CdEdit),
+    /// A change to the boot order.
+    SettingsBoot(settings::BootEdit),
     /// Opens the file chooser for the image of the CD drive of this position.
     SettingsChooseIso(usize),
     /// The image chosen for the CD drive of this position; `None` when nothing was chosen.
@@ -1099,6 +1101,11 @@ impl App {
             Message::SettingsCd(index, edit) => {
                 if let Some(settings) = self.settings.as_mut() {
                     settings.edit_cd(index, edit);
+                }
+            }
+            Message::SettingsBoot(edit) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.edit_boot(edit);
                 }
             }
             Message::SettingsChooseIso(index) => return choose_iso(move |iso| Message::SettingsIso(index, iso)),

@@ -7,6 +7,7 @@ use std::path::Path;
 
 use qvirt_lib::hardware::{Clock, DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::network::{Mode, Network, parse_remote};
+use qvirt_lib::boot::{self, BootDevice};
 use qvirt_lib::storage::{self, Cd, Place};
 
 use crate::machine::{EFIVARS, Machine};
@@ -112,6 +113,16 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     let (disk_places, cd_places) = storage::places(&hardware, &machine.disks, &machine.cds)
         .unwrap_or_else(|_| (vec![None; machine.disks.len()], Vec::new()));
     let virtio = hardware.disk_bus == DiskBus::Virtio;
+    // Each device in the boot order gets its place from 1. An order of the machine's own boots
+    // only what is in it; the default one leaves the command line as it always was.
+    let boot_places = boot::Places::of(&machine.disks, &machine.cds, &machine.networks);
+    let boot_order = boot_places.order();
+    let boot_index = |device: BootDevice| {
+        boot_order.iter().position(|each| *each == device).map_or_else(String::new, |rank| format!(",bootindex={}", rank + 1))
+    };
+    if !boot_places.none() {
+        args.extend(["-boot".to_owned(), "strict=on".to_owned()]);
+    }
     let place = |place: Option<Place>| {
         place.filter(|place| !(virtio && *place == Place::Sata(0))).map(Place::properties).unwrap_or_default()
     };
@@ -126,7 +137,7 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
             "-blockdev".to_owned(),
             format!("driver={},node-name={node},file={node}-file{read_only}", disk.format.as_str()),
         ]);
-        let boot = if index == 0 { ",bootindex=1" } else { "" };
+        let boot = boot_index(BootDevice::Disk(index));
         let device = if storage::bus_of(&hardware, index, disk) == DiskBus::Virtio {
             format!("virtio-blk-pci,drive={node}{boot}")
         } else {
@@ -154,8 +165,7 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
             ]);
             drive = format!(",drive={medium}");
         }
-        // The drivers drive is never booted from: it is for the installed system.
-        let boot = if index == 0 && !cd.drivers { ",bootindex=2" } else { "" };
+        let boot = boot_index(BootDevice::Cd(index));
         let at = place(cd_places.get(index).copied());
         args.extend(["-device".to_owned(), format!("ide-cd,id={id}{drive}{at}{boot}")]);
     }
@@ -176,9 +186,12 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
             Nic::Rtl8139 => "rtl8139",
             Nic::Pcnet => "pcnet",
         };
-        // No boot ROM, so the firmware does not try the network.
+        // A card the machine boots from has QEMU's boot ROM, which the firmware boots the network
+        // with; another has none, so the firmware does not try it.
         let mac = card.mac_for(&machine.uuid, index);
-        push(&["-device", &format!("{nic},netdev={},romfile=,mac={mac}", netdev_id(index))]);
+        let boot = boot_index(BootDevice::Network(index));
+        let rom = if boot.is_empty() { ",romfile=" } else { "" };
+        push(&["-device", &format!("{nic},netdev={}{rom},mac={mac}{boot}", netdev_id(index))]);
         if card.capture {
             push(&["-object", &capture_object(index, &host.dir.join(crate::machine::capture_name(index)))]);
         }
@@ -379,7 +392,7 @@ mod tests {
             os: String::new(),
             icon: String::new(),
             disks: vec![Disk::first()],
-            cds: vec![Cd { iso: iso.map(Into::into), drivers: false }],
+            cds: vec![Cd { iso: iso.map(Into::into), drivers: false, boot: 0 }],
             hardware: qvirt_lib::hardware::Hardware::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
@@ -392,9 +405,9 @@ mod tests {
     /// A machine of a template, with an ISO; `firmware` is the UEFI code it would get.
     fn from_template(id: &str, machine_type: &str, firmware: Option<&str>) -> Machine {
         let template = template::find(id).unwrap();
-        let mut cds = vec![Cd { iso: Some("/home/u/setup.iso".into()), drivers: false }];
+        let mut cds = vec![Cd { iso: Some("/home/u/setup.iso".into()), drivers: false, boot: 0 }];
         if template.hardware.drivers {
-            cds.push(Cd { iso: None, drivers: true });
+            cds.push(Cd { iso: None, drivers: true, boot: 0 });
         }
         Machine {
             os: id.into(),
@@ -531,11 +544,11 @@ mod tests {
         ));
 
         let mut ide = from_template("windowsxp", "pc-i440fx-11.1", None);
-        ide.cds.push(Cd { iso: None, drivers: true });
+        ide.cds.push(Cd { iso: None, drivers: true, boot: 0 });
         assert!(values(&super::args(&ide, &host(true)), "-device").contains(&"ide-cd,id=drivers,bus=ide.1,unit=1"));
 
         let mut virtio = machine(None);
-        virtio.cds.push(Cd { iso: None, drivers: true });
+        virtio.cds.push(Cd { iso: None, drivers: true, boot: 0 });
         // The second port named: QEMU on its own would take the first port's second unit.
         assert!(values(&super::args(&virtio, &host(true)), "-device").contains(&"ide-cd,id=drivers,bus=ide.1"));
 
@@ -548,8 +561,8 @@ mod tests {
     fn more_disks_and_cd_drives_come_after_the_first() {
         let mut machine = machine(Some("/home/u/alpine.iso"));
         machine.disks.push(Disk { file: "disk-2.qcow2".into(), bus: Some(DiskBus::Sata), ..Disk::first() });
-        machine.disks.push(Disk { file: "/srv/old.vdi".into(), format: Format::Vdi, bus: None, read_only: true });
-        machine.cds.push(Cd { iso: Some("/home/u/tools.iso".into()), drivers: false });
+        machine.disks.push(Disk { file: "/srv/old.vdi".into(), format: Format::Vdi, bus: None, read_only: true, boot: 0 });
+        machine.cds.push(Cd { iso: Some("/home/u/tools.iso".into()), drivers: false, boot: 0 });
         let args = args(&machine, &host(true));
         let blockdevs = values(&args, "-blockdev");
         assert!(blockdevs.ends_with(&[
@@ -586,6 +599,29 @@ mod tests {
         machine.cds.clear();
         let args = super::args(&machine, &host(true));
         assert!(!args.iter().any(|arg| arg.contains("drive=") || arg.contains("ide-cd")));
+    }
+
+    #[test]
+    fn a_machine_boots_in_its_own_order() {
+        let mut machine = machine(Some("/home/u/alpine.iso"));
+        machine.disks.push(Disk { file: "disk-2.qcow2".into(), ..Disk::first() });
+        // The network first, then the second disk; the first disk and the drive do not boot.
+        machine.networks[0].boot = 1;
+        machine.disks[1].boot = 2;
+        let args = args(&machine, &host(true));
+        assert_eq!(values(&args, "-boot"), ["strict=on"]);
+        let devices = values(&args, "-device");
+        assert!(devices.contains(&"virtio-blk-pci,drive=disk"));
+        assert!(devices.contains(&"ide-cd,id=cdrom,drive=cd"));
+        assert!(devices.contains(&"virtio-blk-pci,drive=disk1,bootindex=2"));
+        assert!(devices.contains(&"virtio-net-pci,netdev=net0,mac=52:54:00:45:3a:84,bootindex=1"));
+        // The default order: the command line of before, no -boot.
+        let args = super::args(&machine_default(), &host(true));
+        assert_eq!(values(&args, "-boot"), [] as [&str; 0]);
+    }
+
+    fn machine_default() -> Machine {
+        machine(Some("/home/u/alpine.iso"))
     }
 
     #[test]

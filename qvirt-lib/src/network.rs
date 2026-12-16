@@ -160,6 +160,10 @@ pub struct Network {
     /// The card's traffic goes to `network.pcap` in the machine's directory.
     #[serde(skip_serializing_if = "is_false")]
     pub capture: bool,
+    /// The card's boot place, see [`crate::boot`]; 0 for none. A card with one boots over the
+    /// network with QEMU's option ROM.
+    #[serde(skip_serializing_if = "is_zero_place")]
+    pub boot: u8,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forwards: Vec<Forward>,
 }
@@ -176,6 +180,7 @@ impl Default for Network {
             mac: String::new(),
             link: true,
             capture: false,
+            boot: 0,
             forwards: Vec::new(),
         }
     }
@@ -185,6 +190,11 @@ impl Default for Network {
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero(port: &u16) -> bool {
     *port == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_place(place: &u8) -> bool {
+    *place == 0
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -372,7 +382,7 @@ pub fn parse_remote(text: &str) -> Option<(&str, u16)> {
     plain.then_some((host, port))
 }
 
-/// One network card on the bus: `(sssa(ssqq)sqssbbs)`. `MachineNetworks` returns one a card with
+/// One network card on the bus: `(sssa(ssqq)sqssbbsy)`. `MachineNetworks` returns one a card with
 /// the values in effect; `UpdateMachine`'s `networks` takes the cards as they are to be, the
 /// effective values or empty ones for the defaults, and does not read `capture_file`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -394,6 +404,8 @@ pub struct NetworkInfo {
     pub capture: bool,
     /// Where the traffic goes while `capture` is on.
     pub capture_file: String,
+    /// The boot place, see [`crate::boot`].
+    pub boot: u8,
 }
 
 impl NetworkInfo {
@@ -413,6 +425,7 @@ impl NetworkInfo {
             link: card.link,
             capture: card.capture,
             capture_file,
+            boot: card.boot,
         }
     }
 
@@ -446,6 +459,7 @@ impl NetworkInfo {
             mac,
             link: self.link,
             capture: self.capture,
+            boot: self.boot,
             forwards: self.forwards.clone(),
         };
         card.check()?;

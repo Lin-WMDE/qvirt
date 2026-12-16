@@ -10,6 +10,7 @@
 //! the screen buffer ([`framebuffer`]) and, with the `display` feature, the client of QEMU's
 //! D-Bus display ([`display`]).
 
+pub mod boot;
 pub mod framebuffer;
 pub mod group;
 pub mod hardware;

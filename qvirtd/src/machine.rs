@@ -115,9 +115,9 @@ impl From<MachineFile> for Machine {
         // Before there were several: one drive with `iso`, then the drivers drive if
         // `[hardware]` had one.
         let cds = file.cds.unwrap_or_else(|| {
-            let mut cds = vec![Cd { iso: file.iso, drivers: false }];
+            let mut cds = vec![Cd { iso: file.iso, drivers: false, boot: 0 }];
             if hardware.drivers {
-                cds.push(Cd { iso: None, drivers: true });
+                cds.push(Cd { iso: None, drivers: true, boot: 0 });
             }
             cds
         });
@@ -380,7 +380,7 @@ mod tests {
             os: String::new(),
             icon: String::new(),
             disks: vec![Disk::first()],
-            cds: vec![Cd { iso: iso.map(Into::into), drivers: false }],
+            cds: vec![Cd { iso: iso.map(Into::into), drivers: false, boot: 0 }],
             hardware: Hardware::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
@@ -436,11 +436,14 @@ mod tests {
         let mut machine = machine(None);
         let text = machine.to_toml().unwrap();
         assert!(!text.contains("[[disk]]") && !text.contains("[[cd]]"));
-        machine.disks.push(Disk { file: "/srv/w.vdi".into(), format: Format::Vdi, bus: Some(DiskBus::Sata), read_only: false });
-        machine.cds = vec![Cd { iso: Some("/home/u/a.iso".into()), drivers: false }, Cd { iso: None, drivers: true }];
+        machine.disks.push(Disk { file: "/srv/w.vdi".into(), format: Format::Vdi, bus: Some(DiskBus::Sata), read_only: false, boot: 0 });
+        machine.cds = vec![Cd { iso: Some("/home/u/a.iso".into()), ..Cd::default() }, Cd { drivers: true, ..Cd::default() }];
         machine.hardware.drivers = true;
+        machine.disks[1].boot = 1;
+        machine.networks[0].boot = 2;
         let text = machine.to_toml().unwrap();
         assert_eq!((text.matches("[[disk]]").count(), text.matches("[[cd]]").count()), (2, 2));
+        assert_eq!(text.matches("boot = ").count(), 2);
         assert_eq!(Machine::from_toml(&text).unwrap(), machine);
         // None of either: plain empty lists, written before the tables.
         machine.disks.clear();
@@ -467,7 +470,7 @@ mod tests {
         "#;
         let machine = Machine::from_toml(text).unwrap();
         assert_eq!(machine.disks, [Disk::first()]);
-        assert_eq!(machine.cds, [Cd { iso: Some("/home/u/w10.iso".into()), drivers: false }, Cd { iso: None, drivers: true }]);
+        assert_eq!(machine.cds, [Cd { iso: Some("/home/u/w10.iso".into()), ..Cd::default() }, Cd { drivers: true, ..Cd::default() }]);
         assert!(machine.hardware.drivers);
         // The drives decide: without a drivers drive `drivers` is off.
         let text = text.replace("iso = \"/home/u/w10.iso\"", "cd = []");

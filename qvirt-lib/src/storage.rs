@@ -93,13 +93,22 @@ pub struct Disk {
     /// The guest reads the disk and cannot write it; a virtio disk only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The disk's boot place, see [`crate::boot`]; 0 for none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub boot: u8,
+}
+
+// reason: serde's skip_serializing_if hands the field by reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(place: &u8) -> bool {
+    *place == 0
 }
 
 impl Disk {
     /// The disk a machine is created with.
     #[must_use]
     pub fn first() -> Self {
-        Self { file: FIRST_DISK.into(), format: Format::Qcow2, bus: None, read_only: false }
+        Self { file: FIRST_DISK.into(), format: Format::Qcow2, bus: None, read_only: false, boot: 0 }
     }
 
     /// The image's path, `dir` being the machine's directory.
@@ -123,6 +132,9 @@ pub struct Cd {
     /// The drive holds the virtio-win image, which the daemon downloads, and no ISO of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drivers: bool,
+    /// The drive's boot place, see [`crate::boot`]; 0 for none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub boot: u8,
 }
 
 /// The bus disk `index` is on: the first disk is on the machine's bus, another on its own or the
@@ -262,7 +274,7 @@ pub fn check(hardware: &Hardware, disks: &[Disk], cds: &[Cd]) -> Result<(), Stri
     places(hardware, disks, cds).map(|_| ())
 }
 
-/// One disk on the bus: `(sssbttb)`. `MachineStorage` returns the values in effect;
+/// One disk on the bus: `(sssbttby)`. `MachineStorage` returns the values in effect;
 /// `UpdateMachine`'s `disks` takes the disks as they are to be: one of the machine's by its
 /// `file`, a new one with `file` empty and the size it is made with, an image the machine is given
 /// by its absolute path, whose `format` the daemon finds. `used` and `own` are not read.
@@ -281,6 +293,8 @@ pub struct DiskInfo {
     pub used: u64,
     /// QVirt made the disk, in the machine's directory: it goes with the machine.
     pub own: bool,
+    /// The boot place, see [`crate::boot`].
+    pub boot: u8,
 }
 
 impl DiskInfo {
@@ -295,17 +309,20 @@ impl DiskInfo {
             size,
             used,
             own: disk.own(),
+            boot: disk.boot,
         }
     }
 }
 
-/// One CD drive on the bus: `(sb)`. A drivers drive has no `iso`: the daemon puts the
+/// One CD drive on the bus: `(sby)`. A drivers drive has no `iso`: the daemon puts the
 /// virtio-win image in.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CdInfo {
     /// The image's absolute path, or empty.
     pub iso: String,
     pub drivers: bool,
+    /// The boot place, see [`crate::boot`].
+    pub boot: u8,
 }
 
 impl CdInfo {
@@ -314,6 +331,7 @@ impl CdInfo {
         Self {
             iso: cd.iso.as_ref().map(|iso| iso.to_string_lossy().into_owned()).unwrap_or_default(),
             drivers: cd.drivers,
+            boot: cd.boot,
         }
     }
 
@@ -329,11 +347,11 @@ impl CdInfo {
         {
             return Err(format!("{} is not an absolute path", iso.display()));
         }
-        Ok(Cd { iso, drivers: self.drivers })
+        Ok(Cd { iso, drivers: self.drivers, boot: self.boot })
     }
 }
 
-/// What `MachineStorage` returns: `(a(sssbttb)a(sb))`, the disks and the CD drives in order.
+/// What `MachineStorage` returns: `(a(sssbttby)a(sby))`, the disks and the CD drives in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Storage {
     pub disks: Vec<DiskInfo>,
@@ -408,13 +426,13 @@ mod tests {
         assert!(check(&q35, &[disk("../x.qcow2", None)], &[]).is_err());
         let drivers = Cd { drivers: true, ..Cd::default() };
         assert!(check(&q35, &[], &[drivers.clone(), drivers.clone()]).is_err());
-        assert!(check(&q35, &[], &[Cd { iso: Some("/a.iso".into()), drivers: true }]).is_err());
+        assert!(check(&q35, &[], &[Cd { iso: Some("/a.iso".into()), drivers: true, boot: 0 }]).is_err());
         assert!(check(&q35, &[], &[drivers]).is_ok());
     }
 
     #[test]
     fn disks_cross_the_bus_with_their_values() {
-        let given = Disk { file: "/srv/w.vdi".into(), format: Format::Vdi, bus: Some(DiskBus::Sata), read_only: false };
+        let given = Disk { file: "/srv/w.vdi".into(), format: Format::Vdi, bus: Some(DiskBus::Sata), read_only: false, boot: 0 };
         let info = DiskInfo::of(&given, 1, &hardware(DiskBus::Virtio), Path::new("/m/u"), (2, 1));
         assert_eq!((info.file.as_str(), info.format.as_str(), info.bus.as_str(), info.own), ("/srv/w.vdi", "vdi", "sata", false));
         let own = DiskInfo::of(&Disk::first(), 0, &hardware(DiskBus::Virtio), Path::new("/m/u"), (2, 1));

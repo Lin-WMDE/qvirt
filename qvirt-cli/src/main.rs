@@ -7,8 +7,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use qvirt_lib::boot::{BootDevice, Places};
 use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
-use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB};
+use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
 use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, describe};
 
@@ -31,6 +32,7 @@ Commands:
            [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N]
            [--disk GIB] [--disk-bus ..] [--read-only|--writable]
            [--add-cd] [--remove-cd N] [--cd N] [--iso PATH | --eject] [--drivers|--no-drivers]
+           [--boot DEVICE,..|default]
            [--add-card] [--remove-card N] [--card N]
            [--network nat|internal|tunnel|none] [--nat-net A.B.C.D/N|default]
            [--forward [tcp|udp:][ADDR:]HOST:GUEST].. [--no-forward [tcp|udp:]HOST]..
@@ -43,7 +45,9 @@ Commands:
                   New and attached disks go after the others first, --remove-disk takes one
                   away last and leaves its image where it is. --iso and --eject change CD
                   drive N of --cd; --drivers adds the drivers drive, --no-drivers takes it
-                  away. The network options change card N of --card, the first without it;
+                  away. --boot boots from the devices named, in that order, after the other
+                  changes: diskN, cdN, netN; default boots the first disk, then the first
+                  drive. The network options change card N of --card, the first without it;
                   --add-card puts a NAT card after the others first, --remove-card takes one
                   away last, --network none takes the card away. A forward listens on
                   127.0.0.1 unless ADDR says otherwise
@@ -97,6 +101,8 @@ enum Command {
         /// Changes to the disks and CD drives, made to the ones the machine has then. Boxed for
         /// the size, as the changes.
         drives: Box<DriveEdits>,
+        /// `--boot`: the boot order after the other changes. Boxed for the size.
+        boot: Option<Box<BootOrder>>,
     },
     Move(String, String),
     Delete(String),
@@ -143,6 +149,75 @@ struct DriveEdits {
     remove_cd: Option<usize>,
     /// `--drivers` adds the drivers drive if there is none, `--no-drivers` takes it away.
     drivers: Option<bool>,
+}
+
+/// The order `--boot` gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BootOrder {
+    /// The first disk, then the first drive: no device has a boot place.
+    Default,
+    Devices(Vec<BootDevice>),
+}
+
+impl BootOrder {
+    fn parse(text: &str) -> Result<Self, String> {
+        if text == "default" {
+            return Ok(Self::Default);
+        }
+        let devices = text
+            .split(',')
+            .map(|name| BootDevice::parse(name.trim()).ok_or_else(|| format!("'{name}' is no device to boot: give diskN, cdN or netN")))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::Devices(devices))
+    }
+
+    /// The boot places of a machine's devices as they are to be.
+    ///
+    /// # Errors
+    ///
+    /// A device the machine does not have.
+    fn apply(&self, disks: &mut [DiskInfo], cds: &mut [CdInfo], cards: &mut [NetworkInfo]) -> Result<(), String> {
+        let mut places = Places {
+            disks: disks.iter().map(|disk| disk.boot).collect(),
+            cds: cds.iter().map(|cd| (cd.boot, cd.drivers)).collect(),
+            cards: cards.iter().map(|card| card.boot).collect(),
+        };
+        let order = match self {
+            Self::Default => places.default_order(),
+            Self::Devices(devices) => devices.clone(),
+        };
+        for device in &order {
+            let has = match *device {
+                BootDevice::Disk(index) => index < disks.len(),
+                BootDevice::Cd(index) => index < cds.len(),
+                BootDevice::Network(index) => index < cards.len(),
+            };
+            if !has {
+                return Err(format!("the machine has no {}", device.name()));
+            }
+        }
+        places.set(&order);
+        for (disk, place) in disks.iter_mut().zip(&places.disks) {
+            disk.boot = *place;
+        }
+        for (cd, (place, _)) in cds.iter_mut().zip(&places.cds) {
+            cd.boot = *place;
+        }
+        for (card, place) in cards.iter_mut().zip(&places.cards) {
+            card.boot = *place;
+        }
+        Ok(())
+    }
+}
+
+/// The place `device` boots in among a machine's devices, or `off`.
+fn boot_line(storage: &Storage, cards: &[NetworkInfo], device: BootDevice) -> String {
+    let places = Places {
+        disks: storage.disks.iter().map(|disk| disk.boot).collect(),
+        cds: storage.cds.iter().map(|cd| (cd.boot, cd.drivers)).collect(),
+        cards: cards.iter().map(|card| card.boot).collect(),
+    };
+    places.index_of(device).map_or_else(|| "off".to_owned(), |place| place.to_string())
 }
 
 /// What goes into a CD drive.
@@ -233,7 +308,7 @@ impl DriveEdits {
             };
         }
         match self.drivers {
-            Some(true) if !cds.iter().any(|cd| cd.drivers) => cds.push(CdInfo { iso: String::new(), drivers: true }),
+            Some(true) if !cds.iter().any(|cd| cd.drivers) => cds.push(CdInfo { drivers: true, ..CdInfo::default() }),
             Some(false) => cds.retain(|cd| !cd.drivers),
             _ => {}
         }
@@ -494,6 +569,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
 #[allow(clippy::too_many_lines)] // one arm per option
 fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Command, String> {
     let (mut changes, mut network, mut drives) = (MachineChanges::default(), CardEdits::default(), DriveEdits::default());
+    let mut boot = None;
     while let Some(option) = args.next() {
         match option.as_str() {
             "--link" | "--no-link" => {
@@ -552,6 +628,7 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                 }
                 drives.iso = Some(Medium::Image(PathBuf::from(value)));
             }
+            "--boot" => boot = Some(Box::new(BootOrder::parse(&value)?)),
             "--disk" => drives.grow_gib = Some(u64::from(number(&option, &value)?)),
             "--add-disk" => drives.add.push(u64::from(number(&option, &value)?)),
             "--attach-disk" => drives.attach.push(PathBuf::from(value)),
@@ -626,10 +703,10 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             changes.disk_bus = Some(bus);
         }
     }
-    if changes == MachineChanges::default() && network.is_empty() && drives == DriveEdits::default() {
+    if changes == MachineChanges::default() && network.is_empty() && drives == DriveEdits::default() && boot.is_none() {
         return Err("set needs something to change".into());
     }
-    Ok(Command::Set { name, changes: Box::new(changes), network, drives: Box::new(drives) })
+    Ok(Command::Set { name, changes: Box::new(changes), network, drives: Box::new(drives), boot })
 }
 
 /// A template's name in English: its own, or what the generic ones stand for.
@@ -738,22 +815,30 @@ async fn execute(command: Command) -> Result<(), String> {
             let uuid = manager.create_machine(&name, &os, *options).await.map_err(call)?;
             println!("created {name} ({uuid}) from template {os}");
         }
-        Command::Set { name, mut changes, network, drives } => {
+        Command::Set { name, mut changes, network, drives, boot } => {
             let drives = drives.absolute()?;
             let uuid = uuid(&manager, &name).await?;
-            if !network.is_empty() {
+            if !network.is_empty() || boot.is_some() {
                 let now = manager.machine_networks(&uuid).await.map_err(call)?;
                 changes.networks = Some(network.apply(now, &uuid)?);
             }
-            if drives.touches_disks() || drives.touches_cds() {
+            if drives.touches_disks() || drives.touches_cds() || boot.is_some() {
                 let storage = manager.machine_storage(&uuid).await.map_err(call)?;
-                if drives.touches_disks() {
+                // A list goes only when it changes: an image in a drive changes on a running machine,
+                // the disks do not.
+                if drives.touches_disks() || boot.is_some() {
                     let bus = manager.machine_details(&uuid).await.map_err(call)?.disk_bus;
                     changes.disks = Some(drives.apply_disks(storage.disks, &bus)?);
                 }
-                if drives.touches_cds() {
+                if drives.touches_cds() || boot.is_some() {
                     changes.cds = Some(drives.apply_cds(storage.cds)?);
                 }
+            }
+            // The order names the devices as the other changes leave them.
+            if let (Some(boot), Some(disks), Some(cds), Some(cards)) =
+                (&boot, changes.disks.as_mut(), changes.cds.as_mut(), changes.networks.as_mut())
+            {
+                boot.apply(disks, cds, cards)?;
             }
             manager.update_machine(&uuid, *changes).await.map_err(call)?;
         }
@@ -793,6 +878,7 @@ async fn execute(command: Command) -> Result<(), String> {
         Command::Storage(name) => {
             let uuid = uuid(&manager, &name).await?;
             let storage = manager.machine_storage(&uuid).await.map_err(call)?;
+            let cards = manager.machine_networks(&uuid).await.map_err(call)?;
             if storage.disks.is_empty() {
                 println!("no disk");
             }
@@ -806,6 +892,7 @@ async fn execute(command: Command) -> Result<(), String> {
                 println!("bus        {}", disk.bus);
                 println!("size       {}, {} on the host", size(disk.size), size(disk.used));
                 println!("read-only  {}", if disk.read_only { "on" } else { "off" });
+                println!("boot       {}", boot_line(&storage, &cards, BootDevice::Disk(index)));
             }
             for (index, cd) in storage.cds.iter().enumerate() {
                 println!();
@@ -817,11 +904,13 @@ async fn execute(command: Command) -> Result<(), String> {
                 } else {
                     println!("image      {}", cd.iso);
                 }
+                println!("boot       {}", boot_line(&storage, &cards, BootDevice::Cd(index)));
             }
         }
         Command::Network(name) => {
             let uuid = uuid(&manager, &name).await?;
             let cards = manager.machine_networks(&uuid).await.map_err(call)?;
+            let storage = manager.machine_storage(&uuid).await.map_err(call)?;
             if cards.is_empty() {
                 println!("no network");
             }
@@ -850,6 +939,7 @@ async fn execute(command: Command) -> Result<(), String> {
                     Some(Mode::None) | None => {}
                 }
                 println!("mac        {}", info.mac);
+                println!("boot       {}", boot_line(&storage, &cards, BootDevice::Network(index)));
                 println!("link       {}", if info.link { "on" } else { "off" });
                 if info.capture {
                     println!("capture    {}", info.capture_file);
@@ -889,7 +979,8 @@ async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{CardEdits, Command, DriveEdits, ForwardEdits, Medium, parse, size};
+    use super::{BootOrder, CardEdits, Command, DriveEdits, ForwardEdits, Medium, parse, size};
+    use qvirt_lib::boot::BootDevice;
     use qvirt_lib::network::NetworkInfo;
     use qvirt_lib::storage::{CdInfo, DiskInfo, GIB};
     use qvirt_lib::network::Forward;
@@ -930,6 +1021,7 @@ mod tests {
                 changes: Box::new(MachineChanges::default()),
                 network: CardEdits::default(),
                 drives: Box::new(DriveEdits { drivers: Some(true), ..DriveEdits::default() }),
+                boot: None,
             })
         );
         let Ok(Command::Create { options, .. }) = parse(words("create win --os windows10 --no-drivers")) else {
@@ -972,6 +1064,7 @@ mod tests {
                 }),
                 network: CardEdits::default(),
                 drives: Box::new(DriveEdits { iso: Some(Medium::Eject), ..DriveEdits::default() }),
+                boot: None,
             })
         );
         assert!(parse(words("set alpine")).is_err());
@@ -998,6 +1091,22 @@ mod tests {
     }
 
     #[test]
+    fn boot_orders_go_onto_the_devices() {
+        let Ok(Command::Set { boot, .. }) = parse(words("set alpine --boot net1,disk2")) else {
+            panic!("set did not parse");
+        };
+        assert_eq!(boot.as_deref(), Some(&BootOrder::Devices(vec![BootDevice::Network(0), BootDevice::Disk(1)])));
+        assert!(parse(words("set alpine --boot floppy1")).is_err());
+        let disk = DiskInfo::default;
+        let (mut disks, mut cds, mut cards) = (vec![disk(), disk()], vec![CdInfo::default()], vec![NetworkInfo::default()]);
+        boot.unwrap().apply(&mut disks, &mut cds, &mut cards).unwrap();
+        assert_eq!((disks[0].boot, disks[1].boot, cds[0].boot, cards[0].boot), (0, 2, 0, 1));
+        BootOrder::Default.apply(&mut disks, &mut cds, &mut cards).unwrap();
+        assert_eq!((disks[1].boot, cards[0].boot), (0, 0));
+        assert!(BootOrder::Devices(vec![BootDevice::Cd(1)]).apply(&mut disks, &mut cds, &mut cards).is_err());
+    }
+
+    #[test]
     fn drive_edits_go_onto_the_drives_the_machine_has() {
         let disk = |file: &str| DiskInfo { file: file.into(), format: "qcow2".into(), bus: "virtio".into(), size: 2 * GIB, ..DiskInfo::default() };
         let now = vec![disk("/m/disk.qcow2")];
@@ -1010,7 +1119,7 @@ mod tests {
         assert_eq!(grow.apply_disks(now.clone(), "virtio").unwrap()[0].size, 4 * GIB);
         assert!(DriveEdits { disk: Some(2), grow_gib: Some(4), ..DriveEdits::default() }.apply_disks(now, "virtio").is_err());
 
-        let drivers = CdInfo { iso: String::new(), drivers: true };
+        let drivers = CdInfo { drivers: true, ..CdInfo::default() };
         let cds = vec![CdInfo::default(), drivers.clone()];
         let eject = DriveEdits { iso: Some(Medium::Image("/a.iso".into())), add_cd: true, cd: Some(3), ..DriveEdits::default() };
         assert_eq!(eject.apply_cds(cds.clone()).unwrap()[2].iso, "/a.iso");
