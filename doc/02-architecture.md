@@ -754,9 +754,14 @@ QEMU number `qnum`: an AT set 1 scan code, the prefix `0xE0` folded into the hig
 `MetaLeft` and `MetaRight` in `qnum` itself. For a key without a number `qnum` gives `None`, the
 window writes `debug` and sends nothing.
 
-`TABLE` lies in `qvirt-lib/src/keymap_table.rs` and is included in `keymap.rs` through `include!`.
-The file is written by the script `qvirt-lib/keymap.py` from `data/keymaps.csv` of keycodemapdb
-(columns `HTML code` and `AT set1 keycode`) by the rule above, sorted by name for binary search:
+A toolkit that gives the key's hardware code instead of a name, GTK among them, has the Linux
+input code (evdev, `KEY_*`; X11 and Wayland add 8 to it): `keymap::qnum_of_evdev` translates it
+by `EVDEV_TABLE` the same way.
+
+`TABLE` and `EVDEV_TABLE` lie in `qvirt-lib/src/keymap_table.rs` and are included in `keymap.rs`
+through `include!`. The file is written by the script `qvirt-lib/keymap.py` from
+`data/keymaps.csv` of keycodemapdb (columns `HTML code`, `Linux Keycode` and `AT set1 keycode`) by
+the rule above, `TABLE` sorted by name and `EVDEV_TABLE` by code for binary search:
 
 ```bash
 curl -s https://gitlab.com/keycodemap/keycodemapdb/-/raw/master/data/keymaps.csv \

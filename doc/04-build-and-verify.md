@@ -34,8 +34,11 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/` an
 
 | Package | Files |
 |---|---|
-| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service` |
-| `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` |
+| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` |
+| `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop` |
+
+The application icon is `qvirt`'s: every graphical frontend wears it and depends on `qvirt`, and a
+file has one package.
 
 | Package | Dependencies |
 |---|---|
@@ -81,6 +84,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 | `prefixed_keys_carry_the_high_bit` | `qvirt-lib/src/keymap.rs` | keys with the `0xE0` prefix carry the high bit |
 | `winit_names_for_the_meta_keys` | `qvirt-lib/src/keymap.rs` | `SuperLeft` and `SuperRight` give the numbers of `MetaLeft` and `MetaRight` |
 | `unknown_keys_have_no_number` | `qvirt-lib/src/keymap.rs` | an unknown name gives `None` |
+| `linux_key_codes_give_the_same_numbers_as_names` | `qvirt-lib/src/keymap.rs` | `qnum_of_evdev`: `KEY_A` 30 is `0x1e`, `KEY_RIGHTCTRL` 97 `0x9d`, `KEY_LEFTMETA` 125 `0xdb`, `KEY_KPENTER` 96 the number of `NumpadEnter`; 0 and an unknown code give `None`; `EVDEV_TABLE` is strictly sorted |
 | `keys_go_by_their_code_or_a_short_name` | `qvirt-lib/src/keymap.rs` | `key`: a W3C code in any case, `Ctrl`, `AltGr`, `win`, `Esc`, `del`, `Return`, `PgDn`, `f5`, a letter in either case, a digit; `aa` and an unknown name - `None` |
 | `a_chord_names_its_keys` | `qvirt-lib/src/keymap.rs` | `chord`: `Ctrl+Alt+Delete` and ` Shift + F10 ` give their names; `Ctrl++` (an empty key) and `Ctrl+Hyper` (no such key) are errors naming the part |
 | `text_types_on_a_us_layout` | `qvirt-lib/src/keymap.rs` | `text_chords`: a capital and `!` with `ShiftLeft`, a line feed is `Enter`, `ї` is an error; every printable ASCII character has a key, and every key is in the table |
