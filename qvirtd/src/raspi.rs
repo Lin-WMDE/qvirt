@@ -18,6 +18,12 @@ use std::path::{Path, PathBuf};
 
 use qvirt_lib::hardware::Board;
 
+/// What the start puts before `cmdline.txt`, as the board's firmware puts its own there: the
+/// mini UART, whose console `serial0` is on a Pi 3 and 4, and the watchdog left alone. QEMU's
+/// BCM2835 watchdog resets the board the moment it is started instead of when it runs out, so
+/// neither Raspberry Pi OS's initramfs, which opens it to disarm it, nor systemd, whose
+/// `RuntimeWatchdogSec` the system sets, may start it.
+const FIRMWARE_CMDLINE: &str = "8250.nr_uarts=1 watchdog_disarm=0 systemd.watchdog_sec=off";
 /// The largest file the start loads: more than any kernel or initramfs.
 const MAX_FILE: u64 = 256 << 20;
 /// The MBR partition types of FAT.
@@ -178,7 +184,7 @@ pub fn prepare(card: &Path, board: Board, into: &Path) -> Result<Boot, String> {
     };
     let dtb = find(&candidates).ok_or_else(|| format!("the SD card has no device tree of the board, {downstream}"))?;
     let cmdline = find(&prefixed(&config.cmdline)).map(|name| text(&name)).unwrap_or_default();
-    let cmdline = cmdline.lines().next().unwrap_or_default().trim().to_owned();
+    let cmdline = format!("{FIRMWARE_CMDLINE} {}", cmdline.lines().next().unwrap_or_default().trim()).trim_end().to_owned();
 
     std::fs::create_dir_all(into).map_err(|error| format!("cannot create {}: {error}", into.display()))?;
     let copy = |name: &str, to: &str| -> Result<PathBuf, String> {
@@ -388,7 +394,10 @@ arm_64bit=1
         ]);
         let into = path.with_file_name("boot");
         let boot = prepare(&path, Board::Raspi3b, &into).unwrap();
-        assert_eq!(boot.cmdline, "console=serial0,115200 console=tty1 root=PARTUUID=1234-02 rootwait");
+        assert_eq!(
+            boot.cmdline,
+            "8250.nr_uarts=1 watchdog_disarm=0 systemd.watchdog_sec=off console=serial0,115200 console=tty1 root=PARTUUID=1234-02 rootwait"
+        );
         assert_eq!(std::fs::read(&boot.kernel).unwrap(), b"kernel");
         assert_eq!(std::fs::read(boot.initrd.as_ref().unwrap()).unwrap(), b"initramfs");
         assert_eq!(std::fs::read(&boot.dtb).unwrap(), b"pi3");
@@ -408,7 +417,7 @@ arm_64bit=1
         assert_eq!(std::fs::read(&boot.kernel).unwrap(), b"new");
         assert_eq!(std::fs::read(boot.initrd.as_ref().unwrap()).unwrap(), b"rd");
         assert_eq!(std::fs::read(&boot.dtb).unwrap(), b"mainline");
-        assert_eq!(boot.cmdline, "");
+        assert_eq!(boot.cmdline, super::FIRMWARE_CMDLINE);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
         // A 32-bit system's card has no kernel8.img.
