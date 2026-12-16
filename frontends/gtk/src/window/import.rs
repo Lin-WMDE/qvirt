@@ -31,6 +31,8 @@ pub(super) struct ImportWindow {
     form: ImportForm,
     /// What the scroll holds, built anew when what it shows changes.
     content: gtk::Box,
+    /// The refusal, over the buttons and out of the scroll, so that it is seen.
+    error: gtk::Label,
     confirm: gtk::Button,
 }
 
@@ -77,6 +79,8 @@ impl App {
             open.window.close();
         }
         let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL * 2);
+        // The scrollbar runs in this room, not over the words.
+        content.set_margin_end(SPACE_SMALL * 2);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -96,7 +100,9 @@ impl App {
         body.set_margin_start(SPACE);
         body.set_margin_end(SPACE);
         body.set_size_request(IMPORT_SIZE.0, IMPORT_SIZE.1);
+        let error = gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).visible(false).build();
         body.append(&scroll);
+        body.append(&error);
         body.append(&buttons);
         let window = gtk::Window::builder()
             .title(fl!("import-title"))
@@ -127,6 +133,7 @@ impl App {
             window: window.clone(),
             form: ImportForm::new(path, plan),
             content,
+            error,
             confirm,
         });
         self.rebuild_import();
@@ -204,9 +211,8 @@ impl App {
             }
             content.append(&list);
         }
-        if let Some(error) = &form.error {
-            content.append(&gtk::Label::builder().label(error).xalign(0.0).wrap(true).selectable(true).build());
-        }
+        open.error.set_text(form.error.as_deref().unwrap_or_default());
+        open.error.set_visible(form.error.is_some());
     }
 
     /// `ImportMachine` with the fields: made, the dialog closes and the new machine is selected;
