@@ -41,8 +41,8 @@ const MACHINE_ICON_SIZE: i32 = 24;
 /// The padding round a page and between its parts.
 const SPACE: i32 = 12;
 const SPACE_SMALL: i32 = 6;
-/// The icon of a machine whose own icon the icon theme lacks.
-const FALLBACK_ICON: &str = "computer";
+/// The icons of a machine whose own icon the icon theme lacks, in order.
+const FALLBACK_ICONS: [&str; 2] = ["computer", "computer-symbolic"];
 
 /// The sections of a machine, the tabs over the content; the names are the stack's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,6 +179,13 @@ pub fn activate(application: &gtk::Application) {
         return;
     }
     let app = App::new(application);
+    // The window keeps the application's state alive: the widgets' closures hold it weakly.
+    // Closing the window closes the screen first, so the guest gets its held keys back.
+    let keep = Rc::clone(&app);
+    app.window.connect_close_request(move |_| {
+        keep.close_screen();
+        glib::Propagation::Proceed
+    });
     app.window.present();
     app.start();
 }
@@ -414,14 +421,14 @@ impl App {
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
-        let theme = gtk::IconTheme::for_display(&WidgetExt::display(&self.window));
+        let theme = icon_theme();
         let mut rows = Vec::new();
         for (name, members) in groups {
             if !name.is_empty() {
                 self.list.append(&group_row(&name));
             }
             for machine in members {
-                let row = machine_row(&machine, &theme);
+                let row = machine_row(&machine, theme.as_ref());
                 self.list.append(&row);
                 if selected == Some(machine.uuid.as_str()) {
                     self.list.select_row(Some(&row));
@@ -932,23 +939,42 @@ fn strip() -> (gtk::Box, Actions) {
     (strip, actions)
 }
 
-/// A strip button: an icon and the action's name.
+/// The icon theme of the default display.
+fn icon_theme() -> Option<gtk::IconTheme> {
+    gdk::Display::default().map(|display| gtk::IconTheme::for_display(&display))
+}
+
+/// Whether the icon theme draws `name`, or for a symbolic name its full-colour form, which
+/// GTK falls back to. An icon it does not draw would come out as GTK's missing image.
+fn drawable(theme: Option<&gtk::IconTheme>, name: &str) -> bool {
+    theme.is_some_and(|theme| {
+        theme.has_icon(name) || name.strip_suffix("-symbolic").is_some_and(|plain| theme.has_icon(plain))
+    })
+}
+
+/// A strip button: an icon and the action's name; the name alone when the theme lacks the
+/// icon.
 fn action(icon: &str, name: &str) -> (gtk::Button, gtk::Label) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-    content.append(&gtk::Image::from_icon_name(icon));
+    if drawable(icon_theme().as_ref(), icon) {
+        content.append(&gtk::Image::from_icon_name(icon));
+    }
     let label = gtk::Label::new(Some(name));
     content.append(&label);
     let button = gtk::Button::builder().child(&content).css_classes(["flat"]).build();
     (button, label)
 }
 
-/// A strip button of an icon alone, its name in a tooltip.
+/// A strip button of an icon alone, its name in a tooltip; the name in place of the icon when
+/// the theme lacks it, so that the button is never blank.
 fn tool(icon: &str, name: &str) -> gtk::Button {
-    gtk::Button::builder()
-        .icon_name(icon)
-        .tooltip_text(name)
-        .css_classes(["flat"])
-        .build()
+    let button = gtk::Button::builder().tooltip_text(name).css_classes(["flat"]).build();
+    if drawable(icon_theme().as_ref(), icon) {
+        button.set_icon_name(icon);
+    } else {
+        button.set_label(name);
+    }
+    button
 }
 
 fn separator() -> gtk::Separator {
@@ -1099,14 +1125,17 @@ fn group_row(name: &str) -> gtk::ListBoxRow {
         .build()
 }
 
-/// A machine in the list: its icon, its name and under it its state and system.
-fn machine_row(machine: &MachineInfo, theme: &gtk::IconTheme) -> gtk::ListBoxRow {
-    let icon = if !machine.icon.is_empty() && theme.has_icon(&machine.icon) {
-        machine.icon.as_str()
-    } else {
-        FALLBACK_ICON
-    };
-    let image = gtk::Image::builder().icon_name(icon).pixel_size(MACHINE_ICON_SIZE).build();
+/// A machine in the list: its icon, its name and under it its state and system. The icon is
+/// the machine's own, else the first of `FALLBACK_ICONS` the theme has; with none of them the
+/// place stays empty rather than show GTK's missing image.
+fn machine_row(machine: &MachineInfo, theme: Option<&gtk::IconTheme>) -> gtk::ListBoxRow {
+    let image = gtk::Image::builder().pixel_size(MACHINE_ICON_SIZE).build();
+    let icon = std::iter::once(machine.icon.as_str())
+        .chain(FALLBACK_ICONS)
+        .find(|icon| !icon.is_empty() && drawable(theme, icon));
+    if let Some(icon) = icon {
+        image.set_icon_name(Some(icon));
+    }
     let name = gtk::Label::builder()
         .label(&machine.name)
         .xalign(0.0)
