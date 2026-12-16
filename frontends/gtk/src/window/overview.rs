@@ -217,6 +217,7 @@ impl App {
         if self.model.borrow().selected.as_ref() != Some(&uuid) {
             return;
         }
+        self.follow_form(&uuid, &details, &networks, &storage);
         {
             let mut model = self.model.borrow_mut();
             model.details = Some((uuid, details));

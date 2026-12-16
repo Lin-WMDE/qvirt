@@ -4,8 +4,11 @@
 //! strip at the top, the machines by group on the left, the sections of the chosen machine on
 //! the right.
 
+mod hardware;
 mod overview;
+mod rows;
 mod screens;
+mod settings;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -24,7 +27,10 @@ use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::text;
 
 use crate::daemon;
+use hardware::HardwarePage;
 use overview::{Guest, Monitor, OverviewPage};
+use qvirt_ui::settings::{Device, SettingsForm};
+use settings::{Built, SettingsPage};
 use screens::{ConsoleWindow, Screen, ScreenPage};
 
 /// The application id: the GTK application on the session bus, the Wayland app id, the X11
@@ -79,6 +85,10 @@ struct Model {
     screenshot: Option<(String, gdk::Texture)>,
     monitor: Monitor,
     guest: Guest,
+    /// The fields of the Settings and Hardware sections, of the selected machine.
+    settings: Option<SettingsForm>,
+    /// What those pages were built for.
+    built: Option<Built>,
     /// The keyboard goes to the guest.
     captured: bool,
     dialogs: Dialogs,
@@ -128,6 +138,10 @@ pub struct App {
     overview: OverviewPage,
     screen_page: ScreenPage,
     log_text: gtk::TextBuffer,
+    settings_page: SettingsPage,
+    hardware_page: HardwarePage,
+    /// The device the Hardware section shows; at start the first disk.
+    device: Cell<Device>,
     /// The machine rows of the list and their machines.
     rows: RefCell<Vec<(gtk::ListBoxRow, String)>>,
     /// The list is being rebuilt: the row it selects is not a person's choice.
@@ -170,10 +184,14 @@ impl App {
         let overview = OverviewPage::new();
         let screen_page = ScreenPage::new();
         let (log, log_text, log_refresh) = log_page();
+        let settings_page = SettingsPage::new();
+        let hardware_page = HardwarePage::new();
         let pages = [
             (Section::Overview, overview.stack.clone().upcast()),
             (Section::Screen, screen_page.stack.clone().upcast()),
             (Section::Log, log.upcast()),
+            (Section::Settings, settings_page.root.clone().upcast()),
+            (Section::Hardware, hardware_page.root.clone().upcast()),
         ];
         let (body, list, right, sections) = body(&pages);
 
@@ -202,6 +220,9 @@ impl App {
             overview,
             screen_page,
             log_text,
+            settings_page,
+            hardware_page,
+            device: Cell::new(Device::Disk(0)),
             rows: RefCell::new(Vec::new()),
             rebuilding: Cell::new(false),
             model: RefCell::new(Model::default()),
@@ -250,6 +271,8 @@ impl App {
         self.on_click(log_refresh, Self::load_log);
         self.connect_screen();
         self.connect_overview();
+        self.connect_settings();
+        self.connect_hardware();
     }
 
     fn on_click(self: &Rc<Self>, button: &gtk::Button, action: impl Fn(&Rc<Self>) + 'static) {
@@ -379,6 +402,8 @@ impl App {
             model.networks = None;
             model.storage = None;
             model.screenshot = None;
+            model.settings = None;
+            model.built = None;
         }
         self.load_section();
         self.sync_screen();
@@ -565,12 +590,13 @@ impl App {
         self.show_error(fl!("restart-failed", error = error.to_string()));
     }
 
-    fn sync_all(&self) {
+    fn sync_all(self: &Rc<Self>) {
         self.sync_body();
         self.sync_title();
         self.sync_actions();
         self.sync_screen_page();
         self.sync_log();
+        self.sync_form_pages();
     }
 
     fn sync_body(&self) {
