@@ -380,6 +380,10 @@ impl Shared {
     /// Sets the guest's clock to the host's, by its agent, in the background: after a saved
     /// state or a pause the guest's clock is behind. A guest without an agent stays as it is.
     fn set_guest_time(self: &Arc<Self>, uuid: String) {
+        // A machine whose file does not read keeps what every machine does by default.
+        if !self.dirs.load(&uuid).map_or(true, |machine| machine.agent.sync_time) {
+            return;
+        }
         let shared = self.clone();
         tokio::spawn(async move {
             let Ok((_guard, Ok(mut agent))) = shared.agent(&uuid).await else {
@@ -631,6 +635,8 @@ impl Manager {
             drivers: machine.hardware.drivers,
             clock: machine.hardware.clock.as_str().to_owned(),
             hyperv: machine.hardware.hyperv,
+            sync_time: machine.agent.sync_time,
+            agent_shutdown: machine.agent.shutdown,
         })
     }
 
@@ -729,6 +735,12 @@ impl Manager {
                 return Err(failed(format!("there is no machine icon {icon}")));
             }
             machine.icon.clone_from(icon);
+        }
+        if let Some(on) = changes.sync_time {
+            machine.agent.sync_time = on;
+        }
+        if let Some(on) = changes.agent_shutdown {
+            machine.agent.shutdown = on;
         }
         if let Some(memory_mib) = changes.memory_mib {
             if !(64..=1_048_576).contains(&memory_mib) {
@@ -937,6 +949,7 @@ impl Manager {
                 .chain(hardware.drivers.then_some(Cd { iso: None, drivers: true, boot: 0 }))
                 .collect(),
             hardware,
+            agent: qvirt_lib::agent::AgentUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: uefi.as_ref().map(|uefi| Firmware {
                 code: uefi.code.clone(),
@@ -1218,16 +1231,18 @@ impl Manager {
         if paused {
             return Err(failed("the machine is paused"));
         }
-        // The guest agent powers off a guest that does not listen to ACPI; without one the
-        // power button is all there is.
-        let (_guard, agent) = self.shared.agent(&uuid).await?;
-        if let Ok(mut agent) = agent {
-            match agent.send_only("guest-shutdown", Some(json!({ "mode": "powerdown" }))).await {
-                Ok(()) => {
-                    tracing::info!("guest agent of {uuid} asked to power off");
-                    return Ok(());
+        // The guest agent powers off a guest that does not listen to ACPI; without one, or for a
+        // machine that keeps the agent out of it, the power button is all there is.
+        if self.shared.dirs.load(&uuid).map_or(true, |machine| machine.agent.shutdown) {
+            let (_guard, agent) = self.shared.agent(&uuid).await?;
+            if let Ok(mut agent) = agent {
+                match agent.send_only("guest-shutdown", Some(json!({ "mode": "powerdown" }))).await {
+                    Ok(()) => {
+                        tracing::info!("guest agent of {uuid} asked to power off");
+                        return Ok(());
+                    }
+                    Err(error) => tracing::warn!("guest agent of {uuid} did not take the shutdown: {error}"),
                 }
-                Err(error) => tracing::warn!("guest agent of {uuid} did not take the shutdown: {error}"),
             }
         }
         qmp.execute("system_powerdown", None).await.map_err(failed)?;

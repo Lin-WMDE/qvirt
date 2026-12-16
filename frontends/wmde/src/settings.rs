@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use qvirt_lib::agent::AgentUse;
 use qvirt_lib::boot::{BootDevice, Places};
 use qvirt_lib::hardware::{Conflict, DiskBus, Hardware, Nic};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
@@ -26,6 +27,7 @@ struct Machine {
     memory_mib: u32,
     cpus: u32,
     hardware: Hardware,
+    agent: AgentUse,
     disks: Vec<DiskFields>,
     cds: Vec<Cd>,
     networks: Vec<NetworkFields>,
@@ -347,6 +349,8 @@ pub struct SettingsForm {
     pub cpus: String,
     /// The disk bus and `drivers` are the disks' and the CD drives', see [`Self::hardware`].
     pub hardware: Hardware,
+    /// What the guest agent does for the machine; it changes while the machine runs too.
+    pub agent: AgentUse,
     /// The disks in order.
     pub disks: Vec<DiskFields>,
     /// The CD drives in order.
@@ -397,6 +401,7 @@ impl SettingsForm {
             memory_mib: details.memory_mib,
             cpus: details.cpus,
             hardware: names::details_hardware(details),
+            agent: AgentUse { sync_time: details.sync_time, shutdown: details.agent_shutdown },
             disks: storage.disks.iter().map(DiskFields::of).collect(),
             cds: storage.cds.iter().filter_map(|info| info.to_cd().ok()).collect(),
             networks: networks.iter().map(NetworkFields::of).collect(),
@@ -417,6 +422,7 @@ impl SettingsForm {
             memory_mib: String::new(),
             cpus: String::new(),
             hardware: Hardware::default(),
+            agent: AgentUse::default(),
             disks: Vec::new(),
             cds: Vec::new(),
             networks: machine.networks.clone(),
@@ -440,6 +446,7 @@ impl SettingsForm {
         self.memory_mib = machine.memory_mib.to_string();
         self.cpus = machine.cpus.to_string();
         self.hardware = machine.hardware;
+        self.agent = machine.agent;
         self.disks.clone_from(&machine.disks);
         self.cds.clone_from(&machine.cds);
         self.networks.clone_from(&machine.networks);
@@ -618,6 +625,9 @@ impl SettingsForm {
         changes.tpm = (new.tpm != old.tpm).then_some(new.tpm);
         changes.clock = (new.clock != old.clock).then(|| new.clock.as_str().to_owned());
         changes.hyperv = (new.hyperv != old.hyperv).then_some(new.hyperv);
+        let (new, old) = (self.agent, machine.agent);
+        changes.sync_time = (new.sync_time != old.sync_time).then_some(new.sync_time);
+        changes.agent_shutdown = (new.shutdown != old.shutdown).then_some(new.shutdown);
         if self.boot.as_ref().is_some_and(Vec::is_empty) {
             return Err(Invalid::Boot);
         }
@@ -906,6 +916,8 @@ mod tests {
             drivers: false,
             clock: "utc".into(),
             hyperv: false,
+            sync_time: true,
+            agent_shutdown: true,
         }
     }
 
@@ -930,6 +942,18 @@ mod tests {
                 ..MachineChanges::default()
             })
         );
+        settings.reset();
+        assert!(!settings.dirty());
+    }
+
+    #[test]
+    fn the_agent_switches_go_alone() {
+        let mut settings = form();
+        settings.agent.shutdown = false;
+        assert_eq!(settings.changes(), Ok(MachineChanges { agent_shutdown: Some(false), ..MachineChanges::default() }));
+        settings.agent.sync_time = false;
+        settings.agent.shutdown = true;
+        assert_eq!(settings.changes(), Ok(MachineChanges { sync_time: Some(false), ..MachineChanges::default() }));
         settings.reset();
         assert!(!settings.dirty());
     }

@@ -222,6 +222,10 @@ pub enum Message {
     /// The image chosen for the CD drive of this position; `None` when nothing was chosen.
     SettingsIso(usize, Option<PathBuf>),
     SettingsHardware(fields::HardwareField),
+    /// "Звіряти час після відновлення" switched.
+    SettingsSyncTime(bool),
+    /// "Вимикати через агента" switched.
+    SettingsAgentShutdown(bool),
     /// A change to the network card of this position.
     SettingsNetwork(usize, settings::NetworkEdit),
     SettingsReset,
@@ -1122,6 +1126,16 @@ impl App {
             Message::SettingsHardware(field) => {
                 if let Some(settings) = self.settings.as_mut() {
                     field.apply(&mut settings.hardware);
+                }
+            }
+            Message::SettingsSyncTime(on) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.agent.sync_time = on;
+                }
+            }
+            Message::SettingsAgentShutdown(on) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.agent.shutdown = on;
                 }
             }
             Message::SettingsReset => {

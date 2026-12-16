@@ -565,9 +565,19 @@ impl App {
             .title(fl!("group-boot"))
             .add(hardware(fields::Part::Firmware))
             .add(hardware(fields::Part::Hyperv));
+        // The agent's switches change in any state: they are not hardware.
+        let switch = |label: String, on: bool, message: fn(bool) -> Message| -> Element<'a, Message> {
+            let control: Element<'a, Message> = if idle {
+                widget::toggler(on).on_toggle(message).into()
+            } else {
+                widget::text::body(if on { fl!("on") } else { fl!("off") }).into()
+            };
+            widget::settings::item(label, control).into()
+        };
         let clock = widget::settings::section()
             .title(fl!("group-clock"))
-            .add(hardware(fields::Part::Clock));
+            .add(hardware(fields::Part::Clock))
+            .add(switch(fl!("field-sync-time"), settings.agent.sync_time, Message::SettingsSyncTime));
         let boot_order = self.boot_order(settings, hardware_free);
         // What the guest agent said last; the Settings section asks it once when it opens.
         let agent_state = match self.guest.info.as_ref().filter(|(of, _)| *of == machine.uuid) {
@@ -578,7 +588,8 @@ impl App {
         };
         let agent = widget::settings::section()
             .title(fl!("group-agent"))
-            .add(widget::settings::item(fl!("field-agent-state"), widget::text::body(agent_state)));
+            .add(widget::settings::item(fl!("field-agent-state"), widget::text::body(agent_state)))
+            .add(switch(fl!("field-agent-shutdown"), settings.agent.shutdown, Message::SettingsAgentShutdown));
         let column = |cards: Vec<Element<'a, Message>>| -> Element<'a, Message> {
             widget::column::with_children(cards)
                 .spacing(spacing.space_m)

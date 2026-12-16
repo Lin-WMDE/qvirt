@@ -10,6 +10,7 @@
 //! the screen buffer ([`framebuffer`]) and, with the `display` feature, the client of QEMU's
 //! D-Bus display ([`display`]).
 
+pub mod agent;
 pub mod boot;
 pub mod framebuffer;
 pub mod group;
@@ -123,8 +124,9 @@ pub struct CreateOptions {
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
 /// daemon does not know is refused. What may change depends on the machine's state: a stopped
 /// machine takes everything, a running or paused one `name`, `group`, `icon`, of `cds` the image
-/// in each drive and of `networks` the forwards, the cable and the recording of each card, a
-/// saved one the same but the images. The system stays what the machine was made as.
+/// in each drive and of `networks` the forwards, the cable and the recording of each card, and
+/// what the guest agent does (`sync_time`, `agent_shutdown`), a saved one the same but the
+/// images. The system stays what the machine was made as.
 #[derive(Clone, Debug, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}", deny_unknown_fields)]
 pub struct MachineChanges {
@@ -151,6 +153,11 @@ pub struct MachineChanges {
     pub clock: Option<String>,
     /// The Hyper-V enlightenments, see [`hardware::Hardware::hyperv`].
     pub hyperv: Option<bool>,
+    /// The guest agent sets the guest's clock after a restore and a pause, see
+    /// [`agent::AgentUse::sync_time`].
+    pub sync_time: Option<bool>,
+    /// `Shutdown` asks the guest agent first, see [`agent::AgentUse::shutdown`].
+    pub agent_shutdown: Option<bool>,
     /// Every disk as it is to be, in order, replacing the ones there are, see
     /// [`storage::DiskInfo`]. A disk left out stays on the host: one QVirt made stays in the
     /// machine's directory until the machine goes.
@@ -182,7 +189,9 @@ impl MachineChanges {
     }
 }
 
-/// What `MachineDetails` returns: `(suuttssssssssssbbsb)`.
+/// What `MachineDetails` returns: `(suuttssssssssssbbsbbb)`.
+// reason: a structure of the bus, flat by design: its switches go as booleans.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MachineDetails {
     pub group: String,
@@ -215,6 +224,9 @@ pub struct MachineDetails {
     pub clock: String,
     /// The Hyper-V enlightenments a Windows guest gets under KVM.
     pub hyperv: bool,
+    /// What the guest agent does for the machine, see [`agent::AgentUse`].
+    pub sync_time: bool,
+    pub agent_shutdown: bool,
 }
 
 /// What the guest agent of a running machine said: `(bsas)`. A guest without an agent, or with

@@ -13,6 +13,9 @@
 - **What the guest gives back is the guest's.** A program's output, a file's contents and the host
   name come from the guest: the daemon bounds them (`MAX_LINE`, `STATUS_MAX_LINE`, 16 MiB a file
   call) and passes them on as data, never as anything it acts on.
+- **What the guest agent does for a machine is not hardware.** `[agent]` (`sync_time`,
+  `shutdown`) changes in every state, takes no `needs_stopped` and does not touch the QEMU
+  command line; a machine with both on writes no table.
 - **Screen, input and guest agent calls do not take the machine lock** (`Shared::hold`): they
   neither start, save, change nor delete a machine.
 - **A machine runs while the daemon holds its QMP.** A dropped connection is a shutdown of the

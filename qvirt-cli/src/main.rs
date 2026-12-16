@@ -11,7 +11,7 @@ use qvirt_lib::boot::{self, BootDevice, Places};
 use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
-use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, describe, keymap};
+use qvirt_lib::{CreateOptions, DriversState, MachineChanges, ManagerProxy, State, describe, keymap};
 
 const USAGE: &str = "\
 Usage: qvirt COMMAND [ARGUMENTS]
@@ -29,6 +29,7 @@ Commands:
   set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N]
            [--firmware ..] [--nic ..] [--video ..] [--usb ..] [--tpm|--no-tpm]
            [--clock utc|localtime] [--hyperv|--no-hyperv]
+           [--sync-time|--no-sync-time] [--agent-shutdown|--no-agent-shutdown]
            [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N]
            [--disk GIB] [--disk-bus ..] [--read-only|--writable]
            [--add-cd] [--remove-cd N] [--cd N] [--iso PATH | --eject] [--drivers|--no-drivers]
@@ -39,8 +40,10 @@ Commands:
            [--no-forwards] [--internal NETWORK] [--tunnel PORT:HOST:PORT] [--mac MAC|auto]
            [--link|--no-link] [--capture|--no-capture]
                   change a machine; a running one takes --name, --group, --icon, the images,
-                  the forwards, the cable and the capture only; a saved one the same but the
-                  images. --disk grows disk N of --disk-number, the first without it, and
+                  the forwards, the cable, the capture and the agent options only; a saved one
+                  the same but the images. --sync-time has the guest agent set the guest's
+                  clock after a restore and a pause; --agent-shutdown has stop ask the agent
+                  before the power button; both are on by default. --disk grows disk N of --disk-number, the first without it, and
                   --disk-bus and --read-only change it; the first disk's bus is the machine's.
                   New and attached disks go after the others first, --remove-disk takes one
                   away last and leaves its image where it is. --iso and --eject change CD
@@ -62,7 +65,8 @@ Commands:
   save NAME       save a machine's state to disk and end it
   discard NAME    throw away a saved state; the next start boots afresh
   stats NAME      one reading of a running machine's load: processor time, memory, disk
-  guest NAME      what the guest agent of a running machine says: its host name and addresses
+  guest NAME      what the guest agent of a running machine says - its host name and
+                  addresses - and what the machine lets it do
   storage NAME    a machine's disks and CD drives: each disk's image, format, bus and size,
                   each drive's image
   network NAME    a machine's network cards: each one's mode, model, addresses, forwards and MAC
@@ -649,6 +653,14 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                 network.add = true;
                 continue;
             }
+            "--sync-time" | "--no-sync-time" => {
+                changes.sync_time = Some(option == "--sync-time");
+                continue;
+            }
+            "--agent-shutdown" | "--no-agent-shutdown" => {
+                changes.agent_shutdown = Some(option == "--agent-shutdown");
+                continue;
+            }
             "--hyperv" | "--no-hyperv" => {
                 changes.hyperv = Some(option == "--hyperv");
                 continue;
@@ -935,14 +947,22 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             println!("disk_written_bytes  {}", stats.disk_written_bytes);
         }
         Command::Guest(name) => {
-            let guest = manager.guest_info(&uuid(&manager, &name).await?).await.map_err(call)?;
-            if !guest.agent {
-                println!("agent      no answer");
-                return Ok(ExitCode::SUCCESS);
+            let machine = machine(&manager, &name).await?;
+            let details = manager.machine_details(&machine.uuid).await.map_err(call)?;
+            if State::parse(&machine.state).is_some_and(State::alive) {
+                let guest = manager.guest_info(&machine.uuid).await.map_err(call)?;
+                if guest.agent {
+                    println!("agent      answers");
+                    println!("hostname   {}", guest.hostname);
+                    println!("addresses  {}", guest.addresses.join(" "));
+                } else {
+                    println!("agent      no answer");
+                }
+            } else {
+                println!("agent      the machine does not run");
             }
-            println!("agent      answers");
-            println!("hostname   {}", guest.hostname);
-            println!("addresses  {}", guest.addresses.join(" "));
+            println!("sync-time  {}", if details.sync_time { "on" } else { "off" });
+            println!("shutdown   {}", if details.agent_shutdown { "agent, then ACPI" } else { "ACPI" });
         }
         Command::Storage(name) => {
             let uuid = uuid(&manager, &name).await?;
@@ -1309,6 +1329,10 @@ mod tests {
         assert!(parse(words("set lab --forward 2222")).is_err());
         assert!(parse(words("set lab --tunnel 5000")).is_err());
         assert_eq!(parse(words("network lab")), Ok(Command::Network("lab".into())));
+        let Ok(Command::Set { changes, .. }) = parse(words("set w10 --no-sync-time --agent-shutdown")) else {
+            panic!("set did not parse");
+        };
+        assert_eq!((changes.sync_time, changes.agent_shutdown), (Some(false), Some(true)));
         let Ok(Command::Set { changes, .. }) = parse(words("set w10 --clock localtime --no-hyperv")) else {
             panic!("set did not parse");
         };

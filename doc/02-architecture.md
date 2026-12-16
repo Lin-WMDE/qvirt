@@ -322,8 +322,11 @@ absent altogether, therefore:
 | What | Agent command | When |
 |---|---|---|
 | `GuestInfo` | `guest-get-host-name`, `guest-network-get-interfaces` | on request; a refusal of either gives an empty field |
-| `Shutdown` | `guest-shutdown` with `mode: powerdown` (`Agent::send_only`): the agent has no reply on success, it sends an error at once, so the reply is awaited for `REFUSAL_TIMEOUT` (1 s); silence or a closed channel means the command was accepted | if the agent answered the sync; otherwise, on a send error or an agent refusal - QMP `system_powerdown` |
-| clock sync | `guest-set-time` with the host time in nanoseconds (`Shared::set_guest_time`) | in the background after `Start` of a saved machine and after `Resume`; the agent is silent - the clock stays as it is |
+| `Shutdown` | for a machine with `[agent] shutdown` on (`AgentUse::shutdown`, the default; off - straight to QMP `system_powerdown`, the agent is not asked): `guest-shutdown` with `mode: powerdown` (`Agent::send_only`): the agent has no reply on success, it sends an error at once, so the reply is awaited for `REFUSAL_TIMEOUT` (1 s); silence or a closed channel means the command was accepted | if the agent answered the sync; otherwise, on a send error or an agent refusal - QMP `system_powerdown` |
+| clock sync | `guest-set-time` with the host time in nanoseconds (`Shared::set_guest_time`) | in the background after `Start` of a saved machine and after `Resume`, for a machine with `[agent] sync_time` on (`AgentUse::sync_time`, the default); the agent is silent - the clock stays as it is |
+
+Both switches are read from `machine.toml` at the moment of the call; a file that does not read
+counts as both on.
 | `GuestExec` | `guest-exec` with `path`, `arg`, `capture-output: true` and, for input that is not empty, `input-data` in base64 | on request; an agent that does not answer is a refusal, not an empty answer |
 | `GuestExecStatus` | `guest-exec-status` with `pid`; `qga::exec_status` decodes `out-data` and `err-data` from base64 | on request |
 | `GuestReadFile` | `guest-file-open` with mode `r`, `guest-file-seek` (`whence: set`) for an offset over 0, `guest-file-read` in pieces of `GUEST_FILE_PIECE` (512 KiB) up to the length or the end of the file, `guest-file-close` | on request; a read that brings neither data nor the end stops |

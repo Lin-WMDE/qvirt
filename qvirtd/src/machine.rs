@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use qvirt_lib::agent::AgentUse;
 use qvirt_lib::hardware::Hardware;
 use qvirt_lib::network::{Mode, Network};
 use qvirt_lib::storage::{Cd, Disk};
@@ -67,6 +68,9 @@ pub struct Machine {
     pub cds: Vec<Cd>,
     /// `drivers` is whether a CD drive is the drivers drive: it follows `cds`.
     pub hardware: Hardware,
+    /// What the guest agent does for the machine, `[agent]`; written only when something is off.
+    #[serde(default, skip_serializing_if = "AgentUse::is_default")]
+    pub agent: AgentUse,
     /// The network cards in order: one is the `[network]` table, as before there were several,
     /// several are `[[network]]` tables, none is a `[network]` with `mode = "none"`. A machine
     /// with no key has one NAT card and writes none.
@@ -104,6 +108,8 @@ struct MachineFile {
     /// choice.
     #[serde(default)]
     hardware: Hardware,
+    #[serde(default)]
+    agent: AgentUse,
     #[serde(rename = "network", default = "one_nat_card", deserialize_with = "read_cards")]
     networks: Vec<Network>,
     firmware: Option<Firmware>,
@@ -135,6 +141,7 @@ impl From<MachineFile> for Machine {
             disks: file.disks.unwrap_or_else(|| vec![Disk::first()]),
             cds,
             hardware,
+            agent: file.agent,
             networks: file.networks,
             firmware: file.firmware,
         }
@@ -420,6 +427,7 @@ mod tests {
             disks: vec![Disk::first()],
             cds: vec![Cd { iso: iso.map(Into::into), drivers: false, boot: 0 }],
             hardware: Hardware::default(),
+            agent: qvirt_lib::agent::AgentUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
@@ -435,6 +443,19 @@ mod tests {
             let text = machine.to_toml().unwrap();
             assert_eq!(Machine::from_toml(&text).unwrap(), machine);
         }
+    }
+
+    #[test]
+    fn the_agent_table_holds_only_what_is_off() {
+        let mut machine = machine(None);
+        assert!(!machine.to_toml().unwrap().contains("[agent]"));
+        machine.agent.shutdown = false;
+        let text = machine.to_toml().unwrap();
+        assert!(text.contains("[agent]\nshutdown = false\n"), "{text}");
+        assert!(!text.contains("sync_time"));
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
+        machine.agent.sync_time = false;
+        assert_eq!(Machine::from_toml(&machine.to_toml().unwrap()).unwrap(), machine);
     }
 
     #[test]

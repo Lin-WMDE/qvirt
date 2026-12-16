@@ -394,6 +394,7 @@ mod tests {
             disks: vec![Disk::first()],
             cds: vec![Cd { iso: iso.map(Into::into), drivers: false, boot: 0 }],
             hardware: qvirt_lib::hardware::Hardware::default(),
+            agent: qvirt_lib::agent::AgentUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
@@ -414,6 +415,7 @@ mod tests {
             machine_type: machine_type.into(),
             cds,
             hardware: template.hardware,
+            agent: qvirt_lib::agent::AgentUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: firmware.map(|code| Firmware { code: code.into(), code_format: "raw".into() }),
             ..machine(Some("/home/u/setup.iso"))
