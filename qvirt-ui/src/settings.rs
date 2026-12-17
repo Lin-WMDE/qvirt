@@ -952,6 +952,7 @@ mod tests {
             hyperv: false,
             sync_time: true,
             agent_shutdown: true,
+            fit_screen: true,
         }
     }
 

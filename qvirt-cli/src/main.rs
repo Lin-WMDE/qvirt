@@ -35,6 +35,7 @@ Commands:
            [--firmware ..] [--nic ..] [--video ..] [--usb ..] [--tpm|--no-tpm]
            [--clock utc|localtime] [--hyperv|--no-hyperv]
            [--sync-time|--no-sync-time] [--agent-shutdown|--no-agent-shutdown]
+           [--fit-screen|--no-fit-screen]
            [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N]
            [--disk GIB] [--disk-bus ..] [--read-only|--writable]
            [--add-cd] [--remove-cd N] [--cd N] [--iso PATH | --eject] [--drivers|--no-drivers]
@@ -48,7 +49,9 @@ Commands:
                   the forwards, the cable, the capture and the agent options only; a saved one
                   the same but the images. --sync-time has the guest agent set the guest's
                   clock after a restore and a pause; --agent-shutdown has stop ask the agent
-                  before the power button; both are on by default. --disk grows disk N of --disk-number, the first without it, and
+                  before the power button; both are on by default. --fit-screen has the
+                  guest's screen follow the size of its own window, where the video adapter
+                  can, on by default and taken in any state. --disk grows disk N of --disk-number, the first without it, and
                   --disk-bus and --read-only change it; the first disk's bus is the machine's.
                   New and attached disks go after the others first, --remove-disk takes one
                   away last and leaves its image where it is. --iso and --eject change CD
@@ -71,6 +74,7 @@ Commands:
   stop NAME       ask the guest to power off, as the power button does
   kill NAME       stop a machine at once
   pause NAME      freeze a running machine
+  reset NAME      reset a running or paused machine, as its reset button would
   resume NAME     let a paused machine go on
   save NAME       save a machine's state to disk and end it
   discard NAME    throw away a saved state; the next start boots afresh
@@ -143,6 +147,7 @@ enum Command {
     Stop(String),
     Kill(String),
     Pause(String),
+    Reset(String),
     Resume(String),
     Save(String),
     Discard(String),
@@ -704,7 +709,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             let group = args.next().ok_or("move needs a group")?;
             Command::Move(name, group)
         }
-        "delete" | "start" | "stop" | "kill" | "pause" | "resume" | "save" | "discard" | "stats" | "guest"
+        "delete" | "start" | "stop" | "kill" | "pause" | "reset" | "resume" | "save" | "discard" | "stats" | "guest"
         | "storage" | "network" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
             match word.as_str() {
@@ -712,6 +717,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 "start" => Command::Start(name),
                 "stop" => Command::Stop(name),
                 "pause" => Command::Pause(name),
+                "reset" => Command::Reset(name),
                 "resume" => Command::Resume(name),
                 "save" => Command::Save(name),
                 "discard" => Command::Discard(name),
@@ -751,6 +757,10 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             }
             "--agent-shutdown" | "--no-agent-shutdown" => {
                 changes.agent_shutdown = Some(option == "--agent-shutdown");
+                continue;
+            }
+            "--fit-screen" | "--no-fit-screen" => {
+                changes.fit_screen = Some(option == "--fit-screen");
                 continue;
             }
             "--hyperv" | "--no-hyperv" => {
@@ -1037,6 +1047,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
         Command::Stop(name) => manager.shutdown(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Kill(name) => manager.power_off(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Pause(name) => manager.pause(&uuid(&manager, &name).await?).await.map_err(call)?,
+        Command::Reset(name) => manager.reset(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Resume(name) => manager.resume(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Save(name) => manager.save_state(&uuid(&manager, &name).await?).await.map_err(call)?,
         Command::Discard(name) => manager.discard_state(&uuid(&manager, &name).await?).await.map_err(call)?,
@@ -1542,10 +1553,10 @@ mod tests {
         assert!(parse(words("set lab --forward 2222")).is_err());
         assert!(parse(words("set lab --tunnel 5000")).is_err());
         assert_eq!(parse(words("network lab")), Ok(Command::Network("lab".into())));
-        let Ok(Command::Set { changes, .. }) = parse(words("set w10 --no-sync-time --agent-shutdown")) else {
+        let Ok(Command::Set { changes, .. }) = parse(words("set w10 --no-sync-time --agent-shutdown --no-fit-screen")) else {
             panic!("set did not parse");
         };
-        assert_eq!((changes.sync_time, changes.agent_shutdown), (Some(false), Some(true)));
+        assert_eq!((changes.sync_time, changes.agent_shutdown, changes.fit_screen), (Some(false), Some(true), Some(false)));
         let Ok(Command::Set { changes, .. }) = parse(words("set w10 --clock localtime --no-hyperv")) else {
             panic!("set did not parse");
         };
@@ -1596,6 +1607,7 @@ mod tests {
         assert_eq!(parse(words("start alpine")), Ok(Command::Start("alpine".into())));
         assert_eq!(parse(words("stats alpine")), Ok(Command::Stats("alpine".into())));
         assert_eq!(parse(words("pause alpine")), Ok(Command::Pause("alpine".into())));
+        assert_eq!(parse(words("reset alpine")), Ok(Command::Reset("alpine".into())));
         assert_eq!(parse(words("resume alpine")), Ok(Command::Resume("alpine".into())));
         assert_eq!(parse(words("save alpine")), Ok(Command::Save("alpine".into())));
         assert_eq!(parse(words("discard alpine")), Ok(Command::Discard("alpine".into())));

@@ -15,6 +15,8 @@ use crate::fl;
 pub enum Action {
     Pause,
     Resume,
+    /// The machine's reset button.
+    Reset,
     SaveState,
     Shutdown,
     PowerOff,
@@ -28,6 +30,8 @@ pub enum Action {
     /// An image chosen into the CD drive of this index, of the machine's drives.
     ChooseIso(usize),
     EjectIso(usize),
+    /// The cable of the network card of this index plugged in or pulled out.
+    Cable(usize),
 }
 
 /// The chords the host would take for itself, sent to the guest.
@@ -108,6 +112,8 @@ pub struct ScreenMenu<'a> {
     pub fit: Fit,
     /// The machine's CD drives; none read yet is an empty list.
     pub cds: &'a [CdInfo],
+    /// Whether the cable of each network card is in, in order; none read yet is an empty list.
+    pub cables: &'a [bool],
 }
 
 impl ScreenMenu<'_> {
@@ -137,6 +143,7 @@ impl ScreenMenu<'_> {
         };
         vec![
             pause,
+            button(fl!("menu-reset"), Action::Reset, when(&[State::Running, State::Paused])),
             button(fl!("save-state"), Action::SaveState, when(&[State::Running, State::Paused])),
             Item::Divider,
             button(fl!("shutdown"), Action::Shutdown, when(&[State::Running])),
@@ -180,10 +187,24 @@ impl ScreenMenu<'_> {
                 }
             })
             .collect();
-        if items.is_empty() {
+        let mut items = if items.is_empty() {
             // reason: the action of a gray item is never taken.
-            return vec![Item::Button { label: fl!("menu-no-drives"), action: Action::Attach, enabled: false }];
+            vec![Item::Button { label: fl!("menu-no-drives"), action: Action::Attach, enabled: false }]
+        } else {
+            items
+        };
+        // The cables, as `UpdateMachine` takes them in any state.
+        let idle = self.idle().is_some();
+        let cards = self.cables.len();
+        if cards > 0 {
+            items.push(Item::Divider);
         }
+        items.extend(self.cables.iter().enumerate().map(|(index, plugged)| Item::Check {
+            label: if cards > 1 { fl!("menu-cable-n", number = (index + 1).to_string()) } else { fl!("menu-cable") },
+            action: Action::Cable(index),
+            checked: *plugged,
+            enabled: idle,
+        }));
         items
     }
 }
@@ -250,16 +271,21 @@ mod tests {
             CdInfo { iso: "/isos/alpine.iso".into(), drivers: false, boot: 1 },
             CdInfo { iso: String::new(), drivers: true, boot: 0 },
         ];
-        let mut menu = ScreenMenu { state: Some(State::Running), busy: false, fullscreen: false, fit: Fit::Off, cds: &cds };
+        let cables = [true, false];
+        let mut menu = ScreenMenu { state: Some(State::Running), busy: false, fullscreen: false, fit: Fit::Off, cds: &cds, cables: &cables };
         let menus = menu.menus();
         assert_eq!(menus.len(), 4);
         let machine = &menus[0].items;
         assert_eq!(enabled(machine, Action::Pause), Some(true));
         assert_eq!(enabled(machine, Action::Resume), None);
         assert_eq!(enabled(machine, Action::Shutdown), Some(true));
-        // The drivers drive is not among the devices; the other keeps its index.
+        assert_eq!(enabled(machine, Action::Reset), Some(true));
+        // The drivers drive is not among the devices; the other keeps its index. Each card's
+        // cable after them, checked as it is.
         let devices = &menus[3].items;
-        assert_eq!(devices.len(), 1);
+        assert_eq!(devices.len(), 4);
+        assert!(matches!(&devices[2], Item::Check { action: Action::Cable(0), checked: true, .. }));
+        assert!(matches!(&devices[3], Item::Check { action: Action::Cable(1), checked: false, enabled: true, .. }));
         assert!(matches!(&devices[0], Item::Folder { label, .. } if !label.contains("alpine")), "{devices:?}");
         assert_eq!(enabled(devices, Action::EjectIso(0)), Some(true));
 

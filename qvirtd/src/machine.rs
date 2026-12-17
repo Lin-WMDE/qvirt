@@ -71,6 +71,10 @@ pub struct Machine {
     /// What the guest agent does for the machine, `[agent]`; written only when something is off.
     #[serde(default, skip_serializing_if = "AgentUse::is_default")]
     pub agent: AgentUse,
+    /// What the windows do with the machine's screen, `[screen]`; written only when something
+    /// is off.
+    #[serde(default, skip_serializing_if = "ScreenUse::is_default")]
+    pub screen: ScreenUse,
     /// The network cards in order: one is the `[network]` table, as before there were several,
     /// several are `[[network]]` tables, none is a `[network]` with `mode = "none"`. A machine
     /// with no key has one NAT card and writes none.
@@ -110,6 +114,8 @@ struct MachineFile {
     hardware: Hardware,
     #[serde(default)]
     agent: AgentUse,
+    #[serde(default)]
+    screen: ScreenUse,
     #[serde(rename = "network", default = "one_nat_card", deserialize_with = "read_cards")]
     networks: Vec<Network>,
     firmware: Option<Firmware>,
@@ -148,6 +154,7 @@ impl TryFrom<MachineFile> for Machine {
             cds,
             hardware,
             agent: file.agent,
+            screen: file.screen,
             networks: file.networks,
             firmware: file.firmware,
         })
@@ -161,6 +168,37 @@ fn is_the_first_disk(disks: &Vec<Disk>) -> bool {
 }
 
 #[allow(clippy::ptr_arg)]
+/// What the windows do with a machine's screen: the `[screen]` table of `machine.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenUse {
+    /// The guest's screen follows the size of the screen's own window, where the machine's video
+    /// adapter takes a size; on unless switched off.
+    #[serde(skip_serializing_if = "is_on")]
+    pub fit: bool,
+}
+
+impl Default for ScreenUse {
+    fn default() -> Self {
+        Self { fit: true }
+    }
+}
+
+impl ScreenUse {
+    /// All on: the machine writes no `[screen]` table.
+    #[must_use]
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if hands it by reference
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+// reason: serde's skip_serializing_if hands the field by reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_on(on: &bool) -> bool {
+    *on
+}
+
 fn is_one_empty_cd(cds: &Vec<Cd>) -> bool {
     *cds == [Cd::default()]
 }
@@ -447,6 +485,7 @@ mod tests {
             cds: vec![Cd { iso: iso.map(Into::into), drivers: false, boot: 0 }],
             hardware: Hardware::default(),
             agent: qvirt_lib::agent::AgentUse::default(),
+            screen: super::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
@@ -475,6 +514,16 @@ mod tests {
         assert_eq!(Machine::from_toml(&text).unwrap(), machine);
         machine.agent.sync_time = false;
         assert_eq!(Machine::from_toml(&machine.to_toml().unwrap()).unwrap(), machine);
+    }
+
+    #[test]
+    fn the_screen_table_is_written_only_when_fitting_is_off() {
+        let mut machine = machine(None);
+        assert!(machine.screen.fit && !machine.to_toml().unwrap().contains("[screen]"));
+        machine.screen.fit = false;
+        let text = machine.to_toml().unwrap();
+        assert!(text.contains("[screen]\nfit = false\n"), "{text}");
+        assert_eq!(Machine::from_toml(&text).unwrap(), machine);
     }
 
     #[test]

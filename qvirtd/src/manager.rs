@@ -647,6 +647,7 @@ impl Manager {
             hyperv: machine.hardware.hyperv,
             sync_time: machine.agent.sync_time,
             agent_shutdown: machine.agent.shutdown,
+            fit_screen: machine.screen.fit,
         })
     }
 
@@ -751,6 +752,9 @@ impl Manager {
         }
         if let Some(on) = changes.agent_shutdown {
             machine.agent.shutdown = on;
+        }
+        if let Some(on) = changes.fit_screen {
+            machine.screen.fit = on;
         }
         if let Some(memory_mib) = changes.memory_mib {
             if !(64..=1_048_576).contains(&memory_mib) {
@@ -1033,6 +1037,7 @@ impl Manager {
             cds,
             hardware,
             agent: qvirt_lib::agent::AgentUse::default(),
+            screen: crate::machine::ScreenUse::default(),
             networks,
             firmware: uefi.as_ref().map(|uefi| Firmware { code: uefi.code.clone(), code_format: uefi.code_format.clone() }),
         };
@@ -1185,6 +1190,7 @@ impl Manager {
             },
             hardware,
             agent: qvirt_lib::agent::AgentUse::default(),
+            screen: crate::machine::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             firmware: uefi.as_ref().map(|uefi| Firmware {
                 code: uefi.code.clone(),
@@ -1390,6 +1396,16 @@ impl Manager {
         }
         // The state follows from QEMU's STOP event.
         qmp.execute("stop", None).await.map_err(failed)?;
+        Ok(())
+    }
+
+    /// Resets a running or paused machine, as its reset button would: the guest boots afresh,
+    /// what it had not written to its disk is lost.
+    async fn reset(&self, uuid: String) -> fdo::Result<()> {
+        // Held against SaveState, as resume is.
+        let _busy = self.shared.hold(&uuid)?;
+        let (qmp, _) = self.shared.live(&uuid).await?;
+        qmp.execute("system_reset", None).await.map_err(failed)?;
         Ok(())
     }
 
@@ -2269,9 +2285,8 @@ fn board_cards(board: Board, cards: &[Network]) -> fdo::Result<()> {
     Ok(())
 }
 
-/// The plan of the VirtualBox machine whose settings file is `path`, an absolute path.
-/// The plan of the VirtualBox machine whose settings file is `path`; with `bridges` false its
-/// bridged cards come on NAT instead of joining the host's bridges.
+/// The plan of the VirtualBox machine whose settings file is `path`, an absolute path; with
+/// `bridges` false its bridged cards come on NAT instead of joining the host's bridges.
 fn read_vbox(path: &Path, bridges: bool) -> fdo::Result<vbox::Plan> {
     // Far more than any machine's settings file.
     const MAX_SIZE: u64 = 16 << 20;

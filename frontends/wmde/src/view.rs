@@ -1187,7 +1187,8 @@ impl App {
             (true, true) => Fit::On,
             (true, false) => Fit::Off,
         };
-        let menus = ScreenMenu { state, busy: self.busy, fullscreen: console.fullscreen, fit, cds: &console.cds }.menus();
+        let cables: Vec<bool> = console.networks.iter().map(|card| card.link).collect();
+        let menus = ScreenMenu { state, busy: self.busy, fullscreen: console.fullscreen, fit, cds: &console.cds, cables: &cables }.menus();
         let no_keys = std::collections::HashMap::new();
         let roots = menus
             .into_iter()

@@ -41,6 +41,8 @@ pub struct Console {
     held: HashSet<u32>,
     /// The machine's CD drives, read for the menu of the screen's own window.
     pub cds: Vec<qvirt_lib::storage::CdInfo>,
+    /// The machine's network cards, read for the menu's cables.
+    pub networks: Vec<qvirt_lib::network::NetworkInfo>,
     /// The screen's own window is full screen.
     pub fullscreen: bool,
     /// The guest's screen follows the size of the screen's own window.
@@ -70,6 +72,7 @@ impl Console {
             drives_pending: false,
             held: HashSet::new(),
             cds: Vec::new(),
+            networks: Vec::new(),
             fullscreen: false,
             fit: false,
             fit_supported: false,

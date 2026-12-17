@@ -62,7 +62,7 @@ impl App {
                 (true, true) => Fit::On,
                 (true, false) => Fit::Off,
             };
-            let menus = ScreenMenu { state, busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds }.menus();
+            let menus = ScreenMenu { state, busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds, cables: &[] }.menus();
             if window.menu.shown.as_ref() != Some(&menus) {
                 built.push((window.key, window.window.clone(), window.bar.clone(), menus.clone()));
                 window.menu.shown = Some(menus);
@@ -126,6 +126,8 @@ impl App {
         };
         match action {
             Action::Pause => self.act_on(uuid, |manager, uuid| async move { manager.pause(&uuid).await }),
+            Action::Reset => self.act_on(uuid, |manager, uuid| async move { manager.reset(&uuid).await }),
+            Action::Cable(_) => {}
             Action::Resume => self.act_on(uuid, |manager, uuid| async move { manager.resume(&uuid).await }),
             Action::SaveState => self.act_on(uuid, |manager, uuid| async move { manager.save_state(&uuid).await }),
             Action::Shutdown => self.act_on(uuid, |manager, uuid| async move { manager.shutdown(&uuid).await }),

@@ -178,8 +178,9 @@ pub enum Message {
     ScreenMenu(window::Id, qvirt_ui::screen_menu::Action),
     /// A menu's title was pressed: the menu opens by itself.
     MenuRoot,
-    /// The drives and the hardware of the machine of a screen's own window, for its menu.
-    WindowInfo(window::Id, Result<Box<(Storage, MachineDetails)>, String>),
+    /// The drives, the hardware and the cards of the machine of a screen's own window, for its
+    /// menu.
+    WindowInfo(window::Id, Result<Box<(Storage, MachineDetails, Vec<NetworkInfo>)>, String>),
     /// An image chosen for CD drive `usize` of the machine of a screen's own window.
     WindowIsoChosen(window::Id, usize, Option<PathBuf>),
     FormHardware(fields::HardwareField),
@@ -387,7 +388,8 @@ impl App {
                 let info = async {
                     let storage = manager.machine_storage(&uuid).await?;
                     let details = manager.machine_details(&uuid).await?;
-                    Ok::<_, zbus::Error>(Box::new((storage, details)))
+                    let networks = manager.machine_networks(&uuid).await?;
+                    Ok::<_, zbus::Error>(Box::new((storage, details, networks)))
                 };
                 Message::WindowInfo(id, info.await.map_err(|error| describe(&error)))
             })
@@ -403,6 +405,17 @@ impl App {
         let uuid = console.uuid.clone();
         match action {
             Action::Pause => self.act_on(uuid, |manager, uuid| async move { manager.pause(&uuid).await }),
+            Action::Reset => self.act_on(uuid, |manager, uuid| async move { manager.reset(&uuid).await }),
+            Action::Cable(index) => {
+                // Every card as the window read it, this one's cable the other way.
+                let mut networks = console.networks.clone();
+                let Some(card) = networks.get_mut(index) else {
+                    return Task::none();
+                };
+                card.link = !card.link;
+                let changes = qvirt_lib::MachineChanges { networks: Some(networks), ..Default::default() };
+                self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await })
+            }
             Action::Resume => self.act_on(uuid, |manager, uuid| async move { manager.resume(&uuid).await }),
             Action::SaveState => self.act_on(uuid, |manager, uuid| async move { manager.save_state(&uuid).await }),
             Action::Shutdown => self.act_on(uuid, |manager, uuid| async move { manager.shutdown(&uuid).await }),
@@ -413,10 +426,12 @@ impl App {
                 window::set_mode(id, mode)
             }
             Action::FitGuest => {
-                // On: the area as it is now goes to the guest once it holds still.
+                // On: the area as it is now goes to the guest once it holds still. The machine
+                // keeps the choice for every window that shows its screen.
                 console.fit = !console.fit;
                 (console.fit_sent, console.fit_pending) = (None, None);
-                Task::none()
+                let changes = qvirt_lib::MachineChanges { fit_screen: Some(console.fit), ..Default::default() };
+                self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await })
             }
             Action::Keys(keys) => {
                 console.chord(&keys.codes());
@@ -1178,9 +1193,15 @@ impl App {
             Message::ScreenMenu(id, action) => return self.screen_menu(id, action),
             Message::WindowInfo(id, Ok(info)) => {
                 if let Some(console) = self.windows.get_mut(&id) {
-                    let (storage, details) = *info;
+                    let (storage, details, networks) = *info;
                     console.cds = storage.cds;
+                    console.networks = networks;
                     console.fit_supported = qvirt_ui::screen_menu::fit_supported(&details);
+                    // The machine's choice; turned on, the area goes to the guest afresh.
+                    if details.fit_screen != console.fit {
+                        console.fit = details.fit_screen;
+                        (console.fit_sent, console.fit_pending) = (None, None);
+                    }
                 }
             }
             // A machine just gone: its window closes with it.

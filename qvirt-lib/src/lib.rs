@@ -188,6 +188,9 @@ pub struct MachineChanges {
     pub sync_time: Option<bool>,
     /// `Shutdown` asks the guest agent first, see [`agent::AgentUse::shutdown`].
     pub agent_shutdown: Option<bool>,
+    /// The guest's screen follows the size of its window, where the video adapter can; any
+    /// state takes it.
+    pub fit_screen: Option<bool>,
     /// Every disk as it is to be, in order, replacing the ones there are, see
     /// [`storage::DiskInfo`]. A disk left out stays on the host: one QVirt made stays in the
     /// machine's directory until the machine goes.
@@ -219,7 +222,7 @@ impl MachineChanges {
     }
 }
 
-/// What `MachineDetails` returns: `(suuttssssssssssbbsbbb)`.
+/// What `MachineDetails` returns: `(suuttssssssssssbbsbbbb)`.
 // reason: a structure of the bus, flat by design: its switches go as booleans.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -257,6 +260,8 @@ pub struct MachineDetails {
     /// What the guest agent does for the machine, see [`agent::AgentUse`].
     pub sync_time: bool,
     pub agent_shutdown: bool,
+    /// The guest's screen follows the size of its window; on unless switched off.
+    pub fit_screen: bool,
 }
 
 /// What the guest agent of a running machine said: `(bsas)`. A guest without an agent, or with
@@ -440,6 +445,9 @@ pub trait Manager {
 
     /// Freezes a running guest; QEMU keeps it in memory.
     fn pause(&self, uuid: &str) -> zbus::Result<()>;
+
+    /// Resets a running or paused machine, as its reset button would.
+    fn reset(&self, uuid: &str) -> zbus::Result<()>;
 
     /// Lets a paused guest go on.
     fn resume(&self, uuid: &str) -> zbus::Result<()>;
