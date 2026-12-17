@@ -721,6 +721,7 @@ impl Server {
             link: Some(args.link),
             sources: Some(sources),
             forward_addr: Some(FORWARD_ADDR.to_owned()),
+            bridges: None,
         };
         let uuid = self.manager.import_machine(&settings, options).await.map_err(call)?;
         let name = self.find(&uuid).await.map_or(plan.name, |machine| machine.name);

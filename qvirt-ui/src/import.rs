@@ -52,6 +52,7 @@ impl ImportForm {
             link: Some(self.link),
             sources: Some(self.plan.sources.clone()),
             forward_addr: None,
+            bridges: None,
         })
     }
 
@@ -195,6 +196,7 @@ pub fn note(note: &ImportNote) -> String {
         vbox::NOTE_NETWORK_MODE => fl!("import-note-network-mode", card = number, mode = mode(&rest)),
         vbox::NOTE_NOT_ATTACHED => fl!("import-note-not-attached", card = number),
         vbox::NOTE_BRIDGE => fl!("import-note-bridge", card = number, device = rest),
+        vbox::NOTE_BRIDGE_OFF => fl!("import-note-bridge-off", card = number, device = rest),
         vbox::NOTE_NIC_MODEL => fl!("import-note-nic-model", card = number, model = rest),
         vbox::NOTE_CD_EMPTY => fl!("import-note-cd-empty", image = Path::new(&detail).file_name().map_or(detail.clone(), |name| name.to_string_lossy().into_owned())),
         vbox::NOTE_FLOPPY => fl!("import-note-floppy"),

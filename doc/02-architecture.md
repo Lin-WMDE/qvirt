@@ -57,7 +57,7 @@ one of 7.1 (settings 1.20), which moved them into `Machine/Platform`; a `Platfor
 | `Hardware/Network/Adapter` with `enabled="true"`, by `slot` | the cards: the model (`Am79C970A`, `Am79C973`, `Am79C960` `pcnet`; `82540EM`, `82543GC`, `82545EM` `e1000`; `82574`, `82583V` `e1000e`; `virtio`; any other `e1000`, noted), `MACAddress`, `cable` |
 | `Adapter/NAT/Forwarding` | NAT and its forwards: `proto` 0 UDP and 1 TCP, an empty `hostip` every address (`0.0.0.0`) as VirtualBox has it |
 | `Adapter/InternalNetwork@name` | an internal network of that name, what `network::valid_name` refuses a dash |
-| `BridgedInterface name=<device>` | a bridged card on the bridge `bridge::bridge_for` finds for the device - the device itself when it is a bridge, else the bridge it is a port of - if the ACL file allows it (or cannot be read); else NAT, noted (`bridge`). `read_vbox` does it, so `InspectImport` shows what `ImportMachine` makes |
+| `BridgedInterface name=<device>` | a bridged card on the bridge `bridge::bridge_for` finds for the device - the device itself when it is a bridge, else the bridge it is a port of - if the ACL file allows it (or cannot be read); else NAT, noted (`bridge`). `read_vbox` does it, so `InspectImport` shows what `ImportMachine` makes; with `ImportOptions::bridges` false `ImportMachine` puts every bridged card on NAT instead (`drop_bridges`, noted `bridge-off`), the cable as it was |
 | any other attachment (`HostOnlyInterface`, `NATNetwork`, ...) | NAT, noted (`network-mode`); no attachment: NAT with the cable out, noted (`not-attached`) |
 | `Machine@stateFile` | nothing: the machine comes powered off, noted (`saved-state`) |
 | `Snapshot`, `currentSnapshot` | noted (`snapshots`) |

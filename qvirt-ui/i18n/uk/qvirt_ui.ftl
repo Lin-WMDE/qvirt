@@ -299,6 +299,7 @@ import-note-controller = У QVirt немає контролера { $controller 
 import-note-ide-to-sata = Диск IDE машини з UEFI піде на SATA.
 import-note-network-mode = Мережева карта { $card } підключена до { $mode }, якої в QVirt немає: вона приїде на NAT.
 import-note-bridge = Мережева карта { $card } у мості з пристроєм { $device }, але тут немає мосту з ним, до якого QEMU може підключитися: вона приїде на NAT.
+import-note-bridge-off = Мережева карта { $card } у VirtualBox у мості з пристроєм { $device }: вона приїде на NAT, як просили при імпорті.
 import-note-not-attached = Мережева карта { $card } ні до чого не підключена: вона приїде на NAT з витягнутим кабелем.
 import-note-nic-model = Мережева карта { $card } - { $model }, якої в QVirt немає: вона приїде як Intel e1000.
 import-note-cd-empty = Образу { $image } немає: привід приїде порожнім.

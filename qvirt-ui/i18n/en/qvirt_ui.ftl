@@ -298,6 +298,7 @@ import-note-controller = QVirt has no { $controller } controller: its disks go o
 import-note-ide-to-sata = The IDE disk of a UEFI machine goes on SATA.
 import-note-network-mode = Network card { $card } is on { $mode }, which QVirt has not: it comes on NAT.
 import-note-bridge = Network card { $card } is bridged to { $device }, but no bridge here that QEMU may join holds it: it comes on NAT.
+import-note-bridge-off = Network card { $card } is bridged to { $device } in VirtualBox: it comes on NAT, as the import asked.
 import-note-not-attached = Network card { $card } is attached to nothing: it comes on NAT with its cable out.
 import-note-nic-model = Network card { $card } is a { $model }, which QVirt has not: it comes as Intel e1000.
 import-note-cd-empty = The CD image { $image } is not there: the drive comes empty.

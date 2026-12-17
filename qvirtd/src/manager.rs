@@ -914,7 +914,7 @@ impl Manager {
 
     async fn inspect_import(&self, path: String) -> fdo::Result<vbox::ImportPlan> {
         let path = PathBuf::from(path);
-        let plan = read_vbox(&path)?;
+        let plan = read_vbox(&path, true)?;
         let mut info = plan.info();
         for (disk, source) in info.disks.iter_mut().zip(&plan.disks) {
             (disk.size, disk.used) = disk_sizes(&source.path, source.format).await;
@@ -929,7 +929,7 @@ impl Manager {
     #[allow(clippy::too_many_lines)] // one sequence: the plan, the checks, the disks, the machine
     async fn import_machine(&self, path: String, options: ImportOptions) -> fdo::Result<String> {
         let _creating = self.shared.creating.lock().await;
-        let plan = read_vbox(Path::new(&path))?;
+        let plan = read_vbox(Path::new(&path), options.bridges != Some(false))?;
         if let Some(allowed) = &options.sources {
             let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
             let allowed: Vec<PathBuf> = allowed.iter().map(|path| canonical(Path::new(path))).collect();
@@ -2270,7 +2270,9 @@ fn board_cards(board: Board, cards: &[Network]) -> fdo::Result<()> {
 }
 
 /// The plan of the VirtualBox machine whose settings file is `path`, an absolute path.
-fn read_vbox(path: &Path) -> fdo::Result<vbox::Plan> {
+/// The plan of the VirtualBox machine whose settings file is `path`; with `bridges` false its
+/// bridged cards come on NAT instead of joining the host's bridges.
+fn read_vbox(path: &Path, bridges: bool) -> fdo::Result<vbox::Plan> {
     // Far more than any machine's settings file.
     const MAX_SIZE: u64 = 16 << 20;
     if !path.is_absolute() || !path.is_file() {
@@ -2282,6 +2284,10 @@ fn read_vbox(path: &Path) -> fdo::Result<vbox::Plan> {
     let xml = std::fs::read_to_string(path).map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
     let dir = path.parent().unwrap_or(Path::new("/"));
     let mut plan = vbox::plan(&xml, dir).map_err(failed)?;
+    if !bridges {
+        vbox::drop_bridges(&mut plan);
+        return Ok(plan);
+    }
     // A card bridged to a device of the host joins the bridge that device is, or is a port of,
     // when the ACL file allows it; an ACL file this user cannot read is left to the helper.
     let bridges = crate::bridge::host_bridges();

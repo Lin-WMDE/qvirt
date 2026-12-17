@@ -64,6 +64,9 @@ pub const NOTE_NIC_MODEL: &str = "nic-model";
 /// A card bridged to a device of the host that is no bridge QEMU may join, nor a port of one:
 /// it comes on NAT. Detail: the card's number and the device.
 pub const NOTE_BRIDGE: &str = "bridge";
+/// A card bridged in VirtualBox comes on NAT because the importer asked so
+/// (`ImportOptions::bridges`). Detail: the card's number and VirtualBox's device.
+pub const NOTE_BRIDGE_OFF: &str = "bridge-off";
 /// A CD drive's image is not there, or a host drive: the drive comes empty. Detail: the image.
 pub const NOTE_CD_EMPTY: &str = "cd-empty";
 /// Floppy drives do not come along.
@@ -94,6 +97,10 @@ pub fn note_text(note: &ImportNote) -> String {
         NOTE_BRIDGE => {
             let (number, device) = detail.split_once(' ').unwrap_or((detail, ""));
             format!("card {number} is bridged to {device}, which is no bridge of this host that QEMU may join: it comes on NAT")
+        }
+        NOTE_BRIDGE_OFF => {
+            let (number, device) = detail.split_once(' ').unwrap_or((detail, ""));
+            format!("card {number} is bridged to {device} in VirtualBox: it comes on NAT, as the importer asked")
         }
         NOTE_NIC_MODEL => format!("card {detail} is of a model QVirt has not: it comes as Intel e1000"),
         NOTE_CD_EMPTY => format!("the CD drive's image {detail} is not there: the drive comes empty"),
@@ -351,6 +358,17 @@ fn internal_name(name: &str) -> String {
     let fixed: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
     let fixed = fixed.trim_start_matches('.').to_owned();
     if network::valid_name(&fixed) { fixed } else { "intnet".to_owned() }
+}
+
+/// Puts each bridged card of `plan` on NAT, with a note: the importer wants no bridge.
+pub fn drop_bridges(plan: &mut Plan) {
+    for (index, card) in plan.networks.iter_mut().enumerate() {
+        if card.mode == Mode::Bridge {
+            plan.notes.push(ImportNote { code: NOTE_BRIDGE_OFF.into(), detail: format!("{} {}", index + 1, card.bridge) });
+            card.mode = Mode::Nat;
+            card.bridge.clear();
+        }
+    }
 }
 
 /// Gives each bridged card of `plan` the bridge `bridge_for` finds for the host device VirtualBox
@@ -737,6 +755,10 @@ mod tests {
         super::resolve_bridges(&mut none, |_| None);
         assert_eq!((none.networks[2].mode, none.networks[2].bridge.as_str()), (Mode::Nat, ""));
         assert!(none.notes.contains(&super::ImportNote { code: super::NOTE_BRIDGE.into(), detail: "3 eth0".into() }));
+        let mut off = plan.clone();
+        super::drop_bridges(&mut off);
+        assert_eq!((off.networks[2].mode, off.networks[2].bridge.as_str(), off.networks[2].link), (Mode::Nat, "", plan.networks[2].link));
+        assert!(off.notes.contains(&super::ImportNote { code: super::NOTE_BRIDGE_OFF.into(), detail: "3 eth0".into() }));
         assert!(plan.notes.contains(&super::ImportNote { code: NOTE_NOT_ATTACHED.into(), detail: "4".into() }));
         assert_eq!(plan.sources(), [Path::new("/srv/data.vmdk"), Path::new("/home/u/VirtualBox VMs/Win 10/Win 10.vdi")]);
         let info = plan.info();

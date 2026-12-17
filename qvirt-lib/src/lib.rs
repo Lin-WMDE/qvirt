@@ -146,6 +146,9 @@ pub struct ImportOptions {
     /// The host address every port forward of the machine listens on, in place of
     /// VirtualBox's (an empty one there is every address); checked as a forward's address is.
     pub forward_addr: Option<String>,
+    /// False: every card VirtualBox bridges comes on NAT, its cable as it was, instead of joining
+    /// a bridge of the host (`vbox::NOTE_BRIDGE_OFF`). Missing is true.
+    pub bridges: Option<bool>,
 }
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
