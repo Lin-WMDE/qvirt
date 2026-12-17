@@ -33,6 +33,8 @@ pub(super) struct ImportWindow {
     content: gtk::Box,
     /// The refusal, over the buttons and out of the scroll, so that it is seen.
     error: gtk::Label,
+    /// Turns while the daemon imports, which takes long when it copies the disks.
+    spinner: gtk::Spinner,
     confirm: gtk::Button,
 }
 
@@ -90,7 +92,9 @@ impl App {
         let confirm = gtk::Button::builder().label(fl!("import-confirm")).css_classes(["suggested-action"]).build();
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
+        let spinner = gtk::Spinner::new();
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        buttons.append(&spinner);
         buttons.append(&spacer);
         buttons.append(&cancel);
         buttons.append(&confirm);
@@ -134,6 +138,7 @@ impl App {
             form: ImportForm::new(path, plan),
             content,
             error,
+            spinner,
             confirm,
         });
         self.rebuild_import();
@@ -213,12 +218,15 @@ impl App {
         }
         open.error.set_text(form.error.as_deref().unwrap_or_default());
         open.error.set_visible(form.error.is_some());
+        open.spinner.set_spinning(form.busy);
+        open.spinner.set_visible(form.busy);
     }
 
     /// `ImportMachine` with the fields: made, the dialog closes and the new machine is selected;
-    /// refused, the refusal stands in the dialog itself.
+    /// refused, the refusal stands in the dialog itself. The answer is for the dialog that asked:
+    /// closed meanwhile, or replaced by another file's, it is left alone.
     fn submit_import(self: &Rc<Self>) {
-        let (path, options) = {
+        let (window, path, options) = {
             let mut slot = self.import.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
             let Some(options) = open.form.options() else { return };
@@ -227,17 +235,18 @@ impl App {
             }
             open.form.busy = true;
             open.form.error = None;
-            (open.form.path.to_string_lossy().into_owned(), options)
+            (open.window.clone(), open.form.path.to_string_lossy().into_owned(), options)
         };
         let Some(manager) = self.model.borrow().manager.clone() else { return };
         self.rebuild_import();
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let imported = daemon::call(&manager, move |manager| async move { manager.import_machine(&path, options).await }).await;
+            let asking = app.import.borrow().as_ref().is_some_and(|open| open.window == window);
             match imported {
                 Ok(uuid) => {
-                    let window = app.import.borrow_mut().take().map(|open| open.window);
-                    if let Some(window) = window {
+                    if asking {
+                        app.import.borrow_mut().take();
                         window.close();
                     }
                     *app.select_after_list.borrow_mut() = Some(uuid);
@@ -245,13 +254,16 @@ impl App {
                 }
                 Err(error) => {
                     if error == qvirt_lib::OUTDATED {
-                        if let Some(open) = app.import.borrow_mut().as_mut() {
-                            open.form.busy = false;
-                        }
                         app.show_outdated(qvirt_ui::sections::Outdated::side());
-                    } else if let Some(open) = app.import.borrow_mut().as_mut() {
+                    }
+                    if !asking {
+                        return;
+                    }
+                    if let Some(open) = app.import.borrow_mut().as_mut() {
                         open.form.busy = false;
-                        open.form.error = Some(error);
+                        if error != qvirt_lib::OUTDATED {
+                            open.form.error = Some(error);
+                        }
                     }
                     app.rebuild_import();
                 }
