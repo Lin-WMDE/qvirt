@@ -14,7 +14,8 @@ use gtk::{gdk, glib, pango};
 use qvirt_lib::display::Display;
 use qvirt_lib::{State, describe};
 
-use super::{App, ICON, SPACE, SPACE_SMALL, Section, centered, machine_icon, padded};
+use super::{App, ICON, SPACE, SPACE_SMALL, Section, centered, icon_theme, machine_icon, padded};
+use qvirt_ui::desktop;
 use qvirt_ui::drives::{Drive, drives_after};
 use qvirt_ui::fl;
 
@@ -28,6 +29,8 @@ const ACTIVITY_INTERVAL: Duration = Duration::from_millis(250);
 /// The screen window's size and its least.
 const WINDOW_SIZE: (i32, i32) = (1024, 800);
 const WINDOW_MIN: (i32, i32) = (320, 240);
+/// What a button pinned from a screen window starts.
+const EXEC: &str = "qvirt-gtk";
 
 /// The screen of the selected machine.
 pub(super) enum Screen {
@@ -519,6 +522,8 @@ impl App {
         }
         let window = builder.build();
         window.set_size_request(WINDOW_MIN.0, WINDOW_MIN.1);
+        self.write_entry(&console.uuid);
+        set_app_id(&window, &console.uuid);
         self.wire_screen(&view, Target::Window(key));
 
         // Every key that reaches the window is the guest's.
@@ -641,6 +646,33 @@ impl App {
         machine_icon(icon).unwrap_or_else(|| ICON.to_owned())
     }
 
+    /// The desktop entry of the machine `uuid`, before its screen window opens: a task bar under
+    /// Wayland finds the window's name and icon there by its app id. The icon is the system
+    /// theme's, else `computer`, as the task bar does not see the window's own.
+    fn write_entry(&self, uuid: &str) {
+        let Some(dir) = desktop::applications_dir() else { return };
+        let (name, icon) = {
+            let model = self.model.borrow();
+            let Some(machine) = model.machines.iter().find(|machine| machine.uuid == uuid) else { return };
+            (machine.name.clone(), machine.icon.clone())
+        };
+        let themed = !icon.is_empty() && icon_theme().is_some_and(|theme| theme.has_icon(&icon));
+        let icon = if themed { icon.as_str() } else { qvirt_lib::icons::FALLBACK };
+        if let Err(error) = desktop::write(&dir, uuid, &name, icon, EXEC) {
+            tracing::warn!("no desktop entry for machine {uuid} in {}: {error}", dir.display());
+        }
+    }
+
+    /// Removes the desktop entries of machines the list no longer has, deleted here or elsewhere.
+    pub(super) fn prune_entries(&self) {
+        let Some(dir) = desktop::applications_dir() else { return };
+        let model = self.model.borrow();
+        let known: Vec<&str> = model.machines.iter().map(|machine| machine.uuid.as_str()).collect();
+        if let Err(error) = desktop::prune(&dir, &known) {
+            tracing::warn!("the machines' desktop entries in {} not pruned: {error}", dir.display());
+        }
+    }
+
     /// The screen windows' icons after the machines' settings.
     pub(super) fn follow_window_icons(&self) {
         for window in self.windows.borrow().iter() {
@@ -756,4 +788,15 @@ impl App {
             fl!("screen-hint-click")
         });
     }
+}
+
+/// The window's own app id under Wayland, the machine's, by which the task bar finds its desktop
+/// entry; under X11 the window's own icon stands for it.
+fn set_app_id(window: &gtk::ApplicationWindow, uuid: &str) {
+    let app_id = desktop::machine_app_id(uuid);
+    window.connect_realize(move |window| {
+        if let Some(toplevel) = window.surface().and_then(|surface| surface.downcast::<gdk_wayland::WaylandToplevel>().ok()) {
+            toplevel.set_application_id(&app_id);
+        }
+    });
 }

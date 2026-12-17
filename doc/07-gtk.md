@@ -26,6 +26,7 @@ types, the group order, the display client and the key tables.
 | Application id | `fun.wmde.QVirt.Gtk` (`APP_ID` in `frontends/gtk/src/window.rs`): the GTK application's name on the session bus, the Wayland app id, the X11 window class (the program name is set to it) and the desktop entry's name. Not the WMDE window's `fun.wmde.QVirt`: an application holds its id on the bus, and both windows may be installed. A second `qvirt-gtk` brings the open window forward |
 | Icon | `fun.wmde.QVirt` (`ICON`), of the package `qvirt` |
 | Desktop entry | `frontends/gtk/res/fun.wmde.QVirt.Gtk.desktop`, installed to `/usr/share/applications/`. It is no WMDE application: no `WMDE;` in `Keywords` |
+| A screen window | a program of its own on the task bar, as in VirtualBox: the machine's icon. Under X11 the window's own icon (`_NET_WM_ICON`, `gtk::Window::set_icon_name`), the machine's or `computer`; under Wayland the app id `fun.wmde.QVirt.Machine.m<uuid>` (`qvirt_ui::desktop::machine_app_id`, set through `gdk4-wayland`) and a hidden desktop entry by that id in `~/.local/share/applications` with the machine's name and its icon of the system theme, else `computer` (`qvirt_ui::desktop::write`, before the window opens, `Exec=qvirt-gtk`). The entries of machines no longer listed go after every reading of the list (`prune`) |
 | Icons | its own, in the program: `frontends/gtk/res/icons`, one SVG per icon name, from the Qogir icon theme as the WMDE desktop carries it (GPL-3.0; source and list in that folder's `README.md`). `build.rs` compiles them into a `GResource` under `/fun/wmde/QVirt/Gtk/icons` as `qvirt-<name>`, which no theme has, and `icons::name` maps a name the window draws by to that. So the window looks the same on every theme and as the WMDE window, whose theme has those icons; GTK recolours the symbolic ones in the theme's text colour |
 | Strings | `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl` through `qvirt_ui::fl!`; `frontends/gtk/i18n.toml` names those files and the domain `qvirt_ui`, so that the ids are checked when the macro expands here |
 
@@ -34,7 +35,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/main.rs` | log, interface language, program name, the GTK application |
 | `frontends/gtk/src/window.rs` | `App` and its `Model`: the main window, the list, the strip, the tabs, the Log section, the dialogs, the calls on a machine, the icon fallbacks (`machine_image`, `tool`, `line_tool`) |
 | `frontends/gtk/src/window/overview.rs` | the Overview: details, lists, the ISO buttons, the screen in small, the load (`Monitor`), the guest agent (`Guest`), the drivers image, the file chooser |
-| `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab |
+| `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab, a screen window's icon, app id and desktop entry |
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
@@ -136,8 +137,9 @@ than 1 MiB/s. Heights are whole pixels, kept inside the graph.
 `just build-gtk`, `just check-gtk` (clippy, `-W clippy::pedantic`), `just test-gtk` (the frame's
 fit, the key code, the graph's scale and points, that every icon it draws is its own) and `just install-gtk`;
 [04-build-and-verify.md](04-build-and-verify.md) has the recipes and the package. The window builds
-with GTK 4's development files, which Arch's `gtk4` carries, and `glib-compile-resources` of
-`glib2` for its icons; it needs no libcosmic. What both
+with GTK 4's development files, which Arch's `gtk4` carries (its Wayland part too, for the
+crate `gdk4-wayland` of the same gtk4-rs), and `glib-compile-resources` of `glib2` for its icons;
+it needs no libcosmic. What both
 windows share is tested with the core (`qvirt-ui`).
 
 On the VM the steps of the window in [04-build-and-verify.md](04-build-and-verify.md) hold for

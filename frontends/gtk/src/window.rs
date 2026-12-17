@@ -381,6 +381,7 @@ impl App {
         }
         self.close_stopped_windows();
         self.follow_window_icons();
+        self.prune_entries();
     }
 
     /// The list anew from the model, the machine `selected` selected.
