@@ -119,7 +119,17 @@ fn read_ovf(path: &Path) -> Result<Import, String> {
     let xml = text_of(path)?;
     let dir = path.parent().unwrap_or(Path::new("/"));
     let manifest = path.with_extension("mf");
-    let sums = if manifest.is_file() { ova::manifest(&text_of(&manifest)?)? } else { Vec::new() };
+    let sums = if manifest.is_file() {
+        // The manifest is read before the caller sees what the import reads: a link out of the
+        // descriptor's directory is not followed.
+        let home = |path: &Path| path.canonicalize().ok().and_then(|path| path.parent().map(Path::to_path_buf));
+        if home(&manifest).is_none() || home(&manifest) != home(path) {
+            return Err(format!("{} leads out of the appliance's directory: it is not read", manifest.display()));
+        }
+        ova::manifest(&text_of(&manifest)?)?
+    } else {
+        Vec::new()
+    };
     // A file of the appliance is beside its descriptor or under it: not a URL, nor anywhere else
     // on the host.
     let mut plan = ovf::plan(&xml, |href| {
@@ -299,6 +309,17 @@ mod tests {
         // A file anywhere else on the host is none of the appliance's.
         std::fs::write(dir.join("up.ovf"), descriptor("../etc/passwd")).unwrap();
         assert!(read(&dir.join("up.ovf")).err().unwrap().contains("has no file"));
+        // Nor is a manifest that leads out of its directory, nor is a line of it quoted.
+        let outside = std::env::temp_dir().join(format!("qvirt-appliance-secret-{}", std::process::id()));
+        std::fs::write(&outside, "secret token\n").unwrap();
+        std::fs::remove_file(dir.join("t.mf")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("t.mf")).unwrap();
+        let refused = read(&dir.join("t.ovf")).err().unwrap();
+        assert!(refused.contains("leads out of the appliance's directory") && !refused.contains("secret"), "{refused}");
+        std::fs::remove_file(dir.join("t.mf")).unwrap();
+        std::fs::write(dir.join("t.mf"), "secret token\n").unwrap();
+        assert_eq!(read(&dir.join("t.ovf")).err().unwrap(), "line 1 of the manifest is no sum");
+        std::fs::remove_file(&outside).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

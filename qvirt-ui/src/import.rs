@@ -173,7 +173,9 @@ impl ImportForm {
         }
         for (index, card) in plan.networks.iter().enumerate() {
             let label = if several(plan.networks.len()) { fl!("field-network-n", number = (index + 1).to_string()) } else { fl!("field-network") };
-            lines.extend(text::network_lines(card, label, false));
+            // A card of an appliance may bring no address: the machine gives it one.
+            let mac = fl!("field-mac");
+            lines.extend(text::network_lines(card, label, false).into_iter().filter(|(name, value)| *name != mac || !value.is_empty()));
         }
         lines
     }

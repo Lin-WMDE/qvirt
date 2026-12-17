@@ -146,6 +146,23 @@ impl Policy {
         Ok(file)
     }
 
+    /// The file `import_machine` imports, checked as [`Self::host_file`], and for an `.ovf` the
+    /// manifest beside it (`.mf`) when there is one: the daemon reads that with the descriptor,
+    /// before the plan's `sources` are there to check, and its refusal quotes a line of it.
+    ///
+    /// # Errors
+    ///
+    /// The file, or the manifest beside an `.ovf`, is no file this server gives.
+    pub fn import_file(&self, path: &str) -> Result<PathBuf, String> {
+        let file = self.host_file(path)?;
+        let manifest = file.with_extension("mf");
+        if file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("ovf")) && manifest.is_file() {
+            self.host_file(&manifest.to_string_lossy())
+                .map_err(|error| format!("the appliance's manifest must be a file this server gives: {error}"))?;
+        }
+        Ok(file)
+    }
+
     /// The files of the host a VirtualBox machine's import reads, each checked as
     /// [`Self::host_file`]: their canonical paths, for the daemon to hold the import to.
     ///
@@ -320,6 +337,36 @@ mod tests {
                 text(root.0.join("secret"))
             )
         );
+    }
+
+    #[test]
+    fn an_ovf_s_manifest_comes_from_the_allowed_directories() {
+        let root = Scratch::new("manifest");
+        let allowed = root.0.join("appliances");
+        std::fs::create_dir_all(&allowed).unwrap();
+        for name in ["a.ovf", "a.mf", "b.ovf", "c.ovf", "d.ova", "E.OVF"] {
+            std::fs::write(allowed.join(name), b"text").unwrap();
+        }
+        std::fs::write(root.0.join("secret"), b"key").unwrap();
+        for name in ["b.mf", "d.mf", "E.mf"] {
+            std::os::unix::fs::symlink(root.0.join("secret"), allowed.join(name)).unwrap();
+        }
+        let text = |name: &str| allowed.join(name).to_string_lossy().into_owned();
+        let policy = Policy { manage: true, allow_dirs: vec![allowed.clone()], ..Policy::default() };
+
+        // A manifest inside, none, and one an .ova has beside it, which the daemon does not read.
+        assert_eq!(policy.import_file(&text("a.ovf")), Ok(allowed.join("a.ovf")));
+        assert_eq!(policy.import_file(&text("c.ovf")), Ok(allowed.join("c.ovf")));
+        assert_eq!(policy.import_file(&text("d.ova")), Ok(allowed.join("d.ova")));
+        // A manifest that is a link out, named as the link is, not as the file it leads to.
+        assert_eq!(
+            policy.import_file(&text("b.ovf")).unwrap_err(),
+            format!(
+                "the appliance's manifest must be a file this server gives: {} is no file in the directories this server takes files from (--allow-dir)",
+                text("b.mf")
+            )
+        );
+        assert!(policy.import_file(&text("E.OVF")).is_err());
     }
 
     fn card(mode: &str, forwards: &[(&str, u16)]) -> NetworkInfo {

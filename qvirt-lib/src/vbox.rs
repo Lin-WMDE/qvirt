@@ -240,7 +240,20 @@ impl Plan {
                 })
                 .collect(),
             cds: self.cds.iter().map(|cd| cd.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()).collect(),
-            networks: self.networks.iter().enumerate().map(|(index, card)| NetworkInfo::of(card, "", index, hardware.nic, String::new())).collect(),
+            networks: self
+                .networks
+                .iter()
+                .enumerate()
+                .map(|(index, card)| {
+                    let mut info = NetworkInfo::of(card, "", index, hardware.nic, String::new());
+                    // A card that brings no address gets the machine's own, which its uuid
+                    // makes: none yet.
+                    if card.mac.is_empty() {
+                        info.mac.clear();
+                    }
+                    info
+                })
+                .collect(),
             sources: self.sources().iter().map(|path| path.to_string_lossy().into_owned()).collect(),
             notes: self.notes.clone(),
         }
