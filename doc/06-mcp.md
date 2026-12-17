@@ -126,6 +126,11 @@ What comes from inside a guest - output, file contents, what its agent reports -
 - **Tunnels are not made or changed.** A card of mode `tunnel` passes only when the machine has a
   tunnel with the same `tunnel_port` and `tunnel_remote`: a tunnel listens on every address of the
   host.
+- **Bridges are not made or changed.** A card of mode `bridge` passes only when the machine has a
+  bridged card on the same `bridge`: it puts the machine in the host's network, as another
+  computer there. Its cable and its model stay the assistant's to change, and so does a mode that
+  takes it off the bridge. `import_machine` refuses a plan with a bridged card, `dry_run` too:
+  such a machine is imported in QVirt itself.
 - **`--group`** (`Policy::sees`, `group_for`). `list_machines` and every lookup see only the group;
   `create_machine` and `import_machine` put the machine into it, a `group` that is another one is
   refused; `update_machine` refuses a `group` that is another one.
@@ -133,7 +138,8 @@ What comes from inside a guest - output, file contents, what its agent reports -
 `update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib`, `sync_time`,
 `agent_shutdown` as they are;
 `networks` replaces every card (`Card::to_info`), and what `Card` lacks - the recording and the
-boot place - is that of the card in the same place before. `boot_order` is device names or
+boot place - is that of the card in the same place before; a bridged card's `bridge` comes in
+`Card`, as `machine_info` gives it. `boot_order` is device names or
 `["default"]` (`shape::boot_order`, `None` for the default); `boot::set_order` puts it on the
 devices, and `disks`, `cds` and `networks` go together, so a boot order needs a stopped machine.
 `insert_iso` and `eject_iso` change the image of drive `drive` (1 when left out) in the list of
@@ -185,7 +191,8 @@ makes files and links in a temporary directory.
 | `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir`; `host_files` gives the canonical paths, or names the one file outside |
 | `forwards_listen_on_the_host_alone` | `qvirt-mcp/src/policy.rs` | a new forward on `127.0.0.1`; the user's forward on another address stays on any card; a new one there is refused |
 | `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
-| `a_card_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | `Card::of` and `to_info` give the card back, the recording and the boot place from the card before; a new card has neither |
+| `a_bridge_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a bridged card the machine has stays on any place, with its cable and model changed; a new one and one on another bridge are refused |
+| `a_card_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | `Card::of` and `to_info` give the card back, the recording and the boot place from the card before; a new card has neither; a bridged card's bridge is its own |
 | `a_forward_without_an_address_listens_on_the_host_alone` | `qvirt-mcp/src/shape.rs` | the defaults `tcp`, `127.0.0.1` and a plugged cable; an unknown key is refused |
 | `boot_orders_name_devices` | `qvirt-mcp/src/shape.rs` | names in order, `["default"]` alone is `None`, an unknown name and `default` among others are refused |
 | `the_boot_order_reads_from_the_places` | `qvirt-mcp/src/shape.rs` | `Places::order` sorts by place |
