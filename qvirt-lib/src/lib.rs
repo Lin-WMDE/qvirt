@@ -142,6 +142,9 @@ pub struct ImportOptions {
     /// refused when it would read another (`ImportPlan::sources`), as when the settings file
     /// changed since it was inspected.
     pub sources: Option<Vec<String>>,
+    /// The host address every port forward of the machine listens on, in place of
+    /// VirtualBox's (an empty one there is every address); checked as a forward's address is.
+    pub forward_addr: Option<String>,
 }
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the

@@ -1291,7 +1291,7 @@ mod tests {
         assert_eq!((path, dry_run), (std::path::PathBuf::from("/vms/Win/Win.vbox"), true));
         assert_eq!(
             *options,
-            qvirt_lib::ImportOptions { name: Some("win".into()), group: Some("Lab".into()), link: Some(true), sources: None }
+            qvirt_lib::ImportOptions { name: Some("win".into()), group: Some("Lab".into()), link: Some(true), sources: None, forward_addr: None }
         );
         assert!(parse(words("import")).is_err());
         assert!(parse(words("import a.vbox --copy")).is_err());

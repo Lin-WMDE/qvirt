@@ -48,6 +48,7 @@ impl ImportForm {
             group: Some(self.group.clone()),
             link: Some(self.link),
             sources: Some(self.plan.sources.clone()),
+            forward_addr: None,
         })
     }
 

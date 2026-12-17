@@ -1012,7 +1012,13 @@ impl Manager {
             .collect();
         let cds: Vec<Cd> = plan.cds.iter().map(|iso| Cd { iso: iso.clone(), drivers: false, boot: 0 }).collect();
         storage::check(&hardware, &disks, &cds).map_err(failed)?;
-        network::check_cards(&plan.networks, &uuid).map_err(failed)?;
+        let mut networks = plan.networks.clone();
+        if let Some(addr) = options.forward_addr.as_deref().map(str::trim) {
+            for forward in networks.iter_mut().flat_map(|card| card.forwards.iter_mut()) {
+                addr.clone_into(&mut forward.host_addr);
+            }
+        }
+        network::check_cards(&networks, &uuid).map_err(failed)?;
         let machine = Machine {
             name,
             group,
@@ -1027,7 +1033,7 @@ impl Manager {
             cds,
             hardware,
             agent: qvirt_lib::agent::AgentUse::default(),
-            networks: plan.networks.clone(),
+            networks,
             firmware: uefi.as_ref().map(|uefi| Firmware { code: uefi.code.clone(), code_format: uefi.code_format.clone() }),
         };
         std::fs::create_dir_all(&dir).map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;

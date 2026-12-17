@@ -205,7 +205,7 @@ for a person.
 | `MachineStorage` | `uuid s` | `(a(sssbttby)a(sby))` | machine disks and CD drives in any state in order, the `storage::Storage` structure: one `DiskInfo` per disk (`DiskInfo::of`) and one `CdInfo` per drive, see below; sizes - `disk_sizes` of each image |
 | `CreateMachine` | `name s`, `os s`, `options a{sv}` | `s` | creates a machine from the template `os`, returns its uuid; `options` is the `CreateOptions` structure, see below |
 | `InspectImport` | `path s` | `ImportPlan` | what importing the VirtualBox machine of the settings file `path` (`.vbox`, absolute) makes: name, group, template, numbers, hardware, disks with their sizes, CD drives, cards, `sources` (every file of the host the import reads) and `notes` (`code`, `detail`) on what does not come along ([02-architecture.md](02-architecture.md)) |
-| `ImportMachine` | `path s`, `options a{sv}` | `s` | imports that machine and returns the new uuid; `options` is `ImportOptions`: `name s`, `group s`, `link b` (VirtualBox's disks used where they are, no copy), `sources as` (the files the caller allows) |
+| `ImportMachine` | `path s`, `options a{sv}` | `s` | imports that machine and returns the new uuid; `options` is `ImportOptions`: `name s`, `group s`, `link b` (VirtualBox's disks used where they are, no copy), `sources as` (the files the caller allows), `forward_addr s` (the address every forward listens on) |
 | `UpdateMachine` | `uuid s`, `changes a{sv}` | - | changes a machine; what the machine accepts depends on its state; the `MachineChanges` structure, see below |
 | `SetGroup` | `uuid s`, `group s` | - | moves a machine to a group, an empty name - out of the group; a running one too. The same group - nothing is written, no signal |
 | `Log` | `uuid s`, `lines u` | `as` | the last `lines` lines of the machine unit log, one line per element, an empty log - an empty list; `lines` is clamped to 1-10000 |
@@ -262,7 +262,8 @@ drive.
 `ImportOptions` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys optional, an unknown
 one refused: `name` (VirtualBox's when missing, numbered while taken), `group` (VirtualBox's first
 group when missing), `link` (no copy: QVirt and VirtualBox share the disks), `sources` (the import
-is refused when it would read another file).
+is refused when it would read another file), `forward_addr` (the host address every port forward
+listens on, in place of VirtualBox's; a bad one refused as `UpdateMachine` refuses it).
 
 `MachineChanges` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys are optional: a key
 that is absent leaves the value as it is; an unknown key is rejected (`deny_unknown_fields`).
