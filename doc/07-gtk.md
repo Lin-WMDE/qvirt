@@ -77,7 +77,8 @@ is a Tokio runtime of two threads (`qvirt-bus`); `daemon::run` spawns a future o
 awaits the result on the GTK loop (`glib::spawn_future_local`). `daemon::call` is one call to the
 daemon with its refusal through `describe`. `daemon::changes` subscribes on a connection of its own
 to `StateChanged`, `MachinesChanged`, `DriversChanged` and `ImportProgress` and gives one `Change` per signal through a
-`tokio::sync::mpsc` channel: the window lists the machines again, or reads the drivers image.
+`tokio::sync::mpsc` channel: the window lists the machines again, reads the drivers image, or
+moves the import dialog's bar.
 
 The window's state is `App` behind an `Rc` on the main thread. The widgets' closures hold it
 weakly; the window's `close-request` handler holds it strongly, so it lives as long as the window,
