@@ -31,7 +31,7 @@ major version `rmcp` takes; screenshots and files that are not text go out in ba
 | none | the tools of the first level only |
 | `--guest` | adds the tools that work inside the guests |
 | `--manage` | adds the tools that create, change and delete machines |
-| `--allow-dir DIR` | with `--manage` only: a directory whose files a machine may get - ISO images, system images, a VirtualBox machine to import with its disks; may be given more than once. Without it no tool takes a file of the host |
+| `--allow-dir DIR` | with `--manage` only: a directory whose files a machine may get - ISO images, system images, a VirtualBox machine or an appliance to import with its disks; may be given more than once. Without it no tool takes a file of the host |
 | `--group GROUP` | the assistant sees and touches only the machines of this group and creates machines in it; `""` is the machines of no group |
 | `-h`, `--help` | the help, `USAGE` |
 | `-V`, `--version` | `qvirt-mcp <version>` |
@@ -113,8 +113,9 @@ What comes from inside a guest - output, file contents, what its agent reports -
 ## What the server checks
 
 - **Files of the host only from `--allow-dir`** (`Policy::host_file`: `iso` and `image` of
-  `create_machine`, `iso` of `insert_iso`, `path` of `import_machine` and, through
-  `Policy::host_files`, every file of the plan's `sources`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
+  `create_machine`, `iso` of `insert_iso`, `path` of `import_machine` and the manifest beside an
+  `.ovf` through `Policy::import_file`, every file of the plan's `sources` through
+  `Policy::host_files`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
   and must be a regular file inside one of the directories, compared by whole components
   (`Path::starts_with`: `/a/bc` is not in `/a/b`). The daemon gets the canonical path. A file that is
   not there is refused in the same words as one outside: the answer does not tell which files of the
@@ -153,12 +154,18 @@ devices, and `disks`, `cds` and `networks` go together, so a boot order needs a 
 `image`, a system image `.img` or `.img.xz`, goes to `CreateOptions::image`: the daemon makes the
 first disk of it.
 
-`import_machine` checks the settings file, asks `InspectImport` for the plan and checks every file
-of its `sources` - the disks and the CD images - before anything is made; one outside
-`--allow-dir` refuses the import, also with `dry_run`. The canonical paths go as
-`ImportOptions::sources`: the daemon reads the settings file again and refuses an import that would
-read another file, as when the file changed between the two calls. `link` goes as it is, false
-when left out: the disks are copied into qcow2. The call lasts as long as the copying; a client
+`import_machine` takes a VirtualBox machine's settings file (`.vbox`) or an appliance (`.ova`, or
+`.ovf` with its files beside it; `ova::is_appliance`). It checks the file and, beside an `.ovf`,
+its manifest (`.mf`) when there is one: the daemon reads that with the descriptor, before the plan
+is there to check, and its refusal quotes a line of it, so a manifest that is a link to a file
+outside would show that file. Then it asks `InspectImport` for the plan and checks every file of
+its `sources` - the disks, or the archive they are in, and the CD images - before anything is made;
+one outside `--allow-dir` refuses the import, also with `dry_run`. The canonical paths go as
+`ImportOptions::sources`: the daemon reads the file again and refuses an import that would read
+another file, as when the file changed between the two calls. `link` goes as it is, false when
+left out: the disks are copied into qcow2. An appliance with `link` is refused before the daemon is
+asked: its disks are always copied, after the daemon checks the manifest's sums; its signature is
+not checked, and a note says so. The call lasts as long as the copying; a client
 that stops waiting cancels its request, not the import, and the machine shows in `list_machines`
 when the daemon is done.
 
@@ -190,6 +197,7 @@ makes files and links in a temporary directory.
 | `bad_options_are_refused` | `qvirt-mcp/src/policy.rs` | an unknown option, no value, `--group` twice, a control character, a missing `--allow-dir`, `--allow-dir` without `--manage` |
 | `a_group_holds_the_assistant` | `qvirt-mcp/src/policy.rs` | `sees` and `group_for` without a group, with one, with `""` |
 | `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir`; `host_files` gives the canonical paths, or names the one file outside |
+| `an_ovf_s_manifest_comes_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | `import_file` takes an `.ovf` with its manifest inside, an `.ovf` without one, and an `.ova` beside a manifest that is a link out (the daemon does not read it); refused: an `.ovf`, also `.OVF`, whose manifest is a link out, named as the link |
 | `forwards_listen_on_the_host_alone` | `qvirt-mcp/src/policy.rs` | a new forward on `127.0.0.1`; the user's forward on another address stays on any card; a new one there is refused |
 | `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
 | `a_bridge_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a bridged card the machine has stays on any place, with its cable and model changed; a new one and one on another bridge are refused |

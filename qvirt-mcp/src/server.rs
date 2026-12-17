@@ -200,15 +200,16 @@ pub struct CreateArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportArgs {
-    /// The VirtualBox machine's settings file, `.vbox`: an absolute path in a directory this
-    /// server takes files from.
+    /// The file to import: a VirtualBox machine's settings file (`.vbox`) or an appliance
+    /// (`.ova`, or `.ovf` with its files beside it); an absolute path in a directory this server
+    /// takes files from.
     path: String,
-    /// The new machine's name; left out, VirtualBox's, numbered while it is taken.
+    /// The new machine's name; left out, the one the file gives, numbered while it is taken.
     name: Option<String>,
-    /// The group; left out, VirtualBox's first group (or the group this server keeps to).
+    /// The group; left out, the file's first group (or the group this server keeps to).
     group: Option<String>,
     /// Run on VirtualBox's own disks instead of copies: no copying, and QVirt and VirtualBox
-    /// must then never run the machine both.
+    /// must then never run the machine both. Only of a `.vbox`: an appliance's disks are copied.
     #[serde(default)]
     link: bool,
     /// Only tell what the import would make and what does not come along; import nothing.
@@ -513,7 +514,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Makes a machine of a VirtualBox machine, from its settings file (.vbox); it is stopped, start boots it. The settings file, the disks and the CD images it names must be files in a directory this server takes files from. The disks are copied into qcow2, which can take minutes, and VirtualBox's stay as they are; with link the machine runs on VirtualBox's own disks instead, and QVirt and VirtualBox must never run it both. Its forwards listen on 127.0.0.1, and a card VirtualBox bridges into the host's network comes on NAT. dry_run tells what the import would make and what does not come along (snapshots, a saved state, the UEFI variables, shared folders, ...) and imports nothing. A client that stops waiting does not stop the import: the machine shows in list_machines when it is done.",
+        description = "Makes a machine of a VirtualBox machine, from its settings file (.vbox), or of an appliance (.ova, or .ovf with its files beside it); it is stopped, start boots it. The file, the disks and the CD images it names must be files in a directory this server takes files from. The disks are copied into qcow2, which can take minutes, and the originals stay as they are; an appliance's sums are checked first, its signature is not. With link a .vbox machine runs on VirtualBox's own disks instead, and QVirt and VirtualBox must never run it both. Its forwards listen on 127.0.0.1, and a card bridged into the host's network comes on NAT. dry_run tells what the import would make and what does not come along (snapshots, a saved state, the UEFI variables, shared folders, ...) and imports nothing. A client that stops waiting does not stop the import: the machine shows in list_machines when it is done.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn import_machine(&self, Parameters(args): Parameters<ImportArgs>) -> Answer {
@@ -693,7 +694,11 @@ impl Server {
     }
 
     async fn import(&self, args: ImportArgs) -> Result<String, String> {
-        let settings = self.policy.host_file(&args.path)?.to_string_lossy().into_owned();
+        let settings = self.policy.import_file(&args.path)?.to_string_lossy().into_owned();
+        let appliance = qvirt_lib::ova::is_appliance(Path::new(&settings));
+        if appliance && args.link {
+            return Err("link runs a VirtualBox machine on its own disks; an appliance's disks are copied: import it without link".into());
+        }
         let plan = self.manager.inspect_import(&settings).await.map_err(call)?;
         let sources = self.policy.host_files(&plan.sources)?;
         let group = self.policy.group_for(args.group.as_deref())?;
@@ -720,6 +725,8 @@ impl Server {
         let mut text = format!("{name} imported as {uuid} from {settings}; it is stopped. ");
         text.push_str(if args.link {
             "It runs on VirtualBox's own disks: never run it in VirtualBox and QVirt both."
+        } else if appliance {
+            "Its disks are copies; the appliance stays as it was."
         } else {
             "Its disks are copies; VirtualBox's stay as they were."
         });
