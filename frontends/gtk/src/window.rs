@@ -28,7 +28,7 @@ use qvirt_ui::fl;
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::text;
 
-use crate::daemon;
+use crate::{daemon, icons};
 use form::FormSlot;
 use hardware::HardwarePage;
 use import::ImportWindow;
@@ -745,8 +745,9 @@ fn drawable(theme: Option<&gtk::IconTheme>, name: &str) -> bool {
 /// icon.
 fn action(icon: &str, name: &str) -> (gtk::Button, gtk::Label) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-    if drawable(icon_theme().as_ref(), icon) {
-        content.append(&gtk::Image::from_icon_name(icon));
+    let icon = icons::name(icon);
+    if drawable(icon_theme().as_ref(), &icon) {
+        content.append(&gtk::Image::from_icon_name(&icon));
     }
     let label = gtk::Label::new(Some(name));
     content.append(&label);
@@ -758,8 +759,9 @@ fn action(icon: &str, name: &str) -> (gtk::Button, gtk::Label) {
 /// the theme lacks it, so that the button is never blank.
 fn tool(icon: &str, name: &str) -> gtk::Button {
     let button = gtk::Button::builder().tooltip_text(name).css_classes(["flat"]).build();
-    if drawable(icon_theme().as_ref(), icon) {
-        button.set_icon_name(icon);
+    let icon = icons::name(icon);
+    if drawable(icon_theme().as_ref(), &icon) {
+        button.set_icon_name(&icon);
     } else {
         button.set_label(name);
     }
@@ -876,11 +878,15 @@ fn group_row(name: &str) -> gtk::ListBoxRow {
         .build()
 }
 
-/// The theme icon a machine is drawn with: its own, else the first of `FALLBACK_ICONS` the theme
-/// has.
-fn machine_icon(icon: &str) -> Option<&str> {
+/// The icon a machine is drawn with: its own, else the first of `FALLBACK_ICONS` there is.
+fn machine_icon(icon: &str) -> Option<String> {
     let theme = icon_theme();
-    std::iter::once(icon).chain(FALLBACK_ICONS).find(|icon| !icon.is_empty() && drawable(theme.as_ref(), icon))
+    std::iter::once(icon)
+        .chain(FALLBACK_ICONS)
+        .filter(|icon| !icon.is_empty())
+        .map(icons::name)
+        .find(|icon| drawable(theme.as_ref(), icon))
+        .map(std::borrow::Cow::into_owned)
 }
 
 /// A machine's icon of `size`; with none the place stays empty rather than show GTK's missing
@@ -888,7 +894,7 @@ fn machine_icon(icon: &str) -> Option<&str> {
 fn machine_image(icon: &str, size: i32) -> gtk::Image {
     let image = gtk::Image::builder().pixel_size(size).build();
     if let Some(icon) = machine_icon(icon) {
-        image.set_icon_name(Some(icon));
+        image.set_icon_name(Some(&icon));
     }
     image
 }
@@ -897,8 +903,9 @@ fn machine_image(icon: &str, size: i32) -> gtk::Image {
 /// than GTK's missing image.
 pub(crate) fn theme_image(icon: &str, size: i32) -> gtk::Image {
     let image = gtk::Image::builder().pixel_size(size).build();
-    if drawable(icon_theme().as_ref(), icon) {
-        image.set_icon_name(Some(icon));
+    let icon = icons::name(icon);
+    if drawable(icon_theme().as_ref(), &icon) {
+        image.set_icon_name(Some(&icon));
     }
     image
 }
@@ -936,11 +943,12 @@ fn machine_row(machine: &MachineInfo) -> gtk::ListBoxRow {
 }
 
 /// The window's own style: a busy drive's light and the load graphs in the theme's selection
-/// colour, which every GTK theme names.
+/// colour, which every GTK theme names; and the window's own icons.
 fn load_style() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
+    icons::add_to_theme(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_data(&format!(
         ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }}",

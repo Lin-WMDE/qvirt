@@ -26,6 +26,7 @@ types, the group order, the display client and the key tables.
 | Application id | `fun.wmde.QVirt.Gtk` (`APP_ID` in `frontends/gtk/src/window.rs`): the GTK application's name on the session bus, the Wayland app id, the X11 window class (the program name is set to it) and the desktop entry's name. Not the WMDE window's `fun.wmde.QVirt`: an application holds its id on the bus, and both windows may be installed. A second `qvirt-gtk` brings the open window forward |
 | Icon | `fun.wmde.QVirt` (`ICON`), of the package `qvirt` |
 | Desktop entry | `frontends/gtk/res/fun.wmde.QVirt.Gtk.desktop`, installed to `/usr/share/applications/`. It is no WMDE application: no `WMDE;` in `Keywords` |
+| Icons | its own, in the program: `frontends/gtk/res/icons`, one SVG per icon name, from the Qogir icon theme as the WMDE desktop carries it (GPL-3.0; source and list in that folder's `README.md`). `build.rs` compiles them into a `GResource` under `/fun/wmde/QVirt/Gtk/icons` as `qvirt-<name>`, which no theme has, and `icons::name` maps a name the window draws by to that. So the window looks the same on every theme and as the WMDE window, whose theme has those icons; GTK recolours the symbolic ones in the theme's text colour |
 | Strings | `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl` through `qvirt_ui::fl!`; `frontends/gtk/i18n.toml` names those files and the domain `qvirt_ui`, so that the ids are checked when the macro expands here |
 
 | Module | Contents |
@@ -42,6 +43,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `DriveLights` |
 | `frontends/gtk/src/graph.rs` | the load graph |
 | `frontends/gtk/src/daemon.rs` | the bus runtime: `run`, `call`, `connect`, `changes` |
+| `frontends/gtk/src/icons.rs`, `frontends/gtk/build.rs` | the window's own icons: the resource, the list of names `BUNDLED`, `icons::name` |
 
 ## How GTK draws it
 
@@ -59,7 +61,7 @@ types, the group order, the display client and the key tables.
 | a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, its content the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240 |
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
-| an icon the theme lacks drawn empty | no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): `power-off`, `discard-state` and a line's button show their name in place of the icon, the other strip buttons their name alone; a machine's icon falls back to `computer`, then `computer-symbolic`, then none; a device's icon and a drive's light the theme lacks stay empty (`theme_image`) |
+| the icons of the WMDE theme | the same icons, the window's own (`icons`); a name it carries none for, such as a machine's icon of another set, goes to the theme, and there no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): a button without its icon shows its name, a machine's icon falls back to `computer`, a device's icon or a drive's light stays empty (`theme_image`) |
 | the accent colour of a busy drive's light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
 
 A page of the WMDE window is drawn anew with every message; a GTK page is built and then follows.
@@ -132,9 +134,10 @@ than 1 MiB/s. Heights are whole pixels, kept inside the graph.
 ## Build and verification
 
 `just build-gtk`, `just check-gtk` (clippy, `-W clippy::pedantic`), `just test-gtk` (the frame's
-fit, the key code, the graph's scale and points) and `just install-gtk`;
+fit, the key code, the graph's scale and points, that every icon it draws is its own) and `just install-gtk`;
 [04-build-and-verify.md](04-build-and-verify.md) has the recipes and the package. The window builds
-with GTK 4's development files, which Arch's `gtk4` carries; it needs no libcosmic. What both
+with GTK 4's development files, which Arch's `gtk4` carries, and `glib-compile-resources` of
+`glib2` for its icons; it needs no libcosmic. What both
 windows share is tested with the core (`qvirt-ui`).
 
 On the VM the steps of the window in [04-build-and-verify.md](04-build-and-verify.md) hold for
@@ -149,5 +152,6 @@ to a corner and back, and the window takes it for a leave and loses the click.
    guest's shell completes `echo`; after the right Ctrl what is typed does not reach the guest.
    Under X11, Alt+F4 with the keyboard grabbed leaves the window open, without the grab it closes
    it.
-2. Icons: with an icon theme that lacks them, the strip shows "Вимкнути живлення" and "Скинути
-   збережений стан" as words and no button or machine row shows GTK's missing image.
+2. Icons: on an icon theme other than WMDE's (Adwaita, MATE's `mate`) the strip, the device rows
+   (Memory and Processors among them), the drive lights and the machines' icons show the same
+   icons as the WMDE window, the symbolic ones in the theme's text colour.

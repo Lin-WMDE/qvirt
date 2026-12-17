@@ -638,7 +638,7 @@ impl App {
     fn window_icon(&self, uuid: &str) -> String {
         let model = self.model.borrow();
         let icon = model.machines.iter().find(|machine| machine.uuid == uuid).map_or("", |machine| machine.icon.as_str());
-        machine_icon(icon).unwrap_or(ICON).to_owned()
+        machine_icon(icon).unwrap_or_else(|| ICON.to_owned())
     }
 
     /// The screen windows' icons after the machines' settings.

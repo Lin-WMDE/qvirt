@@ -6,6 +6,7 @@
 
 mod daemon;
 mod graph;
+mod icons;
 mod screen;
 mod window;
 
@@ -24,6 +25,7 @@ fn main() -> glib::ExitCode {
     glib::set_prgname(Some(window::APP_ID));
     glib::set_application_name(&fl!("app-title"));
 
+    icons::register();
     let application = gtk::Application::builder().application_id(window::APP_ID).build();
     application.connect_activate(window::activate);
     application.run()
