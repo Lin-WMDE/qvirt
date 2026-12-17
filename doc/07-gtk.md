@@ -51,10 +51,13 @@ types, the group order, the display client and the key tables.
 
 | The WMDE window (libcosmic) | `qvirt-gtk` |
 |---|---|
-| the header strip | a strip of flat buttons under the title bar |
-| the sidebar entries of the list | a `gtk::ListBox` of style `navigation-sidebar`; a group's heading a bold row that selects nothing |
-| the tab bar | a `gtk::StackSwitcher` over a `gtk::Stack` of the sections |
-| a settings card with its title | a bold title over a `gtk::Frame` holding a `gtk::ListBox` of style `rich-list`, a row the name and its control at the right (`rows::Card`) |
+| the spacing scale of WMDE's standard: 4, 8, 12, 16, 24, 32 | the same steps in code, `SPACE_XXXS` (4) to `SPACE_M` (24) in `window.rs` (nothing in the window is 32 apart): every margin and gap the window sets is one of them, as WMDE's view sets it. The shape of the widgets - heights, paddings, corners, fills of buttons, tabs, entries, switches, list rows, popovers - is the GTK theme's: the window has no CSS of its own for it |
+| `text::title3`, `text::title4` | the machine's name in the Overview and the device's in Hardware as Pango markup, bold at 200% and 167% of the body's size |
+| `text::caption` | plain text of the body's size and colour, as WMDE's caption is (no `<small>`, no `dim-label`) |
+| the header strip | a strip of flat buttons under the title bar, without margins, 8 apart, a button's icon 4 from its name; between groups a line 16 high |
+| the sidebar entries of the list | a `gtk::ListBox` of style `navigation-sidebar`; an entry's content 8 from the row's top and bottom and 12 from its sides, its icon 24 and 12 from the name; a group's heading a bold row that selects nothing, 12 above the name, 4 under it, 8 at its sides. The Hardware section's device list is drawn the same |
+| the tab bar | a `gtk::StackSwitcher` over a `gtk::Stack` of the sections, 24 from the sides |
+| a settings card with its title | a bold title 8 over a `gtk::Frame` holding a `gtk::ListBox` of style `rich-list` with a line between the rows (`show-separators`); a row's content 8 from its top and bottom and 24 from its sides, as libcosmic pads a settings item, the name and its control at the right 12 apart (`rows::Card`) |
 | `text_input`, `toggler`, `dropdown` | `gtk::Entry`, `gtk::Switch`, `gtk::DropDown`; the system list of the New dialog draws each template's icon through a list item factory |
 | a `flex_row` of two columns | a `gtk::FlowBox` of at most two columns of 380 px |
 | a popover (the icons, the Add menu) | a `gtk::Popover` of a `gtk::MenuButton` |

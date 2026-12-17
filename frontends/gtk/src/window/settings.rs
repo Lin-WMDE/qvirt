@@ -21,7 +21,7 @@ use qvirt_ui::settings::{BootEdit, Device, Invalid, SettingsForm};
 use qvirt_ui::{fl, names, text};
 
 use super::rows::{self, Card};
-use super::{App, SPACE, SPACE_SMALL, line_tool, machine_image, theme_image};
+use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, line_tool, machine_image, margins, theme_image};
 use crate::daemon;
 
 /// The width a column of cards takes before the two stand one under the other.
@@ -45,11 +45,8 @@ impl ChangesBar {
         let words = gtk::Label::builder().xalign(0.0).hexpand(true).wrap(true).build();
         let cancel = gtk::Button::with_label(&fl!("cancel"));
         let apply = gtk::Button::builder().label(fl!("apply")).css_classes(["suggested-action"]).build();
-        let inner = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-        inner.set_margin_top(SPACE_SMALL * 2);
-        inner.set_margin_bottom(SPACE_SMALL * 2);
-        inner.set_margin_start(SPACE);
-        inner.set_margin_end(SPACE);
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
+        margins(&inner, SPACE_S, SPACE_M);
         inner.append(&words);
         inner.append(&cancel);
         inner.append(&apply);
@@ -79,19 +76,15 @@ pub(super) struct SettingsPage {
 
 impl SettingsPage {
     pub(super) fn new() -> Self {
-        let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
-        content.set_margin_top(SPACE);
-        content.set_margin_bottom(SPACE);
-        content.set_margin_start(SPACE);
-        content.set_margin_end(SPACE);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE_M);
+        margins(&content, SPACE_M, SPACE_M);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .child(&content)
             .build();
         let loading = gtk::Label::builder().label(fl!("loading")).xalign(0.0).valign(gtk::Align::Start).build();
-        loading.set_margin_top(SPACE);
-        loading.set_margin_start(SPACE);
+        margins(&loading, SPACE_M, SPACE_M);
         let stack = gtk::Stack::builder().vexpand(true).build();
         stack.add_named(&loading, Some("loading"));
         stack.add_named(&scroll, Some("page"));
@@ -310,7 +303,7 @@ impl App {
 
         // The general card: the icon before the name, the group, the system.
         let general = Card::new(Some(&fl!("group-general")));
-        let name_line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        let name_line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         self.build_icon_button(&settings_icon, idle);
         name_line.append(&page.icon);
         if idle {
@@ -372,7 +365,7 @@ impl App {
         self.sync_settings_agent();
 
         let column = |cards: Vec<gtk::Widget>| {
-            let column = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+            let column = gtk::Box::new(gtk::Orientation::Vertical, SPACE_M);
             column.set_width_request(SETTINGS_COLUMN);
             for card in cards {
                 column.append(&card);
@@ -383,7 +376,6 @@ impl App {
             .label(fl!("settings-devices-hint"))
             .xalign(0.0)
             .wrap(true)
-            .css_classes(["dim-label"])
             .build();
         let right = if board == Board::Generic {
             self.rebuild_boot_order();
@@ -397,8 +389,8 @@ impl App {
             .min_children_per_line(1)
             .max_children_per_line(2)
             .homogeneous(true)
-            .column_spacing(u32::try_from(SPACE).unwrap_or_default())
-            .row_spacing(u32::try_from(SPACE).unwrap_or_default())
+            .column_spacing(u32::try_from(SPACE_M).unwrap_or_default())
+            .row_spacing(u32::try_from(SPACE_M).unwrap_or_default())
             .build();
         columns.append(&column(vec![general.root.upcast(), clock.root.upcast(), agent.root.upcast()]));
         columns.append(&right);
@@ -420,7 +412,7 @@ impl App {
         button.set_tooltip_text(Some(&fl!("field-icon")));
         button.set_sensitive(idle);
         button.add_css_class("flat");
-        let groups = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL * 2);
+        let groups = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         groups.set_width_request(ICON_POPUP_WIDTH);
         let popover = gtk::Popover::new();
         for group in qvirt_lib::icons::Group::ALL {
@@ -430,6 +422,8 @@ impl App {
                 .selection_mode(gtk::SelectionMode::None)
                 .min_children_per_line(6)
                 .max_children_per_line(10)
+                .column_spacing(u32::try_from(SPACE_XXXS).unwrap_or_default())
+                .row_spacing(u32::try_from(SPACE_XXXS).unwrap_or_default())
                 .build();
             for choice in qvirt_lib::icons::ICONS.iter().filter(|choice| choice.group == group) {
                 let toggle = gtk::ToggleButton::builder()
@@ -450,8 +444,10 @@ impl App {
                 });
                 flow.append(&toggle);
             }
-            groups.append(&heading);
-            groups.append(&flow);
+            let group = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXS);
+            group.append(&heading);
+            group.append(&flow);
+            groups.append(&group);
         }
         popover.set_child(Some(&groups));
         button.set_popover(Some(&popover));
@@ -489,7 +485,9 @@ impl App {
                 BootDevice::Cd(index) => Device::Cd(index),
                 BootDevice::Network(index) => Device::Network(index),
             };
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+            // Inset in its row as WMDE insets it: 8 above and below, 16 at the sides.
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
+            margins(&line, SPACE_XXS, SPACE_S);
             let check = gtk::CheckButton::builder().active(on).sensitive(free).build();
             check.connect_toggled(self.handler(move |app, check: gtk::CheckButton| app.boot_edit(BootEdit::Boot(device, check.is_active()))).into_fn());
             let icon = theme_image(text::device_icon(shown), 16);
@@ -500,9 +498,7 @@ impl App {
                 .label(text::device_detail(settings, shown, model.drivers.as_ref()))
                 .xalign(0.0)
                 .ellipsize(pango::EllipsizeMode::End)
-                .css_classes(["dim-label"])
                 .build();
-            detail.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&detail.text())));
             names.append(&detail);
             let up = line_tool("go-up-symbolic", &fl!("boot-up"));
             up.set_sensitive(free && on && place > 0);

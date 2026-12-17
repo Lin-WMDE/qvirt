@@ -11,9 +11,10 @@ use qvirt_lib::hardware::{Board, Clock, Firmware, Hardware, Nic, Usb, Video};
 use qvirt_ui::fields::{HardwareField, MACHINE_BUSES, Part};
 use qvirt_ui::{fl, names};
 
-use super::SPACE_SMALL;
+use super::{SPACE_M, SPACE_XS, SPACE_XXS, margins};
 
-/// A card of rows under its title.
+/// A card of rows under its title, 8 apart, as libcosmic's settings section; a line between its
+/// rows.
 pub(super) struct Card {
     pub(super) root: gtk::Box,
     list: gtk::ListBox,
@@ -21,7 +22,7 @@ pub(super) struct Card {
 
 impl Card {
     pub(super) fn new(title: Option<&str>) -> Self {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXS);
         if let Some(title) = title {
             let heading = gtk::Label::builder().xalign(0.0).build();
             heading.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(title)));
@@ -29,6 +30,7 @@ impl Card {
         }
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
+            .show_separators(true)
             .css_classes(["rich-list"])
             .build();
         root.append(&gtk::Frame::builder().child(&list).build());
@@ -40,9 +42,9 @@ impl Card {
         self.add_described(name, None, control);
     }
 
-    /// A row of `name`, a smaller line under it saying more, and its `control` at the right.
+    /// A row of `name`, a line under it saying more, and its `control` at the right.
     pub(super) fn add_described(&self, name: &str, description: Option<&str>, control: &impl IsA<gtk::Widget>) {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL * 2);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         let label = gtk::Label::builder()
             .label(name)
             .xalign(0.0)
@@ -56,12 +58,11 @@ impl Card {
                 let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
                 lines.set_hexpand(true);
                 let more = gtk::Label::builder()
+                    .label(description)
                     .xalign(0.0)
                     .wrap(true)
                     .wrap_mode(pango::WrapMode::WordChar)
-                    .css_classes(["dim-label"])
                     .build();
-                more.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(description)));
                 lines.append(&label);
                 lines.append(&more);
                 row.append(&lines);
@@ -72,9 +73,14 @@ impl Card {
         self.add_widget(&row);
     }
 
-    /// A row of a widget of its own.
+    /// A row of a widget of its own, 8 above and below it and 24 at its sides, as libcosmic pads
+    /// a settings item.
     pub(super) fn add_widget(&self, widget: &impl IsA<gtk::Widget>) {
-        let row = gtk::ListBoxRow::builder().activatable(false).child(widget).build();
+        // A column, so that the widget takes the row's width and its own alignment holds.
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        margins(&content, SPACE_XXS, SPACE_M);
+        content.append(widget);
+        let row = gtk::ListBoxRow::builder().activatable(false).child(&content).build();
         self.list.append(&row);
     }
 }

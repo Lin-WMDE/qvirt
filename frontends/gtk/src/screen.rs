@@ -284,7 +284,7 @@ pub struct DriveLights {
 impl Default for DriveLights {
     fn default() -> Self {
         Self {
-            widget: gtk::Box::new(gtk::Orientation::Horizontal, 4),
+            widget: gtk::Box::new(gtk::Orientation::Horizontal, crate::window::SPACE_XXS),
         }
     }
 }

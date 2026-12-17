@@ -15,7 +15,7 @@ use qvirt_lib::display::Display;
 use qvirt_lib::{State, describe};
 
 use super::screen_menu::WindowMenu;
-use super::{App, ICON, SPACE, SPACE_SMALL, Section, centered, icon_theme, machine_icon, padded};
+use super::{App, ICON, SPACE_S, SPACE_XS, SPACE_XXS, Section, centered, icon_theme, machine_icon, margins, padded};
 use qvirt_ui::desktop;
 use qvirt_ui::drives::{Drive, drives_after};
 use qvirt_ui::fl;
@@ -88,7 +88,7 @@ impl ScreenPage {
             .css_classes(["suggested-action"])
             .halign(gtk::Align::Center)
             .build();
-        let off = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+        let off = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         off.set_valign(gtk::Align::Center);
         off.append(&off_label);
         off.append(&start);
@@ -98,29 +98,28 @@ impl ScreenPage {
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["dim-label"])
             .build();
         let lights = DriveLights::default();
         let ctrl_alt_del = gtk::Button::with_label(&fl!("ctrl-alt-del"));
         let detach = gtk::Button::with_label(&fl!("detach"));
         // The screen's own tools sit under it, apart from the machine's buttons.
-        let tools = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        let tools = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         tools.append(&hint);
         tools.append(&lights.widget);
         tools.append(&ctrl_alt_del);
         tools.append(&detach);
-        let screen = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL);
+        let screen = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XS);
         padded(&screen);
         screen.append(&view);
         screen.append(&tools);
 
         let attach = gtk::Button::with_label(&fl!("attach"));
         let detached_ctrl_alt_del = gtk::Button::with_label(&fl!("ctrl-alt-del"));
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         buttons.set_halign(gtk::Align::Center);
         buttons.append(&attach);
         buttons.append(&detached_ctrl_alt_del);
-        let detached = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+        let detached = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         detached.set_valign(gtk::Align::Center);
         detached.append(&gtk::Label::new(Some(&fl!("screen-detached"))));
         detached.append(&buttons);
@@ -508,10 +507,7 @@ impl App {
         lights.show(&console.drives);
         // The window's status line: the lights of the machine's drives.
         let status = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        status.set_margin_top(SPACE_SMALL / 2);
-        status.set_margin_bottom(SPACE_SMALL / 2);
-        status.set_margin_start(SPACE_SMALL);
-        status.set_margin_end(SPACE_SMALL);
+        margins(&status, SPACE_XXS, SPACE_XS);
         status.append(&lights.widget);
         // The menus come with the window's first `sync_window_menus`.
         let bar = gtk::PopoverMenuBar::from_model(None::<&gtk::gio::MenuModel>);

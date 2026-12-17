@@ -53,9 +53,13 @@ const LOG_LINES: u32 = 200;
 /// The machine list's width, the WMDE window's sidebar width.
 const LIST_WIDTH: i32 = 208;
 const MACHINE_ICON_SIZE: i32 = 24;
-/// The padding round a page and between its parts.
-const SPACE: i32 = 12;
-const SPACE_SMALL: i32 = 6;
+/// The steps of WMDE's spacing scale: every margin and gap the window sets is one of them. The
+/// shape of the widgets themselves is the GTK theme's.
+const SPACE_XXXS: i32 = 4;
+pub(crate) const SPACE_XXS: i32 = 8;
+const SPACE_XS: i32 = 12;
+const SPACE_S: i32 = 16;
+const SPACE_M: i32 = 24;
 /// The icons of a machine whose own icon the icon theme lacks, in order.
 const FALLBACK_ICONS: [&str; 2] = ["computer", "computer-symbolic"];
 
@@ -722,13 +726,9 @@ impl App {
     }
 }
 
-/// The strip of actions above the list and the page.
+/// The strip of actions above the list and the page, without margins of its own, as WMDE's.
 fn strip() -> (gtk::Box, Actions) {
-    let strip = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-    strip.set_margin_top(SPACE_SMALL);
-    strip.set_margin_bottom(SPACE_SMALL);
-    strip.set_margin_start(SPACE_SMALL);
-    strip.set_margin_end(SPACE_SMALL);
+    let strip = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XXS);
 
     let (new_machine, _) = action("list-add-symbolic", &fl!("new-machine"));
     let (import, _) = action("document-import-symbolic", &fl!("import"));
@@ -785,7 +785,7 @@ fn drawable(theme: Option<&gtk::IconTheme>, name: &str) -> bool {
 /// A strip button: an icon and the action's name; the name alone when the theme lacks the
 /// icon.
 fn action(icon: &str, name: &str) -> (gtk::Button, gtk::Label) {
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XXXS);
     let icon = icons::name(icon);
     if drawable(icon_theme().as_ref(), &icon) {
         content.append(&gtk::Image::from_icon_name(&icon));
@@ -809,10 +809,11 @@ fn tool(icon: &str, name: &str) -> gtk::Button {
     button
 }
 
+/// A line between groups of the strip's buttons, 16 high in the middle of the strip.
 fn separator() -> gtk::Separator {
     let separator = gtk::Separator::new(gtk::Orientation::Vertical);
-    separator.set_margin_top(SPACE_SMALL);
-    separator.set_margin_bottom(SPACE_SMALL);
+    separator.set_height_request(SPACE_S);
+    separator.set_valign(gtk::Align::Center);
     separator
 }
 
@@ -836,9 +837,8 @@ fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Sta
     let switcher = gtk::StackSwitcher::builder()
         .stack(&sections)
         .halign(gtk::Align::Start)
-        .margin_top(SPACE)
-        .margin_start(SPACE)
-        .margin_end(SPACE)
+        .margin_start(SPACE_M)
+        .margin_end(SPACE_M)
         .build();
     let machine = gtk::Box::new(gtk::Orientation::Vertical, 0);
     machine.append(&switcher);
@@ -859,7 +859,7 @@ fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Sta
     body.add_named(&centered(&fl!("loading")), Some("loading"));
     // No machines: the whole window says so, with New machine under it.
     let empty_new = gtk::Button::builder().label(fl!("new-machine")).halign(gtk::Align::Center).build();
-    let empty = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
     empty.set_valign(gtk::Align::Center);
     empty.append(&centered(&fl!("no-machines")));
     empty.append(&empty_new);
@@ -878,18 +878,24 @@ fn log_page() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
         .monospace(true)
         .build();
     let scroll = gtk::ScrolledWindow::builder().child(&text).vexpand(true).build();
-    let page = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL);
+    let page = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XS);
     padded(&page);
     page.append(&refresh);
     page.append(&scroll);
     (page, text.buffer(), refresh)
 }
 
+/// The margin round a section's page.
 fn padded(widget: &impl IsA<gtk::Widget>) {
-    widget.set_margin_top(SPACE);
-    widget.set_margin_bottom(SPACE);
-    widget.set_margin_start(SPACE);
-    widget.set_margin_end(SPACE);
+    margins(widget, SPACE_M, SPACE_M);
+}
+
+/// `vertical` above and below `widget`, `horizontal` at its sides.
+fn margins(widget: &impl IsA<gtk::Widget>, vertical: i32, horizontal: i32) {
+    widget.set_margin_top(vertical);
+    widget.set_margin_bottom(vertical);
+    widget.set_margin_start(horizontal);
+    widget.set_margin_end(horizontal);
 }
 
 fn centered(text: &str) -> gtk::Label {
@@ -902,13 +908,16 @@ fn centered(text: &str) -> gtk::Label {
         .build()
 }
 
-/// A group's heading in the list: its name in bold; it selects nothing.
+/// A group's heading in the list: its name in bold, 12 above it and 4 under it; it selects
+/// nothing.
 fn group_row(name: &str) -> gtk::ListBoxRow {
     let label = gtk::Label::builder()
         .xalign(0.0)
         .ellipsize(pango::EllipsizeMode::End)
-        .margin_top(SPACE)
-        .margin_start(SPACE_SMALL)
+        .margin_top(SPACE_XS)
+        .margin_bottom(SPACE_XXXS)
+        .margin_start(SPACE_XXS)
+        .margin_end(SPACE_XXS)
         .build();
     label.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(name)));
     gtk::ListBoxRow::builder()
@@ -966,21 +975,25 @@ fn machine_row(machine: &MachineInfo) -> gtk::ListBoxRow {
         .ellipsize(pango::EllipsizeMode::End)
         .build();
     let summary = gtk::Label::builder()
+        .label(text::summary(machine))
         .xalign(0.0)
         .ellipsize(pango::EllipsizeMode::End)
-        .css_classes(["dim-label"])
         .build();
-    summary.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&text::summary(machine))));
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
     lines.set_valign(gtk::Align::Center);
     lines.append(&name);
     lines.append(&summary);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-    content.set_margin_top(SPACE_SMALL / 2);
-    content.set_margin_bottom(SPACE_SMALL / 2);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
+    entry_margins(&content);
     content.append(&image);
     content.append(&lines);
     gtk::ListBoxRow::builder().child(&content).build()
+}
+
+/// The margins of an entry's content in a list of the machines or the devices: 8 above and
+/// below, 12 at the sides, as WMDE pads a sidebar entry.
+fn entry_margins(content: &gtk::Box) {
+    margins(content, SPACE_XXS, SPACE_XS);
 }
 
 /// A screen window's menus as WMDE draws menus, Windows 11's context menu: items 28 high with 8
