@@ -221,8 +221,9 @@ impl App {
         let (body, list, right, sections, empty_new) = body(&pages);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let under_strip = gtk::Separator::new(gtk::Orientation::Horizontal);
         content.append(&strip);
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        content.append(&under_strip);
         content.append(&body);
 
         let window = gtk::ApplicationWindow::builder()
@@ -234,6 +235,14 @@ impl App {
             .child(&content)
             .build();
         window.set_size_request(900, 560);
+        // On WMDE's theme the strip and the bars of changes stand on its layer one step up, as
+        // in the WMDE window, without a line; elsewhere the line parts them from the page.
+        if load_layer(&window) {
+            strip.add_css_class(LAYER_CLASS);
+            under_strip.set_visible(false);
+            settings_page.bar.on_layer();
+            hardware_page.bar.on_layer();
+        }
 
         let app = Rc::new(Self {
             window,
@@ -994,6 +1003,26 @@ fn machine_row(machine: &MachineInfo) -> gtk::ListBoxRow {
 /// below, 12 at the sides, as WMDE pads a sidebar entry.
 fn entry_margins(content: &gtk::Box) {
     margins(content, SPACE_XXS, SPACE_XS);
+}
+
+/// The colour WMDE's GTK theme names its layer one step up by, on which the WMDE window draws
+/// its header and its bars.
+const LAYER_COLOR: &str = "wmde_component_bg_color";
+/// The class of what stands on that layer.
+pub(super) const LAYER_CLASS: &str = "qvirt-layer";
+
+/// Whether the theme names WMDE's layer colour; if so, its rule is loaded for `LAYER_CLASS`. On
+/// another theme the rule is not loaded at all, as a colour the theme lacks is an error there.
+fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
+    // reason: GTK 4.10 has no other way to ask the theme for a colour it names.
+    #[allow(deprecated)]
+    let named = window.style_context().lookup_color(LAYER_COLOR).is_some();
+    if named {
+        let provider = gtk::CssProvider::new();
+        provider.load_from_data(&format!(".{LAYER_CLASS} {{ background-color: @{LAYER_COLOR}; }}"));
+        gtk::style_context_add_provider_for_display(&window.display(), &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    named
 }
 
 /// A screen window's menus as WMDE draws menus, Windows 11's context menu: items 28 high with 8

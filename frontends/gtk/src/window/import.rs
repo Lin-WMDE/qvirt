@@ -118,7 +118,8 @@ impl App {
         buttons.append(&confirm);
         let body = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         margins(&body, SPACE_M, SPACE_M);
-        body.set_size_request(IMPORT_SIZE.0, IMPORT_SIZE.1);
+        // The WMDE window's size is the dialog's own: the body inside its margins takes the rest.
+        body.set_size_request(IMPORT_SIZE.0 - 2 * SPACE_M, IMPORT_SIZE.1 - 2 * SPACE_M);
         let error = gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).visible(false).build();
         let bar = gtk::ProgressBar::new();
         let progress_text = gtk::Label::builder().xalign(0.0).build();

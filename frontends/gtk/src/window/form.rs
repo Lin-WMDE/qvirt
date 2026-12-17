@@ -145,9 +145,10 @@ impl App {
         while let Some(child) = content.first_child() {
             content.remove(&child);
         }
+        // The WMDE window's size is the dialog's own: the body inside its margins takes the rest.
         let size = if form.expert { EXPERT_SIZE } else { BASIC_SIZE };
         if let Some(body) = open.window.child() {
-            body.set_size_request(size.0, size.1);
+            body.set_size_request(size.0 - 2 * SPACE_M, size.1 - 2 * SPACE_M);
         }
         open.mode.set_label(&if form.expert { fl!("basic-mode") } else { fl!("expert-mode") });
         open.mode.set_sensitive(!form.busy);

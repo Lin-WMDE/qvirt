@@ -56,6 +56,14 @@ impl ChangesBar {
         root.set_visible(false);
         Self { root, words, cancel, apply }
     }
+
+    /// The bar on WMDE's layer one step up, in place of the line over it.
+    pub(super) fn on_layer(&self) {
+        if let Some(line) = self.root.first_child() {
+            line.set_visible(false);
+        }
+        self.root.add_css_class(super::LAYER_CLASS);
+    }
 }
 
 pub(super) struct SettingsPage {
