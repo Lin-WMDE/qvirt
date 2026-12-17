@@ -123,7 +123,9 @@ impl App {
         margins(&body, SPACE_M, SPACE_M);
         // The WMDE window's size is the dialog's own: the body inside its margins takes the rest.
         body.set_size_request(IMPORT_SIZE.0 - 2 * SPACE_M, IMPORT_SIZE.1 - 2 * SPACE_M);
-        let error = gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).visible(false).build();
+        // A wrapped label asks for its whole line's width, and the window would grow to it: one
+        // character asked, it wraps at the dialog's width.
+        let error = gtk::Label::builder().xalign(0.0).wrap(true).max_width_chars(1).selectable(true).visible(false).build();
         let bar = gtk::ProgressBar::new();
         let progress_text = gtk::Label::builder().xalign(0.0).build();
         let progress = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXS);

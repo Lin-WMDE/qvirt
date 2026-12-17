@@ -33,9 +33,11 @@ impl App {
     /// left, a button `secondary` that only closes. `done` gets whether `primary` was pressed,
     /// once, however the message goes away.
     pub(super) fn message(&self, title: &str, body: &str, primary: (&str, Kind), secondary: Option<&str>, done: impl FnOnce(bool) + 'static) {
-        let heading = gtk::Label::builder().xalign(0.0).wrap(true).build();
+        // A wrapped label asks for its whole line's width, and the window would grow to it: one
+        // character asked, it wraps at the message's width.
+        let heading = gtk::Label::builder().xalign(0.0).wrap(true).max_width_chars(1).build();
         heading.set_markup(&format!("<span size=\"200%\" weight=\"bold\">{}</span>", glib::markup_escape_text(title)));
-        let text = gtk::Label::builder().label(body).xalign(0.0).wrap(true).selectable(true).build();
+        let text = gtk::Label::builder().label(body).xalign(0.0).wrap(true).max_width_chars(1).selectable(true).build();
         // Selectable for copying an error, yet not where the focus starts: it would select it all.
         text.set_focusable(false);
 
