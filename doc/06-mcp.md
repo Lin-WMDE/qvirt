@@ -100,8 +100,9 @@ the name first, then the uuid, among the machines the assistant sees.
   (1 MiB); valid UTF-8 comes as text (`encoding` `utf8`), anything else in base64.
 - `guest_write_file` takes `content` as text, or as base64 with `encoding` `base64`, and `append`.
 - `import_machine` with `dry_run` gives `Import`: the machine `InspectImport` plans, with the
-  `name` and `group` given, the forwards on `127.0.0.1` and the notes in words
-  (`vbox::note_text`, then a line for each forward that moves to `127.0.0.1`). Without `dry_run`
+  `name` and `group` given, the forwards on `127.0.0.1`, a bridged card on NAT and the notes in
+  words (`vbox::note_text`, then a line for each forward that moves to `127.0.0.1` and one for
+  each card taken off a bridge). Without `dry_run`
   it gives a line with the name and uuid of the new machine, whether its disks are copies or
   VirtualBox's own (`link`), and the same notes.
 
@@ -129,8 +130,8 @@ What comes from inside a guest - output, file contents, what its agent reports -
 - **Bridges are not made or changed.** A card of mode `bridge` passes only when the machine has a
   bridged card on the same `bridge`: it puts the machine in the host's network, as another
   computer there. Its cable and its model stay the assistant's to change, and so does a mode that
-  takes it off the bridge. `import_machine` refuses a plan with a bridged card, `dry_run` too:
-  such a machine is imported in QVirt itself.
+  takes it off the bridge. `import_machine` sends `ImportOptions::bridges` false: every card
+  VirtualBox bridges comes on NAT, its cable as it was, whatever bridges the host has.
 - **`--group`** (`Policy::sees`, `group_for`). `list_machines` and every lookup see only the group;
   `create_machine` and `import_machine` put the machine into it, a `group` that is another one is
   refused; `update_machine` refuses a `group` that is another one.
@@ -196,7 +197,7 @@ makes files and links in a temporary directory.
 | `a_forward_without_an_address_listens_on_the_host_alone` | `qvirt-mcp/src/shape.rs` | the defaults `tcp`, `127.0.0.1` and a plugged cable; an unknown key is refused |
 | `boot_orders_name_devices` | `qvirt-mcp/src/shape.rs` | names in order, `["default"]` alone is `None`, an unknown name and `default` among others are refused |
 | `the_boot_order_reads_from_the_places` | `qvirt-mcp/src/shape.rs` | `Places::order` sorts by place |
-| `an_import_moves_the_forwards_onto_the_host_alone` | `qvirt-mcp/src/shape.rs` | `Import::of` puts every forward on `127.0.0.1` and adds a note for each that moved, after the daemon's notes |
+| `an_import_keeps_the_machine_off_the_network` | `qvirt-mcp/src/shape.rs` | `Import::of` puts every forward on `127.0.0.1` and a bridged card on NAT with its cable, and adds a note for each, after the daemon's notes |
 | `png_headers_give_the_size` | `qvirt-mcp/src/shape.rs` | width and height from IHDR; no PNG or a short one - none |
 | `long_output_is_clipped_with_a_note` | `qvirt-mcp/src/shape.rs` | the cut, the note with the bytes left out, a character split by the cut goes whole |
 | `a_new_machine_takes_its_template_as_qvirt_create_does` | `qvirt-mcp/src/server.rs` | `os` as given, an unknown one refused with the list, `rpi4` from the name of a Raspberry Pi OS image, `linux` without a hint |

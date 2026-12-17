@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use qvirt_lib::network::Mode;
 use qvirt_lib::{CreateOptions, ImportOptions, MachineChanges, MachineInfo, ManagerProxy, State, boot, describe, keymap, template};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -514,7 +513,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Makes a machine of a VirtualBox machine, from its settings file (.vbox); it is stopped, start boots it. The settings file, the disks and the CD images it names must be files in a directory this server takes files from. The disks are copied into qcow2, which can take minutes, and VirtualBox's stay as they are; with link the machine runs on VirtualBox's own disks instead, and QVirt and VirtualBox must never run it both. Its forwards listen on 127.0.0.1; a machine VirtualBox bridges into the host's network is imported in QVirt itself. dry_run tells what the import would make and what does not come along (snapshots, a saved state, the UEFI variables, shared folders, ...) and imports nothing. A client that stops waiting does not stop the import: the machine shows in list_machines when it is done.",
+        description = "Makes a machine of a VirtualBox machine, from its settings file (.vbox); it is stopped, start boots it. The settings file, the disks and the CD images it names must be files in a directory this server takes files from. The disks are copied into qcow2, which can take minutes, and VirtualBox's stay as they are; with link the machine runs on VirtualBox's own disks instead, and QVirt and VirtualBox must never run it both. Its forwards listen on 127.0.0.1, and a card VirtualBox bridges into the host's network comes on NAT. dry_run tells what the import would make and what does not come along (snapshots, a saved state, the UEFI variables, shared folders, ...) and imports nothing. A client that stops waiting does not stop the import: the machine shows in list_machines when it is done.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn import_machine(&self, Parameters(args): Parameters<ImportArgs>) -> Answer {
@@ -697,13 +696,6 @@ impl Server {
         let settings = self.policy.host_file(&args.path)?.to_string_lossy().into_owned();
         let plan = self.manager.inspect_import(&settings).await.map_err(call)?;
         let sources = self.policy.host_files(&plan.sources)?;
-        if let Some((index, card)) = plan.networks.iter().enumerate().find(|(_, card)| card.mode == Mode::Bridge.as_str()) {
-            return Err(format!(
-                "card {} would join the host's bridge {}, as VirtualBox bridges it, which puts the machine in the host's network: import it in QVirt itself",
-                index + 1,
-                card.bridge
-            ));
-        }
         let group = self.policy.group_for(args.group.as_deref())?;
         let mut import = Import::of(&plan);
         if args.dry_run {
@@ -721,7 +713,7 @@ impl Server {
             link: Some(args.link),
             sources: Some(sources),
             forward_addr: Some(FORWARD_ADDR.to_owned()),
-            bridges: None,
+            bridges: Some(false),
         };
         let uuid = self.manager.import_machine(&settings, options).await.map_err(call)?;
         let name = self.find(&uuid).await.map_or(plan.name, |machine| machine.name);

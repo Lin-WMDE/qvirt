@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use qvirt_lib::boot::{BootDevice, Places};
-use qvirt_lib::network::{Forward, NetworkInfo};
+use qvirt_lib::network::{Forward, Mode, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
 use qvirt_lib::vbox::{self, ImportPlan};
 use qvirt_lib::{GuestInfo, MachineDetails, MachineInfo};
@@ -257,7 +257,7 @@ impl Details {
 
 /// What importing a VirtualBox machine makes, as `import_machine` tells it before it imports:
 /// the parts named as `machine_info` names them, the forwards on the address this server gives
-/// them, and the notes in words.
+/// them, a bridged card on NAT, and the notes in words.
 #[derive(Debug, Serialize)]
 pub struct Import {
     pub name: String,
@@ -329,10 +329,20 @@ impl Import {
                     for forward in &mut card.forwards {
                         FORWARD_ADDR.clone_into(&mut forward.host_addr);
                     }
+                    if card.mode == Mode::Bridge.as_str() {
+                        Mode::Nat.as_str().clone_into(&mut card.mode);
+                        card.bridge.clear();
+                    }
                     card
                 })
                 .collect(),
-            notes: plan.notes.iter().map(vbox::note_text).chain(local_forwards(&plan.networks)).collect(),
+            notes: plan
+                .notes
+                .iter()
+                .map(vbox::note_text)
+                .chain(local_forwards(&plan.networks))
+                .chain(off_bridges(&plan.networks))
+                .collect(),
         }
     }
 }
@@ -353,6 +363,22 @@ fn local_forwards(cards: &[NetworkInfo]) -> Vec<String> {
                     forward.host_addr
                 )
             })
+        })
+        .collect()
+}
+
+/// A line for each card of `cards` that the import puts on NAT in place of the host's bridge.
+fn off_bridges(cards: &[NetworkInfo]) -> Vec<String> {
+    cards
+        .iter()
+        .enumerate()
+        .filter(|(_, card)| card.mode == Mode::Bridge.as_str())
+        .map(|(index, card)| {
+            format!(
+                "card {} comes on NAT, not on the host's bridge {} as VirtualBox bridges it: this server puts no machine in the host's network",
+                index + 1,
+                card.bridge
+            )
         })
         .collect()
 }
@@ -493,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn an_import_moves_the_forwards_onto_the_host_alone() {
+    fn an_import_keeps_the_machine_off_the_network() {
         use qvirt_lib::vbox::{ImportNote, ImportPlan, NOTE_FLOPPY};
 
         let forward = |host_addr: &str, host_port, guest_port| Forward { protocol: "tcp".into(), host_addr: host_addr.into(), host_port, guest_port };
@@ -503,20 +529,25 @@ mod tests {
             link: true,
             ..NetworkInfo::default()
         };
+        let bridged = NetworkInfo { mode: "bridge".into(), bridge: "br0".into(), link: false, ..NetworkInfo::default() };
         let plan = ImportPlan {
             name: "Debian".into(),
-            networks: vec![NetworkInfo { mode: "internal".into(), internal: "lab".into(), ..NetworkInfo::default() }, card],
+            networks: vec![NetworkInfo { mode: "internal".into(), internal: "lab".into(), ..NetworkInfo::default() }, card, bridged],
             notes: vec![ImportNote { code: NOTE_FLOPPY.into(), detail: String::new() }],
             ..ImportPlan::default()
         };
         let import = Import::of(&plan);
         let addresses: Vec<&str> = import.networks[1].forwards.iter().map(|forward| forward.host_addr.as_str()).collect();
         assert_eq!(addresses, ["127.0.0.1", "127.0.0.1"]);
+        // A bridged card comes on NAT, its cable as it was.
+        let nat = &import.networks[2];
+        assert_eq!((nat.mode.as_str(), nat.bridge.as_str(), nat.link), ("nat", "", false));
         assert_eq!(
             import.notes,
             [
                 "floppy drives do not come along",
                 "card 2: the tcp forward of port 2222 to the guest's 22 listens on 127.0.0.1, not on 0.0.0.0 as in VirtualBox",
+                "card 3 comes on NAT, not on the host's bridge br0 as VirtualBox bridges it: this server puts no machine in the host's network",
             ]
         );
     }
