@@ -1079,24 +1079,30 @@ impl App {
             let field = widget::text_input("", value).width(Length::Fixed(260.0));
             if free { field.on_input(on_input).into() } else { field.into() }
         };
-        let choices = widget::settings::section()
+        let mut choices = widget::settings::section()
             .title(form.file_name())
             .add(widget::settings::item(fl!("field-name"), input(&form.name, Message::ImportName)))
-            .add(widget::settings::item(fl!("field-group"), input(&form.group, Message::ImportGroup)))
-            .add(widget::settings::item(
+            .add(widget::settings::item(fl!("field-group"), input(&form.group, Message::ImportGroup)));
+        // An appliance's disks are always copied.
+        if form.can_link() {
+            choices = choices.add(widget::settings::item(
                 fl!("import-link"),
                 widget::toggler(form.link).on_toggle_maybe(free.then_some(Message::ImportLink as fn(bool) -> Message)),
             ));
+        }
+        let copy_total = fl!("import-copy-total", size = qvirt_ui::units::size(form.copy_size()));
         let summary = form
             .lines()
             .into_iter()
             .fold(widget::settings::section(), |section, (label, value)| section.add(widget::settings::item(label, widget::text::body(value))));
         let mut content: Vec<Element<'a, Message>> = vec![
             choices.into(),
-            widget::text::caption(if form.link {
+            widget::text::caption(if !form.can_link() {
+                copy_total
+            } else if form.link {
                 fl!("import-link-hint")
             } else {
-                format!("{} {}", fl!("import-copy-total", size = qvirt_ui::units::size(form.copy_size())), fl!("import-link-hint"))
+                format!("{copy_total} {}", fl!("import-link-hint"))
             })
             .into(),
             summary.into(),

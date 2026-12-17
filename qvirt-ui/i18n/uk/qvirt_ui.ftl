@@ -218,7 +218,7 @@ device-network-n = Мережева карта { $number }
 field-network-n = Мережа { $number }
 device-video = Відеокарта
 device-usb = USB
-device-network-hint = NAT, внутрішня мережа або тунель
+device-network-hint = NAT, міст, внутрішня мережа, тунель
 device-tpm-hint = потрібен Windows 11
 group-medium = Носій
 group-connection = Підключення
@@ -276,10 +276,12 @@ size-gb = { $value } ГБ
 size-tb = { $value } ТБ
 size-rate = { $size }/с
 
-# Import from VirtualBox.
+# Import of a VirtualBox machine or an appliance.
 import = Імпорт
-import-title = Імпорт з VirtualBox
+import-title = Імпорт машини
 choose-vbox-title = Виберіть машину VirtualBox (.vbox)
+choose-import-title = Виберіть машину для імпорту: VirtualBox (.vbox), OVA або OVF
+import-filter = Машини VirtualBox, OVA і OVF
 import-hardware = Обладнання
 import-link = Підключити диски як є
 import-link-hint = Без копії: VirtualBox і QVirt ділитимуть диски, тож ніколи не запускайте машину в обох. Інакше диски копіюються, а машина VirtualBox лишається як була.
@@ -289,6 +291,7 @@ import-disk-link = { $file }, { $format }, { $bus }, { $size }; підключа
 import-notes = Що не переноситься
 import-preparing = Підготовка імпорту...
 import-copying = Копіювання дисків: { $percent } % ({ $done } з { $total })
+import-checking = Перевірка і копіювання дисків: { $percent } % ({ $done } з { $total })
 import-confirm = Імпортувати
 import-mode-bridged = мережевому мості
 import-mode-host-only = мережі лише з хостом
@@ -311,3 +314,5 @@ import-note-shared-folders = Спільні теки ({ $count }) не пере�
 import-note-3d = 3D-прискорення не переноситься: екран буде VGA.
 import-note-too-many = Більше, ніж має машина QVirt ({ $what }): решта лишиться.
 import-note-nested-group = Група { $group } вкладена: машина потрапить до першої групи шляху.
+import-note-network-named = Мережева карта { $card } підключена до мережі { $network }, якої в QVirt немає: вона приїде на NAT.
+import-note-signature = Підпис OVA не перевіряється, лише контрольні суми її файлів.

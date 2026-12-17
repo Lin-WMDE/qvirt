@@ -239,4 +239,12 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
    listen on `127.0.0.1` (`ss -ltn`). `ImportMachine` called with `sources` that lack the disk is
    refused by the daemon. `--group Lab` puts the machine into `Lab` and refuses `group` `MCP`.
    `delete_machine` of the linked machine leaves the VDI.
-9. `power_off` and `delete_machine` take the machines of the steps away.
+9. Bridge: as root a bridge without ports, `ip link add br-mcp type bridge`, and `allow br-mcp`
+   in `/etc/qemu/bridge.conf` (a copy of the file first); `qvirt bridges` lists it. A settings
+   file like that of step 8 with a second card bridged to `br-mcp`: `qvirt import --dry-run` puts
+   the card on the bridge, while `import_machine` with `dry_run` and without it puts it on NAT,
+   its cable as it was, with the note; `update_machine` refuses to bridge it. After
+   `qvirt set NAME --card 2 --network bridge --bridge br-mcp`, `machine_info` gives the card's
+   `bridge`; `update_machine` changes its cable, refuses `br-other` and a card without `bridge`,
+   and puts it on NAT. Then `ip link del br-mcp` and the file back from its copy.
+10. `power_off` and `delete_machine` take the machines of the steps away.

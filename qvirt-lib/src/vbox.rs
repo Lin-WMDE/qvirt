@@ -21,15 +21,27 @@ use zbus::Type;
 
 use crate::hardware::{Arch, Board, Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 use crate::network::{self, Forward, MAX_CARDS, Mode, Network, NetworkInfo};
+use crate::ova::Member;
 use crate::storage::{self, Format, MAX_CDS, MAX_DISKS};
 use crate::template::{self, Template};
 
-/// A disk of the plan: the VirtualBox image and the bus it goes on.
+/// A disk of the plan: the image and the bus it goes on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceDisk {
+    /// The image, or the archive it is in.
     pub path: PathBuf,
+    /// Where the image is in the archive `path`, for a disk of an `.ova`.
+    pub within: Option<Member>,
     pub format: Format,
     pub bus: DiskBus,
+}
+
+impl SourceDisk {
+    /// The image as a person reads it: its file, or the archive's path with its name in it.
+    #[must_use]
+    pub fn shown(&self) -> PathBuf {
+        self.within.as_ref().map_or_else(|| self.path.clone(), |member| self.path.join(&member.name))
+    }
 }
 
 /// What does not come along, or comes changed: a code a front end words, and what it is about.
@@ -79,6 +91,11 @@ pub const NOTE_3D: &str = "3d";
 pub const NOTE_TOO_MANY: &str = "too-many";
 /// The machine is in a group of groups: it comes into the first. Detail: the group path.
 pub const NOTE_NESTED_GROUP: &str = "nested-group";
+/// A card of an appliance on one of its networks, which QVirt has not: it comes on NAT. Detail:
+/// the card's number and the network's name.
+pub const NOTE_NETWORK_NAMED: &str = "network-named";
+/// The appliance is signed: the signature is not checked, only the manifest's sums.
+pub const NOTE_SIGNATURE: &str = "signature";
 
 /// A note in English, for the command line; the windows word it in their language by its code.
 #[must_use]
@@ -109,6 +126,11 @@ pub fn note_text(note: &ImportNote) -> String {
         NOTE_3D => "3D acceleration does not come along: the screen is VGA".into(),
         NOTE_TOO_MANY => format!("more than a QVirt machine has ({detail}): the rest stay behind"),
         NOTE_NESTED_GROUP => format!("the group {detail} has groups in it: the machine comes into the first"),
+        NOTE_NETWORK_NAMED => {
+            let (number, name) = detail.split_once(' ').unwrap_or((detail, ""));
+            format!("card {number} is on the appliance's network {name}: it comes on NAT")
+        }
+        NOTE_SIGNATURE => "the appliance is signed: its signature is not checked, only the sums of its files".into(),
         other => format!("{other} {detail}"),
     }
 }
@@ -144,7 +166,7 @@ pub struct ImportPlan {
 /// A disk of [`ImportPlan`]: `(sssttt)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ImportDisk {
-    /// The VirtualBox image, absolute.
+    /// The image, absolute; one in an archive as the archive's path and its name in it.
     pub source: String,
     /// [`Format`].
     pub format: String,
@@ -176,10 +198,17 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Every file of the host the import reads or attaches, absolute: the disks and the images.
+    /// Every file of the host the import reads or attaches, absolute: the disks, or the archive
+    /// they are in, and the images.
     #[must_use]
     pub fn sources(&self) -> Vec<PathBuf> {
-        self.disks.iter().map(|disk| disk.path.clone()).chain(self.cds.iter().flatten().cloned()).collect()
+        let mut sources: Vec<PathBuf> = Vec::new();
+        for path in self.disks.iter().map(|disk| &disk.path).chain(self.cds.iter().flatten()) {
+            if !sources.contains(path) {
+                sources.push(path.clone());
+            }
+        }
+        sources
     }
 
     /// The plan as the bus carries it; the disks' sizes are the daemon's to fill.
@@ -204,7 +233,7 @@ impl Plan {
                 .disks
                 .iter()
                 .map(|disk| ImportDisk {
-                    source: disk.path.to_string_lossy().into_owned(),
+                    source: disk.shown().to_string_lossy().into_owned(),
                     format: disk.format.as_str().to_owned(),
                     bus: disk.bus.as_str().to_owned(),
                     ..ImportDisk::default()
@@ -255,12 +284,12 @@ pub fn template_of(os_type: &str) -> &'static Template {
     template::find(id).or_else(|| template::find("other")).unwrap_or(&template::TEMPLATES[0])
 }
 
-/// The child elements of `node` named `name`.
-fn children<'a, 'input>(node: roxmltree::Node<'a, 'input>, name: &'static str) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+/// The child elements of `node` named `name`, in any namespace.
+pub(crate) fn children<'a, 'input>(node: roxmltree::Node<'a, 'input>, name: &'static str) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
     node.children().filter(move |child| child.has_tag_name(name))
 }
 
-fn child<'a, 'input>(node: roxmltree::Node<'a, 'input>, name: &'static str) -> Option<roxmltree::Node<'a, 'input>> {
+pub(crate) fn child<'a, 'input>(node: roxmltree::Node<'a, 'input>, name: &'static str) -> Option<roxmltree::Node<'a, 'input>> {
     children(node, name).next()
 }
 
@@ -269,40 +298,50 @@ fn at<'a, 'input>(node: roxmltree::Node<'a, 'input>, path: &[&'static str]) -> O
     path.iter().try_fold(node, |node, name| child(node, name))
 }
 
-/// A hard disk of the media registry.
-struct Medium {
-    location: String,
-    format: String,
+/// A hard disk a machine's drives name by its UUID: one of its media registry, or a disk of the
+/// appliance it came in.
+pub(crate) struct Medium {
+    pub path: PathBuf,
+    pub within: Option<Member>,
+    /// VirtualBox's name of its format; an appliance's disk is a VMDK.
+    pub format: String,
     /// Under another disk: a difference image, a snapshot's.
-    differencing: bool,
+    pub differencing: bool,
 }
 
-fn media(registry: Option<roxmltree::Node<'_, '_>>) -> (HashMap<String, Medium>, HashMap<String, String>) {
-    fn disks(node: roxmltree::Node<'_, '_>, differencing: bool, out: &mut HashMap<String, Medium>) {
+/// A UUID as a key: VirtualBox writes it in braces in one place and without in another.
+pub(crate) fn uuid_key(uuid: &str) -> String {
+    uuid.trim().trim_start_matches('{').trim_end_matches('}').to_ascii_lowercase()
+}
+
+/// The hard disks and the CD images of a media registry, by UUID; their locations are under `dir`.
+fn media(registry: Option<roxmltree::Node<'_, '_>>, dir: &Path) -> (HashMap<String, Medium>, HashMap<String, String>) {
+    fn disks(node: roxmltree::Node<'_, '_>, dir: &Path, differencing: bool, out: &mut HashMap<String, Medium>) {
         for disk in children(node, "HardDisk") {
             if let Some(uuid) = disk.attribute("uuid") {
                 out.insert(
-                    uuid.to_owned(),
+                    uuid_key(uuid),
                     Medium {
-                        location: disk.attribute("location").unwrap_or_default().to_owned(),
+                        path: dir.join(disk.attribute("location").unwrap_or_default()),
+                        within: None,
                         format: disk.attribute("format").unwrap_or_default().to_owned(),
                         differencing,
                     },
                 );
             }
-            disks(disk, true, out);
+            disks(disk, dir, true, out);
         }
     }
     let mut hard_disks = HashMap::new();
     let mut images = HashMap::new();
     if let Some(registry) = registry {
         if let Some(list) = child(registry, "HardDisks") {
-            disks(list, false, &mut hard_disks);
+            disks(list, dir, false, &mut hard_disks);
         }
         if let Some(list) = child(registry, "DVDImages") {
             for image in children(list, "Image") {
                 if let (Some(uuid), Some(location)) = (image.attribute("uuid"), image.attribute("location")) {
-                    images.insert(uuid.to_owned(), location.to_owned());
+                    images.insert(uuid_key(uuid), location.to_owned());
                 }
             }
         }
@@ -343,7 +382,7 @@ fn nic_of(model: &str) -> Option<Nic> {
 }
 
 /// `080027A1B2C3` as `08:00:27:a1:b2:c3`.
-fn mac_of(text: &str) -> Option<String> {
+pub(crate) fn mac_of(text: &str) -> Option<String> {
     let text = text.trim();
     if text.len() != 12 || !text.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -395,13 +434,33 @@ pub fn resolve_bridges(plan: &mut Plan, bridge_for: impl Fn(&str) -> Option<Stri
 /// The text is not a VirtualBox machine, or one QVirt does not take: an ARM machine, one whose
 /// disk is a difference image (it has snapshots), one without a disk, a disk not in its own
 /// media registry or of a format QVirt does not take; in words for the daemon's refusal.
-#[allow(clippy::too_many_lines)] // one part of the machine after another
 pub fn plan(xml: &str, dir: &Path) -> Result<Plan, String> {
     let document = roxmltree::Document::parse(xml).map_err(|error| format!("the file is no VirtualBox machine: {error}"))?;
     let machine = child(document.root_element(), "Machine").filter(|_| document.root_element().has_tag_name("VirtualBox"));
     let Some(machine) = machine else {
         return Err("the file is no VirtualBox machine: it has no Machine element".into());
     };
+    let (hard_disks, images) = media(child(machine, "MediaRegistry"), dir);
+    machine_plan(machine, &hard_disks, &images, dir, |uuid| {
+        format!("disk {uuid} is not in the machine's own media registry: VirtualBox keeps it in its global one; move the machine to VirtualBox 4 or later settings")
+    })
+}
+
+/// Reads the `Machine` element of a VirtualBox machine: of its settings file, or the one an
+/// appliance VirtualBox exported carries. Its drives' disks are among `hard_disks` and their
+/// images among `images` (locations under `dir`), by UUID; `missing` words a disk that is not.
+///
+/// # Errors
+///
+/// As [`plan`].
+#[allow(clippy::too_many_lines)] // one part of the machine after another
+pub(crate) fn machine_plan(
+    machine: roxmltree::Node<'_, '_>,
+    hard_disks: &HashMap<String, Medium>,
+    images: &HashMap<String, String>,
+    dir: &Path,
+    missing: impl Fn(&str) -> String,
+) -> Result<Plan, String> {
     let Some(hardware_node) = child(machine, "Hardware") else {
         return Err("the VirtualBox machine has no Hardware element".into());
     };
@@ -468,7 +527,6 @@ pub fn plan(xml: &str, dir: &Path) -> Result<Plan, String> {
     }
 
     // The drives, by controller, port and device.
-    let (hard_disks, images) = media(child(machine, "MediaRegistry"));
     let mut disks = Vec::new();
     let mut cds = Vec::new();
     let mut floppy = false;
@@ -483,25 +541,24 @@ pub fn plan(xml: &str, dir: &Path) -> Result<Plan, String> {
             match device.attribute("type") {
                 Some("HardDisk") => {
                     let uuid = child(device, "Image").and_then(|image| image.attribute("uuid")).unwrap_or_default();
-                    let Some(medium) = hard_disks.get(uuid) else {
-                        return Err(format!(
-                            "disk {uuid} is not in the machine's own media registry: VirtualBox keeps it in its global one; move the machine to VirtualBox 4 or later settings"
-                        ));
+                    let Some(medium) = hard_disks.get(&uuid_key(uuid)) else {
+                        return Err(missing(uuid));
                     };
                     if medium.differencing {
                         return Err("the machine has snapshots: its disks are VirtualBox difference images, which QEMU does not read; delete the snapshots in VirtualBox and import it again".into());
                     }
                     let Some(format) = format_of(&medium.format) else {
-                        return Err(format!("disk {} is in {} format, which QVirt does not take", medium.location, medium.format));
+                        let shown = medium.within.as_ref().map_or_else(|| medium.path.display().to_string(), |member| member.name.clone());
+                        return Err(format!("disk {shown} is in {} format, which QVirt does not take", medium.format));
                     };
                     if !known && !controllers_noted.contains(&kind) {
                         controllers_noted.push(kind);
                         note(NOTE_CONTROLLER, kind.to_owned());
                     }
-                    disks.push(SourceDisk { path: dir.join(&medium.location), format, bus });
+                    disks.push(SourceDisk { path: medium.path.clone(), within: medium.within.clone(), format, bus });
                 }
                 Some("DVD") => {
-                    let image = child(device, "Image").and_then(|image| image.attribute("uuid")).and_then(|uuid| images.get(uuid));
+                    let image = child(device, "Image").and_then(|image| image.attribute("uuid")).and_then(|uuid| images.get(&uuid_key(uuid)));
                     let path = image.map(|location| dir.join(location)).filter(|path| path.is_file());
                     if path.is_none() && (image.is_some() || child(device, "HostDrive").is_some()) {
                         note(NOTE_CD_EMPTY, image.cloned().or_else(|| child(device, "HostDrive").and_then(|drive| drive.attribute("src")).map(str::to_owned)).unwrap_or_default());
@@ -522,22 +579,6 @@ pub fn plan(xml: &str, dir: &Path) -> Result<Plan, String> {
     if machine.attribute("currentSnapshot").is_some() || child(machine, "Snapshot").is_some() {
         note(NOTE_SNAPSHOTS, String::new());
     }
-    if disks.len() > MAX_DISKS {
-        note(NOTE_TOO_MANY, format!("disks {}", disks.len()));
-        disks.truncate(MAX_DISKS);
-    }
-    if cds.len() > MAX_CDS {
-        note(NOTE_TOO_MANY, format!("cd {}", cds.len()));
-        cds.truncate(MAX_CDS);
-    }
-
-    // The machine's bus is its first disk's; UEFI boots no IDE disk here.
-    let mut disk_bus = disks[0].bus;
-    if firmware == Firmware::Uefi && disk_bus == DiskBus::Ide {
-        note(NOTE_IDE_TO_SATA, String::new());
-        disk_bus = DiskBus::Sata;
-    }
-
     // The cards, by slot.
     let mut adapters: Vec<roxmltree::Node<'_, '_>> = at(hardware_node, &["Network"])
         .into_iter()
@@ -594,9 +635,67 @@ pub fn plan(xml: &str, dir: &Path) -> Result<Plan, String> {
         }
         networks.push(card);
     }
+    Ok(assemble(Parts {
+        name,
+        group,
+        template,
+        memory_mib,
+        cpus,
+        firmware,
+        video: Video::Vga,
+        usb,
+        tpm,
+        clock,
+        hyperv,
+        disks,
+        cds,
+        networks,
+        notes,
+    }))
+}
+
+/// What a machine of an import is made of, before [`assemble`] fits it to a QVirt machine.
+pub(crate) struct Parts {
+    pub name: String,
+    pub group: String,
+    pub template: &'static Template,
+    pub memory_mib: u32,
+    pub cpus: u32,
+    pub firmware: Firmware,
+    pub video: Video,
+    pub usb: Usb,
+    pub tpm: bool,
+    pub clock: Clock,
+    pub hyperv: bool,
+    /// In order, the first the boot disk; at least one.
+    pub disks: Vec<SourceDisk>,
+    pub cds: Vec<Option<PathBuf>>,
+    /// Each with its own model; [`assemble`] takes the first's for the machine's.
+    pub networks: Vec<Network>,
+    pub notes: Vec<ImportNote>,
+}
+
+/// Fits `parts` to a QVirt machine: what is more than it has stays behind, the machine's bus is
+/// its first disk's (UEFI boots no IDE disk here) and its card model its first card's.
+pub(crate) fn assemble(parts: Parts) -> Plan {
+    let Parts { name, group, template, memory_mib, cpus, firmware, video, usb, tpm, clock, hyperv, mut disks, mut cds, mut networks, mut notes } = parts;
+    let mut note = |code: &str, detail: String| notes.push(ImportNote { code: code.to_owned(), detail });
+    if disks.len() > MAX_DISKS {
+        note(NOTE_TOO_MANY, format!("disks {}", disks.len()));
+        disks.truncate(MAX_DISKS);
+    }
+    if cds.len() > MAX_CDS {
+        note(NOTE_TOO_MANY, format!("cd {}", cds.len()));
+        cds.truncate(MAX_CDS);
+    }
     if networks.len() > MAX_CARDS {
         note(NOTE_TOO_MANY, format!("cards {}", networks.len()));
         networks.truncate(MAX_CARDS);
+    }
+    let mut disk_bus = disks.first().map_or(DiskBus::Sata, |disk| disk.bus);
+    if firmware == Firmware::Uefi && disk_bus == DiskBus::Ide {
+        note(NOTE_IDE_TO_SATA, String::new());
+        disk_bus = DiskBus::Sata;
     }
     // The machine's card model is the first card's; a card of it has none of its own.
     let nic = networks.first().and_then(|card| card.nic).unwrap_or(template.hardware.nic);
@@ -605,14 +704,13 @@ pub fn plan(xml: &str, dir: &Path) -> Result<Plan, String> {
             card.nic = None;
         }
     }
-
     let hardware = Hardware {
         arch: Arch::X86_64,
         board: Board::Generic,
         firmware,
         disk_bus,
         nic,
-        video: Video::Vga,
+        video,
         usb,
         tpm,
         drivers: false,
@@ -628,7 +726,7 @@ pub fn plan(xml: &str, dir: &Path) -> Result<Plan, String> {
             disk.bus = controller;
         }
     }
-    Ok(Plan { name, group, template, memory_mib, cpus: cpus.max(1), hardware, disks, cds, networks, notes })
+    Plan { name, group, template, memory_mib, cpus: cpus.max(1), hardware, disks, cds, networks, notes }
 }
 
 #[cfg(test)]

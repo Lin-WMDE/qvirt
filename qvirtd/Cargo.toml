@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 qvirt-lib.workspace = true
 zbus = { workspace = true, features = ["proxy", "service"] }
-tokio = { workspace = true, features = ["net", "io-util", "process", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "net", "io-util", "process", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 serde = { version = "1", features = ["derive"] }

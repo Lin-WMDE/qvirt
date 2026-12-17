@@ -20,6 +20,8 @@ pub mod icons;
 pub mod iso;
 pub mod keymap;
 pub mod network;
+pub mod ova;
+pub mod ovf;
 pub mod stats;
 pub mod storage;
 pub mod template;

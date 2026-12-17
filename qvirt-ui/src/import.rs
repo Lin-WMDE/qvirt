@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The "Import from VirtualBox" dialog: the plan the daemon's `InspectImport` made of a
-//! machine's settings file, the name, the group and whether the disks are copied, the lines of
-//! what comes along and the notes on what does not, and the options of `ImportMachine`. The
-//! options carry the plan's sources, so a settings file that changed since it was inspected is
-//! refused rather than imported as it now is.
+//! The "Import a machine" dialog: the plan the daemon's `InspectImport` made of a VirtualBox
+//! machine's settings file or of an appliance (`.ova`, `.ovf`), the name, the group and whether
+//! the disks are copied (an appliance's always are), the lines of what comes along and the notes
+//! on what does not, and the options of `ImportMachine`. The options carry the plan's sources,
+//! so a file that changed since it was inspected is refused rather than imported as it now is.
 
 use std::path::{Path, PathBuf};
 
@@ -16,15 +16,19 @@ use qvirt_lib::vbox::{self, ImportNote, ImportPlan};
 
 use crate::{fl, names, text, units};
 
+/// The files the chooser of an import offers: `*.vbox`, `*.ova`, `*.ovf`.
+pub use qvirt_lib::ova::IMPORT_PATTERNS as PATTERNS;
+
 pub struct ImportForm {
-    /// The settings file, absolute.
+    /// The settings file or the appliance, absolute.
     pub path: PathBuf,
     pub plan: ImportPlan,
     /// VirtualBox's name to begin with.
     pub name: String,
     /// VirtualBox's first group to begin with.
     pub group: String,
-    /// The disks stay where they are, shared with VirtualBox; else they are copied.
+    /// The disks stay where they are, shared with VirtualBox; else they are copied. Only a
+    /// VirtualBox machine's may stay ([`Self::can_link`]).
     pub link: bool,
     /// The daemon is importing the machine: copying the disks takes a while.
     pub busy: bool,
@@ -40,6 +44,18 @@ impl ImportForm {
         Self { name: plan.name.clone(), group: plan.group.clone(), path, plan, link: false, busy: false, progress: None, error: None }
     }
 
+    /// Whether the disks may stay where they are: a VirtualBox machine's may, an appliance's are
+    /// always copied. A frontend offers `link` only then.
+    #[must_use]
+    pub fn can_link(&self) -> bool {
+        !qvirt_lib::ova::is_appliance(&self.path)
+    }
+
+    /// Whether the disks stay where they are.
+    fn linked(&self) -> bool {
+        self.link && self.can_link()
+    }
+
     /// What `ImportMachine` takes, or `None` while the name is empty. VirtualBox's name, left as
     /// it is, goes as none: the daemon numbers it when a machine has it, as it would refuse a
     /// taken name given.
@@ -49,7 +65,7 @@ impl ImportForm {
         (!name.is_empty()).then(|| ImportOptions {
             name: (name != self.plan.name).then(|| name.to_owned()),
             group: Some(self.group.clone()),
-            link: Some(self.link),
+            link: Some(self.linked()),
             sources: Some(self.plan.sources.clone()),
             forward_addr: None,
             bridges: None,
@@ -91,7 +107,13 @@ impl ImportForm {
                 // reason: a percent of two sizes, 0 to 100.
                 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let percent = (done as f64 * 100.0 / total as f64).floor() as u64;
-                fl!("import-copying", percent = percent, done = units::size(done), total = units::size(total))
+                let (done, total) = (units::size(done), units::size(total));
+                // An appliance's sums are checked before the copy, on the same bar.
+                if self.can_link() {
+                    fl!("import-copying", percent = percent, done = done, total = total)
+                } else {
+                    fl!("import-checking", percent = percent, done = done, total = total)
+                }
             }
             _ => fl!("import-preparing"),
         }
@@ -138,7 +160,7 @@ impl ImportForm {
             let bus = DiskBus::parse(&disk.bus).map_or_else(|| disk.bus.clone(), |bus| names::disk_bus(bus).to_owned());
             let file = text::file_name(&disk.source);
             let size = if disk.size > 0 { units::size(disk.size) } else { fl!("unknown") };
-            let value = if self.link {
+            let value = if self.linked() {
                 fl!("import-disk-link", file = file, format = format, bus = bus, size = size)
             } else {
                 fl!("import-disk-copy", file = file, format = format, bus = bus, size = size, used = units::size(disk.used))
@@ -204,6 +226,8 @@ pub fn note(note: &ImportNote) -> String {
         vbox::NOTE_3D => fl!("import-note-3d"),
         vbox::NOTE_TOO_MANY => fl!("import-note-too-many", what = detail),
         vbox::NOTE_NESTED_GROUP => fl!("import-note-nested-group", group = detail),
+        vbox::NOTE_NETWORK_NAMED => fl!("import-note-network-named", card = number, network = rest),
+        vbox::NOTE_SIGNATURE => fl!("import-note-signature"),
         _ => vbox::note_text(note),
     }
 }
@@ -277,5 +301,24 @@ mod tests {
         assert_eq!(notes.len(), 3);
         assert!(notes[1].contains('2'), "{notes:?}");
         assert_eq!(note(&ImportNote { code: "a-new-one".into(), detail: "x".into() }), "a-new-one x");
+    }
+
+    #[test]
+    fn an_appliance_s_disks_are_always_copied() {
+        let vbox = ImportForm::new(PathBuf::from("/vms/Win 10/Win 10.vbox"), plan());
+        assert!(vbox.can_link());
+        let mut form = ImportForm::new(PathBuf::from("/vms/win10.ova"), plan());
+        assert!(!form.can_link());
+        // A toggle left on, as a frontend might, sends no link.
+        form.link = true;
+        assert_eq!(form.options().unwrap().link, Some(false));
+        assert!(form.lines()[4].1.contains(&crate::units::size(15 << 30)), "{:?}", form.lines());
+        form.start();
+        form.take_progress("/vms/win10.ova", 1, 4);
+        let mut copying = vbox;
+        copying.start();
+        copying.take_progress("/vms/Win 10/Win 10.vbox", 1, 4);
+        assert_ne!(form.progress_text(), copying.progress_text());
+        assert_eq!(super::PATTERNS, ["*.vbox", "*.ova", "*.ovf"]);
     }
 }
