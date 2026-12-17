@@ -37,6 +37,11 @@ impl Card {
 
     /// A row of `name` and its `control` at the right.
     pub(super) fn add(&self, name: &str, control: &impl IsA<gtk::Widget>) {
+        self.add_described(name, None, control);
+    }
+
+    /// A row of `name`, a smaller line under it saying more, and its `control` at the right.
+    pub(super) fn add_described(&self, name: &str, description: Option<&str>, control: &impl IsA<gtk::Widget>) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL * 2);
         let label = gtk::Label::builder()
             .label(name)
@@ -46,7 +51,23 @@ impl Card {
             .wrap_mode(pango::WrapMode::WordChar)
             .build();
         control.set_valign(gtk::Align::Center);
-        row.append(&label);
+        match description {
+            Some(description) => {
+                let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                lines.set_hexpand(true);
+                let more = gtk::Label::builder()
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar)
+                    .css_classes(["dim-label"])
+                    .build();
+                more.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(description)));
+                lines.append(&label);
+                lines.append(&more);
+                row.append(&lines);
+            }
+            None => row.append(&label),
+        }
         row.append(control);
         self.add_widget(&row);
     }
@@ -139,12 +160,20 @@ pub(super) fn hardware_item(card: &Card, part: Part, hardware: Hardware, changed
             HardwareField::DiskBus,
         ),
         Part::Nic => choice(fl!("field-nic"), names::list(Nic::ALL, names::nic), position(Nic::ALL, hardware.nic), HardwareField::Nic),
-        Part::Video => choice(
-            fl!("field-video"),
-            names::list(Video::ALL, names::video),
-            position(Video::ALL, hardware.video),
-            HardwareField::Video,
-        ),
+        Part::Video => {
+            // Why the screen window's "fit the screen" may be gray, where the adapter is chosen.
+            let names = names::list(Video::ALL, names::video);
+            let selected = position(Video::ALL, hardware.video);
+            let (label, hint) = (fl!("field-video"), fl!("video-fit-hint"));
+            match &changed {
+                Some(changed) => {
+                    let changed = std::rc::Rc::clone(changed);
+                    let control = dropdown(&names, selected, move |index| changed(HardwareField::Video(index)));
+                    card.add_described(&label, Some(&hint), &control);
+                }
+                None => card.add_described(&label, Some(&hint), &text(selected.and_then(|index| names.get(index).copied()).unwrap_or_default())),
+            }
+        }
         Part::Usb => choice(fl!("field-usb"), names::list(Usb::ALL, names::usb), position(Usb::ALL, hardware.usb), HardwareField::Usb),
         Part::Tpm => toggle("TPM 2.0".to_owned(), hardware.tpm, HardwareField::Tpm),
         Part::Drivers => toggle(fl!("field-drivers"), hardware.drivers, HardwareField::Drivers),

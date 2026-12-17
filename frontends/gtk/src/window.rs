@@ -977,8 +977,21 @@ fn machine_row(machine: &MachineInfo) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder().child(&content).build()
 }
 
+/// A screen window's menus as WMDE draws menus, Windows 11's context menu: items 28 high with 8
+/// at the sides, lit from edge to edge, the menu square but for a radius of 2, a border of 1 and
+/// no shadow, a divider of 3, 1 and 3. The colours stay the theme's.
+const MENU_STYLE: &str = "
+menubar.qvirt-menubar { padding: 0 4px; box-shadow: none; }
+menubar.qvirt-menubar > item { min-height: 28px; padding: 0 8px; border-radius: 2px; box-shadow: none; }
+menubar.qvirt-menubar > item:hover, menubar.qvirt-menubar > item:selected { box-shadow: none; background-color: alpha(currentColor, 0.1); }
+menubar.qvirt-menubar popover.menu > contents { padding: 0; border-radius: 2px; box-shadow: none; border: 1px solid alpha(currentColor, 0.15); }
+menubar.qvirt-menubar popover.menu modelbutton { min-height: 28px; padding: 0 8px; border-radius: 0; }
+menubar.qvirt-menubar popover.menu modelbutton:hover, menubar.qvirt-menubar popover.menu modelbutton:selected { background-color: alpha(currentColor, 0.1); }
+menubar.qvirt-menubar popover.menu separator { margin: 3px 0; min-height: 1px; background-color: alpha(currentColor, 0.15); }
+";
+
 /// The window's own style: a busy drive's light and the load graphs in the theme's selection
-/// colour, which every GTK theme names; and the window's own icons.
+/// colour, which every GTK theme names; a screen window's menus; and the window's own icons.
 fn load_style() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -986,9 +999,10 @@ fn load_style() {
     icons::add_to_theme(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_data(&format!(
-        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }}",
+        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }} {}",
         crate::screen::BUSY_CLASS,
-        crate::graph::CLASS
+        crate::graph::CLASS,
+        MENU_STYLE
     ));
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
