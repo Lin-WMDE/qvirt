@@ -1687,6 +1687,23 @@ impl cosmic::Application for App {
         self.view_dialog()
     }
 
+    /// Escape, and closing a dialog's window, answer the dialog as its Cancel does. In a
+    /// console window Escape is the guest's key, and the dialog of an outdated build has no
+    /// answer but restarting.
+    fn on_escape(&mut self) -> Task<Self::Message> {
+        let console = self.core.focused_window().is_some_and(|id| self.windows.contains_key(&id));
+        if console || self.outdated.is_some() {
+            return Task::none();
+        }
+        if self.error.is_some() {
+            return self.handle(Message::DismissError);
+        }
+        if self.confirm_delete.is_some() {
+            return self.handle(Message::DeleteCancelled);
+        }
+        Task::none()
+    }
+
     fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
         self.handle(message)
     }

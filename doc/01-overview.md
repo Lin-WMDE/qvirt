@@ -630,6 +630,10 @@ section once more: a machine deleted meanwhile, by `qvirt delete` or another win
 error, the list selects another. Closing the dialog checks the screen again (`App::sync_screen`):
 a screen that did not open tries to open once more.
 
+Escape and the closing of a dialog's own window answer the dialog as its Cancel does
+(`App::on_escape`): the error dialog is closed as by `ok`, the `delete-title` dialog as by
+`cancel`. The `outdated-title` dialog stays, and in a screen window Escape is the guest's key.
+
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into
 `Message::DriversChanged` and `ImportProgress` into `Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
