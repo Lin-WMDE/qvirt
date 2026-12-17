@@ -888,7 +888,7 @@ with a 16 px icon and the name with a caption:
 | `NewDevice::Disk` | `device-new-disk` "Жорсткий диск" | `device-new-disk-hint` "новий порожній, qcow2" | fewer than `MAX_DISKS` disks |
 | `NewDevice::Image` | `device-image` "Наявний образ диска" | `device-image-hint` "qcow2, raw, VDI, VMDK або VHDX" | fewer than `MAX_DISKS` disks |
 | `NewDevice::Cd` | `device-cd` "Привід CD/DVD" | `device-cd-hint` "порожній або з образом ISO" | fewer than `MAX_CDS` drives |
-| `NewDevice::Network` | `device-network` "Мережева карта" | `device-network-hint` "NAT, внутрішня мережа або тунель" | fewer than `MAX_CARDS` cards |
+| `NewDevice::Network` | `device-network` "Мережева карта" | `device-network-hint` "NAT, міст, внутрішня мережа, тунель" | fewer than `MAX_CARDS` cards |
 | `NewDevice::Tpm` | `TPM 2.0` | `device-tpm-hint` "потрібен Windows 11" | there is no TPM |
 
 An item (`Message::AddDevice`, `SettingsForm::add`) places the device after the others of its kind
