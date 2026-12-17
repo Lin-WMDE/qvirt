@@ -511,7 +511,6 @@ impl App {
         status.append(&lights.widget);
         // The menus come with the window's first `sync_window_menus`.
         let bar = gtk::PopoverMenuBar::from_model(None::<&gtk::gio::MenuModel>);
-        bar.add_css_class("qvirt-menubar");
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&bar);
         content.append(&view);
