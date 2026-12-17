@@ -809,7 +809,7 @@ impl App {
             ))],
             Device::Disk(index) => disk_sections(settings, index, stopped),
             Device::Cd(index) => cd_sections(settings, index, stopped, iso_free, self.drivers.as_ref()),
-            Device::Network(card) => network_sections(settings, card, stopped, idle),
+            Device::Network(card) => network_sections(settings, card, stopped, idle, self.bridges.as_ref()),
             Device::Video => vec![card(device_name(device, settings)).add(hardware(fields::Part::Video))],
             Device::Usb => vec![card(device_name(device, settings)).add(hardware(fields::Part::Usb))],
             Device::Tpm => vec![card(device_name(device, settings)).add(widget::settings::item(
@@ -1383,7 +1383,13 @@ fn tool(icon: &'static str, name: String, on_press: Option<Message>) -> Element<
 /// recording whenever nothing waits (`idle`), on a running machine at once on Apply. No network
 /// is the card removed, so the mode list holds the three modes with a card.
 #[allow(clippy::too_many_lines)] // three cards, field after field
-fn network_sections(settings: &SettingsForm, card: usize, stopped: bool, idle: bool) -> Vec<widget::settings::Section<'_, Message>> {
+fn network_sections<'a>(
+    settings: &'a SettingsForm,
+    card: usize,
+    stopped: bool,
+    idle: bool,
+    bridges: Option<&qvirt_lib::bridge::Bridges>,
+) -> Vec<widget::settings::Section<'a, Message>> {
     let spacing = cosmic::theme::spacing();
     let Some(fields) = settings.networks.get(card) else {
         return Vec::new();
@@ -1435,11 +1441,14 @@ fn network_sections(settings: &SettingsForm, card: usize, stopped: bool, idle: b
             widget::text::caption(settings.capture_files.get(card).cloned().unwrap_or_default()),
         ));
     }
-    let with_card = [Mode::Nat, Mode::Internal, Mode::Tunnel];
+    // The modes with a card, the bridge after NAT as VirtualBox lists them; an edit names the
+    // mode by its place in `Mode::ALL`.
+    let with_card = [Mode::Nat, Mode::Bridge, Mode::Internal, Mode::Tunnel];
     let modes: Vec<String> = with_card.iter().map(|mode| names::network_mode(*mode)).collect();
     let mode: Element<'_, Message> = if stopped {
         widget::dropdown(modes, with_card.iter().position(|mode| *mode == fields.mode), move |index| {
-            Message::SettingsNetwork(card, NetworkEdit::Mode(index))
+            let all = with_card.get(index).and_then(|mode| Mode::ALL.iter().position(|each| each == mode)).unwrap_or(0);
+            Message::SettingsNetwork(card, NetworkEdit::Mode(all))
         })
         .into()
     } else {
@@ -1508,6 +1517,28 @@ fn network_sections(settings: &SettingsForm, card: usize, stopped: bool, idle: b
                 fl!("field-internal"),
                 field(&fields.internal, stopped, String::new(), 160.0, NetworkEdit::Internal),
             ));
+        }
+        Mode::Bridge => {
+            let choice = qvirt_ui::bridges::choice(bridges, &fields.bridge);
+            let control: Element<'_, Message> = if stopped && !choice.names.is_empty() {
+                let names = choice.names.clone();
+                widget::dropdown(choice.names.clone(), choice.selected, move |index| {
+                    edit(NetworkEdit::Bridge(names.get(index).cloned().unwrap_or_default()))
+                })
+                .into()
+            } else {
+                widget::text::body(fields.bridge.clone()).into()
+            };
+            connection = connection.add(widget::settings::item::builder(fl!("field-bridge")).description(fl!("bridge-wifi-hint")).control(control));
+            if let Some(problem) = choice.problem {
+                connection = connection.add(widget::settings::item_row(vec![widget::text::caption(problem).width(Length::Fill).into()]));
+            }
+            if choice.help {
+                connection = connection.add(widget::settings::item_row(vec![
+                    widget::space::horizontal().width(Length::Fill).into(),
+                    widget::button::link(fl!("bridge-help")).on_press(Message::BridgeHelp).into(),
+                ]));
+            }
         }
         Mode::Tunnel => {
             connection = connection

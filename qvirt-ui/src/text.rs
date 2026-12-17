@@ -126,6 +126,7 @@ pub fn network_lines(info: &qvirt_lib::network::NetworkInfo, label: String, boar
     let mut summary = match mode {
         Mode::Nat => fl!("network-summary-nat", net = info.nat_net.clone()),
         Mode::Internal => fl!("network-summary-internal", name = info.internal.clone()),
+        Mode::Bridge => fl!("network-summary-bridge", name = info.bridge.clone()),
         Mode::Tunnel => fl!("network-summary-tunnel", port = info.tunnel_port, remote = info.tunnel_remote.clone()),
         Mode::None => names::network_mode(mode),
     };
@@ -238,6 +239,7 @@ pub fn device_detail(settings: &SettingsForm, device: Device, drivers: Option<&D
             };
             let mode = match fields.mode {
                 Mode::Internal => fl!("network-summary-internal", name = fields.internal.trim().to_owned()),
+                Mode::Bridge => fl!("network-summary-bridge", name = fields.bridge.clone()),
                 mode => names::network_mode(mode),
             };
             format!("{}, {mode}", names::nic(fields.nic))

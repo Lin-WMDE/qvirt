@@ -12,6 +12,7 @@
 
 pub mod agent;
 pub mod boot;
+pub mod bridge;
 pub mod framebuffer;
 pub mod group;
 pub mod hardware;
@@ -490,6 +491,9 @@ pub trait Manager {
 
     /// Where the virtio-win image stands, see [`DriversStatus`].
     fn drivers_status(&self) -> zbus::Result<DriversStatus>;
+
+    /// The host's bridges a card can join, QEMU's helper and what its ACL file allows.
+    fn host_bridges(&self) -> zbus::Result<bridge::Bridges>;
 
     /// Starts downloading the virtio-win image, unless it is there or on its way.
     fn download_drivers(&self) -> zbus::Result<()>;

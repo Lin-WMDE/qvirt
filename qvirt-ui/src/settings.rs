@@ -177,6 +177,8 @@ pub struct NetworkFields {
     pub nat_net: String,
     pub forwards: Vec<ForwardRow>,
     pub internal: String,
+    /// The host's bridge of a bridged card.
+    pub bridge: String,
     pub tunnel_port: String,
     pub tunnel_remote: String,
     /// Empty for the machine's own default address.
@@ -193,6 +195,7 @@ impl NetworkFields {
             nat_net: info.nat_net.clone(),
             forwards: info.forwards.iter().map(ForwardRow::of).collect(),
             internal: info.internal.clone(),
+            bridge: info.bridge.clone(),
             tunnel_port: if info.tunnel_port == 0 { String::new() } else { info.tunnel_port.to_string() },
             tunnel_remote: info.tunnel_remote.clone(),
             mac: info.mac.clone(),
@@ -221,6 +224,7 @@ impl NetworkFields {
             capture_file: String::new(),
             // The form's boot order says it.
             boot: 0,
+            bridge: self.bridge.clone(),
         })
     }
 }
@@ -234,6 +238,8 @@ pub enum NetworkEdit {
     Nic(usize),
     NatNet(String),
     Internal(String),
+    /// The bridge by its name, as the editor's choice lists it.
+    Bridge(String),
     TunnelPort(String),
     TunnelRemote(String),
     Mac(String),
@@ -263,6 +269,7 @@ impl NetworkEdit {
             }
             Self::NatNet(text) => fields.nat_net = text,
             Self::Internal(text) => fields.internal = text,
+            Self::Bridge(name) => fields.bridge = name,
             Self::TunnelPort(text) => fields.tunnel_port = text,
             Self::TunnelRemote(text) => fields.tunnel_remote = text,
             Self::Mac(text) => fields.mac = text,
@@ -833,6 +840,7 @@ impl SettingsForm {
                     nat_net: network::DEFAULT_NAT_NET.to_owned(),
                     forwards: Vec::new(),
                     internal: String::new(),
+                    bridge: String::new(),
                     tunnel_port: String::new(),
                     tunnel_remote: String::new(),
                     mac,

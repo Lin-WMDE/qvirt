@@ -40,12 +40,16 @@ pub fn item<'a>(part: Part, hardware: Hardware, on_change: Option<fn(HardwareFie
             position(Nic::ALL, hardware.nic),
             HardwareField::Nic,
         ),
-        Part::Video => choice(
-            fl!("field-video"),
-            names::list(Video::ALL, names::video),
-            position(Video::ALL, hardware.video),
-            HardwareField::Video,
-        ),
+        Part::Video => {
+            // Why the screen window's "fit the screen" may be gray, where the adapter is chosen.
+            let names = names::list(Video::ALL, names::video);
+            let selected = position(Video::ALL, hardware.video);
+            let control: Element<'a, Message> = match on_change {
+                Some(on_change) => widget::dropdown(names, selected, move |index| on_change(HardwareField::Video(index))).into(),
+                None => widget::text::body(selected.and_then(|index| names.get(index).copied()).unwrap_or_default()).into(),
+            };
+            widget::settings::item::builder(fl!("field-video")).description(fl!("video-fit-hint")).control(control).into()
+        }
         Part::Usb => choice(
             fl!("field-usb"),
             names::list(Usb::ALL, names::usb),

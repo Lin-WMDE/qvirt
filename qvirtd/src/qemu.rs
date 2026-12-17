@@ -42,6 +42,8 @@ pub struct Host<'a> {
     pub hubs: &'a Path,
     /// What a board starts, from its SD card's boot partition.
     pub boot: Option<&'a Boot>,
+    /// QEMU's bridge helper, for a machine with a bridged card.
+    pub bridge_helper: Option<&'a Path>,
 }
 
 /// The arguments after the binary.
@@ -387,6 +389,11 @@ fn netdev(network: &Network, index: usize, host: &Host) -> Option<String> {
                 network.tunnel_port
             ))
         }
+        // The helper, set user id root, makes the tap device and puts it on the bridge.
+        Mode::Bridge => {
+            let helper = host.bridge_helper.map(|helper| format!(",helper={}", escape(&helper.to_string_lossy())));
+            Some(format!("bridge,id={id},br={}{}", network.bridge, helper.unwrap_or_default()))
+        }
         Mode::None => None,
     }
 }
@@ -527,6 +534,7 @@ mod tests {
             runtime: Path::new("/run/user/1000/qvirt/0f4c"),
             hubs: Path::new("/run/user/1000/qvirt/net"),
             boot: None,
+            bridge_helper: None,
         }
     }
 
@@ -852,6 +860,13 @@ mod tests {
             values(&tunnel, "-netdev"),
             ["dgram,id=net0,local.type=inet,local.host=0.0.0.0,local.port=5000,remote.type=inet,remote.host=10.1.1.7,remote.port=5001"]
         );
+
+        // A bridged card: the helper puts its tap device on the host's bridge.
+        let mut bridged = machine(None);
+        bridged.networks = vec![Network { mode: Mode::Bridge, bridge: "br0".into(), ..Network::default() }];
+        let helper = Path::new("/usr/lib/qemu/qemu-bridge-helper");
+        let bridge = super::args(&bridged, &Host { bridge_helper: Some(helper), ..host(true) });
+        assert_eq!(values(&bridge, "-netdev"), ["bridge,id=net0,br=br0,helper=/usr/lib/qemu/qemu-bridge-helper"]);
 
         // No network: neither a backend nor a card, and nothing to record.
         let mut bare = machine(None);

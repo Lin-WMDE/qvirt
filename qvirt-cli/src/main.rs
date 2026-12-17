@@ -40,7 +40,7 @@ Commands:
            [--add-cd] [--remove-cd N] [--cd N] [--iso PATH | --eject] [--drivers|--no-drivers]
            [--boot DEVICE,..|default]
            [--add-card] [--remove-card N] [--card N]
-           [--network nat|internal|tunnel|none] [--nat-net A.B.C.D/N|default]
+           [--network nat|bridge|internal|tunnel|none] [--bridge BRIDGE] [--nat-net A.B.C.D/N|default]
            [--forward [tcp|udp:][ADDR:]HOST:GUEST].. [--no-forward [tcp|udp:]HOST]..
            [--no-forwards] [--internal NETWORK] [--tunnel PORT:HOST:PORT] [--mac MAC|auto]
            [--link|--no-link] [--capture|--no-capture]
@@ -83,6 +83,9 @@ Commands:
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
                   --download fetches it if it is not there
+  bridges         the host's bridges a card can join (set --network bridge --bridge NAME):
+                  QEMU's qemu-bridge-helper and what /etc/qemu/bridge.conf allows; a bridge
+                  over Wi-Fi carries nothing
   screenshot NAME FILE
                   write a machine's screen to FILE in PNG: a running one's as it is, a saved
                   one's as it was saved
@@ -150,6 +153,7 @@ enum Command {
     Drivers {
         download: bool,
     },
+    Bridges,
     Screenshot(String, PathBuf),
     Import {
         path: PathBuf,
@@ -211,7 +215,11 @@ fn print_import(plan: &qvirt_lib::vbox::ImportPlan, link: bool) {
         println!("cd {:<7} {}", index + 1, if cd.is_empty() { "empty" } else { cd });
     }
     for (index, card) in plan.networks.iter().enumerate() {
-        let mode = if card.mode == "internal" { format!("internal {}", card.internal) } else { card.mode.clone() };
+        let mode = match card.mode.as_str() {
+            "internal" => format!("internal {}", card.internal),
+            "bridge" => format!("bridge {}", card.bridge),
+            mode => mode.to_owned(),
+        };
         let cable = if card.link { "" } else { ", cable out" };
         println!("card {:<5} {mode}, {} {}{cable}", index + 1, card.nic, card.mac);
         for forward in &card.forwards {
@@ -415,6 +423,8 @@ struct CardEdits {
     nat_net: Option<String>,
     forwards: ForwardEdits,
     internal: Option<String>,
+    /// `--bridge`: the host's bridge of a bridged card.
+    bridge: Option<String>,
     tunnel: Option<(u16, String)>,
     mac: Option<String>,
     link: Option<bool>,
@@ -462,6 +472,9 @@ impl CardEdits {
             card.forwards = self.forwards.apply(std::mem::take(&mut card.forwards));
             if let Some(name) = &self.internal {
                 name.clone_into(&mut card.internal);
+            }
+            if let Some(name) = &self.bridge {
+                name.clone_into(&mut card.bridge);
             }
             if let Some((port, remote)) = &self.tunnel {
                 card.tunnel_port = *port;
@@ -613,6 +626,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             let name = args.next().ok_or("set needs a machine name")?;
             return parse_set(name, args);
         }
+        "bridges" => Command::Bridges,
         "drivers" => match args.next().as_deref() {
             None => Command::Drivers { download: false },
             Some("--download") => Command::Drivers { download: true },
@@ -825,7 +839,7 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                 }
             }
             "--network" => {
-                Mode::parse(&value).ok_or_else(|| format!("--network takes nat, internal, tunnel or none, not '{value}'"))?;
+                Mode::parse(&value).ok_or_else(|| format!("--network takes nat, bridge, internal, tunnel or none, not '{value}'"))?;
                 network.mode = Some(value);
             }
             "--nat-net" => network.nat_net = Some(if value == "default" { String::new() } else { value }),
@@ -842,6 +856,7 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                 network.forwards.remove.push((protocol.to_owned(), port));
             }
             "--internal" => network.internal = Some(value),
+            "--bridge" => network.bridge = Some(value),
             "--tunnel" => {
                 let (port, remote) = value
                     .split_once(':')
@@ -1114,6 +1129,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                         }
                     }
                     Some(Mode::Internal) => println!("internal   {}", info.internal),
+                    Some(Mode::Bridge) => println!("bridge     {}", info.bridge),
                     Some(Mode::Tunnel) => println!("tunnel     {} -> {}", info.tunnel_port, info.tunnel_remote),
                     Some(Mode::None) | None => {}
                 }
@@ -1125,6 +1141,36 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 } else {
                     println!("capture    off");
                 }
+            }
+        }
+        Command::Bridges => {
+            let bridges = manager.host_bridges().await.map_err(call)?;
+            match bridges.helper.as_str() {
+                qvirt_lib::bridge::helper::OK => println!("helper     {}", bridges.helper_path),
+                qvirt_lib::bridge::helper::NOT_ROOT => {
+                    println!("helper     {} does not run as root (chmod u+s or cap_net_admin)", bridges.helper_path);
+                }
+                _ => println!("helper     qemu-bridge-helper is not installed"),
+            }
+            if !bridges.acl_read {
+                println!("acl        {} cannot be read: the helper decides at the start", qvirt_lib::bridge::ACL_FILE);
+            }
+            if bridges.bridges.is_empty() {
+                println!("bridges    none: make one with the host's network manager");
+            }
+            for bridge in &bridges.bridges {
+                let mut notes = Vec::new();
+                if !bridge.allowed {
+                    notes.push(format!("not allowed: add 'allow {}' to {}", bridge.name, qvirt_lib::bridge::ACL_FILE));
+                }
+                if !bridge.ports {
+                    notes.push("no port: the host alone".to_owned());
+                }
+                if bridge.wireless {
+                    notes.push("a Wi-Fi port: most likely nothing gets through".to_owned());
+                }
+                let notes = if notes.is_empty() { String::new() } else { format!("  ({})", notes.join("; ")) };
+                println!("bridge     {}{notes}", bridge.name);
             }
         }
         Command::Drivers { download } => {
@@ -1480,7 +1526,12 @@ mod tests {
             panic!("set did not parse");
         };
         assert!(network.add && network.remove == Some(1));
-        assert!(parse(words("set lab --network bridge")).is_err());
+        let Ok(Command::Set { network, .. }) = parse(words("set lab --network bridge --bridge br0")) else {
+            panic!("set did not parse");
+        };
+        assert_eq!((network.mode.as_deref(), network.bridge.as_deref()), (Some("bridge"), Some("br0")));
+        assert!(parse(words("set lab --network macvtap")).is_err());
+        assert_eq!(parse(words("bridges")), Ok(Command::Bridges));
         assert!(parse(words("set lab --forward 2222")).is_err());
         assert!(parse(words("set lab --tunnel 5000")).is_err());
         assert_eq!(parse(words("network lab")), Ok(Command::Network("lab".into())));

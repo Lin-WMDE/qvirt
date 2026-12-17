@@ -101,8 +101,9 @@ impl Card {
         }
     }
 
-    /// The card for `UpdateMachine`. What this shape lacks - the recording of the traffic and
-    /// the boot place - is that of `was`, the card in the same place before.
+    /// The card for `UpdateMachine`. What this shape lacks - the recording of the traffic, the
+    /// boot place and a bridged card's bridge - is that of `was`, the card in the same place
+    /// before.
     pub fn to_info(&self, was: Option<&NetworkInfo>) -> NetworkInfo {
         NetworkInfo {
             mode: self.mode.clone(),
@@ -126,6 +127,7 @@ impl Card {
             capture: was.is_some_and(|was| was.capture),
             capture_file: String::new(),
             boot: was.map_or(0, |was| was.boot),
+            bridge: was.map(|was| was.bridge.clone()).unwrap_or_default(),
         }
     }
 }
@@ -428,6 +430,7 @@ mod tests {
             capture: true,
             capture_file: "/home/u/.qvirt/machines/x/net0.pcap".into(),
             boot: 2,
+            bridge: String::new(),
         };
         let back = Card::of(&info).to_info(Some(&info));
         assert_eq!(back, NetworkInfo { capture_file: String::new(), ..info.clone() });

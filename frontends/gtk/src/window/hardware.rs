@@ -654,7 +654,7 @@ impl App {
                     &field(&fields.tunnel_remote, free, "HOST:PORT", ADDRESS_WIDTH, NetworkEdit::TunnelRemote),
                 );
             }
-            Mode::None => {}
+            Mode::None | Mode::Bridge => {}
         }
         cards.push(adapter);
         cards.push(connection);

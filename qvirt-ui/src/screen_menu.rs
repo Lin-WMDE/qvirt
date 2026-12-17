@@ -75,7 +75,8 @@ impl Keys {
 /// Whether the guest's screen can follow the window, as the menu offers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fit {
-    /// The machine's video adapter cannot be told a size: the item is gray and says why.
+    /// The machine's video adapter cannot be told a size: the item is gray; Settings says why,
+    /// under the video adapter (`video-fit-hint`).
     Unsupported,
     Off,
     On,
@@ -144,16 +145,11 @@ impl ScreenMenu<'_> {
     }
 
     fn view(&self) -> Vec<Item> {
-        let fit = match self.fit {
-            Fit::Unsupported => {
-                Item::Button { label: fl!("menu-fit-guest-unsupported"), action: Action::FitGuest, enabled: false }
-            }
-            Fit::Off | Fit::On => Item::Check {
-                label: fl!("menu-fit-guest"),
-                action: Action::FitGuest,
-                checked: self.fit == Fit::On,
-                enabled: true,
-            },
+        let fit = Item::Check {
+            label: fl!("menu-fit-guest"),
+            action: Action::FitGuest,
+            checked: self.fit == Fit::On,
+            enabled: self.fit != Fit::Unsupported,
         };
         vec![
             Item::Check { label: fl!("menu-fullscreen"), action: Action::Fullscreen, checked: self.fullscreen, enabled: true },
@@ -165,6 +161,7 @@ impl ScreenMenu<'_> {
 
     fn devices(&self) -> Vec<Item> {
         // An image goes in or out as in the Overview: of a running, paused or stopped machine.
+        // The drive's name alone, its image's would make the line long.
         let free = self.idle().is_some_and(|state| matches!(state, State::Stopped | State::Running | State::Paused));
         let several = self.cds.len() > 1;
         let items: Vec<Item> = self
@@ -173,10 +170,9 @@ impl ScreenMenu<'_> {
             .enumerate()
             .filter(|(_, cd)| !cd.drivers)
             .map(|(index, cd)| {
-                let drive = if several { fl!("device-cd-n", number = (index + 1).to_string()) } else { fl!("drive-cd") };
-                let image = if cd.iso.is_empty() { fl!("no-iso") } else { crate::text::file_name(&cd.iso) };
+                let label = if several { fl!("device-cd-n", number = (index + 1).to_string()) } else { fl!("drive-cd") };
                 Item::Folder {
-                    label: format!("{drive}: {image}"),
+                    label,
                     items: vec![
                         Item::Button { label: fl!("iso-choose"), action: Action::ChooseIso(index), enabled: free },
                         Item::Button { label: fl!("iso-eject"), action: Action::EjectIso(index), enabled: free && !cd.iso.is_empty() },
@@ -264,7 +260,7 @@ mod tests {
         // The drivers drive is not among the devices; the other keeps its index.
         let devices = &menus[3].items;
         assert_eq!(devices.len(), 1);
-        assert!(matches!(&devices[0], Item::Folder { label, .. } if label.ends_with(": alpine.iso")), "{devices:?}");
+        assert!(matches!(&devices[0], Item::Folder { label, .. } if !label.contains("alpine")), "{devices:?}");
         assert_eq!(enabled(devices, Action::EjectIso(0)), Some(true));
 
         // Paused: resume, no shutdown; busy: nothing of the machine's, the view and keys still.
@@ -277,11 +273,18 @@ mod tests {
         assert_eq!(enabled(&menus[1].items, Action::Attach), Some(true));
         assert_eq!(enabled(&menus[2].items, Action::Keys(Keys::CtrlAltF(3))), Some(true));
 
-        // No fitting for the adapter: a gray line saying so, not a check.
+        // No fitting for the adapter: the same short line, gray.
         menu.fit = Fit::Unsupported;
         let view = &menu.menus()[1].items;
-        assert!(view.iter().any(|item| matches!(item, Item::Button { action: Action::FitGuest, enabled: false, .. })));
-        assert!(!view.iter().any(|item| matches!(item, Item::Check { action: Action::FitGuest, .. })));
+        assert!(view.iter().any(|item| matches!(item, Item::Check { action: Action::FitGuest, enabled: false, .. })));
+        // Every line short: no more than a few words.
+        for menu in menu.menus() {
+            for item in &menu.items {
+                if let Item::Button { label, .. } | Item::Check { label, .. } | Item::Folder { label, .. } = item {
+                    assert!(label.chars().count() <= 26, "{label}");
+                }
+            }
+        }
 
         assert_eq!(super::guest_size(1000.5, 701.0, 1.0), Some((1000, 700, 265, 185)));
         assert_eq!(super::guest_size(1003.0, 700.0, 1.5), Some((1504, 1050, 265, 185)));
