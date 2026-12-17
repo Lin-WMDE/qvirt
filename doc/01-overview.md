@@ -1024,6 +1024,16 @@ The screen window is `CONSOLE_WINDOW` = `WindowPreset::utility` 1024x800, minimu
 indicators (`drive_lights`) with a `space_xxs` padding on top and bottom and `space_xs` on the
 sides.
 
+On the panel the screen window is a program of the machine's own, with the machine's icon, as a
+VirtualBox machine's window is: it opens with the app id `qvirt_ui::desktop::machine_app_id`
+(`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), and right before it opens the window
+writes a hidden desktop entry by that id (`qvirt_ui::desktop::write`: `Name` the machine's name,
+`Icon` its icon as the theme has it, `names::machine_icon_name`, `Exec=wmde-qvirt`,
+`NoDisplay=true`) into `~/.local/share/applications`. WMDE's panel finds a window's icon by its
+app id and reads the entries again when it meets an unknown one, so it finds the entry written
+just before; a name or icon changed while the window is open shows the next time it opens. Every
+list read removes the entries of machines that are gone (`qvirt_ui::desktop::prune`).
+
 The strings are qvirt-ui's, one set for every graphical frontend:
 `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, domain `qvirt_ui` (`qvirt-ui/i18n.toml`). The window calls
 `qvirt_ui::fl!`; the macro checks the message ids where it is expanded, so the window keeps an

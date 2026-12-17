@@ -1644,7 +1644,7 @@ fn line_tool(icon: &'static str, name: String, on_press: Option<Message>) -> Ele
 }
 
 /// The machine's own icon, its system's logo unless the user chose another.
-fn machine_icon(machine: &MachineInfo) -> &str {
+pub(crate) fn machine_icon(machine: &MachineInfo) -> &str {
     if machine.icon.is_empty() {
         qvirt_lib::icons::FALLBACK
     } else {

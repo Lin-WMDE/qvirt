@@ -47,6 +47,8 @@ use qvirt_ui::settings::SettingsForm;
 /// this out as the Wayland app id, and that is the only thing tying a window to its entry and
 /// icon. The dialog and the screen windows carry it too, so they group with the main window.
 const APP_ID: &str = "fun.wmde.QVirt";
+/// The window's program, which a machine's desktop entry starts.
+const EXEC: &str = "wmde-qvirt";
 /// The window's program, for a restart that finds no name of its own in `argv`.
 const APP_BINARY: &str = "wmde-qvirt";
 
@@ -719,7 +721,19 @@ impl App {
         let Screen::Embedded(console) = std::mem::replace(&mut self.screen, Screen::Closed) else {
             return Task::none();
         };
-        let (id, open) = window::open(CONSOLE_WINDOW.settings(APP_ID));
+        // The window is a program of the machine's own on the panel, with the machine's icon, by
+        // an app id of its own and a desktop entry by that id written before the panel looks.
+        let app_id = qvirt_ui::desktop::machine_app_id(&console.uuid);
+        if let (Some(dir), Some(machine)) = (
+            qvirt_ui::desktop::applications_dir(),
+            self.machines.iter().find(|machine| machine.uuid == console.uuid),
+        ) {
+            let icon = names::machine_icon_name(view::machine_icon(machine));
+            if let Err(error) = qvirt_ui::desktop::write(&dir, &machine.uuid, &machine.name, icon, EXEC) {
+                tracing::warn!("the screen window's desktop entry not written: {error}");
+            }
+        }
+        let (id, open) = window::open(CONSOLE_WINDOW.settings(&app_id));
         let _ = self.set_window_title(console.name.clone(), id);
         self.windows.insert(id, *console);
         self.screen = Screen::Detached(id);
@@ -774,6 +788,13 @@ impl App {
             }
             Message::Listed(Ok(machines)) => {
                 self.machines = machines;
+                // The desktop entries of screen windows of machines that are gone.
+                if let Some(dir) = qvirt_ui::desktop::applications_dir() {
+                    let known: Vec<&str> = self.machines.iter().map(|machine| machine.uuid.as_str()).collect();
+                    if let Err(error) = qvirt_ui::desktop::prune(&dir, &known) {
+                        tracing::warn!("desktop entries of machines gone not removed: {error}");
+                    }
+                }
                 // The machine is still there: its error is real, and its section is not read
                 // again, which would fail the same way and read the list again.
                 let failed = self.error_after_list.take().filter(|(uuid, _)| self.machines.iter().any(|machine| &machine.uuid == uuid));
