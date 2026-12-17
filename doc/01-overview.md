@@ -81,6 +81,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line, `board`, `BOARD_NIC` |
 | `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `drivers_text`, `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
 | `qvirt-ui/src/import.rs` | the "Імпорт з VirtualBox" dialog `ImportForm`: `options`, `lines`, `notes`, `copy_size`; `note`; the copy's progress: `start`, `stop`, `take_progress`, `fraction`, `progress_text` |
+| `qvirt-ui/src/screen_menu.rs` | the menu bar of a screen window: `ScreenMenu::menus` (Машина, Вигляд, Введення, Пристрої) by the machine's state, the call under way, full screen, `Fit` and the CD drives; `Action`, `Keys` with their W3C codes; `fit_supported`, `guest_size` |
 | `qvirt-ui/src/desktop.rs` | a screen window as a program of its own on the panel: `machine_app_id` (`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), the hidden desktop entry by that id with the machine's name and icon (`entry`, `write` into `applications_dir`), `prune` of the entries of machines gone, `remove` |
 | `qvirt-ui/src/create.rs` | new machine form `Form` without a toolkit, its request `Request` |
 | `qvirt-ui/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit` |
@@ -1023,6 +1024,43 @@ The screen window is `CONSOLE_WINDOW` = `WindowPreset::utility` 1024x800, minimu
 `Chrome::normal`; the title is the machine name. Under the frame is a status line: the drive
 indicators (`drive_lights`) with a `space_xxs` padding on top and bottom and `space_xs` on the
 sides.
+
+Above the frame is the menu bar, `qvirt_ui::screen_menu::ScreenMenu::menus` drawn with
+libcosmic's `menu::bar` as overlays in the window (no popups), each item a `MenuAct(window,
+Action)`. Every action goes to the window's machine, which need not be the one selected in the
+list, under the main window's rules (gray while a call is under way or in a state that has no such
+action):
+
+| Menu | Items |
+|---|---|
+| `menu-machine` "Машина" | `pause` "Пауза" (running) or `resume` "Продовжити" (paused), `save-state`; `shutdown`, `power-off` |
+| `menu-view` "Вигляд" | `menu-fullscreen` "На весь екран" (a check; `window::set_mode`), `menu-fit-guest` "Підганяти розмір екрана гостя під вікно" (a check) or, where the machine cannot, the gray `menu-fit-guest-unsupported` "Підгонка розміру екрана: лише з відеокартою VirtIO"; `menu-attach` "Повернути в головне вікно" (the window closes; its machine is selected first if it was not) |
+| `menu-input` "Введення" | `Ctrl+Alt+Del`, `Ctrl+Alt+Backspace`, the folder `Ctrl+Alt+F1...F12`; `Print Screen`, `Alt+Print Screen`: chords sent through the display, pressed in order and let go in the reverse (`Console::chord`) |
+| `menu-devices` "Пристрої" | each CD drive but the drivers one, `drive-cd` or `device-cd-n` with its image's name (`no-iso`), a folder of `iso-choose` "Вибрати образ" and `iso-eject` "Вийняти диск", as the Overview's tools; with none `menu-no-drives`, gray |
+
+The window reads its machine's storage and details when it opens and on every list read
+(`Message::WindowInfo`), for the drives and for `fit_supported`: a virtio video adapter on a
+generic machine.
+
+With "Підганяти розмір екрана гостя під вікно" on (off when the window opens), the guest's
+screen follows the window, as VirtualBox's "Auto-resize Guest Display": the frame's area, as
+`frame` lays it out (`Console::area`), goes through `guest_size` - physical pixels at the
+window's scale, the width down to a multiple of 8, at least 640x480, millimetres of 96 logical
+pixels to the inch - and once it has held for `FIT_SETTLE` (500 ms) on the window's ticks,
+`Console::fit` sends it as `Input::ScreenSize`; the same size is not sent twice. Turning it on
+sends the area as it is. A Linux guest with `virtio_gpu` takes the size; Windows takes it with
+`viogpudo` from virtio-win; a guest without the driver, the standard VGA and a board keep their
+mode.
+
+On the panel the screen window is a program of the machine's own, with the machine's icon, as a
+VirtualBox machine's window is: it opens with the app id `qvirt_ui::desktop::machine_app_id`
+(`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), and right before it opens the window
+writes a hidden desktop entry by that id (`qvirt_ui::desktop::write`: `Name` the machine's name,
+`Icon` its icon as the theme has it, `names::machine_icon_name`, `Exec=wmde-qvirt`,
+`NoDisplay=true`) into `~/.local/share/applications`. WMDE's panel finds a window's icon by its
+app id and reads the entries again when it meets an unknown one, so it finds the entry written
+just before; a name or icon changed while the window is open shows the next time it opens. Every
+list read removes the entries of machines that are gone (`qvirt_ui::desktop::prune`).
 
 The strings are qvirt-ui's, one set for every graphical frontend:
 `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, domain `qvirt_ui` (`qvirt-ui/i18n.toml`). The window calls

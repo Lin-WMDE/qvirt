@@ -3,8 +3,10 @@
 //! A machine's screen, embedded in the main window or in a window of its own: the guest's
 //! frame scaled to fit, keys and the pointer sent to the guest.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cosmic::iced::keyboard::key;
 use cosmic::iced::mouse;
@@ -16,6 +18,11 @@ use qvirt_lib::keymap::qnum;
 pub use qvirt_ui::drives::{Drive, drives_after};
 
 
+/// How long the frame's area holds still before the guest is asked to take it.
+const FIT_SETTLE: Duration = Duration::from_millis(500);
+
+// reason: independent facts of the screen and of its window, none implying another.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Console {
     pub uuid: String,
     pub name: String,
@@ -32,7 +39,23 @@ pub struct Console {
     pub drives_pending: bool,
     /// Keys the guest has seen pressed and not yet released.
     held: HashSet<u32>,
+    /// The machine's CD drives, read for the menu of the screen's own window.
+    pub cds: Vec<qvirt_lib::storage::CdInfo>,
+    /// The screen's own window is full screen.
+    pub fullscreen: bool,
+    /// The guest's screen follows the size of the screen's own window.
+    pub fit: bool,
+    /// The machine's video adapter takes a size (`qvirt_ui::screen_menu::fit_supported`).
+    pub fit_supported: bool,
+    /// The area the frame had when last laid out, in logical pixels.
+    pub area: Cell<(f32, f32)>,
+    /// The size last asked of the guest, and one waiting to settle since when.
+    pub fit_sent: Option<GuestSize>,
+    pub fit_pending: Option<(GuestSize, Instant)>,
 }
+
+/// A size for the guest's screen: pixels, then millimetres.
+pub type GuestSize = (u32, u32, u16, u16);
 
 impl Console {
     pub fn new(uuid: String, name: String, display: Arc<Display>) -> Self {
@@ -46,6 +69,13 @@ impl Console {
             drives: Vec::new(),
             drives_pending: false,
             held: HashSet::new(),
+            cds: Vec::new(),
+            fullscreen: false,
+            fit: false,
+            fit_supported: false,
+            area: Cell::new((0.0, 0.0)),
+            fit_sent: None,
+            fit_pending: None,
         }
     }
 
@@ -103,12 +133,41 @@ impl Console {
         }
     }
 
+    /// Asks the guest's screen to take the frame's area once its size has held for `FIT_SETTLE`:
+    /// a window being dragged would otherwise flood the guest with modes.
+    pub fn fit(&mut self, scale: f32) {
+        if !(self.fit && self.fit_supported) {
+            return;
+        }
+        let (width, height) = self.area.get();
+        let Some(wanted) = qvirt_ui::screen_menu::guest_size(width, height, scale) else {
+            return;
+        };
+        if self.fit_sent == Some(wanted) {
+            self.fit_pending = None;
+            return;
+        }
+        match self.fit_pending {
+            Some((pending, since)) if pending == wanted => {
+                if since.elapsed() >= FIT_SETTLE {
+                    let (width, height, width_mm, height_mm) = wanted;
+                    self.display.send(Input::ScreenSize(width, height, width_mm, height_mm));
+                    self.fit_sent = Some(wanted);
+                    self.fit_pending = None;
+                }
+            }
+            _ => self.fit_pending = Some((wanted, Instant::now())),
+        }
+    }
+
     /// The three keys the host would take for itself.
     pub fn ctrl_alt_del(&self) {
-        let keys: Vec<u32> = ["ControlLeft", "AltLeft", "Delete"]
-            .into_iter()
-            .filter_map(qnum)
-            .collect();
+        self.chord(&["ControlLeft", "AltLeft", "Delete"]);
+    }
+
+    /// Presses the keys of W3C `codes` in order and lets them go in the reverse.
+    pub fn chord(&self, codes: &[&str]) {
+        let keys: Vec<u32> = codes.iter().copied().filter_map(qnum).collect();
         for key in &keys {
             self.display.send(Input::KeyPress(*key));
         }

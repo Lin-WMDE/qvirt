@@ -21,6 +21,11 @@ pub fn has_icon(name: &str) -> bool {
 /// A machine's icon as the theme has it: `name`, else `computer`, else `computer-symbolic`; a
 /// theme with none of them leaves the place empty, as libcosmic draws an icon it does not find.
 pub fn machine_icon_handle(name: &str) -> icon::Handle {
-    let found = [name, "computer", "computer-symbolic"].into_iter().find(|each| has_icon(each)).unwrap_or(name);
-    icon_handle(found)
+    icon_handle(machine_icon_name(name))
+}
+
+/// The name a machine's icon has in the theme: `name`, else `computer`, else `computer-symbolic`,
+/// else `name` itself.
+pub fn machine_icon_name(name: &str) -> &str {
+    [name, "computer", "computer-symbolic"].into_iter().find(|each| has_icon(each)).unwrap_or(name)
 }
