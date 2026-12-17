@@ -8,7 +8,7 @@ use std::future::Future;
 use std::sync::LazyLock;
 
 use futures_util::StreamExt;
-use futures_util::stream;
+use futures_util::{future, stream};
 use qvirt_lib::{ManagerProxy, describe};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -57,16 +57,18 @@ pub async fn connect() -> Result<ManagerProxy<'static>, String> {
 }
 
 /// What the daemon said changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     /// `StateChanged` or `MachinesChanged`: the list is to be read again.
     Machines,
     /// `DriversChanged`: the virtio-win image's download moved on.
     Drivers,
+    /// `ImportProgress`: the bytes an import of the settings file `path` has copied of `total`.
+    Import { path: String, done: u64, total: u64 },
 }
 
-/// One message per `StateChanged`, `MachinesChanged` and `DriversChanged` of the daemon, on a
-/// connection of its own. Nothing comes when the subscription failed; the failure goes to the
+/// One message per `StateChanged`, `MachinesChanged`, `DriversChanged` and `ImportProgress` of
+/// the daemon, on a connection of its own. Nothing comes when the subscription failed; the failure goes to the
 /// log.
 pub fn changes() -> mpsc::UnboundedReceiver<Change> {
     let (sender, receiver) = mpsc::unbounded_channel();
@@ -77,8 +79,13 @@ pub fn changes() -> mpsc::UnboundedReceiver<Change> {
             let states = manager.receive_state_changed().await?;
             let sets = manager.receive_machines_changed().await?;
             let drivers = manager.receive_drivers_changed().await?;
+            let imports = manager.receive_import_progress().await?.filter_map(|signal| {
+                let change = signal.args().ok().map(|args| Change::Import { path: (*args.path()).to_owned(), done: *args.done(), total: *args.total() });
+                future::ready(change)
+            });
             let machines = stream::select(states.map(|_| Change::Machines), sets.map(|_| Change::Machines));
-            Ok::<_, zbus::Error>((connection, stream::select(machines, drivers.map(|_| Change::Drivers))))
+            let others = stream::select(drivers.map(|_| Change::Drivers), imports);
+            Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };
         let (_connection, mut changes) = match subscribed.await {
             Ok(subscribed) => subscribed,

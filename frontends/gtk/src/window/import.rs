@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -24,6 +25,8 @@ use crate::daemon;
 const IMPORT_SIZE: (i32, i32) = (620, 680);
 /// The width of the name and group fields.
 const TEXT_WIDTH: i32 = 260;
+/// How often the bar runs while the daemon has not said how far the import is.
+const PULSE: Duration = Duration::from_millis(100);
 
 /// The open dialog: its window, its fields, and the widgets that follow them.
 pub(super) struct ImportWindow {
@@ -33,9 +36,26 @@ pub(super) struct ImportWindow {
     content: gtk::Box,
     /// The refusal, over the buttons and out of the scroll, so that it is seen.
     error: gtk::Label,
-    /// Turns while the daemon imports, which takes long when it copies the disks.
-    spinner: gtk::Spinner,
+    /// In the refusal's place while the daemon imports: the bar and the line under it.
+    progress: gtk::Box,
+    /// The copy's share once the daemon says it; running before, and with `link`.
+    bar: gtk::ProgressBar,
+    progress_text: gtk::Label,
     confirm: gtk::Button,
+}
+
+impl ImportWindow {
+    /// The refusal, or the bar while the import goes, from the fields.
+    fn show_progress(&self) {
+        let form = &self.form;
+        self.error.set_text(form.error.as_deref().unwrap_or_default());
+        self.error.set_visible(!form.busy && form.error.is_some());
+        self.progress.set_visible(form.busy);
+        if let Some(fraction) = form.fraction() {
+            self.bar.set_fraction(f64::from(fraction));
+        }
+        self.progress_text.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&form.progress_text())));
+    }
 }
 
 impl App {
@@ -92,9 +112,7 @@ impl App {
         let confirm = gtk::Button::builder().label(fl!("import-confirm")).css_classes(["suggested-action"]).build();
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
-        let spinner = gtk::Spinner::new();
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-        buttons.append(&spinner);
         buttons.append(&spacer);
         buttons.append(&cancel);
         buttons.append(&confirm);
@@ -105,8 +123,15 @@ impl App {
         body.set_margin_end(SPACE);
         body.set_size_request(IMPORT_SIZE.0, IMPORT_SIZE.1);
         let error = gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).visible(false).build();
+        let bar = gtk::ProgressBar::new();
+        let progress_text = gtk::Label::builder().xalign(0.0).build();
+        let progress = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL / 2);
+        progress.set_visible(false);
+        progress.append(&bar);
+        progress.append(&progress_text);
         body.append(&scroll);
         body.append(&error);
+        body.append(&progress);
         body.append(&buttons);
         let window = gtk::Window::builder()
             .title(fl!("import-title"))
@@ -138,7 +163,9 @@ impl App {
             form: ImportForm::new(path, plan),
             content,
             error,
-            spinner,
+            progress,
+            bar,
+            progress_text,
             confirm,
         });
         self.rebuild_import();
@@ -216,10 +243,32 @@ impl App {
             }
             content.append(&list);
         }
-        open.error.set_text(form.error.as_deref().unwrap_or_default());
-        open.error.set_visible(form.error.is_some());
-        open.spinner.set_spinning(form.busy);
-        open.spinner.set_visible(form.busy);
+        open.show_progress();
+    }
+
+    /// An `ImportProgress` of the daemon: the open dialog's bar follows it when it is its file's.
+    pub(super) fn import_progress(&self, path: &str, done: u64, total: u64) {
+        if let Some(open) = self.import.borrow_mut().as_mut() {
+            open.form.take_progress(path, done, total);
+            open.show_progress();
+        }
+    }
+
+    /// Runs the bar of the dialog `window` while its import goes and the daemon has not said how
+    /// far it is; ends with the import or the dialog.
+    fn pulse_import(self: &Rc<Self>, window: gtk::Window) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(PULSE, move || {
+            let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let slot = app.import.borrow();
+            let Some(open) = slot.as_ref().filter(|open| open.window == window && open.form.busy) else {
+                return glib::ControlFlow::Break;
+            };
+            if open.form.fraction().is_none() {
+                open.bar.pulse();
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     /// `ImportMachine` with the fields: made, the dialog closes and the new machine is selected;
@@ -233,12 +282,15 @@ impl App {
             if open.form.busy {
                 return;
             }
-            open.form.busy = true;
-            open.form.error = None;
             (open.window.clone(), open.form.path.to_string_lossy().into_owned(), options)
         };
         let Some(manager) = self.model.borrow().manager.clone() else { return };
+        if let Some(open) = self.import.borrow_mut().as_mut() {
+            open.form.start();
+            open.bar.set_fraction(0.0);
+        }
         self.rebuild_import();
+        self.pulse_import(window.clone());
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let imported = daemon::call(&manager, move |manager| async move { manager.import_machine(&path, options).await }).await;
@@ -260,10 +312,7 @@ impl App {
                         return;
                     }
                     if let Some(open) = app.import.borrow_mut().as_mut() {
-                        open.form.busy = false;
-                        if error != qvirt_lib::OUTDATED {
-                            open.form.error = Some(error);
-                        }
+                        open.form.stop((error != qvirt_lib::OUTDATED).then_some(error));
                     }
                     app.rebuild_import();
                 }
