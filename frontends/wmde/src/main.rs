@@ -170,6 +170,14 @@ pub enum Message {
     Imported(window::Id, Result<String, String>),
     /// The daemon's `ImportProgress`: the settings file, bytes copied, bytes in all.
     ImportProgress(String, u64, u64),
+    /// An item of the menu of a screen's own window, for that window's machine.
+    ScreenMenu(window::Id, qvirt_ui::screen_menu::Action),
+    /// A menu's title was pressed: the menu opens by itself.
+    MenuRoot,
+    /// The drives and the hardware of the machine of a screen's own window, for its menu.
+    WindowInfo(window::Id, Result<Box<(Storage, MachineDetails)>, String>),
+    /// An image chosen for CD drive `usize` of the machine of a screen's own window.
+    WindowIsoChosen(window::Id, usize, Option<PathBuf>),
     FormHardware(fields::HardwareField),
     SettingsName(String),
     SettingsGroup(String),
@@ -342,15 +350,94 @@ impl App {
         let Some(uuid) = self.selected.clone() else {
             return Task::none();
         };
+        self.act_on(uuid, call)
+    }
+
+    /// As [`App::act`], for the machine `uuid`, which need not be the selected one.
+    fn act_on<F, Fut>(&mut self, uuid: String, call: F) -> Task<Message>
+    where
+        F: FnOnce(ManagerProxy<'static>, String) -> Fut + Send + 'static,
+        Fut: Future<Output = zbus::Result<()>> + Send + 'static,
+    {
         self.busy = true;
         self.call(move |manager| call(manager, uuid), Message::Done)
+    }
+
+    /// Reads the drives and the hardware of the machine of each screen window, for their menus.
+    fn load_window_storage(&self) -> Task<Message> {
+        let Some(manager) = self.manager.clone() else {
+            return Task::none();
+        };
+        Task::batch(self.windows.iter().map(|(id, console)| {
+            let (id, uuid, manager) = (*id, console.uuid.clone(), manager.clone());
+            cosmic::task::future(async move {
+                let info = async {
+                    let storage = manager.machine_storage(&uuid).await?;
+                    let details = manager.machine_details(&uuid).await?;
+                    Ok::<_, zbus::Error>(Box::new((storage, details)))
+                };
+                Message::WindowInfo(id, info.await.map_err(|error| describe(&error)))
+            })
+        }))
+    }
+
+    /// The menu of the screen window `id`: an action on its machine.
+    fn screen_menu(&mut self, id: window::Id, action: qvirt_ui::screen_menu::Action) -> Task<Message> {
+        use qvirt_ui::screen_menu::Action;
+        let Some(console) = self.windows.get_mut(&id) else {
+            return Task::none();
+        };
+        let uuid = console.uuid.clone();
+        match action {
+            Action::Pause => self.act_on(uuid, |manager, uuid| async move { manager.pause(&uuid).await }),
+            Action::Resume => self.act_on(uuid, |manager, uuid| async move { manager.resume(&uuid).await }),
+            Action::SaveState => self.act_on(uuid, |manager, uuid| async move { manager.save_state(&uuid).await }),
+            Action::Shutdown => self.act_on(uuid, |manager, uuid| async move { manager.shutdown(&uuid).await }),
+            Action::PowerOff => self.act_on(uuid, |manager, uuid| async move { manager.power_off(&uuid).await }),
+            Action::Fullscreen => {
+                console.fullscreen = !console.fullscreen;
+                let mode = if console.fullscreen { window::Mode::Fullscreen } else { window::Mode::Windowed };
+                window::set_mode(id, mode)
+            }
+            Action::FitGuest => {
+                // On: the area as it is now goes to the guest once it holds still.
+                console.fit = !console.fit;
+                (console.fit_sent, console.fit_pending) = (None, None);
+                Task::none()
+            }
+            Action::Keys(keys) => {
+                console.chord(&keys.codes());
+                Task::none()
+            }
+            Action::ChooseIso(index) => choose_iso(move |iso| Message::WindowIsoChosen(id, index, iso)),
+            Action::EjectIso(index) => self.change_window_iso(id, index, String::new()),
+            Action::Attach => {
+                // Closing the window puts its screen back while its machine is the selected one.
+                if matches!(self.screen, Screen::Detached(detached) if detached == id) {
+                    window::close(id)
+                } else {
+                    let select = self.select(Some(uuid));
+                    Task::batch([select, window::close(id)])
+                }
+            }
+        }
+    }
+
+    /// Puts `iso` into CD drive `index` of the machine of the screen window `id`, as
+    /// [`App::change_iso`] does with the drives the window read for its menu.
+    fn change_window_iso(&mut self, id: window::Id, index: usize, iso: String) -> Task<Message> {
+        let Some(console) = self.windows.get(&id) else {
+            return Task::none();
+        };
+        let (uuid, cds) = (console.uuid.clone(), console.cds.clone());
+        self.change_cds(uuid, cds, index, iso)
     }
 
     /// Puts `iso` into CD drive `index` of the machine `uuid` at once, a running machine's too;
     /// an empty `iso` takes the image out. Every drive goes, as the Overview shows them, with
     /// that one changed; the Overview follows on the daemon's `MachinesChanged`.
     fn change_iso(&mut self, uuid: String, index: usize, iso: String) -> Task<Message> {
-        let Some(mut cds) = self
+        let Some(cds) = self
             .storage
             .as_ref()
             .filter(|_| self.selected.as_ref() == Some(&uuid))
@@ -358,6 +445,11 @@ impl App {
         else {
             return Task::none();
         };
+        self.change_cds(uuid, cds, index, iso)
+    }
+
+    /// The drives `cds` of the machine `uuid` with `iso` in drive `index`, sent.
+    fn change_cds(&mut self, uuid: String, mut cds: Vec<qvirt_lib::storage::CdInfo>, index: usize, iso: String) -> Task<Message> {
         let Some(cd) = cds.get_mut(index) else {
             return Task::none();
         };
@@ -737,7 +829,7 @@ impl App {
         let _ = self.set_window_title(console.name.clone(), id);
         self.windows.insert(id, *console);
         self.screen = Screen::Detached(id);
-        open.map(|_| cosmic::action::none())
+        Task::batch([open.map(|_| cosmic::action::none()), self.load_window_storage()])
     }
 
     /// Closes the screen windows of machines that no longer run.
@@ -819,8 +911,9 @@ impl App {
                 } else {
                     self.sync_screen()
                 };
-                // The state in the title may have changed with the list.
-                return Task::batch([task, self.close_stopped_windows(), self.sync_title()]);
+                // The state in the title may have changed with the list, the drives of a screen
+                // window's machine with an update.
+                return Task::batch([task, self.close_stopped_windows(), self.sync_title(), self.load_window_storage()]);
             }
             Message::Listed(Err(error)) => {
                 self.error_after_list = None;
@@ -1064,6 +1157,19 @@ impl App {
                     }
                 }
             }
+            Message::ScreenMenu(id, action) => return self.screen_menu(id, action),
+            Message::WindowInfo(id, Ok(info)) => {
+                if let Some(console) = self.windows.get_mut(&id) {
+                    let (storage, details) = *info;
+                    console.cds = storage.cds;
+                    console.fit_supported = qvirt_ui::screen_menu::fit_supported(&details);
+                }
+            }
+            // A machine just gone: its window closes with it.
+            Message::WindowInfo(_, Err(error)) => tracing::debug!("a screen window's machine not read: {error}"),
+            Message::WindowIsoChosen(id, index, Some(iso)) => {
+                return self.change_window_iso(id, index, iso.to_string_lossy().into_owned());
+            }
             Message::ImportProgress(path, done, total) => {
                 if let Some((_, form)) = self.import.as_mut() {
                     form.take_progress(&path, done, total);
@@ -1291,8 +1397,10 @@ impl App {
                     return self.change_iso(uuid, index, String::new());
                 }
             }
-            // Nothing chosen in the file chooser.
-            Message::FormIso(None)
+            // Nothing chosen in the file chooser; a menu's title, whose menu opens by itself.
+            Message::MenuRoot
+            | Message::WindowIsoChosen(_, _, None)
+            | Message::FormIso(None)
             | Message::SettingsIso(_, None)
             | Message::IsoChosen(_, _, None)
             | Message::ImageChosen(None)
@@ -1349,7 +1457,11 @@ impl App {
                 }
             }
             Message::Tick => {
-                self.windows.values_mut().for_each(Console::refresh);
+                let scale = self.core.scale_factor();
+                for console in self.windows.values_mut() {
+                    console.refresh();
+                    console.fit(scale);
+                }
                 if let Some(console) = self.embedded() {
                     console.refresh();
                 }

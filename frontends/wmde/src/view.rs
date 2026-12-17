@@ -1165,6 +1165,7 @@ impl App {
                 Message::WindowMaximize(id),
             ),
             widget::column::with_children(vec![
+                self.screen_menu_bar(id, console),
                 frame(console, Target::Window(id)),
                 // The window's status line: the lights of the machine's drives.
                 widget::container(drive_lights(console))
@@ -1173,6 +1174,67 @@ impl App {
             ]),
         )
     }
+}
+
+impl App {
+    /// The menu bar of a screen's own window: `qvirt_ui::screen_menu`'s menus for its machine.
+    fn screen_menu_bar<'a>(&'a self, id: window::Id, console: &'a Console) -> Element<'a, Message> {
+        use cosmic::widget::menu::{self, ItemHeight, ItemWidth};
+        use qvirt_ui::screen_menu::{Fit, ScreenMenu};
+        let state = self.machines.iter().find(|machine| machine.uuid == console.uuid).and_then(MachineInfo::state);
+        let fit = match (console.fit_supported, console.fit) {
+            (false, _) => Fit::Unsupported,
+            (true, true) => Fit::On,
+            (true, false) => Fit::Off,
+        };
+        let menus = ScreenMenu { state, busy: self.busy, fullscreen: console.fullscreen, fit, cds: &console.cds }.menus();
+        let no_keys = std::collections::HashMap::new();
+        let roots = menus
+            .into_iter()
+            .map(|each| {
+                // A title without a message would be drawn as a disabled button.
+                let title = menu::root(each.title).on_press(Message::MenuRoot);
+                menu::Tree::with_children(Element::from(title), menu::items(&no_keys, menu_items(id, each.items)))
+            })
+            .collect();
+        widget::container(
+            menu::bar(roots)
+                .item_height(ItemHeight::Dynamic(20))
+                .item_width(ItemWidth::Uniform(320))
+                .spacing(cosmic::theme::spacing().space_xxxs.into()),
+        )
+        .padding([0, cosmic::theme::spacing().space_xxs])
+        .into()
+    }
+}
+
+/// An item of a screen window's menu: the window and what to do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MenuAct(window::Id, qvirt_ui::screen_menu::Action);
+
+impl cosmic::widget::menu::Action for MenuAct {
+    type Message = Message;
+
+    fn message(&self) -> Message {
+        Message::ScreenMenu(self.0, self.1)
+    }
+}
+
+/// `qvirt_ui::screen_menu`'s items as libcosmic's.
+fn menu_items(id: window::Id, items: Vec<qvirt_ui::screen_menu::Item>) -> Vec<cosmic::widget::menu::Item<MenuAct, String>> {
+    use cosmic::widget::menu::{Entry, Item};
+    use qvirt_ui::screen_menu::Item as Of;
+    items
+        .into_iter()
+        .map(|item| match item {
+            Of::Button { label, action, enabled } => Item::Entry(Entry::new(label, MenuAct(id, action)).enabled(enabled)),
+            Of::Check { label, action, checked, enabled } => {
+                Item::Entry(Entry::new(label, MenuAct(id, action)).checked(checked).enabled(enabled))
+            }
+            Of::Divider => Item::Divider,
+            Of::Folder { label, items } => Item::Folder(label, menu_items(id, items)),
+        })
+        .collect()
 }
 
 /// Where a screen is drawn, which decides the messages its pointer sends.
@@ -1212,6 +1274,8 @@ fn frame(console: &Console, target: Target) -> Element<'_, Message> {
     };
     let (layers, width, height) = (console.layers(), *width, *height);
     widget::responsive(move |size| {
+        // The area the guest's screen may take, when it follows the window.
+        console.area.set((size.width, size.height));
         // reason: frame sizes of a few thousand pixels are exact in f32.
         #[allow(clippy::cast_precision_loss)]
         let (width, height) = (width as f32, height as f32);

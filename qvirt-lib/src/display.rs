@@ -57,6 +57,10 @@ trait Console {
 
     #[zbus(property)]
     fn height(&self) -> zbus::Result<u32>;
+
+    /// The size the window gives the screen; QEMU passes it on as the display's preferred mode.
+    #[zbus(name = "SetUIInfo")]
+    fn set_ui_info(&self, width_mm: u16, height_mm: u16, xoff: i32, yoff: i32, width: u32, height: u32) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(interface = "org.qemu.Display1.Keyboard", default_service = "org.qemu")]
@@ -90,6 +94,9 @@ pub enum Input {
     MouseMove(u32, u32),
     ButtonPress(u32),
     ButtonRelease(u32),
+    /// The guest's screen asked to take this size: pixels, then millimetres. Only a virtio
+    /// video adapter takes it (QEMU refuses the others), and the guest's driver decides.
+    ScreenSize(u32, u32, u16, u16),
 }
 
 /// A copy of the frame for drawing.
@@ -176,7 +183,7 @@ impl Display {
             .map_err(|error| zbus::Error::Failure(error.to_string()))??;
 
         let (input, queue) = mpsc::unbounded_channel();
-        tokio::spawn(forward(queue, keyboard, mouse));
+        tokio::spawn(forward(queue, keyboard, mouse, console));
 
         Ok(Self {
             frame,
@@ -229,6 +236,7 @@ async fn forward(
     mut queue: mpsc::UnboundedReceiver<Input>,
     keyboard: KeyboardProxy<'static>,
     mouse: MouseProxy<'static>,
+    console: ConsoleProxy<'static>,
 ) {
     while let Some(input) = queue.recv().await {
         let sent = match input {
@@ -237,6 +245,9 @@ async fn forward(
             Input::MouseMove(x, y) => mouse.set_abs_position(x, y).await,
             Input::ButtonPress(button) => mouse.press(button).await,
             Input::ButtonRelease(button) => mouse.release(button).await,
+            Input::ScreenSize(width, height, width_mm, height_mm) => {
+                console.set_ui_info(width_mm, height_mm, 0, 0, width, height).await
+            }
         };
         if let Err(error) = sent {
             // A position from before a mode change, a key QEMU does not know: the next input

@@ -16,6 +16,7 @@ pub mod fields;
 pub mod import;
 pub mod localize;
 pub mod names;
+pub mod screen_menu;
 pub mod sections;
 pub mod settings;
 pub mod text;
