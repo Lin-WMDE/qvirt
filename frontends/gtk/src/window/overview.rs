@@ -208,7 +208,7 @@ impl App {
             .await;
             match loaded {
                 Ok((details, networks, storage)) => app.details_loaded(uuid, details, networks, storage),
-                Err(error) => app.show_error(error),
+                Err(error) => app.error_after_list(uuid, error),
             }
         });
     }

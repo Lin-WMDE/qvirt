@@ -155,6 +155,9 @@ pub struct App {
     import: RefCell<Option<ImportWindow>>,
     expert_mode: Cell<bool>,
     select_after_list: RefCell<Option<String>>,
+    /// A machine's details or log that could not be read, shown once the list read again still
+    /// has the machine: one deleted meanwhile, by `qvirt delete` or another window, is no error.
+    error_after_list: RefCell<Option<(String, String)>>,
     /// New machine in place of the list while there are no machines.
     empty_new: gtk::Button,
     /// The machine rows of the list and their machines.
@@ -242,6 +245,7 @@ impl App {
             import: RefCell::new(None),
             expert_mode: Cell::new(false),
             select_after_list: RefCell::new(None),
+            error_after_list: RefCell::new(None),
             empty_new,
             rows: RefCell::new(Vec::new()),
             rebuilding: Cell::new(false),
@@ -351,7 +355,10 @@ impl App {
         glib::spawn_future_local(async move {
             match daemon::call(&manager, |manager| async move { manager.list_machines().await }).await {
                 Ok(machines) => app.listed(machines),
-                Err(error) => app.show_error(error),
+                Err(error) => {
+                    app.error_after_list.borrow_mut().take();
+                    app.show_error(error);
+                }
             }
         });
     }
@@ -371,9 +378,22 @@ impl App {
                     .map(|machine| machine.uuid.clone())
             })
         };
+        // The machine is still there: its error is real, and its section is not read again, which
+        // would fail the same way and read the list again.
+        let failed = self
+            .error_after_list
+            .borrow_mut()
+            .take()
+            .filter(|(uuid, _)| self.model.borrow().machines.iter().any(|machine| &machine.uuid == uuid));
+        let reload = failed.is_none();
+        if let Some((_, error)) = failed {
+            self.show_error(error);
+        }
         self.rebuild_list(next.as_deref());
         if next == self.model.borrow().selected {
-            self.load_section();
+            if reload {
+                self.load_section();
+            }
             self.sync_screen();
             self.sync_all();
         } else {
@@ -478,9 +498,16 @@ impl App {
                         app.sync_log();
                     }
                 }
-                Err(error) => app.show_error(error),
+                Err(error) => app.error_after_list(uuid, error),
             }
         });
+    }
+
+    /// A machine's details or log could not be read: the list is read again, and the error shown
+    /// only if the machine is still in it.
+    fn error_after_list(self: &Rc<Self>, uuid: String, error: String) {
+        *self.error_after_list.borrow_mut() = Some((uuid, error));
+        self.list();
     }
 
     /// Runs a call on the selected machine; its actions wait for it.
