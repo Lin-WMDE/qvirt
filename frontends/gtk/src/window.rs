@@ -9,6 +9,7 @@ mod hardware;
 mod import;
 mod overview;
 mod rows;
+mod screen_menu;
 mod screens;
 mod settings;
 
@@ -85,6 +86,8 @@ struct Model {
     storage: Option<Storage>,
     /// Where the virtio-win image stands.
     drivers: Option<DriversStatus>,
+    /// The host's bridges as the daemon last said, for a bridged card's editor.
+    bridges: Option<qvirt_lib::bridge::Bridges>,
     /// The screen of the selected machine as it was saved.
     screenshot: Option<(String, gdk::Texture)>,
     monitor: Monitor,
@@ -402,6 +405,10 @@ impl App {
         self.close_stopped_windows();
         self.follow_window_icons();
         self.prune_entries();
+        // The state may have changed with the list, the drives of a window's machine with an
+        // update.
+        self.sync_window_menus();
+        self.load_window_info();
     }
 
     /// The list anew from the model, the machine `selected` selected.
@@ -473,7 +480,11 @@ impl App {
                 self.load_details();
                 self.ask_guest();
             }
-            Section::Hardware => self.load_details(),
+            // The cards' editors offer the host's bridges, read again each time.
+            Section::Hardware => {
+                self.load_details();
+                self.load_bridges();
+            }
             Section::Log => self.load_log(),
             Section::Screen => {}
         }
@@ -532,11 +543,13 @@ impl App {
         };
         self.model.borrow_mut().busy = true;
         self.sync_actions();
+        self.sync_window_menus();
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let done = daemon::call(&manager, move |manager| call(manager, uuid)).await;
             app.model.borrow_mut().busy = false;
             app.sync_actions();
+            app.sync_window_menus();
             if let Err(error) = done {
                 app.show_error(error);
             }
@@ -970,8 +983,21 @@ fn machine_row(machine: &MachineInfo) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder().child(&content).build()
 }
 
+/// A screen window's menus as WMDE draws menus, Windows 11's context menu: items 28 high with 8
+/// at the sides, lit from edge to edge, the menu square but for a radius of 2, a border of 1 and
+/// no shadow, a divider of 3, 1 and 3. The colours stay the theme's.
+const MENU_STYLE: &str = "
+menubar.qvirt-menubar { padding: 0 4px; box-shadow: none; }
+menubar.qvirt-menubar > item { min-height: 28px; padding: 0 8px; border-radius: 2px; box-shadow: none; }
+menubar.qvirt-menubar > item:hover, menubar.qvirt-menubar > item:selected { box-shadow: none; color: inherit; background-color: alpha(currentColor, 0.1); }
+menubar.qvirt-menubar popover.menu > contents { padding: 0; border-radius: 2px; box-shadow: none; border: 1px solid alpha(currentColor, 0.15); }
+menubar.qvirt-menubar popover.menu modelbutton { min-height: 28px; padding: 0 8px; border-radius: 0; }
+menubar.qvirt-menubar popover.menu modelbutton:hover, menubar.qvirt-menubar popover.menu modelbutton:selected { background-color: alpha(currentColor, 0.1); }
+menubar.qvirt-menubar popover.menu separator { margin: 3px 0; min-height: 1px; background-color: alpha(currentColor, 0.15); }
+";
+
 /// The window's own style: a busy drive's light and the load graphs in the theme's selection
-/// colour, which every GTK theme names; and the window's own icons.
+/// colour, which every GTK theme names; a screen window's menus; and the window's own icons.
 fn load_style() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -979,9 +1005,10 @@ fn load_style() {
     icons::add_to_theme(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_data(&format!(
-        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }}",
+        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }} {}",
         crate::screen::BUSY_CLASS,
-        crate::graph::CLASS
+        crate::graph::CLASS,
+        MENU_STYLE
     ));
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }

@@ -502,12 +502,7 @@ impl App {
 
     /// The modal file chooser of the desktop; `done` gets the file, nothing when none was chosen.
     pub(super) fn choose_file(&self, title: String, done: impl FnOnce(std::path::PathBuf) + 'static) {
-        let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
-        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |chosen| {
-            if let Some(path) = chosen.ok().and_then(|file| file.path()) {
-                done(path);
-            }
-        });
+        choose_file_for(self.window.upcast_ref(), title, done);
     }
 
     /// The Overview anew from the model.
@@ -729,4 +724,14 @@ fn words(value: &str) -> gtk::Widget {
         .selectable(true)
         .build()
         .upcast()
+}
+
+/// As [`App::choose_file`], over the window `parent`.
+pub(super) fn choose_file_for(parent: &gtk::Window, title: String, done: impl FnOnce(std::path::PathBuf) + 'static) {
+    let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
+    dialog.open(Some(parent), gio::Cancellable::NONE, move |chosen| {
+        if let Some(path) = chosen.ok().and_then(|file| file.path()) {
+            done(path);
+        }
+    });
 }

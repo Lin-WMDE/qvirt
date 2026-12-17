@@ -18,7 +18,8 @@ use qvirt_ui::{fl, names, text, units};
 
 use super::rows::{self, Card};
 use super::settings::{IntoFn, restore_scroll, state_hint};
-use super::{App, SPACE, SPACE_SMALL, line_tool, theme_image};
+use super::{App, SPACE, SPACE_SMALL, Section, line_tool, theme_image};
+use crate::daemon;
 
 /// The width of the list of devices and of the Add menu.
 const DEVICE_LIST_WIDTH: i32 = 280;
@@ -515,10 +516,13 @@ impl App {
         };
         let edit = move |relayout: bool| {
             move |app: &Rc<Self>, edit: NetworkEdit| {
+                let bridges = app.model.borrow().bridges.clone();
                 app.device_edit(
                     |settings| {
                         if let Some(fields) = settings.networks.get_mut(card) {
                             edit.apply(fields);
+                            // A card just made bridged takes the first bridge it may join.
+                            qvirt_ui::bridges::settle(fields, bridges.as_ref());
                         }
                     },
                     relayout,
@@ -571,7 +575,9 @@ impl App {
             adapter.add(&fl!("field-capture-file"), &file);
         }
 
-        let with_card = [Mode::Nat, Mode::Internal, Mode::Tunnel];
+        // The modes with a card, the bridge after NAT as VirtualBox lists them; an edit names the
+        // mode by its place in `Mode::ALL`.
+        let with_card = [Mode::Nat, Mode::Bridge, Mode::Internal, Mode::Tunnel];
         let connection = Card::new(Some(&fl!("group-connection")));
         if free {
             let modes: Vec<String> = with_card.iter().map(|mode| names::network_mode(*mode)).collect();
@@ -581,7 +587,10 @@ impl App {
                 &rows::dropdown(
                     &modes,
                     with_card.iter().position(|mode| *mode == fields.mode),
-                    self.handler(move |app, index| apply(app, NetworkEdit::Mode(index))),
+                    self.handler(move |app, index: usize| {
+                        let all = with_card.get(index).and_then(|mode| Mode::ALL.iter().position(|each| each == mode)).unwrap_or(0);
+                        apply(app, NetworkEdit::Mode(all));
+                    }),
                 ),
             );
         } else {
@@ -654,10 +663,53 @@ impl App {
                     &field(&fields.tunnel_remote, free, "HOST:PORT", ADDRESS_WIDTH, NetworkEdit::TunnelRemote),
                 );
             }
-            Mode::None | Mode::Bridge => {}
+            Mode::Bridge => {
+                let choice = qvirt_ui::bridges::choice(self.model.borrow().bridges.as_ref(), &fields.bridge);
+                let control: gtk::Widget = if free && !choice.names.is_empty() {
+                    let apply = edit(false);
+                    let names = choice.names.clone();
+                    rows::dropdown(&choice.names, choice.selected, self.handler(move |app, index: usize| {
+                        apply(app, NetworkEdit::Bridge(names.get(index).cloned().unwrap_or_default()));
+                    }))
+                    .upcast()
+                } else {
+                    rows::text(&fields.bridge).upcast()
+                };
+                connection.add_described(&fl!("field-bridge"), Some(&fl!("bridge-wifi-hint")), &control);
+                if let Some(problem) = choice.problem {
+                    let line = gtk::Label::builder().xalign(0.0).wrap(true).wrap_mode(pango::WrapMode::WordChar).build();
+                    line.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&problem)));
+                    connection.add_widget(&line);
+                }
+                if choice.help {
+                    let link = gtk::LinkButton::with_label(qvirt_ui::bridges::help_url(), &fl!("bridge-help"));
+                    link.set_halign(gtk::Align::End);
+                    connection.add_widget(&link);
+                }
+            }
+            Mode::None => {}
         }
         cards.push(adapter);
         cards.push(connection);
         cards
+    }
+
+    /// Reads the host's bridges for the cards' editors; the details follow when they come.
+    pub(super) fn load_bridges(self: &Rc<Self>) {
+        let Some(manager) = self.model.borrow().manager.clone() else { return };
+        let app = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            match daemon::call(&manager, |manager| async move { manager.host_bridges().await }).await {
+                Ok(bridges) => {
+                    let changed = app.model.borrow().bridges.as_ref() != Some(&bridges);
+                    app.model.borrow_mut().bridges = Some(bridges);
+                    if changed && app.section() == Section::Hardware {
+                        app.rebuild_device_details();
+                    }
+                }
+                // An older daemon, or none: the editor offers the card's own bridge alone.
+                Err(error) => tracing::debug!("the host's bridges not read: {error}"),
+            }
+        });
     }
 }
