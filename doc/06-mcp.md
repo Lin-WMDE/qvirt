@@ -255,4 +255,13 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
    `qvirt set NAME --card 2 --network bridge --bridge br-mcp`, `machine_info` gives the card's
    `bridge`; `update_machine` changes its cable, refuses `br-other` and a card without `bridge`,
    and puts it on NAT. Then `ip link del br-mcp` and the file back from its copy.
-10. `power_off` and `delete_machine` take the machines of the steps away.
+10. Appliances: `--manage --allow-dir /data/ova --allow-dir /data/mcp-test`, the appliances on the
+    larger disk. `import_machine` of an `.ova` (Photon, a VMware export) with `dry_run` gives the
+    plan with the daemon's notes, the unchecked signature among them; with `link` it is refused
+    before the daemon is asked. The import copies the disk out of the archive into `disk.qcow2`,
+    and the answer says the appliance stays as it was. The same appliance as an `.ovf` with its
+    disk, manifest and certificate beside it imports the same way. An `.ovf` whose manifest is a
+    link to a file outside the directories is refused with and without `dry_run`, in words that
+    name the link; `qvirt import` of it is refused by the daemon, which reads no manifest out of
+    the appliance's directory.
+11. `power_off` and `delete_machine` take the machines of the steps away.
