@@ -348,7 +348,8 @@ pub fn plan(xml: &str, locate: impl Fn(&str) -> Option<(PathBuf, Option<Member>)
                 Nic::E1000
             }
         };
-        if !item.connection.is_empty() && !item.connection.eq_ignore_ascii_case("nat") {
+        // "None" is VMware's word for a card on no network.
+        if !item.connection.is_empty() && !["nat", "none"].iter().any(|word| item.connection.eq_ignore_ascii_case(word)) {
             note(NOTE_NETWORK_NAMED, format!("{number} {}", item.connection));
         }
         let mac = network::parse_mac(&item.mac.replace('-', ":").to_ascii_lowercase()).or_else(|| vbox::mac_of(item.mac)).unwrap_or_default();
@@ -516,9 +517,13 @@ mod tests {
         assert_eq!(plan.cds, [None]);
         assert_eq!(plan.networks.len(), 1);
         assert_eq!((plan.networks[0].mode, plan.networks[0].nic), (Mode::Nat, None));
+        // No address of its own: the plan shows none, the machine makes it.
+        assert_eq!(plan.info().networks[0].mac, "");
         for (code, detail) in [(NOTE_UEFI_VARIABLES, ""), (NOTE_CONTROLLER, "VirtualSCSI"), (NOTE_NIC_MODEL, "1 VmxNet3"), (NOTE_NETWORK_NAMED, "1 VM Network")] {
             assert!(plan.notes.contains(&ImportNote { code: code.into(), detail: detail.into() }), "{code} in {:?}", plan.notes);
         }
+        let unconnected = VMWARE.replace("<rasd:Connection>VM Network</rasd:Connection>", "<rasd:Connection>None</rasd:Connection>");
+        assert!(!super::plan(&unconnected, in_archive).unwrap().notes.iter().any(|note| note.code == NOTE_NETWORK_NAMED));
         let large = VMWARE.replace("ovf:id=\"small\" ovf:default=\"true\"", "ovf:id=\"small\"").replace("ovf:id=\"large\"", "ovf:id=\"large\" ovf:default=\"true\"");
         assert_eq!(super::plan(&large, in_archive).unwrap().cpus, 8);
         let windows = VMWARE.replace("vmwarePhoton64Guest", "windows9_64Guest");

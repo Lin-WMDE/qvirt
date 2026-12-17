@@ -228,7 +228,8 @@ fn print_import(plan: &qvirt_lib::vbox::ImportPlan, link: bool) {
             mode => mode.to_owned(),
         };
         let cable = if card.link { "" } else { ", cable out" };
-        println!("card {:<5} {mode}, {} {}{cable}", index + 1, card.nic, card.mac);
+        let mac = if card.mac.is_empty() { "the machine's own address" } else { &card.mac };
+        println!("card {:<5} {mode}, {} {mac}{cable}", index + 1, card.nic);
         for forward in &card.forwards {
             println!("           forward {}:{}:{} -> {}", forward.protocol, forward.host_addr, forward.host_port, forward.guest_port);
         }

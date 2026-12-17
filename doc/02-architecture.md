@@ -114,7 +114,11 @@ read as a `.vbox`.
   The archive's path must be UTF-8, as QEMU is given it in JSON.
 - `.ovf`: its files are under its directory by relative names - a URL, an absolute name or `..`
   is no file of it - and its manifest and certificate are the files of its name with `.mf` and
-  `.cert`.
+  `.cert`. The manifest is read before a caller sees what the import reads, so one that leads
+  out of the descriptor's directory (a link, by the canonical paths) is refused, not read.
+
+A manifest's refusal names its line by number and quotes nothing of it: the file may be any file
+a link points to.
 
 `ovf::plan` reads the descriptor. When its `VirtualSystem` has VirtualBox's own `vbox:Machine`
 (every VirtualBox export), that element goes through `vbox::machine_plan` as a `.vbox`'s `Machine`
@@ -131,7 +135,7 @@ does, with the table above and the same notes; its drives' disks are the applian
 | `Item` 17 | the disks, by their controller's place in the section and `AddressOnParent`; `HostResource` `ovf:/disk/ID` names the `Disk`, its `fileRef` the `File` |
 | `Item` 15, 16 | empty CD drives; one with a file of the appliance noted (`cd-empty`) |
 | `Item` 14 | noted (`floppy`) |
-| `Item` 10 | a NAT card: `E1000`, `E1000e`, `PCNet32`, `virtio` as they are, another model (`VmxNet3`) as e1000, noted (`nic-model`); a `Connection` other than NAT noted (`network-named`); the MAC of `Address` when it has one |
+| `Item` 10 | a NAT card: `E1000`, `E1000e`, `PCNet32`, `virtio` as they are, another model (`VmxNet3`) as e1000, noted (`nic-model`); a `Connection` other than NAT or `None` (`VMware`'s word for no network) noted (`network-named`); the MAC of `Address` when it has one, else the machine's own, which the plan shows empty |
 | `Item` 23 | xHCI for an xHCI or EHCI controller, else UHCI |
 | `vmw:Config` `firmware=efi` | UEFI, noted (`uefi-variables`); else BIOS |
 | the rest | the template's video, clock, Hyper-V and TPM |

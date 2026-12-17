@@ -195,11 +195,12 @@ pub struct Sum {
 ///
 /// # Errors
 ///
-/// A line is not a sum, or of a digest OVF does not name; in words for the daemon's refusal.
+/// A line is not a sum, or of a digest OVF does not name; in words for the daemon's refusal,
+/// which name the line by its number and quote nothing of the file.
 pub fn manifest(text: &str) -> Result<Vec<Sum>, String> {
     let mut sums = Vec::new();
-    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let wrong = || format!("the manifest's line \"{line}\" is no sum");
+    for (number, line) in text.lines().enumerate().map(|(index, line)| (index + 1, line.trim())).filter(|(_, line)| !line.is_empty()) {
+        let wrong = || format!("line {number} of the manifest is no sum");
         let (digest, rest) = line.split_once('(').ok_or_else(wrong)?;
         let (file, sum) = rest.rsplit_once(')').ok_or_else(wrong)?;
         let sum = sum.trim_start().strip_prefix('=').ok_or_else(wrong)?.trim().to_ascii_lowercase();
@@ -207,7 +208,7 @@ pub fn manifest(text: &str) -> Result<Vec<Sum>, String> {
             "SHA1" => Digest::Sha1,
             "SHA256" => Digest::Sha256,
             "SHA512" => Digest::Sha512,
-            other => return Err(format!("the manifest gives {other} sums, which QVirt does not check")),
+            _ => return Err(format!("line {number} of the manifest gives a sum of a digest QVirt does not check")),
         };
         if sum.len() != digest.digits() || !sum.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(wrong());
@@ -310,8 +311,9 @@ mod tests {
         assert_eq!((sums[1].digest, sums[1].file.as_str()), (Digest::Sha256, "vm-disk1.vmdk"));
         assert_eq!(sums[1].sum, "b".repeat(64));
         assert_eq!(Digest::Sha512.program(), "sha512sum");
-        assert!(manifest("MD5(vm.ovf)= 00").unwrap_err().contains("MD5"));
+        assert_eq!(manifest("MD5(vm.ovf)= 00").unwrap_err(), "line 1 of the manifest gives a sum of a digest QVirt does not check");
         assert!(manifest("SHA1(vm.ovf)= 00").is_err());
-        assert!(manifest("vm.ovf 00").is_err());
+        // A refusal quotes nothing of the file: it may be any file a link points to.
+        assert_eq!(manifest("\nsecret token").unwrap_err(), "line 2 of the manifest is no sum");
     }
 }
