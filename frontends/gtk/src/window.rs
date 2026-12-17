@@ -380,6 +380,7 @@ impl App {
             self.select(next);
         }
         self.close_stopped_windows();
+        self.follow_window_icons();
     }
 
     /// The list anew from the model, the machine `selected` selected.
@@ -875,15 +876,18 @@ fn group_row(name: &str) -> gtk::ListBoxRow {
         .build()
 }
 
-/// A machine's icon of `size`: its own, else the first of `FALLBACK_ICONS` the theme has; with
-/// none of them the place stays empty rather than show GTK's missing image.
+/// The theme icon a machine is drawn with: its own, else the first of `FALLBACK_ICONS` the theme
+/// has.
+fn machine_icon(icon: &str) -> Option<&str> {
+    let theme = icon_theme();
+    std::iter::once(icon).chain(FALLBACK_ICONS).find(|icon| !icon.is_empty() && drawable(theme.as_ref(), icon))
+}
+
+/// A machine's icon of `size`; with none the place stays empty rather than show GTK's missing
+/// image.
 fn machine_image(icon: &str, size: i32) -> gtk::Image {
     let image = gtk::Image::builder().pixel_size(size).build();
-    let theme = icon_theme();
-    let icon = std::iter::once(icon)
-        .chain(FALLBACK_ICONS)
-        .find(|icon| !icon.is_empty() && drawable(theme.as_ref(), icon));
-    if let Some(icon) = icon {
+    if let Some(icon) = machine_icon(icon) {
         image.set_icon_name(Some(icon));
     }
     image

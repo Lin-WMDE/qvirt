@@ -14,7 +14,7 @@ use gtk::{gdk, glib, pango};
 use qvirt_lib::display::Display;
 use qvirt_lib::{State, describe};
 
-use super::{App, ICON, SPACE, SPACE_SMALL, Section, centered, padded};
+use super::{App, ICON, SPACE, SPACE_SMALL, Section, centered, machine_icon, padded};
 use qvirt_ui::drives::{Drive, drives_after};
 use qvirt_ui::fl;
 
@@ -510,7 +510,7 @@ impl App {
         content.append(&status);
         let mut builder = gtk::ApplicationWindow::builder()
             .title(&console.name)
-            .icon_name(ICON)
+            .icon_name(self.window_icon(&console.uuid))
             .default_width(WINDOW_SIZE.0)
             .default_height(WINDOW_SIZE.1)
             .child(&content);
@@ -630,6 +630,24 @@ impl App {
         };
         for window in gone {
             window.close();
+        }
+    }
+
+    /// The icon of the machine `uuid`'s screen window, QVirt's where the machine has none the
+    /// theme draws. On X11 it is the window's own (`_NET_WM_ICON`), which the task bar shows.
+    fn window_icon(&self, uuid: &str) -> String {
+        let model = self.model.borrow();
+        let icon = model.machines.iter().find(|machine| machine.uuid == uuid).map_or("", |machine| machine.icon.as_str());
+        machine_icon(icon).unwrap_or(ICON).to_owned()
+    }
+
+    /// The screen windows' icons after the machines' settings.
+    pub(super) fn follow_window_icons(&self) {
+        for window in self.windows.borrow().iter() {
+            let icon = self.window_icon(&window.console.uuid);
+            if window.window.icon_name().as_deref() != Some(icon.as_str()) {
+                window.window.set_icon_name(Some(&icon));
+            }
         }
     }
 
