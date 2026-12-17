@@ -210,16 +210,23 @@ impl Console {
 
     /// The three keys the host would take for itself.
     pub fn ctrl_alt_del(&self) {
-        let keys: Vec<u32> = ["ControlLeft", "AltLeft", "Delete"]
-            .into_iter()
-            .filter_map(keymap::qnum)
-            .collect();
+        self.chord(&["ControlLeft", "AltLeft", "Delete"]);
+    }
+
+    /// Presses the keys of W3C `codes` in order and lets them go in the reverse.
+    pub fn chord(&self, codes: &[&str]) {
+        let keys: Vec<u32> = codes.iter().copied().filter_map(keymap::qnum).collect();
         for key in &keys {
             self.display.send(Input::KeyPress(*key));
         }
         for key in keys.iter().rev() {
             self.display.send(Input::KeyRelease(*key));
         }
+    }
+
+    /// Sends `input` to the guest's display.
+    pub fn send(&self, input: Input) {
+        self.display.send(input);
     }
 
     /// `x` and `y` in guest pixels.

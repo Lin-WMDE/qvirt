@@ -9,6 +9,7 @@ mod hardware;
 mod import;
 mod overview;
 mod rows;
+mod screen_menu;
 mod screens;
 mod settings;
 
@@ -402,6 +403,10 @@ impl App {
         self.close_stopped_windows();
         self.follow_window_icons();
         self.prune_entries();
+        // The state may have changed with the list, the drives of a window's machine with an
+        // update.
+        self.sync_window_menus();
+        self.load_window_info();
     }
 
     /// The list anew from the model, the machine `selected` selected.
@@ -532,11 +537,13 @@ impl App {
         };
         self.model.borrow_mut().busy = true;
         self.sync_actions();
+        self.sync_window_menus();
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let done = daemon::call(&manager, move |manager| call(manager, uuid)).await;
             app.model.borrow_mut().busy = false;
             app.sync_actions();
+            app.sync_window_menus();
             if let Err(error) = done {
                 app.show_error(error);
             }

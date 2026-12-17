@@ -14,6 +14,7 @@ use gtk::{gdk, glib, pango};
 use qvirt_lib::display::Display;
 use qvirt_lib::{State, describe};
 
+use super::screen_menu::WindowMenu;
 use super::{App, ICON, SPACE, SPACE_SMALL, Section, centered, icon_theme, machine_icon, padded};
 use qvirt_ui::desktop;
 use qvirt_ui::drives::{Drive, drives_after};
@@ -45,18 +46,21 @@ pub(super) enum Screen {
 
 /// Where a screen is drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
+pub(super) enum Target {
     Embedded,
     Window(u32),
 }
 
 /// A machine's screen in a window of its own: every key that reaches the window is the guest's.
 pub(super) struct ConsoleWindow {
-    key: u32,
-    window: gtk::ApplicationWindow,
-    view: ScreenView,
+    pub(super) key: u32,
+    pub(super) window: gtk::ApplicationWindow,
+    pub(super) view: ScreenView,
     lights: DriveLights,
-    console: Console,
+    pub(super) console: Console,
+    /// The menu bar over the screen, and what it and the fitting keep.
+    pub(super) bar: gtk::PopoverMenuBar,
+    pub(super) menu: WindowMenu,
 }
 
 /// The Screen section: a word and the start button for a machine without a QEMU, a word while
@@ -224,7 +228,7 @@ impl App {
     }
 
     /// Runs `act` on the console of `target`, if it is open.
-    fn with_console<R>(&self, target: Target, act: impl FnOnce(&mut Console) -> R) -> Option<R> {
+    pub(super) fn with_console<R>(&self, target: Target, act: impl FnOnce(&mut Console) -> R) -> Option<R> {
         match target {
             Target::Embedded => match &mut *self.screen.borrow_mut() {
                 Screen::Embedded(console) => Some(act(console)),
@@ -403,6 +407,7 @@ impl App {
         for (view, texture) in windows {
             view.set_texture(texture);
         }
+        self.fit_windows();
         if changed {
             self.sync_thumbnail();
         }
@@ -508,7 +513,10 @@ impl App {
         status.set_margin_start(SPACE_SMALL);
         status.set_margin_end(SPACE_SMALL);
         status.append(&lights.widget);
+        // The menus come with the window's first `sync_window_menus`.
+        let bar = gtk::PopoverMenuBar::from_model(None::<&gtk::gio::MenuModel>);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&bar);
         content.append(&view);
         content.append(&status);
         let mut builder = gtk::ApplicationWindow::builder()
@@ -564,7 +572,17 @@ impl App {
             view,
             lights,
             console,
+            bar,
+            menu: WindowMenu::default(),
         });
+        let weak = Rc::downgrade(self);
+        window.connect_fullscreened_notify(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.sync_window_menus();
+            }
+        });
+        self.sync_window_menus();
+        self.load_window_info();
         *self.screen.borrow_mut() = Screen::Detached(key);
         self.screen_page.view.set_texture(None);
         self.screen_page.lights.show(&[]);

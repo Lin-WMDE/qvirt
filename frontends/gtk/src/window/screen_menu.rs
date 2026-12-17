@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The menu bar of a screen in a window of its own, as in the WMDE window: qvirt-ui's
+//! `screen_menu` drawn as a `gtk::PopoverMenuBar` over a `gio::Menu`, each item an action of the
+//! window's group `screen`, carried out on the window's machine, whichever is selected in the
+//! list. And the guest's screen following the window's size (QEMU's `SetUIInfo`).
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+
+use qvirt_lib::display::Input;
+use qvirt_lib::storage::CdInfo;
+use qvirt_lib::{MachineChanges, describe};
+use qvirt_ui::fl;
+use qvirt_ui::screen_menu::{Action, Fit, Item, Menu, ScreenMenu, fit_supported, guest_size};
+
+use super::App;
+use super::overview::choose_file_for;
+use super::screens::Target;
+use crate::daemon;
+
+/// The group the menu's actions are in, on the screen window.
+const GROUP: &str = "screen";
+/// How long the frame's area holds still before the guest is asked to take it: a window being
+/// dragged would otherwise flood the guest with modes.
+const FIT_SETTLE: Duration = Duration::from_millis(500);
+
+/// A size for the guest's screen: pixels, then millimetres.
+type GuestSize = (u32, u32, u16, u16);
+
+/// What a screen window's menu and its fitting keep.
+#[derive(Default)]
+pub(super) struct WindowMenu {
+    /// The menus the bar shows now, to build it anew only when they change.
+    shown: Option<Vec<Menu>>,
+    /// The machine's CD drives, read for the menu.
+    cds: Vec<CdInfo>,
+    /// The guest's screen follows the window's size.
+    fit: bool,
+    /// The machine's video adapter takes a size (`screen_menu::fit_supported`).
+    fit_supported: bool,
+    /// The size last asked of the guest, and one waiting to settle since when.
+    fit_sent: Option<GuestSize>,
+    fit_pending: Option<(GuestSize, Instant)>,
+}
+
+impl App {
+    /// The menu bar of every screen window anew from what it depends on, where that changed.
+    pub(super) fn sync_window_menus(self: &Rc<Self>) {
+        let (states, busy) = {
+            let model = self.model.borrow();
+            (model.machines.iter().map(|machine| (machine.uuid.clone(), machine.state())).collect::<Vec<_>>(), model.busy)
+        };
+        let mut built = Vec::new();
+        for window in self.windows.borrow_mut().iter_mut() {
+            let state = states.iter().find(|(uuid, _)| *uuid == window.console.uuid).and_then(|(_, state)| *state);
+            let fit = match (window.menu.fit_supported, window.menu.fit) {
+                (false, _) => Fit::Unsupported,
+                (true, true) => Fit::On,
+                (true, false) => Fit::Off,
+            };
+            let menus = ScreenMenu { state, busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds }.menus();
+            if window.menu.shown.as_ref() != Some(&menus) {
+                built.push((window.key, window.window.clone(), window.bar.clone(), menus.clone()));
+                window.menu.shown = Some(menus);
+            }
+        }
+        // Built with no window borrowed: an action's closure borrows them when it runs.
+        for (key, window, bar, menus) in built {
+            let group = gio::SimpleActionGroup::new();
+            let model = gio::Menu::new();
+            let mut count = 0;
+            for menu in &menus {
+                model.append_submenu(Some(&mnemonic_free(&menu.title)), &self.menu_model(key, &menu.items, &group, &mut count));
+            }
+            window.insert_action_group(GROUP, Some(&group));
+            bar.set_menu_model(Some(&model));
+        }
+    }
+
+    /// `items` as a menu model, its actions added to `group` as `a<count>`; a divider ends a
+    /// section, as a menu model draws one between sections.
+    fn menu_model(self: &Rc<Self>, key: u32, items: &[Item], group: &gio::SimpleActionGroup, count: &mut usize) -> gio::Menu {
+        let model = gio::Menu::new();
+        let mut section = gio::Menu::new();
+        for item in items {
+            match item {
+                Item::Divider => {
+                    model.append_section(None, &section);
+                    section = gio::Menu::new();
+                }
+                Item::Folder { label, items } => {
+                    section.append_submenu(Some(&mnemonic_free(label)), &self.menu_model(key, items, group, count));
+                }
+                Item::Button { label, action, enabled } | Item::Check { label, action, enabled, .. } => {
+                    let name = format!("a{count}");
+                    *count += 1;
+                    let simple = match item {
+                        Item::Check { checked, .. } => gio::SimpleAction::new_stateful(&name, None, &checked.to_variant()),
+                        _ => gio::SimpleAction::new(&name, None),
+                    };
+                    simple.set_enabled(*enabled);
+                    let (weak, action) = (Rc::downgrade(self), *action);
+                    simple.connect_activate(move |_, _| {
+                        if let Some(app) = weak.upgrade() {
+                            app.screen_menu(key, action);
+                        }
+                    });
+                    group.add_action(&simple);
+                    section.append(Some(&mnemonic_free(label)), Some(&format!("{GROUP}.{name}")));
+                }
+            }
+        }
+        model.append_section(None, &section);
+        model
+    }
+
+    /// An item of the menu of the screen window `key`: an action on its machine.
+    fn screen_menu(self: &Rc<Self>, key: u32, action: Action) {
+        let Some((uuid, window)) = self.windows.borrow().iter().find(|window| window.key == key).map(|window| (window.console.uuid.clone(), window.window.clone()))
+        else {
+            return;
+        };
+        match action {
+            Action::Pause => self.act_on(uuid, |manager, uuid| async move { manager.pause(&uuid).await }),
+            Action::Resume => self.act_on(uuid, |manager, uuid| async move { manager.resume(&uuid).await }),
+            Action::SaveState => self.act_on(uuid, |manager, uuid| async move { manager.save_state(&uuid).await }),
+            Action::Shutdown => self.act_on(uuid, |manager, uuid| async move { manager.shutdown(&uuid).await }),
+            Action::PowerOff => self.act_on(uuid, |manager, uuid| async move { manager.power_off(&uuid).await }),
+            // The menu follows the window's `fullscreened`.
+            Action::Fullscreen => {
+                if window.is_fullscreen() {
+                    window.unfullscreen();
+                } else {
+                    window.fullscreen();
+                }
+            }
+            Action::FitGuest => {
+                // On: the area as it is now goes to the guest once it holds still.
+                if let Some(window) = self.windows.borrow_mut().iter_mut().find(|window| window.key == key) {
+                    window.menu.fit = !window.menu.fit;
+                    (window.menu.fit_sent, window.menu.fit_pending) = (None, None);
+                }
+                self.sync_window_menus();
+            }
+            Action::Keys(keys) => {
+                self.with_console(Target::Window(key), |console| console.chord(&keys.codes()));
+            }
+            Action::ChooseIso(index) => {
+                let app = Rc::clone(self);
+                choose_file_for(window.upcast_ref(), fl!("choose-iso-title"), move |path| {
+                    app.change_window_iso(key, index, path.to_string_lossy().into_owned());
+                });
+            }
+            Action::EjectIso(index) => self.change_window_iso(key, index, String::new()),
+            Action::Attach => {
+                // Closing the window puts its screen back while its machine is the selected one.
+                if self.model.borrow().selected.as_deref() != Some(uuid.as_str()) {
+                    self.select(Some(uuid));
+                }
+                window.close();
+            }
+        }
+    }
+
+    /// Puts `iso` into CD drive `index` of the machine of the screen window `key`, with the
+    /// drives the window read for its menu; the window reads them again on the list's change.
+    fn change_window_iso(self: &Rc<Self>, key: u32, index: usize, iso: String) {
+        let Some((uuid, mut cds)) = self.windows.borrow().iter().find(|window| window.key == key).map(|window| (window.console.uuid.clone(), window.menu.cds.clone()))
+        else {
+            return;
+        };
+        let Some(cd) = cds.get_mut(index) else { return };
+        cd.iso = iso;
+        let changes = MachineChanges { cds: Some(cds), ..MachineChanges::default() };
+        self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await });
+    }
+
+    /// Reads the drives and the hardware of the machine of each screen window, for its menu.
+    pub(super) fn load_window_info(self: &Rc<Self>) {
+        let Some(manager) = self.model.borrow().manager.clone() else { return };
+        let windows: Vec<(u32, String)> = self.windows.borrow().iter().map(|window| (window.key, window.console.uuid.clone())).collect();
+        for (key, uuid) in windows {
+            let app = Rc::clone(self);
+            let manager = manager.clone();
+            glib::spawn_future_local(async move {
+                let info = daemon::run(async move {
+                    let storage = manager.machine_storage(&uuid).await?;
+                    let details = manager.machine_details(&uuid).await?;
+                    Ok::<_, zbus::Error>((storage, details))
+                })
+                .await;
+                match info {
+                    Ok((storage, details)) => {
+                        if let Some(window) = app.windows.borrow_mut().iter_mut().find(|window| window.key == key) {
+                            window.menu.cds = storage.cds;
+                            window.menu.fit_supported = fit_supported(&details);
+                        }
+                        app.sync_window_menus();
+                    }
+                    // A machine just gone: its window closes with it.
+                    Err(error) => tracing::debug!("a screen window's machine not read: {}", describe(&error)),
+                }
+            });
+        }
+    }
+
+    /// Asks the guest's screen of each window that follows its size to take the frame's area,
+    /// once that area has held still for `FIT_SETTLE`; with the frames' tick.
+    pub(super) fn fit_windows(&self) {
+        for window in self.windows.borrow_mut().iter_mut() {
+            let menu = &mut window.menu;
+            if !(menu.fit && menu.fit_supported) {
+                continue;
+            }
+            // reason: a widget's size and scale, a few thousand and a few at most.
+            #[allow(clippy::cast_precision_loss)]
+            let (width, height, scale) = (window.view.width() as f32, window.view.height() as f32, window.view.scale_factor() as f32);
+            let Some(wanted) = guest_size(width, height, scale) else { continue };
+            if menu.fit_sent == Some(wanted) {
+                menu.fit_pending = None;
+                continue;
+            }
+            match menu.fit_pending {
+                Some((pending, since)) if pending == wanted => {
+                    if since.elapsed() >= FIT_SETTLE {
+                        let (width, height, width_mm, height_mm) = wanted;
+                        tracing::debug!("the guest's screen of {} asked to take {width}x{height}", window.console.uuid);
+                        window.console.send(Input::ScreenSize(width, height, width_mm, height_mm));
+                        menu.fit_sent = Some(wanted);
+                        menu.fit_pending = None;
+                    }
+                }
+                _ => menu.fit_pending = Some((wanted, Instant::now())),
+            }
+        }
+    }
+}
+
+/// A label as a menu model draws it: an underscore there marks a mnemonic, and a file's name has
+/// them.
+fn mnemonic_free(label: &str) -> String {
+    label.replace('_', "__")
+}
