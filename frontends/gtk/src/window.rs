@@ -989,7 +989,7 @@ fn machine_row(machine: &MachineInfo) -> gtk::ListBoxRow {
 const MENU_STYLE: &str = "
 menubar.qvirt-menubar { padding: 0 4px; box-shadow: none; }
 menubar.qvirt-menubar > item { min-height: 28px; padding: 0 8px; border-radius: 2px; box-shadow: none; }
-menubar.qvirt-menubar > item:hover, menubar.qvirt-menubar > item:selected { box-shadow: none; background-color: alpha(currentColor, 0.1); }
+menubar.qvirt-menubar > item:hover, menubar.qvirt-menubar > item:selected { box-shadow: none; color: inherit; background-color: alpha(currentColor, 0.1); }
 menubar.qvirt-menubar popover.menu > contents { padding: 0; border-radius: 2px; box-shadow: none; border: 1px solid alpha(currentColor, 0.15); }
 menubar.qvirt-menubar popover.menu modelbutton { min-height: 28px; padding: 0 8px; border-radius: 0; }
 menubar.qvirt-menubar popover.menu modelbutton:hover, menubar.qvirt-menubar popover.menu modelbutton:selected { background-color: alpha(currentColor, 0.1); }
