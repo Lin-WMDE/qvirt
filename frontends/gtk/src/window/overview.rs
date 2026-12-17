@@ -18,7 +18,7 @@ use qvirt_lib::storage::Storage;
 use qvirt_lib::{GuestInfo, MachineChanges, MachineDetails, MachineInfo, State};
 use qvirt_ui::{fl, names, text, units};
 
-use super::{App, SPACE, SPACE_SMALL, Section, line_tool, machine_image, section_id};
+use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, line_tool, machine_image, margins, section_id};
 use crate::daemon;
 use crate::graph::{Graph, Kind};
 use crate::screen::ScreenView;
@@ -84,31 +84,31 @@ impl OverviewPage {
         let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let name = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).build();
         let summary = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).build();
-        let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let names = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXXS);
         names.set_valign(gtk::Align::Center);
         names.append(&name);
         names.append(&summary);
-        let head = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL * 2);
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_S);
         head.append(&icon);
         head.append(&names);
 
-        let lists = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+        let lists = gtk::Box::new(gtk::Orientation::Vertical, SPACE_M);
         // The scrollbar runs in the room before the right column, not over the lists.
-        lists.set_margin_end(SPACE_SMALL);
-        lists.set_margin_bottom(SPACE);
+        lists.set_margin_end(SPACE_S);
+        lists.set_margin_bottom(SPACE_M);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .child(&lists)
             .build();
-        let left = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+        let left = gtk::Box::new(gtk::Orientation::Vertical, SPACE_M);
         left.set_hexpand(true);
         left.append(&head);
         left.append(&scroll);
 
         // The screen on black, as the guest draws it; or a tile with the words for why not.
         let thumbnail = ScreenView::default();
-        let words = gtk::Label::builder().css_classes(["dim-label"]).wrap(true).build();
+        let words = gtk::Label::builder().wrap(true).build();
         let tile = gtk::Frame::builder().child(&words).build();
         let screen = gtk::Stack::builder()
             .width_request(SCREEN_SIZE.0)
@@ -126,35 +126,35 @@ impl OverviewPage {
                 .ellipsize(pango::EllipsizeMode::End)
                 .build()
         });
-        let load = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL);
+        let load = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XS);
         for ((name, graph), value) in [fl!("load-cpu"), fl!("load-memory"), fl!("load-disk")]
             .into_iter()
             .zip(&graphs)
             .zip(&values)
         {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_S);
             let name = gtk::Label::builder().label(name).xalign(0.0).width_request(LOAD_NAME_WIDTH).build();
             line.append(&name);
             line.append(&graph.area);
             line.append(value);
             load.append(&line);
         }
-        let right = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
+        let right = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         right.set_width_request(SCREEN_SIZE.0);
         right.set_hexpand(false);
         right.append(&screen);
         right.append(&load);
 
-        let page = gtk::Box::new(gtk::Orientation::Horizontal, SPACE);
-        page.set_margin_top(SPACE);
-        page.set_margin_start(SPACE);
-        page.set_margin_end(SPACE);
+        // 24 above and at the sides, none below: the lists scroll to the window's edge.
+        let page = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_M);
+        page.set_margin_top(SPACE_M);
+        page.set_margin_start(SPACE_M);
+        page.set_margin_end(SPACE_M);
         page.append(&left);
         page.append(&right);
 
         let loading = gtk::Label::builder().label(fl!("loading")).xalign(0.0).valign(gtk::Align::Start).build();
-        loading.set_margin_top(SPACE);
-        loading.set_margin_start(SPACE);
+        margins(&loading, SPACE_M, SPACE_M);
         let stack = gtk::Stack::new();
         stack.add_named(&loading, Some("loading"));
         stack.add_named(&page, Some("page"));
@@ -524,7 +524,8 @@ impl App {
             page.icon.remove(&child);
         }
         page.icon.append(&machine_image(&machine.icon, 48));
-        page.name.set_markup(&format!("<span size=\"x-large\" weight=\"bold\">{}</span>", glib::markup_escape_text(&machine.name)));
+        // WMDE's title3: twice the body's size, bold.
+        page.name.set_markup(&format!("<span size=\"200%\" weight=\"bold\">{}</span>", glib::markup_escape_text(&machine.name)));
         page.summary.set_text(&text::summary(&machine));
         while let Some(child) = page.lists.first_child() {
             page.lists.remove(&child);
@@ -606,7 +607,7 @@ impl App {
                     continue;
                 }
                 let iso = if cd.iso.is_empty() { fl!("no-iso") } else { text::file_name(&cd.iso) };
-                let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL / 2);
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XXS);
                 line.append(&gtk::Label::builder().label(iso).xalign(0.0).wrap(true).build());
                 let choose = line_tool("media-optical-symbolic", &fl!("iso-choose"));
                 choose.set_sensitive(iso_free);
@@ -627,8 +628,11 @@ impl App {
                         }
                     }
                 });
-                line.append(&choose);
-                line.append(&eject);
+                // The two buttons side by side, 8 after the image's name.
+                let tools = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                tools.append(&choose);
+                tools.append(&eject);
+                line.append(&tools);
                 storage.push((label, line.upcast()));
             }
         }
@@ -694,11 +698,11 @@ impl App {
 /// the others.
 fn facts(title: &str, lines: Vec<(String, gtk::Widget)>) -> gtk::Widget {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let heading = gtk::Label::builder().xalign(0.0).margin_bottom(4).build();
+    let heading = gtk::Label::builder().xalign(0.0).margin_bottom(SPACE_XXXS).build();
     heading.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(title)));
     list.append(&heading);
     for (name, value) in lines {
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_S);
         line.set_height_request(LINE_HEIGHT);
         let name = gtk::Label::builder()
             .label(name)

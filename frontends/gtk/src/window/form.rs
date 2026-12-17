@@ -17,7 +17,7 @@ use qvirt_ui::{fl, names, units};
 
 use super::rows::{self, Card};
 use super::settings::IntoFn;
-use super::{App, ICON, SPACE, SPACE_SMALL, machine_image};
+use super::{App, ICON, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, machine_image, margins};
 use crate::daemon;
 
 /// The dialog's size in the basic mode and in the expert one, which has ten fields more.
@@ -49,7 +49,7 @@ impl App {
         let group = self.model.borrow().selected_machine().map(|machine| machine.group.clone()).unwrap_or_default();
         let form = Form::new(group, self.expert_mode.get());
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL * 2);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -60,16 +60,13 @@ impl App {
         let create = gtk::Button::builder().label(fl!("create")).css_classes(["suggested-action"]).build();
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         buttons.append(&mode);
         buttons.append(&spacer);
         buttons.append(&cancel);
         buttons.append(&create);
-        let body = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL * 2);
-        body.set_margin_top(SPACE);
-        body.set_margin_bottom(SPACE);
-        body.set_margin_start(SPACE);
-        body.set_margin_end(SPACE);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
+        margins(&body, SPACE_M, SPACE_M);
         body.append(&scroll);
         body.append(&buttons);
         // The dialog keeps the size of its mode: it is not resizable, and takes its content's.
@@ -148,9 +145,10 @@ impl App {
         while let Some(child) = content.first_child() {
             content.remove(&child);
         }
+        // The WMDE window's size is the dialog's own: the body inside its margins takes the rest.
         let size = if form.expert { EXPERT_SIZE } else { BASIC_SIZE };
         if let Some(body) = open.window.child() {
-            body.set_size_request(size.0, size.1);
+            body.set_size_request(size.0 - 2 * SPACE_M, size.1 - 2 * SPACE_M);
         }
         open.mode.set_label(&if form.expert { fl!("basic-mode") } else { fl!("expert-mode") });
         open.mode.set_sensitive(!form.busy);
@@ -161,7 +159,7 @@ impl App {
             &fl!("field-name"),
             &rows::entry(&form.name, None, TEXT_WIDTH, self.handler(|app, name| app.form_edit(|form| form.name = name))),
         );
-        let image = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        let image = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         let file = form.iso.as_ref().or(form.image.as_ref()).map_or_else(
             || fl!("no-iso"),
             |path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
@@ -228,11 +226,11 @@ impl App {
                 cpus = template.cpus,
                 disk = units::size(u64::from(template.disk_gib) * GIB)
             );
+            let lines = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXXS);
             for line in [summary, names::hardware(template.hardware)] {
-                let caption = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label"]).build();
-                caption.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&line)));
-                content.append(&caption);
+                lines.append(&gtk::Label::builder().label(line).xalign(0.0).wrap(true).build());
             }
+            content.append(&lines);
         }
         if let Some(error) = &form.error {
             content.append(&gtk::Label::builder().label(error).xalign(0.0).wrap(true).selectable(true).build());
@@ -246,7 +244,8 @@ impl App {
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+            // The name 24 after the icon's start, where libcosmic's dropdown puts it.
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XXS);
             line.append(&gtk::Box::new(gtk::Orientation::Horizontal, 0));
             line.append(&gtk::Label::builder().xalign(0.0).build());
             item.set_child(Some(&line));

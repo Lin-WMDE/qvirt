@@ -12,6 +12,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use qvirt_lib::display::Input;
+use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::CdInfo;
 use qvirt_lib::{MachineChanges, describe};
 use qvirt_ui::fl;
@@ -38,7 +39,9 @@ pub(super) struct WindowMenu {
     shown: Option<Vec<Menu>>,
     /// The machine's CD drives, read for the menu.
     cds: Vec<CdInfo>,
-    /// The guest's screen follows the window's size.
+    /// The machine's network cards, read for the menu's cables.
+    networks: Vec<NetworkInfo>,
+    /// The guest's screen follows the window's size: the machine's choice (`fit_screen`).
     fit: bool,
     /// The machine's video adapter takes a size (`screen_menu::fit_supported`).
     fit_supported: bool,
@@ -62,7 +65,8 @@ impl App {
                 (true, true) => Fit::On,
                 (true, false) => Fit::Off,
             };
-            let menus = ScreenMenu { state, busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds, cables: &[] }.menus();
+            let cables: Vec<bool> = window.menu.networks.iter().map(|card| card.link).collect();
+            let menus = ScreenMenu { state, busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds, cables: &cables }.menus();
             if window.menu.shown.as_ref() != Some(&menus) {
                 built.push((window.key, window.window.clone(), window.bar.clone(), menus.clone()));
                 window.menu.shown = Some(menus);
@@ -127,7 +131,6 @@ impl App {
         match action {
             Action::Pause => self.act_on(uuid, |manager, uuid| async move { manager.pause(&uuid).await }),
             Action::Reset => self.act_on(uuid, |manager, uuid| async move { manager.reset(&uuid).await }),
-            Action::Cable(_) => {}
             Action::Resume => self.act_on(uuid, |manager, uuid| async move { manager.resume(&uuid).await }),
             Action::SaveState => self.act_on(uuid, |manager, uuid| async move { manager.save_state(&uuid).await }),
             Action::Shutdown => self.act_on(uuid, |manager, uuid| async move { manager.shutdown(&uuid).await }),
@@ -141,12 +144,27 @@ impl App {
                 }
             }
             Action::FitGuest => {
-                // On: the area as it is now goes to the guest once it holds still.
-                if let Some(window) = self.windows.borrow_mut().iter_mut().find(|window| window.key == key) {
+                // On: the area as it is now goes to the guest once it holds still. The machine
+                // keeps the choice for every window that shows its screen.
+                let fit = self.windows.borrow_mut().iter_mut().find(|window| window.key == key).map(|window| {
                     window.menu.fit = !window.menu.fit;
                     (window.menu.fit_sent, window.menu.fit_pending) = (None, None);
-                }
+                    window.menu.fit
+                });
                 self.sync_window_menus();
+                if let Some(fit) = fit {
+                    let changes = MachineChanges { fit_screen: Some(fit), ..MachineChanges::default() };
+                    self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await });
+                }
+            }
+            Action::Cable(index) => {
+                // Every card as the window read it, this one's cable the other way.
+                let networks = self.windows.borrow().iter().find(|window| window.key == key).map(|window| window.menu.networks.clone());
+                let Some(mut networks) = networks else { return };
+                let Some(card) = networks.get_mut(index) else { return };
+                card.link = !card.link;
+                let changes = MachineChanges { networks: Some(networks), ..MachineChanges::default() };
+                self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await });
             }
             Action::Keys(keys) => {
                 self.with_console(Target::Window(key), |console| console.chord(&keys.codes()));
@@ -181,7 +199,8 @@ impl App {
         self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await });
     }
 
-    /// Reads the drives and the hardware of the machine of each screen window, for its menu.
+    /// Reads the drives, the hardware and the cards of the machine of each screen window, for its
+    /// menu.
     pub(super) fn load_window_info(self: &Rc<Self>) {
         let Some(manager) = self.model.borrow().manager.clone() else { return };
         let windows: Vec<(u32, String)> = self.windows.borrow().iter().map(|window| (window.key, window.console.uuid.clone())).collect();
@@ -192,14 +211,21 @@ impl App {
                 let info = daemon::run(async move {
                     let storage = manager.machine_storage(&uuid).await?;
                     let details = manager.machine_details(&uuid).await?;
-                    Ok::<_, zbus::Error>((storage, details))
+                    let networks = manager.machine_networks(&uuid).await?;
+                    Ok::<_, zbus::Error>((storage, details, networks))
                 })
                 .await;
                 match info {
-                    Ok((storage, details)) => {
+                    Ok((storage, details, networks)) => {
                         if let Some(window) = app.windows.borrow_mut().iter_mut().find(|window| window.key == key) {
                             window.menu.cds = storage.cds;
+                            window.menu.networks = networks;
                             window.menu.fit_supported = fit_supported(&details);
+                            // The machine's choice; turned on, the area goes to the guest afresh.
+                            if details.fit_screen != window.menu.fit {
+                                window.menu.fit = details.fit_screen;
+                                (window.menu.fit_sent, window.menu.fit_pending) = (None, None);
+                            }
                         }
                         app.sync_window_menus();
                     }

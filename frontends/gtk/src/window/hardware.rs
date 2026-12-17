@@ -18,7 +18,7 @@ use qvirt_ui::{fl, names, text, units};
 
 use super::rows::{self, Card};
 use super::settings::{IntoFn, restore_scroll, state_hint};
-use super::{App, SPACE, SPACE_SMALL, Section, line_tool, theme_image};
+use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, entry_margins, line_tool, margins, theme_image};
 use crate::daemon;
 
 /// The width of the list of devices and of the Add menu.
@@ -58,11 +58,8 @@ impl HardwarePage {
             .build();
         let add = gtk::MenuButton::builder().label(fl!("device-add")).direction(gtk::ArrowType::Up).build();
         let remove = gtk::Button::with_label(&fl!("device-remove"));
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-        buttons.set_margin_top(SPACE_SMALL);
-        buttons.set_margin_bottom(SPACE_SMALL);
-        buttons.set_margin_start(SPACE_SMALL);
-        buttons.set_margin_end(SPACE_SMALL);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
+        margins(&buttons, SPACE_XS, SPACE_XS);
         buttons.append(&add);
         buttons.append(&remove);
         let left = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -72,11 +69,8 @@ impl HardwarePage {
         left.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         left.append(&buttons);
 
-        let details = gtk::Box::new(gtk::Orientation::Vertical, SPACE);
-        details.set_margin_top(SPACE);
-        details.set_margin_bottom(SPACE);
-        details.set_margin_start(SPACE);
-        details.set_margin_end(SPACE);
+        let details = gtk::Box::new(gtk::Orientation::Vertical, SPACE_M);
+        margins(&details, SPACE_M, SPACE_M);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
@@ -89,8 +83,7 @@ impl HardwarePage {
         page.append(&scroll);
 
         let loading = gtk::Label::builder().label(fl!("loading")).xalign(0.0).valign(gtk::Align::Start).build();
-        loading.set_margin_top(SPACE);
-        loading.set_margin_start(SPACE);
+        margins(&loading, SPACE_M, SPACE_M);
         let stack = gtk::Stack::builder().vexpand(true).build();
         stack.add_named(&loading, Some("loading"));
         stack.add_named(&page, Some("page"));
@@ -179,18 +172,17 @@ impl App {
                     .xalign(0.0)
                     .ellipsize(pango::EllipsizeMode::End)
                     .build();
-                let detail = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).css_classes(["dim-label"]).build();
-                detail.set_markup(&format!(
-                    "<small>{}</small>",
-                    glib::markup_escape_text(&text::device_detail(settings, device, model.drivers.as_ref()))
-                ));
+                let detail = gtk::Label::builder()
+                    .label(text::device_detail(settings, device, model.drivers.as_ref()))
+                    .xalign(0.0)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .build();
                 let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
                 lines.set_valign(gtk::Align::Center);
                 lines.append(&name);
                 lines.append(&detail);
-                let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-                content.set_margin_top(SPACE_SMALL / 2);
-                content.set_margin_bottom(SPACE_SMALL / 2);
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
+                entry_margins(&content);
                 content.append(&icon);
                 content.append(&lines);
                 let row = gtk::ListBoxRow::builder().child(&content).build();
@@ -212,12 +204,11 @@ impl App {
         for device in addable {
             let icon = theme_image(text::new_device_icon(device), 16);
             let name = gtk::Label::builder().label(text::new_device_name(device)).xalign(0.0).build();
-            let hint = gtk::Label::builder().xalign(0.0).css_classes(["dim-label"]).build();
-            hint.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&text::new_device_hint(device))));
-            let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let hint = gtk::Label::builder().label(text::new_device_hint(device)).xalign(0.0).build();
+            let lines = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXXS);
             lines.append(&name);
             lines.append(&hint);
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
             content.append(&icon);
             content.append(&lines);
             let item = gtk::Button::builder().child(&content).css_classes(["flat"]).build();
@@ -301,13 +292,14 @@ impl App {
         let cards = {
             let model = self.model.borrow();
             let Some(settings) = model.settings.as_ref() else { return };
-            let head = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL * 2);
+            let head = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_S);
             head.append(&theme_image(text::device_icon(device), 32));
-            let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let names = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXXS);
             names.set_valign(gtk::Align::Center);
             let name = gtk::Label::builder().xalign(0.0).build();
+            // WMDE's title4: 167% of the body's size, bold.
             name.set_markup(&format!(
-                "<span size=\"large\" weight=\"bold\">{}</span>",
+                "<span size=\"167%\" weight=\"bold\">{}</span>",
                 glib::markup_escape_text(&text::device_name(device, settings))
             ));
             names.append(&name);
@@ -464,10 +456,10 @@ impl App {
                 |iso| iso.file_name().unwrap_or(iso.as_os_str()).to_string_lossy().into_owned(),
             );
             // The file's name above its two buttons: in one row they do not fit a column.
-            let column = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL / 2);
+            let column = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXS);
             column.set_halign(gtk::Align::End);
             column.append(&rows::text(&iso));
-            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
             buttons.set_halign(gtk::Align::End);
             let choose = gtk::Button::with_label(&fl!("choose-iso"));
             choose.set_sensitive(iso_free);
@@ -610,7 +602,7 @@ impl App {
                 add.connect_clicked(self.handler(move |app, _: gtk::Button| apply(app, NetworkEdit::AddForward)).into_fn());
                 forwards.add(&fl!("forward-list"), &add);
                 for (index, row) in fields.forwards.iter().enumerate() {
-                    let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+                    let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
                     // One width for TCP and UDP, so the fields of every rule stand in columns.
                     let protocol: gtk::Widget = if idle {
                         let apply = edit(false);
@@ -677,8 +669,12 @@ impl App {
                 };
                 connection.add_described(&fl!("field-bridge"), Some(&fl!("bridge-wifi-hint")), &control);
                 if let Some(problem) = choice.problem {
-                    let line = gtk::Label::builder().xalign(0.0).wrap(true).wrap_mode(pango::WrapMode::WordChar).build();
-                    line.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&problem)));
+                    let line = gtk::Label::builder()
+                        .label(problem)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .wrap_mode(pango::WrapMode::WordChar)
+                        .build();
                     connection.add_widget(&line);
                 }
                 if choice.help {

@@ -36,7 +36,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window.rs` | `App` and its `Model`: the main window, the list, the strip, the tabs, the Log section, the dialogs, the calls on a machine, the icon fallbacks (`machine_image`, `tool`, `line_tool`) |
 | `frontends/gtk/src/window/overview.rs` | the Overview: details, lists, the ISO buttons, the screen in small, the load (`Monitor`), the guest agent (`Guest`), the drivers image, the file chooser |
 | `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab, a screen window's icon, app id and desktop entry |
-| `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine, its drives and hardware read for them; the guest's screen following the window (`fit_windows`) |
+| `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine (Reset among them), its drives, hardware and cards read for them, a card's cable switched by sending every card with that one's `link` the other way; the guest's screen following the window (`fit_windows`), the machine's choice `fit_screen`, on unless the machine says otherwise, which the switch sends to the daemon |
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
@@ -51,16 +51,19 @@ types, the group order, the display client and the key tables.
 
 | The WMDE window (libcosmic) | `qvirt-gtk` |
 |---|---|
-| the header strip | a strip of flat buttons under the title bar |
-| the sidebar entries of the list | a `gtk::ListBox` of style `navigation-sidebar`; a group's heading a bold row that selects nothing |
-| the tab bar | a `gtk::StackSwitcher` over a `gtk::Stack` of the sections |
-| a settings card with its title | a bold title over a `gtk::Frame` holding a `gtk::ListBox` of style `rich-list`, a row the name and its control at the right (`rows::Card`) |
+| the spacing scale of WMDE's standard: 4, 8, 12, 16, 24, 32 | the same steps in code, `SPACE_XXXS` (4) to `SPACE_M` (24) in `window.rs` (nothing in the window is 32 apart): every margin and gap the window sets is one of them, as WMDE's view sets it. The shape of the widgets - heights, paddings, corners, fills of buttons, tabs, entries, switches, list rows, popovers - is the GTK theme's: the window has no CSS of its own for it |
+| `text::title3`, `text::title4` | the machine's name in the Overview and the device's in Hardware as Pango markup, bold at 200% and 167% of the body's size |
+| `text::caption` | plain text of the body's size and colour, as WMDE's caption is (no `<small>`, no `dim-label`) |
+| the header strip | a strip of flat buttons under the title bar, without margins, 8 apart, a button's icon 4 from its name; between groups a line 16 high. On WMDE's GTK theme the strip and the bars of changes stand on its layer one step up, `@wmde_component_bg_color` (`load_layer`), without a line; on another theme, which names no such colour, a line parts them from the page |
+| the sidebar entries of the list | a `gtk::ListBox` of style `navigation-sidebar`; an entry's content 8 from the row's top and bottom and 12 from its sides, its icon 24 and 12 from the name; a group's heading a bold row that selects nothing, 12 above the name, 4 under it, 8 at its sides. The Hardware section's device list is drawn the same |
+| the tab bar | a `gtk::StackSwitcher` over a `gtk::Stack` of the sections, 24 from the sides |
+| a settings card with its title | a bold title 8 over a `gtk::Frame` holding a `gtk::ListBox` of style `rich-list` with a line between the rows (`show-separators`); a row's content 8 from its top and bottom and 24 from its sides, as libcosmic pads a settings item, the name and its control at the right 12 apart (`rows::Card`) |
 | `text_input`, `toggler`, `dropdown` | `gtk::Entry`, `gtk::Switch`, `gtk::DropDown`; the system list of the New dialog draws each template's icon through a list item factory |
 | a `flex_row` of two columns | a `gtk::FlowBox` of at most two columns of 380 px |
 | a popover (the icons, the Add menu) | a `gtk::Popover` of a `gtk::MenuButton` |
 | the dialogs | `gtk::AlertDialog` |
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
-| a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, its content the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) |
+| a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws: the body requests that size less its margins of 24 |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240 |
 | the screen window's `menu::bar` | a `gtk::PopoverMenuBar` over a `gio::Menu`: an item is an action `screen.a<n>` of the window's action group, stateful for a check; a divider ends a section; an underscore of a label is doubled, as a menu model takes one for a mnemonic. The bar is built anew only when its menus change: with the list, a call under way, full screen, the fit switch, the drives read. Drawn as WMDE draws menus (`MENU_STYLE` in `window.rs`): items 28 high with 8 at the sides, lit from edge to edge, the menu's radius 2, a border of 1, no shadow, a divider of 3, 1 and 3; the colours are the theme's. "На весь екран" is checked after the window's own state (`fullscreened`), so it is right after the window manager leaves full screen too; the WMDE window keeps a flag of its own, as iced tells no such change |
 | the guest's screen following the window | the screen view's size and the window's scale (an integer under GTK 4.10) through `qvirt_ui::screen_menu::guest_size`, sent with the frames' tick once it has held still for half a second, never the same size twice |

@@ -18,7 +18,7 @@ use qvirt_ui::import::ImportForm;
 use qvirt_ui::{fl, units};
 
 use super::rows::{self, Card};
-use super::{App, ICON, SPACE, SPACE_SMALL};
+use super::{App, ICON, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, margins};
 use crate::daemon;
 
 /// The dialog's size.
@@ -54,7 +54,7 @@ impl ImportWindow {
         if let Some(fraction) = form.fraction() {
             self.bar.set_fraction(f64::from(fraction));
         }
-        self.progress_text.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&form.progress_text())));
+        self.progress_text.set_text(&form.progress_text());
     }
 }
 
@@ -100,9 +100,9 @@ impl App {
         if let Some(open) = open {
             open.window.close();
         }
-        let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL * 2);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         // The scrollbar runs in this room, not over the words.
-        content.set_margin_end(SPACE_SMALL * 2);
+        content.set_margin_end(SPACE_S);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -112,20 +112,18 @@ impl App {
         let confirm = gtk::Button::builder().label(fl!("import-confirm")).css_classes(["suggested-action"]).build();
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         buttons.append(&spacer);
         buttons.append(&cancel);
         buttons.append(&confirm);
-        let body = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL * 2);
-        body.set_margin_top(SPACE);
-        body.set_margin_bottom(SPACE);
-        body.set_margin_start(SPACE);
-        body.set_margin_end(SPACE);
-        body.set_size_request(IMPORT_SIZE.0, IMPORT_SIZE.1);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
+        margins(&body, SPACE_M, SPACE_M);
+        // The WMDE window's size is the dialog's own: the body inside its margins takes the rest.
+        body.set_size_request(IMPORT_SIZE.0 - 2 * SPACE_M, IMPORT_SIZE.1 - 2 * SPACE_M);
         let error = gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).visible(false).build();
         let bar = gtk::ProgressBar::new();
         let progress_text = gtk::Label::builder().xalign(0.0).build();
-        let progress = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL / 2);
+        let progress = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXS);
         progress.set_visible(false);
         progress.append(&bar);
         progress.append(&progress_text);
@@ -222,9 +220,7 @@ impl App {
         } else {
             format!("{} {}", fl!("import-copy-total", size = units::size(form.copy_size())), fl!("import-link-hint"))
         };
-        let caption = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label"]).build();
-        caption.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&hint)));
-        content.append(&caption);
+        content.append(&gtk::Label::builder().label(hint).xalign(0.0).wrap(true).build());
 
         let summary = Card::new(None);
         for (label, value) in form.lines() {
@@ -234,7 +230,7 @@ impl App {
 
         let notes = form.notes();
         if !notes.is_empty() {
-            let list = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL / 2);
+            let list = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXS);
             let heading = gtk::Label::builder().xalign(0.0).build();
             heading.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&fl!("import-notes"))));
             list.append(&heading);
