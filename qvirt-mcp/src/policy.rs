@@ -145,6 +145,23 @@ impl Policy {
         }
         Ok(file)
     }
+
+    /// The files of the host a VirtualBox machine's import reads, each checked as
+    /// [`Self::host_file`]: their canonical paths, for the daemon to hold the import to.
+    ///
+    /// # Errors
+    ///
+    /// One of them is no file this server gives.
+    pub fn host_files(&self, paths: &[String]) -> Result<Vec<String>, String> {
+        paths
+            .iter()
+            .map(|path| {
+                self.host_file(path)
+                    .map(|file| file.to_string_lossy().into_owned())
+                    .map_err(|error| format!("the machine's disks and CD images must be files this server gives: {error}"))
+            })
+            .collect()
+    }
 }
 
 /// Checks the network cards an assistant asks a machine to have against the ones it has. A
@@ -283,6 +300,18 @@ mod tests {
         assert!(policy.host_file("isos/alpine.iso").is_err());
         // Without --allow-dir nothing of the host goes in.
         assert!(Policy { manage: true, ..Policy::default() }.host_file(&text(allowed.join("alpine.iso"))).is_err());
+
+        // An import goes only when every file it reads is inside, and names the one outside.
+        let inside = [text(sibling.join("in.iso")), text(allowed.join("sub/deep.iso"))];
+        assert_eq!(policy.host_files(&inside), Ok(vec![text(allowed.join("alpine.iso")), text(allowed.join("sub/deep.iso"))]));
+        let outside = [text(allowed.join("alpine.iso")), text(root.0.join("secret"))];
+        assert_eq!(
+            policy.host_files(&outside).unwrap_err(),
+            format!(
+                "the machine's disks and CD images must be files this server gives: {} is no file in the directories this server takes files from (--allow-dir)",
+                text(root.0.join("secret"))
+            )
+        );
     }
 
     fn card(mode: &str, forwards: &[(&str, u16)]) -> NetworkInfo {

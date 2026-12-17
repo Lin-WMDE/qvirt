@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use qvirt_lib::{CreateOptions, MachineChanges, MachineInfo, ManagerProxy, State, boot, describe, keymap, template};
+use qvirt_lib::{CreateOptions, ImportOptions, MachineChanges, MachineInfo, ManagerProxy, State, boot, describe, keymap, template};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -19,8 +19,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::policy::{self, Policy};
-use crate::shape::{self, Card, FROM_THE_GUEST};
+use crate::policy::{self, FORWARD_ADDR, Policy};
+use crate::shape::{self, Card, FROM_THE_GUEST, Import};
 
 type Answer = Result<CallToolResult, ErrorData>;
 
@@ -195,6 +195,25 @@ pub struct CreateArgs {
     memory_mib: Option<u32>,
     /// The processors; the template's if left out.
     cpus: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportArgs {
+    /// The VirtualBox machine's settings file, `.vbox`: an absolute path in a directory this
+    /// server takes files from.
+    path: String,
+    /// The new machine's name; left out, VirtualBox's, numbered while it is taken.
+    name: Option<String>,
+    /// The group; left out, VirtualBox's first group (or the group this server keeps to).
+    group: Option<String>,
+    /// Run on VirtualBox's own disks instead of copies: no copying, and QVirt and VirtualBox
+    /// must then never run the machine both.
+    #[serde(default)]
+    link: bool,
+    /// Only tell what the import would make and what does not come along; import nothing.
+    #[serde(default)]
+    dry_run: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -494,6 +513,14 @@ impl Server {
     }
 
     #[tool(
+        description = "Makes a machine of a VirtualBox machine, from its settings file (.vbox); it is stopped, start boots it. The settings file, the disks and the CD images it names must be files in a directory this server takes files from. The disks are copied into qcow2, which can take minutes, and VirtualBox's stay as they are; with link the machine runs on VirtualBox's own disks instead, and QVirt and VirtualBox must never run it both. Its forwards listen on 127.0.0.1. dry_run tells what the import would make and what does not come along (snapshots, a saved state, the UEFI variables, shared folders, ...) and imports nothing. A client that stops waiting does not stop the import: the machine shows in list_machines when it is done.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn import_machine(&self, Parameters(args): Parameters<ImportArgs>) -> Answer {
+        reply(self.import(args).await)
+    }
+
+    #[tool(
         description = "Changes a machine. A running, paused or saved machine takes name, group, sync_time, agent_shutdown and, of networks, the forwards and the cable of each card; everything else wants it stopped. networks replaces every card: read them from machine_info, change them, send them all back. A new forward listens on 127.0.0.1 only; a tunnel card stays only as it is.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
@@ -665,6 +692,45 @@ impl Server {
         Ok(format!("{} created as {uuid} from the template {os}; it is stopped", args.name.trim()))
     }
 
+    async fn import(&self, args: ImportArgs) -> Result<String, String> {
+        let settings = self.policy.host_file(&args.path)?.to_string_lossy().into_owned();
+        let plan = self.manager.inspect_import(&settings).await.map_err(call)?;
+        let sources = self.policy.host_files(&plan.sources)?;
+        let group = self.policy.group_for(args.group.as_deref())?;
+        let mut import = Import::of(&plan);
+        if args.dry_run {
+            if let Some(name) = args.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+                name.clone_into(&mut import.name);
+            }
+            if let Some(group) = group {
+                import.group = group;
+            }
+            return Ok(format!("Nothing is imported yet. {settings} would make this machine:\n{}", json(&import)));
+        }
+        let options = ImportOptions {
+            name: args.name,
+            group,
+            link: Some(args.link),
+            sources: Some(sources),
+            forward_addr: Some(FORWARD_ADDR.to_owned()),
+        };
+        let uuid = self.manager.import_machine(&settings, options).await.map_err(call)?;
+        let name = self.find(&uuid).await.map_or(plan.name, |machine| machine.name);
+        let mut text = format!("{name} imported as {uuid} from {settings}; it is stopped. ");
+        text.push_str(if args.link {
+            "It runs on VirtualBox's own disks: never run it in VirtualBox and QVirt both."
+        } else {
+            "Its disks are copies; VirtualBox's stay as they were."
+        });
+        if !import.notes.is_empty() {
+            text.push_str("\nWhat did not come along, or came changed:");
+            for note in import.notes.drain(..) {
+                let _ = write!(text, "\n- {note}");
+            }
+        }
+        Ok(text)
+    }
+
     async fn update(&self, args: UpdateArgs) -> Result<String, String> {
         let machine = self.find(&args.machine).await?;
         let uuid = &machine.uuid;
@@ -781,8 +847,8 @@ mod tests {
         "start",
     ];
     const GUEST: [&str; 6] = ["click", "guest_exec", "guest_read_file", "guest_write_file", "send_keys", "type_text"];
-    const MANAGE: [&str; 6] =
-        ["create_machine", "delete_machine", "discard_state", "eject_iso", "insert_iso", "update_machine"];
+    const MANAGE: [&str; 7] =
+        ["create_machine", "delete_machine", "discard_state", "eject_iso", "import_machine", "insert_iso", "update_machine"];
 
     fn sorted(lists: &[&[&str]]) -> Vec<String> {
         let mut names: Vec<String> = lists.iter().flat_map(|list| list.iter().map(|name| (*name).to_owned())).collect();
@@ -810,6 +876,13 @@ mod tests {
         assert_eq!(template_for(None, None, Some(image)), Ok("rpi4".to_owned()));
         assert_eq!(template_for(None, None, Some(Path::new("/isos/disk.img"))), Ok("linux".to_owned()));
         assert_eq!(template_for(None, None, None), Ok("linux".to_owned()));
+    }
+
+    #[test]
+    fn import_machine_copies_unless_told_to_link() {
+        let args: super::ImportArgs = serde_json::from_str(r#"{"path": "/vms/Debian/Debian.vbox"}"#).unwrap();
+        assert!(!args.link && !args.dry_run && args.name.is_none() && args.group.is_none());
+        assert!(serde_json::from_str::<super::ImportArgs>(r#"{"path": "/x.vbox", "sources": []}"#).is_err());
     }
 
     #[test]

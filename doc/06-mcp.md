@@ -15,9 +15,9 @@ windows are. Crate and directory `qvirt-mcp/`, binary `qvirt-mcp`, package `qvir
 | Module | What is in it |
 |---|---|
 | `qvirt-mcp/src/main.rs` | options, the log to stderr, the session bus, one MCP session on `rmcp::transport::stdio` |
-| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`), `normalize`, `check_cards`, `FORWARD_ADDR` |
+| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `host_files`), `normalize`, `check_cards`, `FORWARD_ADDR` |
 | `qvirt-mcp/src/server.rs` | `Server`, the routers `always_tools`, `guest_tools`, `manage_tools`, `tools`, the parameters of each tool, `get_info` with the instructions |
-| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `Details`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
+| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `Details`, `Import`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
 
 The SDK is `rmcp` with `default-features = false` and the features `server`, `macros` and
 `transport-io`: no HTTP, no TLS. `cargo tree -p qvirt-mcp -e normal` lists none of `ring`,
@@ -31,7 +31,7 @@ major version `rmcp` takes; screenshots and files that are not text go out in ba
 | none | the tools of the first level only |
 | `--guest` | adds the tools that work inside the guests |
 | `--manage` | adds the tools that create, change and delete machines |
-| `--allow-dir DIR` | with `--manage` only: a directory whose files a machine may get as ISO images; may be given more than once. Without it no tool takes a file of the host |
+| `--allow-dir DIR` | with `--manage` only: a directory whose files a machine may get - ISO images, system images, a VirtualBox machine to import with its disks; may be given more than once. Without it no tool takes a file of the host |
 | `--group GROUP` | the assistant sees and touches only the machines of this group and creates machines in it; `""` is the machines of no group |
 | `-h`, `--help` | the help, `USAGE` |
 | `-V`, `--version` | `qvirt-mcp <version>` |
@@ -67,6 +67,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `guest_read_file` | `--guest` | `GuestReadFile` | true / - |
 | `guest_write_file` | `--guest` | `GuestWriteFile` | false / true |
 | `create_machine` | `--manage` | `CreateMachine` | false / false |
+| `import_machine` | `--manage` | `InspectImport`, then, unless `dry_run`, `ImportMachine` | false / false |
 | `update_machine` | `--manage` | `MachineNetworks`, for `boot_order` `MachineStorage`, then `UpdateMachine` | false / true |
 | `insert_iso`, `eject_iso` | `--manage` | `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
 | `discard_state`, `delete_machine` | `--manage` | `DiscardState`, `DeleteMachine` | false / true |
@@ -98,6 +99,11 @@ the name first, then the uuid, among the machines the assistant sees.
 - `guest_read_file` reads `length` bytes from `offset`, 64 KiB when left out, at most `MAX_READ`
   (1 MiB); valid UTF-8 comes as text (`encoding` `utf8`), anything else in base64.
 - `guest_write_file` takes `content` as text, or as base64 with `encoding` `base64`, and `append`.
+- `import_machine` with `dry_run` gives `Import`: the machine `InspectImport` plans, with the
+  `name` and `group` given, the forwards on `127.0.0.1` and the notes in words
+  (`vbox::note_text`, then a line for each forward that moves to `127.0.0.1`). Without `dry_run`
+  it gives a line with the name and uuid of the new machine, whether its disks are copies or
+  VirtualBox's own (`link`), and the same notes.
 
 What comes from inside a guest - output, file contents, what its agent reports - carries the note
 `FROM_THE_GUEST` in the answer, and the tool's description says so; the server's instructions
@@ -106,7 +112,8 @@ What comes from inside a guest - output, file contents, what its agent reports -
 ## What the server checks
 
 - **Files of the host only from `--allow-dir`** (`Policy::host_file`: `iso` and `image` of
-  `create_machine`, `iso` of `insert_iso`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
+  `create_machine`, `iso` of `insert_iso`, `path` of `import_machine` and, through
+  `Policy::host_files`, every file of the plan's `sources`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
   and must be a regular file inside one of the directories, compared by whole components
   (`Path::starts_with`: `/a/bc` is not in `/a/b`). The daemon gets the canonical path. A file that is
   not there is refused in the same words as one outside: the answer does not tell which files of the
@@ -114,12 +121,14 @@ What comes from inside a guest - output, file contents, what its agent reports -
 - **Forwards on `127.0.0.1` only** (`check_cards`, `FORWARD_ADDR`). A forward without `host_addr`
   gets `127.0.0.1`. A forward on another address passes only when the machine has the same forward -
   protocol, address and both ports - on any of its cards: the assistant keeps what the user set up.
+  `import_machine` sends `ImportOptions::forward_addr` `127.0.0.1`: every forward of the imported
+  machine listens there, whatever address VirtualBox had (an empty one there is every interface).
 - **Tunnels are not made or changed.** A card of mode `tunnel` passes only when the machine has a
   tunnel with the same `tunnel_port` and `tunnel_remote`: a tunnel listens on every address of the
   host.
 - **`--group`** (`Policy::sees`, `group_for`). `list_machines` and every lookup see only the group;
-  `create_machine` puts the machine into it, a `group` that is another one is refused; `update_machine`
-  refuses a `group` that is another one.
+  `create_machine` and `import_machine` put the machine into it, a `group` that is another one is
+  refused; `update_machine` refuses a `group` that is another one.
 
 `update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib`, `sync_time`,
 `agent_shutdown` as they are;
@@ -136,6 +145,15 @@ devices, and `disks`, `cds` and `networks` go together, so a boot order needs a 
 (`template::detect_image`), else `template::FALLBACK`, as `qvirt create` does (`template_for`).
 `image`, a system image `.img` or `.img.xz`, goes to `CreateOptions::image`: the daemon makes the
 first disk of it.
+
+`import_machine` checks the settings file, asks `InspectImport` for the plan and checks every file
+of its `sources` - the disks and the CD images - before anything is made; one outside
+`--allow-dir` refuses the import, also with `dry_run`. The canonical paths go as
+`ImportOptions::sources`: the daemon reads the settings file again and refuses an import that would
+read another file, as when the file changed between the two calls. `link` goes as it is, false
+when left out: the disks are copied into qcow2. The call lasts as long as the copying; a client
+that stops waiting cancels its request, not the import, and the machine shows in `list_machines`
+when the daemon is done.
 
 ## Connecting a client
 
@@ -164,17 +182,19 @@ makes files and links in a temporary directory.
 | `options_turn_on_the_levels` | `qvirt-mcp/src/policy.rs` | `--guest`, `--manage`, `--group` with the name trimmed; `--help` and `-V` |
 | `bad_options_are_refused` | `qvirt-mcp/src/policy.rs` | an unknown option, no value, `--group` twice, a control character, a missing `--allow-dir`, `--allow-dir` without `--manage` |
 | `a_group_holds_the_assistant` | `qvirt-mcp/src/policy.rs` | `sees` and `group_for` without a group, with one, with `""` |
-| `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir` |
+| `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir`; `host_files` gives the canonical paths, or names the one file outside |
 | `forwards_listen_on_the_host_alone` | `qvirt-mcp/src/policy.rs` | a new forward on `127.0.0.1`; the user's forward on another address stays on any card; a new one there is refused |
 | `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
 | `a_card_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | `Card::of` and `to_info` give the card back, the recording and the boot place from the card before; a new card has neither |
 | `a_forward_without_an_address_listens_on_the_host_alone` | `qvirt-mcp/src/shape.rs` | the defaults `tcp`, `127.0.0.1` and a plugged cable; an unknown key is refused |
 | `boot_orders_name_devices` | `qvirt-mcp/src/shape.rs` | names in order, `["default"]` alone is `None`, an unknown name and `default` among others are refused |
 | `the_boot_order_reads_from_the_places` | `qvirt-mcp/src/shape.rs` | `Places::order` sorts by place |
+| `an_import_moves_the_forwards_onto_the_host_alone` | `qvirt-mcp/src/shape.rs` | `Import::of` puts every forward on `127.0.0.1` and adds a note for each that moved, after the daemon's notes |
 | `png_headers_give_the_size` | `qvirt-mcp/src/shape.rs` | width and height from IHDR; no PNG or a short one - none |
 | `long_output_is_clipped_with_a_note` | `qvirt-mcp/src/shape.rs` | the cut, the note with the bytes left out, a character split by the cut goes whole |
 | `a_new_machine_takes_its_template_as_qvirt_create_does` | `qvirt-mcp/src/server.rs` | `os` as given, an unknown one refused with the list, `rpi4` from the name of a Raspberry Pi OS image, `linux` without a hint |
 | `each_level_lists_its_own_tools_and_no_other` | `qvirt-mcp/src/server.rs` | the names of `tools` for each of the four combinations of `--guest` and `--manage` |
+| `import_machine_copies_unless_told_to_link` | `qvirt-mcp/src/server.rs` | `link` and `dry_run` false when left out; a key the tool has not, `sources`, is refused |
 | `update_machine_takes_the_guest_agent_switches` | `qvirt-mcp/src/server.rs` | `sync_time` and `agent_shutdown` reach `UpdateArgs`; a misspelt key is refused |
 | `every_tool_says_whether_it_reads_or_destroys` | `qvirt-mcp/src/server.rs` | every tool has annotations, `openWorldHint` false, a reading tool no `destructiveHint`, every other one a `destructiveHint` |
 
@@ -185,7 +205,7 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
 `tools/list` or `tools/call`, one object per line, and keeps stdin open until the answers are in.
 
 1. Levels: without options `tools/list` has the ten tools of the first level; `--guest` adds six,
-   `--manage` adds six others; `guest_exec` without `--guest` is `tool not found`.
+   `--manage` adds seven others; `guest_exec` without `--guest` is `tool not found`.
 2. Files: `--manage --allow-dir ~/qvirt-test`. `create_machine` with the ISO there creates a stopped
    machine of the template `alpine`; `insert_iso` with `/etc/passwd`, with
    `~/qvirt-test/../.ssh/authorized_keys` and with a link in `~/qvirt-test` to a file outside is

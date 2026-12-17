@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use qvirt_lib::boot::{BootDevice, Places};
 use qvirt_lib::network::{Forward, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
+use qvirt_lib::vbox::{self, ImportPlan};
 use qvirt_lib::{GuestInfo, MachineDetails, MachineInfo};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -248,6 +249,108 @@ impl Details {
     }
 }
 
+/// What importing a VirtualBox machine makes, as `import_machine` tells it before it imports:
+/// the parts named as `machine_info` names them, the forwards on the address this server gives
+/// them, and the notes in words.
+#[derive(Debug, Serialize)]
+pub struct Import {
+    pub name: String,
+    pub group: String,
+    /// The template's id.
+    pub os: String,
+    pub cpus: u32,
+    pub memory_mib: u32,
+    pub firmware: String,
+    pub disk_bus: String,
+    pub nic: String,
+    pub video: String,
+    pub usb: String,
+    pub tpm: bool,
+    pub clock: String,
+    pub hyperv: bool,
+    pub disks: Vec<ImportedDisk>,
+    /// The image of each CD drive, or empty.
+    pub cd_drives: Vec<String>,
+    pub networks: Vec<Card>,
+    /// What does not come along, or comes changed.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportedDisk {
+    /// VirtualBox's image.
+    pub source: String,
+    pub format: String,
+    pub bus: String,
+    pub size_bytes: u64,
+    /// What the image takes on the host: about what its copy takes.
+    pub used_bytes: u64,
+}
+
+impl Import {
+    pub fn of(plan: &ImportPlan) -> Self {
+        Self {
+            name: plan.name.clone(),
+            group: plan.group.clone(),
+            os: plan.os.clone(),
+            cpus: plan.cpus,
+            memory_mib: plan.memory_mib,
+            firmware: plan.firmware.clone(),
+            disk_bus: plan.disk_bus.clone(),
+            nic: plan.nic.clone(),
+            video: plan.video.clone(),
+            usb: plan.usb.clone(),
+            tpm: plan.tpm,
+            clock: plan.clock.clone(),
+            hyperv: plan.hyperv,
+            disks: plan
+                .disks
+                .iter()
+                .map(|disk| ImportedDisk {
+                    source: disk.source.clone(),
+                    format: disk.format.clone(),
+                    bus: disk.bus.clone(),
+                    size_bytes: disk.size,
+                    used_bytes: disk.used,
+                })
+                .collect(),
+            cd_drives: plan.cds.clone(),
+            networks: plan
+                .networks
+                .iter()
+                .map(|info| {
+                    let mut card = Card::of(info);
+                    for forward in &mut card.forwards {
+                        FORWARD_ADDR.clone_into(&mut forward.host_addr);
+                    }
+                    card
+                })
+                .collect(),
+            notes: plan.notes.iter().map(vbox::note_text).chain(local_forwards(&plan.networks)).collect(),
+        }
+    }
+}
+
+/// A line for each forward of `cards` that the import moves onto [`FORWARD_ADDR`].
+fn local_forwards(cards: &[NetworkInfo]) -> Vec<String> {
+    cards
+        .iter()
+        .enumerate()
+        .flat_map(|(index, card)| {
+            card.forwards.iter().filter(|forward| forward.host_addr != FORWARD_ADDR).map(move |forward| {
+                format!(
+                    "card {}: the {} forward of port {} to the guest's {} listens on {FORWARD_ADDR}, not on {} as in VirtualBox",
+                    index + 1,
+                    forward.protocol,
+                    forward.host_port,
+                    forward.guest_port,
+                    forward.host_addr
+                )
+            })
+        })
+        .collect()
+}
+
 /// The boot places of a machine's devices as the daemon lists them.
 pub fn places(disks: &[DiskInfo], cds: &[CdInfo], cards: &[NetworkInfo]) -> Places {
     Places {
@@ -308,7 +411,7 @@ mod tests {
     use qvirt_lib::boot::{BootDevice, Places};
     use qvirt_lib::network::{Forward, NetworkInfo};
 
-    use super::{Card, boot_order, clip, png_size};
+    use super::{Card, Import, boot_order, clip, png_size};
 
     #[test]
     fn a_card_goes_back_as_it_came() {
@@ -377,5 +480,34 @@ mod tests {
         assert_eq!(clip(b"0123456789abc", 10), "0123456789\n[3 more bytes not shown]");
         // A character split by the cut goes as a whole.
         assert_eq!(clip("aé".as_bytes(), 2), "a\n[1 more bytes not shown]");
+    }
+
+    #[test]
+    fn an_import_moves_the_forwards_onto_the_host_alone() {
+        use qvirt_lib::vbox::{ImportNote, ImportPlan, NOTE_FLOPPY};
+
+        let forward = |host_addr: &str, host_port, guest_port| Forward { protocol: "tcp".into(), host_addr: host_addr.into(), host_port, guest_port };
+        let card = NetworkInfo {
+            mode: "nat".into(),
+            forwards: vec![forward("0.0.0.0", 2222, 22), forward("127.0.0.1", 8080, 80)],
+            link: true,
+            ..NetworkInfo::default()
+        };
+        let plan = ImportPlan {
+            name: "Debian".into(),
+            networks: vec![NetworkInfo { mode: "internal".into(), internal: "lab".into(), ..NetworkInfo::default() }, card],
+            notes: vec![ImportNote { code: NOTE_FLOPPY.into(), detail: String::new() }],
+            ..ImportPlan::default()
+        };
+        let import = Import::of(&plan);
+        let addresses: Vec<&str> = import.networks[1].forwards.iter().map(|forward| forward.host_addr.as_str()).collect();
+        assert_eq!(addresses, ["127.0.0.1", "127.0.0.1"]);
+        assert_eq!(
+            import.notes,
+            [
+                "floppy drives do not come along",
+                "card 2: the tcp forward of port 2222 to the guest's 22 listens on 127.0.0.1, not on 0.0.0.0 as in VirtualBox",
+            ]
+        );
     }
 }
