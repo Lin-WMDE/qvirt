@@ -38,7 +38,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab, a screen window's icon, app id and desktop entry |
 | `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine, its drives and hardware read for them; the guest's screen following the window (`fit_windows`) |
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
-| `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device |
+| `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
 | `frontends/gtk/src/window/import.rs` | Import from VirtualBox: the chooser of a `.vbox`, `InspectImport`, the dialog on `qvirt_ui::import::ImportForm`, `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |

@@ -86,6 +86,8 @@ struct Model {
     storage: Option<Storage>,
     /// Where the virtio-win image stands.
     drivers: Option<DriversStatus>,
+    /// The host's bridges as the daemon last said, for a bridged card's editor.
+    bridges: Option<qvirt_lib::bridge::Bridges>,
     /// The screen of the selected machine as it was saved.
     screenshot: Option<(String, gdk::Texture)>,
     monitor: Monitor,
@@ -478,7 +480,11 @@ impl App {
                 self.load_details();
                 self.ask_guest();
             }
-            Section::Hardware => self.load_details(),
+            // The cards' editors offer the host's bridges, read again each time.
+            Section::Hardware => {
+                self.load_details();
+                self.load_bridges();
+            }
             Section::Log => self.load_log(),
             Section::Screen => {}
         }
