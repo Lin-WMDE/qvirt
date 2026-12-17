@@ -29,6 +29,9 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 # GTK 4 alone, without libadwaita: the window follows the desktop's GTK 4 theme and takes its
 # title bar from the window manager under X11. 4.10 for AlertDialog and scaled textures.
 gtk = { package = "gtk4", version = "0.11", features = ["v4_10"] }
+# A screen window's own app id under Wayland (gdk_wayland_toplevel_set_application_id, GTK 4.10),
+# by which the task bar finds the machine's desktop entry and its icon. Of the same gtk4-rs.
+gdk-wayland = { package = "gdk4-wayland", version = "0.11", default-features = false, features = ["v4_10"] }
 
 # The interface text is qvirt-ui's; qvirt_ui::fl! expands to these crates' macros here, which
 # check the message ids against the files i18n.toml names.

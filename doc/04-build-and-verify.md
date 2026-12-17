@@ -22,7 +22,7 @@ equals the version in the root `Cargo.toml`.
 | `build-gtk` | `cargo build --manifest-path frontends/gtk/Cargo.toml` |
 | `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp -p qvirt-ui`: without the window, so as not to build the whole toolkit in the debug profile; the Settings form's tests are `qvirt-ui`'s |
 | `test-window` | the window built with its tests, libcosmic substituted |
-| `test-gtk` | GTK window tests (the frame's fit, the key code, the load graph's scale and points) |
+| `test-gtk` | GTK window tests (the frame's fit, the key code, the load graph's scale and points, that every icon it draws is its own) |
 | `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |

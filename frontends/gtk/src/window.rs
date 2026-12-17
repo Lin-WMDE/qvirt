@@ -28,7 +28,7 @@ use qvirt_ui::fl;
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::text;
 
-use crate::daemon;
+use crate::{daemon, icons};
 use form::FormSlot;
 use hardware::HardwarePage;
 use import::ImportWindow;
@@ -155,6 +155,9 @@ pub struct App {
     import: RefCell<Option<ImportWindow>>,
     expert_mode: Cell<bool>,
     select_after_list: RefCell<Option<String>>,
+    /// A machine's details or log that could not be read, shown once the list read again still
+    /// has the machine: one deleted meanwhile, by `qvirt delete` or another window, is no error.
+    error_after_list: RefCell<Option<(String, String)>>,
     /// New machine in place of the list while there are no machines.
     empty_new: gtk::Button,
     /// The machine rows of the list and their machines.
@@ -242,6 +245,7 @@ impl App {
             import: RefCell::new(None),
             expert_mode: Cell::new(false),
             select_after_list: RefCell::new(None),
+            error_after_list: RefCell::new(None),
             empty_new,
             rows: RefCell::new(Vec::new()),
             rebuilding: Cell::new(false),
@@ -351,7 +355,10 @@ impl App {
         glib::spawn_future_local(async move {
             match daemon::call(&manager, |manager| async move { manager.list_machines().await }).await {
                 Ok(machines) => app.listed(machines),
-                Err(error) => app.show_error(error),
+                Err(error) => {
+                    app.error_after_list.borrow_mut().take();
+                    app.show_error(error);
+                }
             }
         });
     }
@@ -371,15 +378,30 @@ impl App {
                     .map(|machine| machine.uuid.clone())
             })
         };
+        // The machine is still there: its error is real, and its section is not read again, which
+        // would fail the same way and read the list again.
+        let failed = self
+            .error_after_list
+            .borrow_mut()
+            .take()
+            .filter(|(uuid, _)| self.model.borrow().machines.iter().any(|machine| &machine.uuid == uuid));
+        let reload = failed.is_none();
+        if let Some((_, error)) = failed {
+            self.show_error(error);
+        }
         self.rebuild_list(next.as_deref());
         if next == self.model.borrow().selected {
-            self.load_section();
+            if reload {
+                self.load_section();
+            }
             self.sync_screen();
             self.sync_all();
         } else {
             self.select(next);
         }
         self.close_stopped_windows();
+        self.follow_window_icons();
+        self.prune_entries();
     }
 
     /// The list anew from the model, the machine `selected` selected.
@@ -476,9 +498,16 @@ impl App {
                         app.sync_log();
                     }
                 }
-                Err(error) => app.show_error(error),
+                Err(error) => app.error_after_list(uuid, error),
             }
         });
+    }
+
+    /// A machine's details or log could not be read: the list is read again, and the error shown
+    /// only if the machine is still in it.
+    fn error_after_list(self: &Rc<Self>, uuid: String, error: String) {
+        *self.error_after_list.borrow_mut() = Some((uuid, error));
+        self.list();
     }
 
     /// Runs a call on the selected machine; its actions wait for it.
@@ -744,8 +773,9 @@ fn drawable(theme: Option<&gtk::IconTheme>, name: &str) -> bool {
 /// icon.
 fn action(icon: &str, name: &str) -> (gtk::Button, gtk::Label) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
-    if drawable(icon_theme().as_ref(), icon) {
-        content.append(&gtk::Image::from_icon_name(icon));
+    let icon = icons::name(icon);
+    if drawable(icon_theme().as_ref(), &icon) {
+        content.append(&gtk::Image::from_icon_name(&icon));
     }
     let label = gtk::Label::new(Some(name));
     content.append(&label);
@@ -757,8 +787,9 @@ fn action(icon: &str, name: &str) -> (gtk::Button, gtk::Label) {
 /// the theme lacks it, so that the button is never blank.
 fn tool(icon: &str, name: &str) -> gtk::Button {
     let button = gtk::Button::builder().tooltip_text(name).css_classes(["flat"]).build();
-    if drawable(icon_theme().as_ref(), icon) {
-        button.set_icon_name(icon);
+    let icon = icons::name(icon);
+    if drawable(icon_theme().as_ref(), &icon) {
+        button.set_icon_name(&icon);
     } else {
         button.set_label(name);
     }
@@ -875,16 +906,23 @@ fn group_row(name: &str) -> gtk::ListBoxRow {
         .build()
 }
 
-/// A machine's icon of `size`: its own, else the first of `FALLBACK_ICONS` the theme has; with
-/// none of them the place stays empty rather than show GTK's missing image.
+/// The icon a machine is drawn with: its own, else the first of `FALLBACK_ICONS` there is.
+fn machine_icon(icon: &str) -> Option<String> {
+    let theme = icon_theme();
+    std::iter::once(icon)
+        .chain(FALLBACK_ICONS)
+        .filter(|icon| !icon.is_empty())
+        .map(icons::name)
+        .find(|icon| drawable(theme.as_ref(), icon))
+        .map(std::borrow::Cow::into_owned)
+}
+
+/// A machine's icon of `size`; with none the place stays empty rather than show GTK's missing
+/// image.
 fn machine_image(icon: &str, size: i32) -> gtk::Image {
     let image = gtk::Image::builder().pixel_size(size).build();
-    let theme = icon_theme();
-    let icon = std::iter::once(icon)
-        .chain(FALLBACK_ICONS)
-        .find(|icon| !icon.is_empty() && drawable(theme.as_ref(), icon));
-    if let Some(icon) = icon {
-        image.set_icon_name(Some(icon));
+    if let Some(icon) = machine_icon(icon) {
+        image.set_icon_name(Some(&icon));
     }
     image
 }
@@ -893,8 +931,9 @@ fn machine_image(icon: &str, size: i32) -> gtk::Image {
 /// than GTK's missing image.
 pub(crate) fn theme_image(icon: &str, size: i32) -> gtk::Image {
     let image = gtk::Image::builder().pixel_size(size).build();
-    if drawable(icon_theme().as_ref(), icon) {
-        image.set_icon_name(Some(icon));
+    let icon = icons::name(icon);
+    if drawable(icon_theme().as_ref(), &icon) {
+        image.set_icon_name(Some(&icon));
     }
     image
 }
@@ -932,11 +971,12 @@ fn machine_row(machine: &MachineInfo) -> gtk::ListBoxRow {
 }
 
 /// The window's own style: a busy drive's light and the load graphs in the theme's selection
-/// colour, which every GTK theme names.
+/// colour, which every GTK theme names; and the window's own icons.
 fn load_style() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
+    icons::add_to_theme(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_data(&format!(
         ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }}",
