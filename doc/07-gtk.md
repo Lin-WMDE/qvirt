@@ -37,7 +37,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
-| `frontends/gtk/src/window/import.rs` | Import from VirtualBox: the chooser of a `.vbox`, `InspectImport`, the dialog on `qvirt_ui::import::ImportForm`, `ImportMachine` |
+| `frontends/gtk/src/window/import.rs` | Import from VirtualBox: the chooser of a `.vbox`, `InspectImport`, the dialog on `qvirt_ui::import::ImportForm`, `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
 | `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `DriveLights` |
 | `frontends/gtk/src/graph.rs` | the load graph |
@@ -76,8 +76,9 @@ zbus and the display client need a Tokio runtime, and GTK keeps the main thread.
 is a Tokio runtime of two threads (`qvirt-bus`); `daemon::run` spawns a future on it, and the window
 awaits the result on the GTK loop (`glib::spawn_future_local`). `daemon::call` is one call to the
 daemon with its refusal through `describe`. `daemon::changes` subscribes on a connection of its own
-to `StateChanged`, `MachinesChanged` and `DriversChanged` and gives one `Change` per signal through a
-`tokio::sync::mpsc` channel: the window lists the machines again, or reads the drivers image.
+to `StateChanged`, `MachinesChanged`, `DriversChanged` and `ImportProgress` and gives one `Change` per signal through a
+`tokio::sync::mpsc` channel: the window lists the machines again, reads the drivers image, or
+moves the import dialog's bar.
 
 The window's state is `App` behind an `Rc` on the main thread. The widgets' closures hold it
 weakly; the window's `close-request` handler holds it strongly, so it lives as long as the window,

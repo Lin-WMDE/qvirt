@@ -337,6 +337,7 @@ impl App {
                 match change {
                     daemon::Change::Machines => app.list(),
                     daemon::Change::Drivers => app.read_drivers(),
+                    daemon::Change::Import { path, done, total } => app.import_progress(&path, done, total),
                 }
             }
         });
