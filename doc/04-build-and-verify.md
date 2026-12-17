@@ -631,6 +631,20 @@ needed; the path to it below is `$ISO`.
     "Скасувати" mid-copy and a second one opened stay apart - the first import's machine comes
     into the list, the second dialog stays as it was. Every copy takes as much as its disk: mind
     the VM's space.
+    Appliances, with `~/.qvirt` a link to a disk of its own (`/data`) and the files in
+    `/data/ova`: Photon OS 5.0 of packages.vmware.com (ovftool: UEFI, `VirtualSCSI`, `VmxNet3`, a
+    SHA1 manifest and a certificate), the Ubuntu 24.04 cloud image (the same layout, SHA256) and
+    a VirtualBox 7.2 export of Windows XP (OVF 1.0 with its `vbox:Machine`, 13 GB, no manifest).
+    `--dry-run` reads each in under a second, with its notes; `--link` is refused. The imports
+    copy out of the archive: the progress line `checking and copying the disks`, XP's 19 GB copy
+    in under two minutes under the link's target (`statvfs` follows the link: the root had
+    16 GB free). Under TCG Ubuntu boots to its login and XP to its desktop; Photon's GRUB starts
+    from the copy under UEFI and its `-esx` kernel then shows nothing. One byte changed in the
+    Ubuntu OVA's disk is refused by its sum (`... does not match the sum in the appliance's
+    manifest`), and no machine is left. The `.ovf` of the unpacked Photon reads as its `.ova`.
+    In the window the chooser offers `import-filter`, the dialog has no toggle, the copy's size
+    under the fields and no MAC line for a card that brings none, and the bar under it
+    `import-checking`.
 38. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
