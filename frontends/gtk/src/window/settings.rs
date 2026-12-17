@@ -44,7 +44,9 @@ impl ChangesBar {
     pub(super) fn new() -> Self {
         let words = gtk::Label::builder().xalign(0.0).hexpand(true).wrap(true).build();
         let cancel = gtk::Button::with_label(&fl!("cancel"));
-        let apply = gtk::Button::builder().label(fl!("apply")).css_classes(["suggested-action"]).build();
+        let apply = gtk::Button::with_label(&fl!("apply"));
+        // Added, not set in the builder, where it would replace the button's `text-button` class.
+        apply.add_css_class("suggested-action");
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         margins(&inner, SPACE_S, SPACE_M);
         inner.append(&words);

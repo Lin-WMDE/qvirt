@@ -83,11 +83,9 @@ pub(super) struct ScreenPage {
 impl ScreenPage {
     pub(super) fn new() -> Self {
         let off_label = gtk::Label::new(None);
-        let start = gtk::Button::builder()
-            .label(fl!("start"))
-            .css_classes(["suggested-action"])
-            .halign(gtk::Align::Center)
-            .build();
+        let start = gtk::Button::builder().label(fl!("start")).halign(gtk::Align::Center).build();
+        // Added, not set in the builder, where it would replace the button's `text-button` class.
+        start.add_css_class("suggested-action");
         let off = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         off.set_valign(gtk::Align::Center);
         off.append(&off_label);

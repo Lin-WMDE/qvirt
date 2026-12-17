@@ -57,7 +57,9 @@ impl App {
             .build();
         let mode = gtk::Button::builder().css_classes(["flat"]).build();
         let cancel = gtk::Button::with_label(&fl!("cancel"));
-        let create = gtk::Button::builder().label(fl!("create")).css_classes(["suggested-action"]).build();
+        let create = gtk::Button::with_label(&fl!("create"));
+        // Added, not set in the builder, where it would replace the button's `text-button` class.
+        create.add_css_class("suggested-action");
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
