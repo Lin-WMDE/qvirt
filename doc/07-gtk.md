@@ -37,6 +37,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
+| `frontends/gtk/src/window/import.rs` | Import from VirtualBox: the chooser of a `.vbox`, `InspectImport`, the dialog on `qvirt_ui::import::ImportForm`, `ImportMachine` |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
 | `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `DriveLights` |
 | `frontends/gtk/src/graph.rs` | the load graph |
@@ -55,7 +56,7 @@ types, the group order, the display client and the key tables.
 | a popover (the icons, the Add menu) | a `gtk::Popover` of a `gtk::MenuButton` |
 | the dialogs | `gtk::AlertDialog` |
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
-| a dialog preset window (New) | a `gtk::Window` transient for the main one, not resizable, its content the mode's size (520x500, 560x760) |
+| a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, its content the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240 |
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
 | an icon the theme lacks drawn empty | no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): `power-off`, `discard-state` and a line's button show their name in place of the icon, the other strip buttons their name alone; a machine's icon falls back to `computer`, then `computer-symbolic`, then none; a device's icon and a drive's light the theme lacks stay empty (`theme_image`) |

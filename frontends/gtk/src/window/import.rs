@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Import from VirtualBox, as in the WMDE window: Import on the strip chooses a machine's
+//! settings file (`.vbox`), the daemon says what importing it makes (`InspectImport`), and a
+//! dialog of its own shows that with the name, the group and whether the disks are used as they
+//! are, then imports (`ImportMachine`). One dialog at a time: a second file takes the open one's
+//! place. The fields and the words are qvirt-ui's `import::ImportForm`.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+
+use qvirt_lib::vbox::ImportPlan;
+use qvirt_ui::import::ImportForm;
+use qvirt_ui::{fl, units};
+
+use super::rows::{self, Card};
+use super::{App, ICON, SPACE, SPACE_SMALL};
+use crate::daemon;
+
+/// The dialog's size.
+const IMPORT_SIZE: (i32, i32) = (620, 680);
+/// The width of the name and group fields.
+const TEXT_WIDTH: i32 = 260;
+
+/// The open dialog: its window, its fields, and the widgets that follow them.
+pub(super) struct ImportWindow {
+    window: gtk::Window,
+    form: ImportForm,
+    /// What the scroll holds, built anew when what it shows changes.
+    content: gtk::Box,
+    /// The refusal, over the buttons and out of the scroll, so that it is seen.
+    error: gtk::Label,
+    confirm: gtk::Button,
+}
+
+impl App {
+    /// Import: the file chooser for a VirtualBox machine's settings file, then what importing it
+    /// makes; a refusal is the main window's error dialog.
+    pub(super) fn choose_import(self: &Rc<Self>) {
+        let filter = gtk::FileFilter::new();
+        filter.add_pattern("*.vbox");
+        filter.set_name(Some("*.vbox"));
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let dialog = gtk::FileDialog::builder()
+            .title(fl!("choose-vbox-title"))
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+        let app = Rc::clone(self);
+        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |chosen| {
+            if let Some(path) = chosen.ok().and_then(|file| file.path()) {
+                app.inspect_import(path);
+            }
+        });
+    }
+
+    fn inspect_import(self: &Rc<Self>, path: PathBuf) {
+        let Some(manager) = self.model.borrow().manager.clone() else { return };
+        let app = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let asked = path.to_string_lossy().into_owned();
+            let plan = daemon::call(&manager, move |manager| async move { manager.inspect_import(&asked).await }).await;
+            match plan {
+                Ok(plan) => app.open_import(path, plan),
+                Err(error) => app.show_error(error),
+            }
+        });
+    }
+
+    /// The dialog for `plan`, in the place of one already open.
+    fn open_import(self: &Rc<Self>, path: PathBuf, plan: ImportPlan) {
+        let open = self.import.borrow_mut().take();
+        if let Some(open) = open {
+            open.window.close();
+        }
+        let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL * 2);
+        // The scrollbar runs in this room, not over the words.
+        content.set_margin_end(SPACE_SMALL * 2);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&content)
+            .build();
+        let cancel = gtk::Button::with_label(&fl!("cancel"));
+        let confirm = gtk::Button::builder().label(fl!("import-confirm")).css_classes(["suggested-action"]).build();
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_SMALL);
+        buttons.append(&spacer);
+        buttons.append(&cancel);
+        buttons.append(&confirm);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL * 2);
+        body.set_margin_top(SPACE);
+        body.set_margin_bottom(SPACE);
+        body.set_margin_start(SPACE);
+        body.set_margin_end(SPACE);
+        body.set_size_request(IMPORT_SIZE.0, IMPORT_SIZE.1);
+        let error = gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).visible(false).build();
+        body.append(&scroll);
+        body.append(&error);
+        body.append(&buttons);
+        let window = gtk::Window::builder()
+            .title(fl!("import-title"))
+            .icon_name(ICON)
+            .transient_for(&self.window)
+            .destroy_with_parent(true)
+            .resizable(false)
+            .child(&body)
+            .build();
+        if let Some(application) = self.window.application() {
+            window.set_application(Some(&application));
+        }
+        let weak = Rc::downgrade(self);
+        let closing = window.clone();
+        window.connect_close_request(move |_| {
+            if let Some(app) = weak.upgrade() {
+                let mut slot = app.import.borrow_mut();
+                if slot.as_ref().is_some_and(|open| open.window == closing) {
+                    slot.take();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        let shut = window.clone();
+        cancel.connect_clicked(move |_| shut.close());
+        self.on_click(&confirm, Self::submit_import);
+        *self.import.borrow_mut() = Some(ImportWindow {
+            window: window.clone(),
+            form: ImportForm::new(path, plan),
+            content,
+            error,
+            confirm,
+        });
+        self.rebuild_import();
+        window.present();
+    }
+
+    /// An edit of the fields; Import follows it.
+    fn import_edit(&self, edit: impl FnOnce(&mut ImportForm)) {
+        if let Some(open) = self.import.borrow_mut().as_mut() {
+            edit(&mut open.form);
+            open.confirm.set_sensitive(!open.form.busy && open.form.options().is_some());
+        }
+    }
+
+    /// The dialog's content anew from the fields: the choices under the file's name, what the
+    /// copy takes, what the machine will be, what does not come along, the refusal.
+    fn rebuild_import(self: &Rc<Self>) {
+        let slot = self.import.borrow();
+        let Some(open) = slot.as_ref() else { return };
+        let form = &open.form;
+        let content = &open.content;
+        while let Some(child) = content.first_child() {
+            content.remove(&child);
+        }
+        let free = !form.busy;
+        open.confirm.set_sensitive(free && form.options().is_some());
+
+        let choices = Card::new(Some(&form.file_name()));
+        let name = rows::entry(&form.name, None, TEXT_WIDTH, self.handler(|app, name| app.import_edit(|form| form.name = name)));
+        name.set_editable(free);
+        choices.add(&fl!("field-name"), &name);
+        let group = rows::entry(&form.group, None, TEXT_WIDTH, self.handler(|app, group| app.import_edit(|form| form.group = group)));
+        group.set_editable(free);
+        choices.add(&fl!("field-group"), &group);
+        let link = rows::switch(
+            form.link,
+            self.handler(|app, on| {
+                app.import_edit(|form| form.link = on);
+                // The line under the choices follows the switch, once it is done with it.
+                let weak = Rc::downgrade(app);
+                glib::idle_add_local_once(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.rebuild_import();
+                    }
+                });
+            }),
+        );
+        link.set_sensitive(free);
+        choices.add(&fl!("import-link"), &link);
+        content.append(&choices.root);
+
+        let hint = if form.link {
+            fl!("import-link-hint")
+        } else {
+            format!("{} {}", fl!("import-copy-total", size = units::size(form.copy_size())), fl!("import-link-hint"))
+        };
+        let caption = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label"]).build();
+        caption.set_markup(&format!("<small>{}</small>", glib::markup_escape_text(&hint)));
+        content.append(&caption);
+
+        let summary = Card::new(None);
+        for (label, value) in form.lines() {
+            summary.add(&label, &rows::text(&value));
+        }
+        content.append(&summary.root);
+
+        let notes = form.notes();
+        if !notes.is_empty() {
+            let list = gtk::Box::new(gtk::Orientation::Vertical, SPACE_SMALL / 2);
+            let heading = gtk::Label::builder().xalign(0.0).build();
+            heading.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&fl!("import-notes"))));
+            list.append(&heading);
+            for note in notes {
+                list.append(&gtk::Label::builder().label(format!("- {note}")).xalign(0.0).wrap(true).build());
+            }
+            content.append(&list);
+        }
+        open.error.set_text(form.error.as_deref().unwrap_or_default());
+        open.error.set_visible(form.error.is_some());
+    }
+
+    /// `ImportMachine` with the fields: made, the dialog closes and the new machine is selected;
+    /// refused, the refusal stands in the dialog itself.
+    fn submit_import(self: &Rc<Self>) {
+        let (path, options) = {
+            let mut slot = self.import.borrow_mut();
+            let Some(open) = slot.as_mut() else { return };
+            let Some(options) = open.form.options() else { return };
+            if open.form.busy {
+                return;
+            }
+            open.form.busy = true;
+            open.form.error = None;
+            (open.form.path.to_string_lossy().into_owned(), options)
+        };
+        let Some(manager) = self.model.borrow().manager.clone() else { return };
+        self.rebuild_import();
+        let app = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let imported = daemon::call(&manager, move |manager| async move { manager.import_machine(&path, options).await }).await;
+            match imported {
+                Ok(uuid) => {
+                    let window = app.import.borrow_mut().take().map(|open| open.window);
+                    if let Some(window) = window {
+                        window.close();
+                    }
+                    *app.select_after_list.borrow_mut() = Some(uuid);
+                    app.list();
+                }
+                Err(error) => {
+                    if error == qvirt_lib::OUTDATED {
+                        if let Some(open) = app.import.borrow_mut().as_mut() {
+                            open.form.busy = false;
+                        }
+                        app.show_outdated(qvirt_ui::sections::Outdated::side());
+                    } else if let Some(open) = app.import.borrow_mut().as_mut() {
+                        open.form.busy = false;
+                        open.form.error = Some(error);
+                    }
+                    app.rebuild_import();
+                }
+            }
+        });
+    }
+}
