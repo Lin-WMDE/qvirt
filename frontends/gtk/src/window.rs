@@ -7,6 +7,7 @@
 mod form;
 mod hardware;
 mod import;
+mod message;
 mod overview;
 mod rows;
 mod screen_menu;
@@ -19,7 +20,7 @@ use std::os::unix::process::CommandExt;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{gdk, gio, glib, pango};
+use gtk::{gdk, glib, pango};
 
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::Storage;
@@ -60,6 +61,7 @@ pub(crate) const SPACE_XXS: i32 = 8;
 const SPACE_XS: i32 = 12;
 const SPACE_S: i32 = 16;
 const SPACE_M: i32 = 24;
+const SPACE_L: i32 = 32;
 /// The icons of a machine whose own icon the icon theme lacks, in order.
 const FALLBACK_ICONS: [&str; 2] = ["computer", "computer-symbolic"];
 
@@ -586,23 +588,23 @@ impl App {
         else {
             return;
         };
-        let dialog = gtk::AlertDialog::builder()
-            .modal(true)
-            .message(fl!("delete-title", name = name))
-            .detail(fl!("delete-body"))
-            .buttons([fl!("cancel"), fl!("delete")])
-            .cancel_button(0)
-            .default_button(0)
-            .build();
         let app = Rc::clone(self);
-        dialog.choose(Some(&self.window), gio::Cancellable::NONE, move |answer| {
-            if answer == Ok(1) {
-                app.act_on(uuid, |manager, uuid| async move { manager.delete_machine(&uuid).await });
-            }
-        });
+        self.message(
+            &fl!("delete-title", name = name),
+            &fl!("delete-body"),
+            (&fl!("delete"), message::Kind::Destructive),
+            Some(&fl!("cancel")),
+            move |delete| {
+                if delete {
+                    app.act_on(uuid, |manager, uuid| async move { manager.delete_machine(&uuid).await });
+                }
+            },
+        );
     }
 
     /// A refusal or a failure, in a dialog; a daemon of another build asks for a restart.
+    // reason: every caller hands over the refusal it owns, which the message only shows.
+    #[allow(clippy::needless_pass_by_value)]
     fn show_error(self: &Rc<Self>, error: String) {
         if error == qvirt_lib::OUTDATED {
             self.show_outdated(Outdated::side());
@@ -613,16 +615,8 @@ impl App {
             return;
         }
         self.model.borrow_mut().dialogs.error = true;
-        let dialog = gtk::AlertDialog::builder()
-            .modal(true)
-            .message(fl!("error-title"))
-            .detail(error)
-            .buttons([fl!("ok")])
-            .cancel_button(0)
-            .default_button(0)
-            .build();
         let app = Rc::clone(self);
-        dialog.choose(Some(&self.window), gio::Cancellable::NONE, move |_| {
+        self.message(&fl!("error-title"), &error, (&fl!("ok"), message::Kind::Standard), None, move |_| {
             app.model.borrow_mut().dialogs.error = false;
             // A screen that failed to open gets another try once the error is read.
             app.sync_screen();
@@ -639,15 +633,8 @@ impl App {
             Outdated::Window => fl!("outdated-window"),
             Outdated::Daemon => fl!("outdated-daemon"),
         };
-        let dialog = gtk::AlertDialog::builder()
-            .modal(true)
-            .message(fl!("outdated-title"))
-            .detail(detail)
-            .buttons([fl!("restart")])
-            .default_button(0)
-            .build();
         let app = Rc::clone(self);
-        dialog.choose(Some(&self.window), gio::Cancellable::NONE, move |_| app.restart(side));
+        self.message(&fl!("outdated-title"), &detail, (&fl!("restart"), message::Kind::Suggested), None, move |_| app.restart(side));
     }
 
     fn restart(self: &Rc<Self>, side: Outdated) {

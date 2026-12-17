@@ -40,6 +40,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
+| `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, the outdated build's restart |
 | `frontends/gtk/src/window/import.rs` | Import from VirtualBox: the chooser of a `.vbox`, `InspectImport`, the dialog on `qvirt_ui::import::ImportForm`, `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
 | `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `DriveLights` |
@@ -61,7 +62,7 @@ types, the group order, the display client and the key tables.
 | `text_input`, `toggler`, `dropdown` | `gtk::Entry`, `gtk::Switch`, `gtk::DropDown`; the system list of the New dialog draws each template's icon through a list item factory |
 | a `flex_row` of two columns | a `gtk::FlowBox` of at most two columns of 380 px |
 | a popover (the icons, the Add menu) | a `gtk::Popover` of a `gtk::MenuButton` |
-| the dialogs | `gtk::AlertDialog` |
+| the dialogs (`widget::dialog`) | a modal `gtk::Window` of 570 over the main one (`message.rs`), laid out as libcosmic's dialog: 24 around, the title at 200% bold, the text 8 under it, the buttons at the right 32 under the text, the chosen action last and destructive (Delete) or suggested (Restart); Escape and the window's close answer as the other button. In place of `gtk::AlertDialog`, which lays its buttons across the bottom and takes no class for them |
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
 | a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws: the body requests that size less its margins of 24 |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240 |
