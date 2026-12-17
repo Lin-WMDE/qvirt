@@ -506,6 +506,11 @@ pub trait Manager {
     /// The virtio-win image's state or download progress changed; at most once a second.
     #[zbus(signal)]
     fn drivers_changed(&self) -> zbus::Result<()>;
+
+    /// How far `ImportMachine` of the settings file `path` has copied the disks: `done` bytes of
+    /// `total`; 0 first and `total` last, a few times a second, none with `link`.
+    #[zbus(signal)]
+    fn import_progress(&self, path: &str, done: u64, total: u64) -> zbus::Result<()>;
 }
 
 #[cfg(test)]

@@ -1125,7 +1125,15 @@ impl App {
             .height(Length::Fill)
             .into(),
         ];
-        if let Some(error) = &form.error {
+        if form.busy {
+            // A bar of the copy once the daemon says how far it is; a busy one before, and with
+            // `link`, where nothing is copied.
+            let bar: Element<'a, Message> = match form.fraction() {
+                Some(fraction) => widget::progress_bar::determinate_linear(fraction).width(Length::Fill).into(),
+                None => widget::progress_bar::indeterminate_linear().width(Length::Fill).into(),
+            };
+            body.push(widget::column::with_children(vec![bar, widget::text::caption(form.progress_text()).into()]).spacing(spacing.space_xxs).into());
+        } else if let Some(error) = &form.error {
             body.push(widget::text::body(error.as_str()).into());
         }
         body.push(buttons.into());

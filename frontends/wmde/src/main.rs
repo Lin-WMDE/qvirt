@@ -164,8 +164,10 @@ pub enum Message {
     ImportGroup(String),
     ImportLink(bool),
     ImportSubmit,
-    /// `ImportMachine` answered: the new machine's uuid.
-    Imported(Result<String, String>),
+    /// `ImportMachine` answered the dialog of this window: the new machine's uuid.
+    Imported(window::Id, Result<String, String>),
+    /// The daemon's `ImportProgress`: the settings file, bytes copied, bytes in all.
+    ImportProgress(String, u64, u64),
     FormHardware(fields::HardwareField),
     SettingsName(String),
     SettingsGroup(String),
@@ -994,23 +996,39 @@ impl App {
                     return Task::none();
                 };
                 let path = form.path.to_string_lossy().into_owned();
-                form.busy = true;
-                form.error = None;
-                return self.call(move |manager| async move { manager.import_machine(&path, options).await }, Message::Imported);
+                form.start();
+                // The answer goes to the dialog that asked, by its window: one closed or replaced
+                // since takes nothing of it.
+                let (Some(manager), Some((id, _))) = (self.manager.clone(), self.import.as_ref()) else {
+                    return Task::none();
+                };
+                let id = *id;
+                return cosmic::task::future(async move {
+                    Message::Imported(id, manager.import_machine(&path, options).await.map_err(|error| describe(&error)))
+                });
             }
-            Message::Imported(Ok(uuid)) => {
-                let close = self.import.take().map_or_else(Task::none, |(id, _)| window::close(id));
-                self.select_after_list = Some(uuid);
-                return Task::batch([close, self.list()]);
+            Message::Imported(id, Ok(uuid)) => {
+                // The machine is made whether its dialog is still open or not.
+                if self.import.as_ref().is_some_and(|(window, _)| *window == id) {
+                    self.import = None;
+                    self.select_after_list = Some(uuid);
+                    return Task::batch([window::close(id), self.list()]);
+                }
+                return self.list();
             }
-            Message::Imported(Err(error)) => {
-                if let Some((_, form)) = self.import.as_mut() {
-                    form.busy = false;
+            Message::Imported(id, Err(error)) => {
+                if let Some((_, form)) = self.import.as_mut().filter(|(window, _)| *window == id) {
                     if error == qvirt_lib::OUTDATED {
+                        form.stop(None);
                         self.outdated = Some(Outdated::side());
                     } else {
-                        form.error = Some(error);
+                        form.stop(Some(error));
                     }
+                }
+            }
+            Message::ImportProgress(path, done, total) => {
+                if let Some((_, form)) = self.import.as_mut() {
+                    form.take_progress(&path, done, total);
                 }
             }
             Message::FormName(text) => {
@@ -1578,8 +1596,14 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let states = manager.receive_state_changed().await?;
             let sets = manager.receive_machines_changed().await?;
             let drivers = manager.receive_drivers_changed().await?;
+            let imports = manager.receive_import_progress().await?;
             let machines = stream::select(states.map(|_| Message::Changed), sets.map(|_| Message::Changed));
-            Ok::<_, zbus::Error>((connection, stream::select(machines, drivers.map(|_| Message::DriversChanged))))
+            let imports = imports.filter_map(|signal| {
+                let message = signal.args().ok().map(|args| Message::ImportProgress(args.path.to_owned(), args.done, args.total));
+                std::future::ready(message)
+            });
+            let others = stream::select(drivers.map(|_| Message::DriversChanged), imports);
+            Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };
         let (_connection, mut changes) = match subscribed.await {
             Ok(subscribed) => subscribed,

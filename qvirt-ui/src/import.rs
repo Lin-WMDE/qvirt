@@ -28,13 +28,16 @@ pub struct ImportForm {
     pub link: bool,
     /// The daemon is importing the machine: copying the disks takes a while.
     pub busy: bool,
+    /// How far the copy is, bytes done of the total, from the daemon's `ImportProgress`; none
+    /// before its first.
+    pub progress: Option<(u64, u64)>,
     pub error: Option<String>,
 }
 
 impl ImportForm {
     #[must_use]
     pub fn new(path: PathBuf, plan: ImportPlan) -> Self {
-        Self { name: plan.name.clone(), group: plan.group.clone(), path, plan, link: false, busy: false, error: None }
+        Self { name: plan.name.clone(), group: plan.group.clone(), path, plan, link: false, busy: false, progress: None, error: None }
     }
 
     /// What `ImportMachine` takes, or `None` while the name is empty. VirtualBox's name, left as
@@ -50,6 +53,47 @@ impl ImportForm {
             sources: Some(self.plan.sources.clone()),
             forward_addr: None,
         })
+    }
+
+    /// The import goes: busy, with no progress yet and no error.
+    pub fn start(&mut self) {
+        (self.busy, self.progress, self.error) = (true, None, None);
+    }
+
+    /// The import ended, with the daemon's refusal or none.
+    pub fn stop(&mut self, error: Option<String>) {
+        (self.busy, self.progress, self.error) = (false, None, error);
+    }
+
+    /// Takes an `ImportProgress` of the settings file `path`, when it is this dialog's.
+    pub fn take_progress(&mut self, path: &str, done: u64, total: u64) {
+        if self.busy && Path::new(path) == self.path {
+            self.progress = Some((done.min(total), total));
+        }
+    }
+
+    /// How far the copy is, 0 to 1; none before the daemon says, and with `link`, where nothing
+    /// is copied: a frontend shows a busy indicator then.
+    #[must_use]
+    pub fn fraction(&self) -> Option<f32> {
+        // reason: a share of two sizes, 0 to 1, shown on a bar.
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        self.progress.filter(|(_, total)| *total > 0).map(|(done, total)| (done as f64 / total as f64) as f32)
+    }
+
+    /// The line under the bar while the import goes: the copy's share and sizes, or what goes
+    /// before it.
+    #[must_use]
+    pub fn progress_text(&self) -> String {
+        match self.progress {
+            Some((done, total)) if total > 0 => {
+                // reason: a percent of two sizes, 0 to 100.
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let percent = (done as f64 * 100.0 / total as f64).floor() as u64;
+                fl!("import-copying", percent = percent, done = units::size(done), total = units::size(total))
+            }
+            _ => fl!("import-preparing"),
+        }
     }
 
     /// What the copies of the disks take, about: what the images take now.
@@ -213,6 +257,18 @@ mod tests {
         assert!(lines[4].1.contains("Win 10.vdi") && lines[4].1.contains("VDI"), "{lines:?}");
         form.link = true;
         assert_ne!(form.lines()[4].1, lines[4].1);
+        // The copy's progress is this dialog's alone, and only while it imports.
+        assert_eq!(form.fraction(), None);
+        form.take_progress("/vms/Win 10/Win 10.vbox", 1, 2);
+        assert_eq!(form.progress, None);
+        form.start();
+        form.take_progress("/vms/other.vbox", 1, 2);
+        assert_eq!(form.progress, None);
+        form.take_progress("/vms/Win 10/Win 10.vbox", 3 << 30, 12 << 30);
+        assert_eq!(form.fraction(), Some(0.25));
+        assert!(form.progress_text().contains("25"), "{}", form.progress_text());
+        form.stop(Some("no".into()));
+        assert_eq!((form.busy, form.progress, form.error.as_deref()), (false, None, Some("no")));
         // Notes: each worded, an unknown code in the daemon's English.
         let notes = form.notes();
         assert_eq!(notes.len(), 3);

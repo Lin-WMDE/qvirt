@@ -417,6 +417,7 @@ the reply. Firmware and other devices do not go into the reply.
 | `StateChanged` | `uuid s`, `state s` | the machine state changed, including a machine taken over after a daemon restart |
 | `MachinesChanged` | - | a machine was created or deleted, `SetGroup` changed its group, `UpdateMachine` wrote changes |
 | `DriversChanged` | - | the virtio-win image download started or ended; during the download - when the downloaded amount grew, no more often than once per `drivers::PROGRESS_INTERVAL` (1 s) |
+| `ImportProgress` | `path s`, `done t`, `total t` | `ImportMachine` of the settings file `path` (the string as the caller sent it) copies the disks: `done` bytes of `total`, over all the disks, `total` being what the images take; 0 first, `total` last, between them no more often than `PROGRESS_STEP` (400 ms). None with `link` |
 
 The state on the bus is the string `State::as_str`. `State::alive` - the machine has QEMU
 (`running` or `paused`): it has a screen, load and a monitor.
@@ -481,7 +482,7 @@ machine unit.
 |---|---|
 | `qvirt list` | `ListMachines`: columns `NAME`, `GROUP`, `STATE`, `UUID` |
 | `qvirt create NAME [--os ID] [--group GROUP] [--iso PATH] [--image PATH] [--disk GIB] [--memory MIB] [--cpus N] [--firmware F] [--disk-bus B] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--drivers\|--no-drivers]` | `CreateMachine`; options in any order, omitted ones are taken from the template, there is no default group; the ISO and image paths are made absolute before the call. Template: `--os`; without it, the template by the ISO label (`template::detect`), then by the image's name (`template::detect_image`); if neither says, `linux` (`FALLBACK`). Prints `created NAME (UUID) from template ID` |
-| `qvirt import FILE [--name NAME] [--group GROUP] [--link] [--dry-run]` | `InspectImport`, printed: the name, group, system, numbers, hardware, each disk with what its copy takes (or `used where it is` with `--link`), each drive, each card with its forwards, and the notes in English (`vbox::note_text`); then `ImportMachine` with the options, unless `--dry-run`. The path is made absolute before the calls. Prints `imported NAME (UUID)` |
+| `qvirt import FILE [--name NAME] [--group GROUP] [--link] [--dry-run]` | `InspectImport`, printed: the name, group, system, numbers, hardware, each disk with what its copy takes (or `used where it is` with `--link`), each drive, each card with its forwards, and the notes in English (`vbox::note_text`); then `ImportMachine` with the options, unless `--dry-run`, and while it runs, on a terminal, the copy's `ImportProgress` in one stderr line `copying the disks: N% (DONE of TOTAL)`. The path is made absolute before the calls. Prints `imported NAME (UUID)` |
 | `qvirt set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--firmware F] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--clock utc\|localtime] [--hyperv\|--no-hyperv] [--sync-time\|--no-sync-time] [--agent-shutdown\|--no-agent-shutdown] [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N] [--disk GIB] [--disk-bus B] [--read-only\|--writable] [--add-cd] [--remove-cd N] [--cd N] [--iso PATH \| --eject] [--drivers\|--no-drivers] [--boot DEVICE,..\|default] [--add-card] [--card N] [--network M] [--nat-net NET\|default] [--forward SPEC].. [--no-forward [tcp\|udp:]PORT].. [--no-forwards] [--internal NAME] [--tunnel PORT:HOST:PORT] [--mac MAC\|auto] [--link\|--no-link] [--capture\|--no-capture] [--remove-card N]` | `UpdateMachine`; options in any order, only the named ones are sent; ISO paths and disk image paths are made absolute before the call. The disk options (`DriveEdits`) edit the list that `MachineStorage` returns at the moment of the call and are sent as a whole `disks`: first `--add-disk` (a new disk, GiB) and then `--attach-disk` (an image handed to the machine) append disks to the end, on the machine bus (`disk_bus` from `MachineDetails`); then `--disk` (the new size, GiB), `--disk-bus` and `--read-only` or `--writable` change the disk `--disk-number` (a number from 1, default 1); then `--remove-disk` removes the disk by number, its image stays. `--disk-bus` without other disk options is the machine bus (`disk_bus`), with them it is the bus of the disk `--disk-number`. `--boot` (`BootOrder`) is the boot order after all other edits: the names `diskN`, `cdN`, `netN` separated by commas, or `default`; a device that does not exist is a refusal; with it all three lists are sent - `disks`, `cds` and `networks` - with the `boot` places. The drive options edit the drives the same way and are sent as a whole `cds`: first `--add-cd` appends an empty drive to the end, then `--iso` or `--eject` change the image of the drive `--cd` (a number from 1, default 1; the drivers drive is a refusal), then `--drivers` appends the drivers drive to the end if there is none, and `--no-drivers` removes it, then `--remove-cd` removes the drive by number. A disk or drive number that the machine does not have is a refusal. The network options (`CardEdits`) edit the list of cards that `MachineNetworks` returns at the moment of the call and are sent as a whole `networks`: first `--add-card` appends a NAT card to the end with the MAC address `network::free_mac`, then the network options change the card `--card` (a number from 1, default 1; `--network none` removes it), then `--remove-card` removes the card by number; a number that does not exist is a refusal. The forward edits (`ForwardEdits`) are applied to the forwards of the card: `--no-forwards` clears them, `--no-forward` removes a rule by protocol and host port, a new rule on a busy port replaces the old one. `--forward` is `[tcp\|udp:][ADDR:]HOST:GUEST`, by default TCP on `127.0.0.1` (`Forward::parse`). `default` and `auto` are an empty `nat_net` and `mac`. Parsing refuses (exit code 2) when nothing is named, when `--iso` is given together with `--eject`, on a number not from 1 in `--disk-number`, `--remove-disk`, `--cd`, `--remove-cd`, on an unknown mode, and on an unparsable forward or tunnel (`parse_set`). Prints nothing |
 | `qvirt templates` | columns `ID`, `NAME`, `ARCH`, `HARDWARE` from `TEMPLATES`: the name (with `(32-bit)` for 32-bit templates; `Other Linux` and `Other system` for templates without a name), the architecture (`x86_64`, `aarch64`) and the firmware, disk bus, card, video, USB, the word `tpm` with TPM, the word `drivers` with a drivers drive |
 | `qvirt icons` | the icons `icons::ICONS`: the theme name, the group (`system`, `service`, `software`, `other`) and, for logos, the system name |
@@ -612,7 +613,7 @@ a screen that did not open tries to open once more.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into
-`Message::DriversChanged`. After the re-read, the open page reloads its data, the screen is checked
+`Message::DriversChanged` and `ImportProgress` into `Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
 against the machine (`App::sync_screen`), and the screen windows of machines that are no longer
 running are closed.
 
@@ -931,12 +932,18 @@ one's place. The fields are `qvirt_ui::import::ImportForm`; the window draws, in
 | under it | `import-copy-total` "Копії дисків займуть близько { size }" (what the images take now) and `import-link-hint`; with the toggler on the hint alone |
 | summary | a `settings::section` of `ImportForm::lines`: the system, processors, memory, `import-hardware` "Обладнання" (`names::hardware`), each disk with its file, format, bus, size and what its copy takes (`import-disk-copy`) or `import-disk-link`, each CD drive, each card as the Overview words it |
 | notes | when there are any: `import-notes` "Що не переноситься" and each note (`qvirt_ui::import::note`) a line |
-| error | the daemon's refusal of `ImportMachine` |
 
 Under the scroll: "Скасувати" closes the window, `import-confirm` "Імпортувати" sends
 `ImportMachine` with `ImportForm::options` - the name, the group, `link` and the plan's sources,
-so a settings file that changed since it was inspected is refused. While the disks are copied
-the fields and the button are gray. On success the window closes and the list selects the new
+so a settings file that changed since it was inspected is refused. Between the scroll and the
+buttons, while the import goes (`ImportForm::start`), stands a bar: a busy one
+(`indeterminate_linear`) until the first `ImportProgress` of this file and with `link`, then the
+copy's share (`ImportForm::fraction`), and under it `ImportForm::progress_text`:
+`import-preparing` "Підготовка імпорту..." or `import-copying` "Копіювання дисків: { percent } %
+({ done } з { total })". The fields and the button are gray meanwhile, the main window works and
+the dialog closes. Otherwise the place holds the daemon's refusal. The answer of `ImportMachine`
+carries the dialog's window (`Message::Imported`): a dialog closed or replaced since takes nothing
+of it, and the list is read again. On success the window closes and the list selects the new
 machine.
 
 ### The form and the screen window

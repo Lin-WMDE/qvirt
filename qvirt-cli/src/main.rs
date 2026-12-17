@@ -178,6 +178,11 @@ enum Command {
 
 /// How long `exec` waits for the program unless told otherwise, in seconds.
 const EXEC_TIMEOUT: u64 = 30;
+/// The next item of a signal stream of zbus.
+async fn next_signal<S: zbus::export::futures_core::Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+    std::future::poll_fn(|context| std::pin::Pin::new(&mut *stream).poll_next(context)).await
+}
+
 /// What an import makes and what does not come along.
 fn print_import(plan: &qvirt_lib::vbox::ImportPlan, link: bool) {
     let template = template::find(&plan.os).map_or_else(|| plan.os.clone(), |template| format!("{} ({})", plan.os, template_name(template)));
@@ -1143,7 +1148,33 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             let plan = manager.inspect_import(&path).await.map_err(call)?;
             print_import(&plan, options.link == Some(true));
             if !dry_run {
-                let uuid = manager.import_machine(&path, *options).await.map_err(call)?;
+                use std::io::IsTerminal;
+                // The copy's progress on a terminal, from the daemon's ImportProgress, while the
+                // one call runs.
+                let mut progress = manager.receive_import_progress().await.map_err(call)?;
+                let show = std::io::stderr().is_terminal() && options.link != Some(true);
+                let import = manager.import_machine(&path, *options);
+                tokio::pin!(import);
+                let mut shown = false;
+                let uuid = loop {
+                    tokio::select! {
+                        result = &mut import => break result.map_err(call)?,
+                        Some(signal) = next_signal(&mut progress) => {
+                            if let Ok(args) = signal.args()
+                                && show
+                                && args.path == path
+                                && args.total > 0
+                            {
+                                let percent = args.done.saturating_mul(100) / args.total;
+                                eprint!("\rcopying the disks: {percent}% ({} of {})   ", size(args.done), size(args.total));
+                                shown = true;
+                            }
+                        }
+                    }
+                };
+                if shown {
+                    eprintln!();
+                }
                 // The daemon may have numbered the name: the machine says what it got.
                 let name = manager
                     .list_machines()

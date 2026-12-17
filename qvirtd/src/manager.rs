@@ -1040,9 +1040,50 @@ impl Manager {
         let made = async {
             if !link {
                 let qemu_img = which("qemu-img")?;
-                for (disk, source) in machine.disks.iter().zip(&plan.disks) {
-                    convert(&qemu_img, &source.path, source.format, &disk.path(&dir), Format::Qcow2).await?;
+                let mut sizes = Vec::new();
+                for source in &plan.disks {
+                    sizes.push(disk_sizes(&source.path, source.format).await.1.max(1));
                 }
+                let total: u64 = sizes.iter().sum();
+                // The copy reports through a watch, the reporter sends at most a few signals a
+                // second, whatever qemu-img prints.
+                let (progress, mut seen) = tokio::sync::watch::channel(0u64);
+                let (conn, key) = (self.shared.conn.clone(), path.clone());
+                let reporter = tokio::spawn(async move {
+                    loop {
+                        let done = *seen.borrow_and_update();
+                        let sent = match SignalEmitter::new(&conn, OBJECT_PATH) {
+                            Ok(emitter) => Manager::import_progress(&emitter, &key, done, total).await,
+                            Err(error) => Err(error),
+                        };
+                        if let Err(error) = sent {
+                            tracing::warn!("ImportProgress not sent: {error}");
+                        }
+                        if done >= total || seen.changed().await.is_err() {
+                            break;
+                        }
+                        tokio::time::sleep(PROGRESS_STEP).await;
+                    }
+                });
+                let mut before = 0;
+                for ((disk, source), size) in machine.disks.iter().zip(&plan.disks).zip(&sizes) {
+                    let copied = convert_progress(&qemu_img, &source.path, source.format, &disk.path(&dir), |fraction| {
+                        // reason: a fraction of a size in bytes, far below the precision lost.
+                        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let part = (fraction.clamp(0.0, 1.0) * *size as f64) as u64;
+                        progress.send_replace(before + part);
+                    })
+                    .await;
+                    if let Err(error) = copied {
+                        drop(progress);
+                        let _ = reporter.await;
+                        return Err(error);
+                    }
+                    before += size;
+                }
+                progress.send_replace(total);
+                drop(progress);
+                let _ = reporter.await;
             }
             if machine.hardware.tpm {
                 create_tpm_state(&dir)?;
@@ -1667,6 +1708,11 @@ impl Manager {
 
     #[zbus(signal)]
     async fn drivers_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    /// How far `ImportMachine` of the settings file `path` has copied the disks: `done` bytes of
+    /// `total`, what the images take; a few times a second, 0 first and `total` last.
+    #[zbus(signal)]
+    async fn import_progress(emitter: &SignalEmitter<'_>, path: &str, done: u64, total: u64) -> zbus::Result<()>;
 }
 
 impl Manager {
@@ -2316,6 +2362,57 @@ async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo:
     made
 }
 
+/// The least time between two `ImportProgress` signals.
+const PROGRESS_STEP: Duration = Duration::from_millis(400);
+
+/// Converts the image `from` of format `source` into a qcow2 image `to`, telling `report` how far
+/// it is, 0 to 1, as `qemu-img convert -p` prints it: `(12.34/100%)` and a carriage return.
+async fn convert_progress(qemu_img: &Path, from: &Path, source: Format, to: &Path, mut report: impl FnMut(f64)) -> fdo::Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut child = Command::new(qemu_img)
+        .args([OsStr::new("convert"), OsStr::new("-p"), OsStr::new("-f"), OsStr::new(source.as_str()), OsStr::new("-O"), OsStr::new("qcow2")])
+        .args([from.as_os_str(), to.as_os_str()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| failed(format!("cannot run {}: {error}", qemu_img.display())))?;
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut buffer = [0u8; 256];
+        let mut line = Vec::new();
+        while let Ok(read) = stdout.read(&mut buffer).await {
+            if read == 0 {
+                break;
+            }
+            for byte in &buffer[..read] {
+                if matches!(byte, b'\r' | b'\n') {
+                    if let Some(fraction) = progress_of(&String::from_utf8_lossy(&line)) {
+                        report(fraction);
+                    }
+                    line.clear();
+                } else {
+                    line.push(*byte);
+                }
+            }
+        }
+    }
+    let output = child.wait_with_output().await.map_err(|error| failed(format!("qemu-img did not end: {error}")))?;
+    if !output.status.success() {
+        return Err(failed(format!(
+            "qemu-img did not copy {}: {}",
+            from.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+/// The fraction `qemu-img convert -p` prints in a line, `    (12.34/100%)`.
+fn progress_of(line: &str) -> Option<f64> {
+    let inner = line.trim().strip_prefix('(')?.strip_suffix("/100%)")?;
+    inner.trim().parse::<f64>().ok().map(|percent| percent / 100.0)
+}
+
 /// Converts the image `from` of format `source` into `to` of format `target`.
 async fn convert(qemu_img: &Path, from: &Path, source: Format, to: &Path, target: Format) -> fdo::Result<()> {
     run(qemu_img, &[
@@ -2650,6 +2747,15 @@ mod tests {
         }
         assert!(allowed(State::Saved, &name).is_ok() && allowed(State::Saved, &cds).is_ok());
         assert!(allowed(State::Saved, &memory).is_err() && allowed(State::Saved, &disks).is_err());
+    }
+
+    #[test]
+    fn qemu_img_s_progress_reads_as_a_fraction() {
+        assert_eq!(super::progress_of("    (12.50/100%)"), Some(0.125));
+        assert_eq!(super::progress_of("(100.00/100%)"), Some(1.0));
+        assert_eq!(super::progress_of("(0.00/100%)"), Some(0.0));
+        assert_eq!(super::progress_of(""), None);
+        assert_eq!(super::progress_of("qemu-img: error"), None);
     }
 
     #[test]
