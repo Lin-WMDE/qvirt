@@ -31,8 +31,10 @@ impl Card {
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .show_separators(true)
-            .css_classes(["rich-list"])
             .build();
+        // Added, not set in the builder: `css_classes` there replaces every class, and with it
+        // the `separators` one that `show_separators` gives the list.
+        list.add_css_class("rich-list");
         root.append(&gtk::Frame::builder().child(&list).build());
         Self { root, list }
     }
