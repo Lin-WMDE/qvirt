@@ -87,9 +87,16 @@ again under the creation lock and refuses, before anything is written:
 
 Then it makes the machine as `CreateMachine` does: the machine type, the UEFI code and
 `efivars.qcow2`, the TPM's directory, and the disks: without `link` each copied into qcow2
-(`qemu-img convert`, `disk.qcow2`, `disk-2.qcow2` and on), with `link` the VirtualBox images by
+(`qemu-img convert -p`, `disk.qcow2`, `disk-2.qcow2` and on), with `link` the VirtualBox images by
 their absolute paths, which VirtualBox and QVirt then share. A failure removes the machine's
 directory; the VirtualBox machine is not touched in either way.
+
+The copy is one long call, so its progress goes out as signals. `convert_progress` reads the
+`(12.34/100%)` lines `qemu-img convert -p` prints on its stdout, each ended by a carriage return
+(`progress_of`), and sets the bytes done over all disks, each disk weighed by what its image
+takes, in a `tokio::sync::watch`. A task of its own sends the latest value as `ImportProgress`,
+waits `PROGRESS_STEP` (400 ms) and the next change, so a fast copy sends few signals; it sends
+`total` before the call answers.
 
 ### Machine update
 
