@@ -148,7 +148,7 @@ impl Policy {
 
     /// The file `import_machine` imports, checked as [`Self::host_file`], and for an `.ovf` the
     /// manifest beside it (`.mf`) when there is one: the daemon reads that with the descriptor,
-    /// before the plan's `sources` are there to check, and its refusal quotes a line of it.
+    /// before the plan's `sources` are there to check.
     ///
     /// # Errors
     ///

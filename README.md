@@ -37,7 +37,7 @@ Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.s
 
 MCP server: `qvirt-mcp`, for an AI assistant's MCP client to start. It speaks MCP on stdin and
 stdout and is one more client of the daemon. Without options the assistant sees the machines,
-their screens and logs, and starts, stops, pauses and saves them; `--guest` adds keys, text,
+their screens and logs, and starts, stops, resets, pauses and saves them; `--guest` adds keys, text,
 clicks, and commands and files by the guest agent; `--manage` adds creating, changing and
 deleting machines, with ISO images only from the directories given by `--allow-dir` and forwards
 only on 127.0.0.1; `--group GROUP` holds the assistant to one group.

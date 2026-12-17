@@ -58,7 +58,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `machine_log` | always | `Log`, `lines` 100 when left out | true / - |
 | `start` | always | `Start` | false / false |
 | `pause`, `resume`, `save_state` | always | `Pause`, `Resume`, `SaveState` | false / false |
-| `shutdown`, `power_off` | always | `Shutdown`, `PowerOff` | false / true |
+| `shutdown`, `power_off`, `reset` | always | `Shutdown`, `PowerOff`, `Reset` | false / true |
 | `screenshot` | always | a running or paused machine `CaptureScreen`, a saved one `MachineScreenshot`; a stopped one is refused | true / - |
 | `send_keys` | `--guest` | `SendKeys`, each item through `keymap::chord` | false / true |
 | `type_text` | `--guest` | `SendKeys` with the chords of `keymap::text_chords`, `CHORDS_PER_CALL` (1024) chords a call | false / true |
@@ -156,9 +156,9 @@ first disk of it.
 
 `import_machine` takes a VirtualBox machine's settings file (`.vbox`) or an appliance (`.ova`, or
 `.ovf` with its files beside it; `ova::is_appliance`). It checks the file and, beside an `.ovf`,
-its manifest (`.mf`) when there is one: the daemon reads that with the descriptor, before the plan
-is there to check, and its refusal quotes a line of it, so a manifest that is a link to a file
-outside would show that file. Then it asks `InspectImport` for the plan and checks every file of
+its manifest (`.mf`) when there is one: the daemon reads the manifest with the descriptor, before
+the plan is there to check, so the server holds it to `--allow-dir` first, as every other file of
+the host an import reads. Then it asks `InspectImport` for the plan and checks every file of
 its `sources` - the disks, or the archive they are in, and the CD images - before anything is made;
 one outside `--allow-dir` refuses the import, also with `dry_run`. The canonical paths go as
 `ImportOptions::sources`: the daemon reads the file again and refuses an import that would read
@@ -220,7 +220,7 @@ The steps run in the user's session on the VM, with an Alpine virt ISO in `~/qvi
 step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initialized`, then
 `tools/list` or `tools/call`, one object per line, and keeps stdin open until the answers are in.
 
-1. Levels: without options `tools/list` has the ten tools of the first level; `--guest` adds six,
+1. Levels: without options `tools/list` has the eleven tools of the first level; `--guest` adds six,
    `--manage` adds seven others; `guest_exec` without `--guest` is `tool not found`.
 2. Files: `--manage --allow-dir ~/qvirt-test`. `create_machine` with the ISO there creates a stopped
    machine of the template `alpine`; `insert_iso` with `/etc/passwd`, with
@@ -229,6 +229,9 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
 3. Group: `--group Lab` with a machine in `Lab` and one outside: `list_machines` shows the first,
    `machine_info` of the second says there is no such machine in the group.
 4. Screen: `start`, then `screenshot` gives the PNG and its size; the picture is the guest's console.
+   `reset` of a machine without a system, at the firmware's "no bootable device": the next
+   `screenshot` is the firmware starting again, smaller, and QEMU's process is the same; a paused
+   machine stays paused after `reset`, a stopped one is refused.
 5. Input: `type_text` with `root` and Enter logs in on the live Alpine; a network, the repositories
    of a mirror (the ISO has no agent) and the agent: `setup-interfaces -a`,
    `rc-service networking start`, `setup-apkrepos -c -1`, `apk add qemu-guest-agent`,
@@ -255,4 +258,13 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
    `qvirt set NAME --card 2 --network bridge --bridge br-mcp`, `machine_info` gives the card's
    `bridge`; `update_machine` changes its cable, refuses `br-other` and a card without `bridge`,
    and puts it on NAT. Then `ip link del br-mcp` and the file back from its copy.
-10. `power_off` and `delete_machine` take the machines of the steps away.
+10. Appliances: `--manage --allow-dir /data/ova --allow-dir /data/mcp-test`, the appliances on the
+    larger disk. `import_machine` of an `.ova` (Photon, a VMware export) with `dry_run` gives the
+    plan with the daemon's notes, the unchecked signature among them; with `link` it is refused
+    before the daemon is asked. The import copies the disk out of the archive into `disk.qcow2`,
+    and the answer says the appliance stays as it was. The same appliance as an `.ovf` with its
+    disk, manifest and certificate beside it imports the same way. An `.ovf` whose manifest is a
+    link to a file outside the directories is refused with and without `dry_run`, in words that
+    name the link; `qvirt import` of it is refused by the daemon, which reads no manifest out of
+    the appliance's directory.
+11. `power_off` and `delete_machine` take the machines of the steps away.
