@@ -165,13 +165,15 @@ impl Policy {
 }
 
 /// Checks the network cards an assistant asks a machine to have against the ones it has. A
-/// forward that listens on another address than [`FORWARD_ADDR`], and a tunnel, which listens on
-/// every address of the host, pass only as the machine already has them: the assistant keeps
-/// what the user set up and does not open the host to the network.
+/// forward that listens on another address than [`FORWARD_ADDR`], a tunnel, which listens on
+/// every address of the host, and a bridged card, which puts the machine in the host's network,
+/// pass only as the machine already has them: the assistant keeps what the user set up and
+/// opens neither the host nor the machine to the network.
 ///
 /// # Errors
 ///
-/// A new forward on another address, or a new or changed tunnel.
+/// A new forward on another address, a new or changed tunnel, or a card bridged anew or to
+/// another bridge.
 pub fn check_cards(before: &[NetworkInfo], after: &[NetworkInfo]) -> Result<(), String> {
     for (index, card) in after.iter().enumerate() {
         let number = index + 1;
@@ -191,6 +193,12 @@ pub fn check_cards(before: &[NetworkInfo], after: &[NetworkInfo]) -> Result<(), 
         {
             return Err(format!(
                 "card {number}: a tunnel listens on every address of the host; make or change it in QVirt itself"
+            ));
+        }
+        let bridge = Mode::Bridge.as_str();
+        if card.mode == bridge && !before.iter().any(|known| known.mode == bridge && known.bridge == card.bridge) {
+            return Err(format!(
+                "card {number}: a bridge puts the machine in the host's network; bridge a card, or change its bridge, in QVirt itself"
             ));
         }
     }
@@ -357,5 +365,17 @@ mod tests {
         assert!(check_cards(&[], std::slice::from_ref(&tunnel)).is_err());
         let moved = NetworkInfo { tunnel_port: 6666, ..tunnel.clone() };
         assert!(check_cards(&[tunnel], &[moved]).is_err());
+    }
+
+    #[test]
+    fn a_bridge_stays_only_as_it_is() {
+        let bridged = NetworkInfo { bridge: "br0".into(), ..card("bridge", &[]) };
+        assert_eq!(check_cards(std::slice::from_ref(&bridged), &[card("nat", &[]), bridged.clone()]), Ok(()));
+        // Its cable and its model stay the assistant's to change.
+        let unplugged = NetworkInfo { link: false, nic: "virtio".into(), ..bridged.clone() };
+        assert_eq!(check_cards(std::slice::from_ref(&bridged), &[unplugged]), Ok(()));
+        assert!(check_cards(&[card("nat", &[])], std::slice::from_ref(&bridged)).is_err());
+        let other = NetworkInfo { bridge: "br1".into(), ..bridged.clone() };
+        assert!(check_cards(&[bridged], &[other]).is_err());
     }
 }
