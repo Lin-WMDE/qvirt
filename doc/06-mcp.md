@@ -222,4 +222,13 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
    `guest_write_file` and `guest_read_file` of `/tmp/probe` give the same text back;
    `machine_info` gives `guest` with the host name and addresses.
 7. ssh: from another computer `ssh USER@VM qvirt-mcp` with the same lines answers the same.
-8. `power_off` and `delete_machine` take the machines of the steps away.
+8. Import: `--manage --allow-dir ~/qvirt-test` and a settings file written by hand in
+   `~/qvirt-test/vbox` - a VDI disk on SATA made by `qemu-img create -f vdi`, the Alpine ISO in the
+   DVD drive, a NAT forward without `hostip` and one on `127.0.0.1`. `dry_run` gives the plan with
+   both forwards on `127.0.0.1` and a note for the first; a settings file whose disk is outside the
+   directory, and one whose disk is a link in it to a file outside, are refused. The import copies
+   the disk into `disk.qcow2`; with `link` the VDI is the disk. The started machine's forwards
+   listen on `127.0.0.1` (`ss -ltn`). `ImportMachine` called with `sources` that lack the disk is
+   refused by the daemon. `--group Lab` puts the machine into `Lab` and refuses `group` `MCP`.
+   `delete_machine` of the linked machine leaves the VDI.
+9. `power_off` and `delete_machine` take the machines of the steps away.
