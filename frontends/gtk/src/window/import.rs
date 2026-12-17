@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Import from VirtualBox, as in the WMDE window: Import on the strip chooses a machine's
-//! settings file (`.vbox`), the daemon says what importing it makes (`InspectImport`), and a
-//! dialog of its own shows that with the name, the group and whether the disks are used as they
-//! are, then imports (`ImportMachine`). One dialog at a time: a second file takes the open one's
-//! place. The fields and the words are qvirt-ui's `import::ImportForm`.
+//! Import of a machine, as in the WMDE window: Import on the strip chooses a VirtualBox
+//! machine's settings file (`.vbox`) or an appliance (`.ova`, `.ovf`), the daemon says what
+//! importing it makes (`InspectImport`), and a dialog of its own shows that with the name, the
+//! group and, for a `.vbox`, whether the disks are used as they are, then imports
+//! (`ImportMachine`). One dialog at a time: a second file takes the open one's place. The fields
+//! and the words are qvirt-ui's `import::ImportForm`.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -59,16 +60,18 @@ impl ImportWindow {
 }
 
 impl App {
-    /// Import: the file chooser for a VirtualBox machine's settings file, then what importing it
-    /// makes; a refusal is the main window's error dialog.
+    /// Import: the file chooser for a VirtualBox machine's settings file or an appliance, then
+    /// what importing it makes; a refusal is the main window's error dialog.
     pub(super) fn choose_import(self: &Rc<Self>) {
         let filter = gtk::FileFilter::new();
-        filter.add_pattern("*.vbox");
-        filter.set_name(Some("*.vbox"));
+        for pattern in qvirt_ui::import::PATTERNS {
+            filter.add_pattern(pattern);
+        }
+        filter.set_name(Some(&fl!("import-filter")));
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         let dialog = gtk::FileDialog::builder()
-            .title(fl!("choose-vbox-title"))
+            .title(fl!("choose-import-title"))
             .modal(true)
             .filters(&filters)
             .default_filter(&filter)
@@ -198,27 +201,34 @@ impl App {
         let group = rows::entry(&form.group, None, TEXT_WIDTH, self.handler(|app, group| app.import_edit(|form| form.group = group)));
         group.set_editable(free);
         choices.add(&fl!("field-group"), &group);
-        let link = rows::switch(
-            form.link,
-            self.handler(|app, on| {
-                app.import_edit(|form| form.link = on);
-                // The line under the choices follows the switch, once it is done with it.
-                let weak = Rc::downgrade(app);
-                glib::idle_add_local_once(move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.rebuild_import();
-                    }
-                });
-            }),
-        );
-        link.set_sensitive(free);
-        choices.add(&fl!("import-link"), &link);
+        // An appliance's disks are always copied: no switch, and the line under the choices is
+        // only what the copy takes.
+        if form.can_link() {
+            let link = rows::switch(
+                form.link,
+                self.handler(|app, on| {
+                    app.import_edit(|form| form.link = on);
+                    // The line under the choices follows the switch, once it is done with it.
+                    let weak = Rc::downgrade(app);
+                    glib::idle_add_local_once(move || {
+                        if let Some(app) = weak.upgrade() {
+                            app.rebuild_import();
+                        }
+                    });
+                }),
+            );
+            link.set_sensitive(free);
+            choices.add(&fl!("import-link"), &link);
+        }
         content.append(&choices.root);
 
-        let hint = if form.link {
+        let copy_total = fl!("import-copy-total", size = units::size(form.copy_size()));
+        let hint = if !form.can_link() {
+            copy_total
+        } else if form.link {
             fl!("import-link-hint")
         } else {
-            format!("{} {}", fl!("import-copy-total", size = units::size(form.copy_size())), fl!("import-link-hint"))
+            format!("{copy_total} {}", fl!("import-link-hint"))
         };
         content.append(&gtk::Label::builder().label(hint).xalign(0.0).wrap(true).build());
 

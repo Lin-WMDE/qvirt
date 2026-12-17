@@ -41,7 +41,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
 | `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, the outdated build's restart |
-| `frontends/gtk/src/window/import.rs` | Import from VirtualBox: the chooser of a `.vbox`, `InspectImport`, the dialog on `qvirt_ui::import::ImportForm`, `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link) |
+| `frontends/gtk/src/window/import.rs` | Import of a machine: the chooser of a `.vbox`, `.ova` or `.ovf` (`qvirt_ui::import::PATTERNS`), `InspectImport`, the dialog on `qvirt_ui::import::ImportForm` (the switch to use the disks as they are only for a `.vbox`, `can_link`; for an appliance the line under the fields is only what the copy takes), `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link; for an appliance it counts the check of the sums too) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
 | `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `DriveLights` |
 | `frontends/gtk/src/graph.rs` | the load graph |
