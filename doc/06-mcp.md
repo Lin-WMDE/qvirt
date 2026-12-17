@@ -58,7 +58,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `machine_log` | always | `Log`, `lines` 100 when left out | true / - |
 | `start` | always | `Start` | false / false |
 | `pause`, `resume`, `save_state` | always | `Pause`, `Resume`, `SaveState` | false / false |
-| `shutdown`, `power_off` | always | `Shutdown`, `PowerOff` | false / true |
+| `shutdown`, `power_off`, `reset` | always | `Shutdown`, `PowerOff`, `Reset` | false / true |
 | `screenshot` | always | a running or paused machine `CaptureScreen`, a saved one `MachineScreenshot`; a stopped one is refused | true / - |
 | `send_keys` | `--guest` | `SendKeys`, each item through `keymap::chord` | false / true |
 | `type_text` | `--guest` | `SendKeys` with the chords of `keymap::text_chords`, `CHORDS_PER_CALL` (1024) chords a call | false / true |
@@ -220,7 +220,7 @@ The steps run in the user's session on the VM, with an Alpine virt ISO in `~/qvi
 step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initialized`, then
 `tools/list` or `tools/call`, one object per line, and keeps stdin open until the answers are in.
 
-1. Levels: without options `tools/list` has the ten tools of the first level; `--guest` adds six,
+1. Levels: without options `tools/list` has the eleven tools of the first level; `--guest` adds six,
    `--manage` adds seven others; `guest_exec` without `--guest` is `tool not found`.
 2. Files: `--manage --allow-dir ~/qvirt-test`. `create_machine` with the ISO there creates a stopped
    machine of the template `alpine`; `insert_iso` with `/etc/passwd`, with

@@ -358,6 +358,14 @@ impl Server {
     }
 
     #[tool(
+        description = "Resets a running or paused machine at once, as its reset button does: the guest boots again without shutting down, and what it has not written to its disk is lost. QEMU goes on, so the machine's forwards stay, and a paused machine stays paused until resume.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn reset(&self, Parameters(args): Parameters<MachineArgs>) -> Answer {
+        reply(self.act(&args.machine, "reset", |manager, uuid| async move { manager.reset(&uuid).await }).await)
+    }
+
+    #[tool(
         description = "Freezes a running guest; QEMU keeps it in memory until resume.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
@@ -842,12 +850,13 @@ mod tests {
         names
     }
 
-    const ALWAYS: [&str; 10] = [
+    const ALWAYS: [&str; 11] = [
         "list_machines",
         "machine_info",
         "machine_log",
         "pause",
         "power_off",
+        "reset",
         "resume",
         "save_state",
         "screenshot",
