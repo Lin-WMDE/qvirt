@@ -156,9 +156,9 @@ first disk of it.
 
 `import_machine` takes a VirtualBox machine's settings file (`.vbox`) or an appliance (`.ova`, or
 `.ovf` with its files beside it; `ova::is_appliance`). It checks the file and, beside an `.ovf`,
-its manifest (`.mf`) when there is one: the daemon reads that with the descriptor, before the plan
-is there to check, and its refusal quotes a line of it, so a manifest that is a link to a file
-outside would show that file. Then it asks `InspectImport` for the plan and checks every file of
+its manifest (`.mf`) when there is one: the daemon reads the manifest with the descriptor, before
+the plan is there to check, so the server holds it to `--allow-dir` first, as every other file of
+the host an import reads. Then it asks `InspectImport` for the plan and checks every file of
 its `sources` - the disks, or the archive they are in, and the CD images - before anything is made;
 one outside `--allow-dir` refuses the import, also with `dry_run`. The canonical paths go as
 `ImportOptions::sources`: the daemon reads the file again and refuses an import that would read
