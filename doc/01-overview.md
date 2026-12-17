@@ -993,7 +993,7 @@ the same place (`fields::item`). In the expert form they are always dropdowns an
 | `field-firmware` | "Прошивка" | a dropdown `Firmware::ALL`: `UEFI`, `UEFI + Secure Boot`, `BIOS` |
 | `field-disk-bus` | "Шина диска" | `DiskBus::ALL`: `VirtIO`, `SATA`, `IDE` |
 | `field-nic` | "Мережева карта" | `Nic::ALL`: `VirtIO`, `Intel e1000e`, `Intel e1000`, `Realtek 8139`, `AMD PCnet` |
-| `field-video` | "Відеокарта" | `Video::ALL`: `VirtIO`, `VGA`, `Cirrus` |
+| `field-video` | "Відеокарта" | `Video::ALL`: `VirtIO`, `VGA`, `Cirrus`; under the title `video-fit-hint` "Підгонка розміру екрана під вікно - лише з VirtIO" |
 | `field-usb` | "USB" | `Usb::ALL`: `USB 3`, `USB 1.1` |
 | `TPM 2.0` | `TPM 2.0` | a switch |
 | `field-drivers` | "Диск драйверів virtio-win" | a switch: the drivers drive after the ISO drive |
@@ -1034,15 +1034,18 @@ action):
 | Menu | Items |
 |---|---|
 | `menu-machine` "Машина" | `pause` "Пауза" (running) or `resume` "Продовжити" (paused), `save-state`; `shutdown`, `power-off` |
-| `menu-view` "Вигляд" | `menu-fullscreen` "На весь екран" (a check; `window::set_mode`), `menu-fit-guest` "Підганяти розмір екрана гостя під вікно" (a check) or, where the machine cannot, the gray `menu-fit-guest-unsupported` "Підгонка розміру екрана: лише з відеокартою VirtIO"; `menu-attach` "Повернути в головне вікно" (the window closes; its machine is selected first if it was not) |
+| `menu-view` "Вигляд" | `menu-fullscreen` "На весь екран" (a check; `window::set_mode`), `menu-fit-guest` "Підгонка розміру екрана" (a check, gray where the machine cannot; why is said under "Відеокарта" in Settings, `video-fit-hint`); `menu-attach` "Повернути в головне вікно" (the window closes; its machine is selected first if it was not) |
 | `menu-input` "Введення" | `Ctrl+Alt+Del`, `Ctrl+Alt+Backspace`, the folder `Ctrl+Alt+F1...F12`; `Print Screen`, `Alt+Print Screen`: chords sent through the display, pressed in order and let go in the reverse (`Console::chord`) |
-| `menu-devices` "Пристрої" | each CD drive but the drivers one, `drive-cd` or `device-cd-n` with its image's name (`no-iso`), a folder of `iso-choose` "Вибрати образ" and `iso-eject` "Вийняти диск", as the Overview's tools; with none `menu-no-drives`, gray |
+| `menu-devices` "Пристрої" | each CD drive but the drivers one, a folder `drive-cd` "Привід CD/DVD" (`device-cd-n` "CD/DVD N" with several) of `iso-choose` "Вибрати образ" and `iso-eject` "Вийняти диск", as the Overview's tools; the image's name is the Overview's, not the menu's; with none the gray `menu-no-drives` "Немає приводів" |
+
+Every line of the menus is a few words (the test holds them to 26 characters), so none is cut at
+the menu's width of 320; what a gray line cannot say goes elsewhere.
 
 The window reads its machine's storage and details when it opens and on every list read
 (`Message::WindowInfo`), for the drives and for `fit_supported`: a virtio video adapter on a
 generic machine.
 
-With "Підганяти розмір екрана гостя під вікно" on (off when the window opens), the guest's
+With "Підгонка розміру екрана" on (off when the window opens), the guest's
 screen follows the window, as VirtualBox's "Auto-resize Guest Display": the frame's area, as
 `frame` lays it out (`Console::area`), goes through `guest_size` - physical pixels at the
 window's scale, the width down to a multiple of 8, at least 640x480, millimetres of 96 logical
