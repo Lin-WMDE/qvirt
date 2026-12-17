@@ -10,6 +10,7 @@
 pub use i18n_embed_fl;
 
 pub mod create;
+pub mod desktop;
 pub mod drives;
 pub mod fields;
 pub mod import;

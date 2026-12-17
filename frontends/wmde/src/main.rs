@@ -295,6 +295,9 @@ struct App {
     windows: HashMap<window::Id, Console>,
     /// The machine to select when the list comes back: the one just created.
     select_after_list: Option<String>,
+    /// A machine's details or log that could not be read, shown once the list read again still
+    /// has the machine: one deleted meanwhile, by `qvirt delete` or another window, is no error.
+    error_after_list: Option<(String, String)>,
     /// What the main window's title says now.
     title: String,
 }
@@ -771,6 +774,13 @@ impl App {
             }
             Message::Listed(Ok(machines)) => {
                 self.machines = machines;
+                // The machine is still there: its error is real, and its section is not read
+                // again, which would fail the same way and read the list again.
+                let failed = self.error_after_list.take().filter(|(uuid, _)| self.machines.iter().any(|machine| &machine.uuid == uuid));
+                let reload = failed.is_none();
+                if let Some((_, error)) = failed {
+                    self.show_error(error);
+                }
                 let wanted = self.select_after_list.take().or_else(|| self.selected.clone());
                 let keep = wanted.filter(|uuid| self.machines.iter().any(|m| &m.uuid == uuid));
                 let first = || {
@@ -783,14 +793,21 @@ impl App {
                 let reselect = next != self.selected;
                 let task = if reselect {
                     self.select(next)
-                } else {
+                } else if reload {
                     Task::batch([self.load_section(), self.sync_screen()])
+                } else {
+                    self.sync_screen()
                 };
                 // The state in the title may have changed with the list.
                 return Task::batch([task, self.close_stopped_windows(), self.sync_title()]);
             }
-            Message::Listed(Err(error)) | Message::Details(_, Err(error)) | Message::Log(_, Err(error)) => {
+            Message::Listed(Err(error)) => {
+                self.error_after_list = None;
                 self.show_error(error);
+            }
+            Message::Details(uuid, Err(error)) | Message::Log(uuid, Err(error)) => {
+                self.error_after_list = Some((uuid, error));
+                return self.list();
             }
             Message::Changed => return self.list(),
             Message::Done(Ok(())) => self.busy = false,
@@ -1470,6 +1487,7 @@ impl cosmic::Application for App {
             captured: false,
             windows: HashMap::new(),
             select_after_list: None,
+            error_after_list: None,
             title: String::new(),
         };
         let title = app.sync_title();

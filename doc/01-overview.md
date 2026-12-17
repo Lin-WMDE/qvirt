@@ -80,7 +80,8 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/units.rs` | sizes and rates as the WMDE stack prints them: `size`, `rate` |
 | `qvirt-ui/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line, `board`, `BOARD_NIC` |
 | `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `drivers_text`, `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
-| `qvirt-ui/src/import.rs` | the "Імпорт з VirtualBox" dialog `ImportForm`: `options`, `lines`, `notes`, `copy_size`; `note` |
+| `qvirt-ui/src/import.rs` | the "Імпорт з VirtualBox" dialog `ImportForm`: `options`, `lines`, `notes`, `copy_size`; `note`; the copy's progress: `start`, `stop`, `take_progress`, `fraction`, `progress_text` |
+| `qvirt-ui/src/desktop.rs` | a screen window as a program of its own on the panel: `machine_app_id` (`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), the hidden desktop entry by that id with the machine's name and icon (`entry`, `write` into `applications_dir`), `prune` of the entries of machines gone, `remove` |
 | `qvirt-ui/src/create.rs` | new machine form `Form` without a toolkit, its request `Request` |
 | `qvirt-ui/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit` |
 | `qvirt-ui/src/fields.rs` | hardware rows shared by the expert form and "Налаштування": `HardwareField` and its `apply`, `Part`, `MACHINE_BUSES` |
@@ -608,7 +609,10 @@ is from the "State" column; for a state the window does not know there are no ac
 While a call on a machine is in progress (`App::busy`), the actions on the machine and `start` in
 the "Екран" page are unavailable. An error of connecting to the daemon, of reading the list, the
 details or the log, of an action or of opening the screen is shown by the dialog `error-title` with
-the error text and the button `ok`. Closing the dialog checks the screen again (`App::sync_screen`):
+the error text and the button `ok`. An error of the details or the log first reads the list again
+(`App::error_after_list`) and is shown only if the machine is still in it, without reading its
+section once more: a machine deleted meanwhile, by `qvirt delete` or another window, gives no
+error, the list selects another. Closing the dialog checks the screen again (`App::sync_screen`):
 a screen that did not open tries to open once more.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`

@@ -113,6 +113,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
 | `what_cannot_come_is_refused_or_noted` | `qvirt-lib/src/vbox.rs` | UEFI with IDE goes on SATA, noted; a difference image (snapshots), an iSCSI disk, an ARM machine, no machine and no XML are refused; a saved state is noted |
 | `guest_types_name_templates` | `qvirt-lib/src/vbox.rs` | `template_of` for Windows 11, 10 32-bit, 7, XP, Server 2019, Debian 12, Ubuntu 22 LTS, Fedora, openSUSE Leap, Arch, a generic Linux and FreeBSD |
 | `import_takes_a_settings_file_and_its_options` | `qvirt-cli/src/main.rs` | `qvirt import FILE --link --name --group --dry-run`; without a file and with an unknown option a usage error |
+| `a_machine_s_window_is_a_program_of_its_own` | `qvirt-ui/src/desktop.rs` | the app id of a uuid; the entry's keys, its name escaped; written, rewritten with another icon, pruned once the machine is gone while another program's file stays, removed |
 | `the_form_sends_what_it_shows_and_the_sources_it_read` | `qvirt-ui/src/import.rs` | the dialog begins with VirtualBox's name and group and a copy; its options carry the plan's sources, none for an empty name; what the copies take; six lines with the disk's file and format, another disk line with `link`; each note worded, an unknown code in English; progress taken only while busy and only for its own file, its share and percent, all cleared at the end |
 | `a_board_has_its_own_hardware_and_the_clock_alone_changes` | `qvirt-lib/src/hardware.rs` | a board's hardware is `Chipset::Board` with the board's name as alias and its machine type, without a conflict, with the clock changed too; another disk bus, firmware, card, a TPM or `x86_64` give `Conflict::Board`, and so does the bus `sd` on a machine that is no board; `Board::size` of the Pi 4 is 2048 MiB and 4 processors, `virt-11.1` and `pc-q35-11.1` are no board |
 | `an_arm_machine_is_virt_with_uefi_and_virtio` | `qvirt-lib/src/hardware.rs` | an `aarch64` machine is `Chipset::Virt` (alias `virt`) and without a conflict on the default hardware; `bios`, `uefi-secure-boot`, a SATA disk, VGA, UHCI, a TPM and Hyper-V each give `Conflict::NotOnArm`; `Arch::parse` knows `aarch64`, not `riscv64` |
@@ -606,7 +607,17 @@ needed; the path to it below is `$ISO`.
     A `.vbox` with a nested `HardDisk` is refused with `the machine has snapshots`; a disk held open
     by another process (`sleep 1000 < disk.vdi &`) with `is open in process`. In the window
     "Імпорт" opens the chooser, then the dialog with the plan, the notes and the copy's size;
-    "Імпортувати" makes the machine and selects it.
+    "Імпортувати" makes the machine and selects it. The copy's progress, with a VDI of 5 GiB of
+    `/dev/urandom` (an empty one copies at once): unthrottled it takes some 9 s on the VM, so the
+    session's writes are held to 70 MB/s for the check (`systemctl set-property --runtime
+    user@1000.service "IOWriteBandwidthMax=/dev/sda 70M"`, undone with `"IOWriteBandwidthMax="`)
+    and the copy takes about a minute. `qvirt import` in a terminal (`script -qfc`) rewrites one
+    line `copying the disks: N% (...)`; `dbus-monitor` sees `ImportProgress` every 400 ms, 0
+    first and the total last. In the window the bar under the scroll grows with "Копіювання
+    дисків: N % (... з 5,0 ГБ)" while the main window selects other machines; a dialog closed with
+    "Скасувати" mid-copy and a second one opened stay apart - the first import's machine comes
+    into the list, the second dialog stays as it was. Every copy takes as much as its disk: mind
+    the VM's space.
 38. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
