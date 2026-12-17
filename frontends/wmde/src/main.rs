@@ -170,6 +170,10 @@ pub enum Message {
     Imported(window::Id, Result<String, String>),
     /// The daemon's `ImportProgress`: the settings file, bytes copied, bytes in all.
     ImportProgress(String, u64, u64),
+    /// The daemon's `HostBridges`, for a card's editor.
+    Bridges(Result<qvirt_lib::bridge::Bridges, String>),
+    /// "Як створити міст": the help page opens in the browser.
+    BridgeHelp,
     /// An item of the menu of a screen's own window, for that window's machine.
     ScreenMenu(window::Id, qvirt_ui::screen_menu::Action),
     /// A menu's title was pressed: the menu opens by itself.
@@ -305,6 +309,8 @@ struct App {
     windows: HashMap<window::Id, Console>,
     /// The machine to select when the list comes back: the one just created.
     select_after_list: Option<String>,
+    /// The host's bridges as the daemon last said, for a bridged card's editor.
+    bridges: Option<qvirt_lib::bridge::Bridges>,
     /// A machine's details or log that could not be read, shown once the list read again still
     /// has the machine: one deleted meanwhile, by `qvirt delete` or another window, is no error.
     error_after_list: Option<(String, String)>,
@@ -361,6 +367,13 @@ impl App {
     {
         self.busy = true;
         self.call(move |manager| call(manager, uuid), Message::Done)
+    }
+
+    fn load_bridges(&self) -> Task<Message> {
+        let Some(manager) = self.manager.clone() else {
+            return Task::none();
+        };
+        cosmic::task::future(async move { Message::Bridges(manager.host_bridges().await.map_err(|error| describe(&error))) })
     }
 
     /// Reads the drives and the hardware of the machine of each screen window, for their menus.
@@ -536,7 +549,8 @@ impl App {
         let section = match self.section {
             Section::Overview => Task::batch([self.load_details(), self.load_screenshot()]),
             Section::Settings => Task::batch([self.load_details(), self.ask_guest()]),
-            Section::Hardware => self.load_details(),
+            // The cards' editors offer the host's bridges, read again each time.
+            Section::Hardware => Task::batch([self.load_details(), self.load_bridges()]),
             Section::Log => self.load_log(),
             Section::Screen => Task::none(),
         };
@@ -1157,6 +1171,10 @@ impl App {
                     }
                 }
             }
+            Message::Bridges(Ok(bridges)) => self.bridges = Some(bridges),
+            // An older daemon, or none: the editor offers the card's own bridge alone.
+            Message::Bridges(Err(error)) => tracing::debug!("the host's bridges not read: {error}"),
+            Message::BridgeHelp => open_url(qvirt_ui::bridges::help_url()),
             Message::ScreenMenu(id, action) => return self.screen_menu(id, action),
             Message::WindowInfo(id, Ok(info)) => {
                 if let Some(console) = self.windows.get_mut(&id) {
@@ -1324,6 +1342,7 @@ impl App {
             Message::SettingsNetwork(card, edit) => {
                 if let Some(fields) = self.settings.as_mut().and_then(|settings| settings.networks.get_mut(card)) {
                     edit.apply(fields);
+                    qvirt_ui::bridges::settle(fields, self.bridges.as_ref());
                 }
             }
             Message::SettingsHardware(field) => {
@@ -1620,6 +1639,7 @@ impl cosmic::Application for App {
             captured: false,
             windows: HashMap::new(),
             select_after_list: None,
+            bridges: None,
             error_after_list: None,
             title: String::new(),
         };
@@ -1714,6 +1734,18 @@ fn restart_window() -> std::io::Error {
 
 /// Asks for an installation image through the file chooser portal; `done` gets the path, or
 /// `None` when nothing was chosen.
+/// Opens `url` in the browser: through GIO, as the desktop's own handlers have it, else
+/// `xdg-open`.
+fn open_url(url: &str) {
+    let opened = std::process::Command::new("gio")
+        .args(["open", url])
+        .spawn()
+        .or_else(|_| std::process::Command::new("xdg-open").arg(url).spawn());
+    if let Err(error) = opened {
+        tracing::warn!("{url} not opened: {error}");
+    }
+}
+
 fn choose_iso(done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
     choose_file(fl!("choose-iso-title"), done)
 }

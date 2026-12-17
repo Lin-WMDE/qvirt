@@ -57,7 +57,8 @@ one of 7.1 (settings 1.20), which moved them into `Machine/Platform`; a `Platfor
 | `Hardware/Network/Adapter` with `enabled="true"`, by `slot` | the cards: the model (`Am79C970A`, `Am79C973`, `Am79C960` `pcnet`; `82540EM`, `82543GC`, `82545EM` `e1000`; `82574`, `82583V` `e1000e`; `virtio`; any other `e1000`, noted), `MACAddress`, `cable` |
 | `Adapter/NAT/Forwarding` | NAT and its forwards: `proto` 0 UDP and 1 TCP, an empty `hostip` every address (`0.0.0.0`) as VirtualBox has it |
 | `Adapter/InternalNetwork@name` | an internal network of that name, what `network::valid_name` refuses a dash |
-| any other attachment (`BridgedInterface`, `HostOnlyInterface`, `NATNetwork`, ...) | NAT, noted (`network-mode`); no attachment: NAT with the cable out, noted (`not-attached`) |
+| `BridgedInterface name=<device>` | a bridged card on the bridge `bridge::bridge_for` finds for the device - the device itself when it is a bridge, else the bridge it is a port of - if the ACL file allows it (or cannot be read); else NAT, noted (`bridge`). `read_vbox` does it, so `InspectImport` shows what `ImportMachine` makes |
+| any other attachment (`HostOnlyInterface`, `NATNetwork`, ...) | NAT, noted (`network-mode`); no attachment: NAT with the cable out, noted (`not-attached`) |
 | `Machine@stateFile` | nothing: the machine comes powered off, noted (`saved-state`) |
 | `Snapshot`, `currentSnapshot` | noted (`snapshots`) |
 | `Hardware/SharedFolders` | none, noted (`shared-folders`) |
@@ -391,14 +392,32 @@ machine finds its devices by them.
 
 The backend of card number N from zero is `net<N>` (`qemu::netdev_id`): the first has `net0`, as
 before several cards, so its command line and saved states do not change. `netdev` in
-`qvirtd/src/qemu.rs` chooses it by `Network::mode`. Everything works without root.
+`qvirtd/src/qemu.rs` chooses it by `Network::mode`. QVirt runs nothing as root: a bridged card's
+tap device is made by QEMU's own helper, which is.
 
 | Mode | `-netdev` | What |
 |---|---|---|
 | `nat` | `user,id=net0[,net=<network>][,hostfwd=<rule>]..` | slirp NAT in QEMU. `net=` only when the network is not `10.0.2.0/24`: a machine whose network was not changed keeps the earlier command line. The gateway `.2`, DNS `.3` and the guest address `.15` are derived by slirp from the network itself. The rule is `Forward::hostfwd`, `tcp:127.0.0.1:2222-:22`: the guest address is given by the slirp DHCP |
 | `internal` | `dgram,id=net<N>,local.type=unix,local.path=<net.sock or net<N>.sock>,remote.type=unix,remote.path=<net/<name>.sock>` | frames go from the card socket to the switch of the network in the daemon and back |
 | `tunnel` | `dgram,id=net0,local.type=inet,local.host=0.0.0.0,local.port=<port>,remote.type=inet,remote.host=<host>,remote.port=<port>` | frames in UDP datagrams to the other end, another QEMU |
+| `bridge` | `bridge,id=net<N>,br=<bridge>,helper=<helper>` | QEMU starts `qemu-bridge-helper`, set user id root, which makes a tap device and puts it on the host's bridge if `/etc/qemu/bridge.conf` allows the bridge; the machine is another computer of the host's network, its address from the network's DHCP |
 | `none` | none | a machine without a network card |
+
+**Bridges** (`qvirt_lib::bridge`, `qvirtd/src/bridge.rs`). The bridge is the host's to make, with
+its network manager; QVirt only joins one. The helper is the first of `HELPERS` that is there
+(`/usr/lib/qemu/` on Arch and Debian, `/usr/libexec/` on Fedora and openSUSE); it runs as root
+when it is set user id root (Arch's `qemu-common` ships it so, mode 4755) or has
+`security.capability`. Its ACL file is read as the helper reads it: `#` begins a comment, a line
+is `allow NAME|all`, `deny NAME|all` or `include FILE`, anything else makes the helper refuse
+every bridge; a bridge is allowed when some rule allows it and none denies it, whatever the order.
+Arch's file allows `virbr0` alone. The bridges are the devices with `/sys/class/net/<name>/bridge`;
+a port is Wi-Fi when it has `wireless` or `phy80211`. A Wi-Fi card in station mode cannot be a
+bridge's port: frames of other addresses do not go through, so a bridge over Wi-Fi carries
+nothing, and the window says so under the bridge. `Start` of a machine with a bridged card
+(`bridge::check`) refuses when the helper is missing or not root, when the host has no such
+bridge, and when the ACL file does not allow it (with the line to add); an ACL file the user
+cannot read is left to the helper, which reads it as root and refuses with "access denied by acl
+file".
 
 The default MAC address (`network::default_mac`) is the QEMU prefix `52:54:00` and three bytes of
 FNV-1a of the machine uuid: constant for a machine, different for different machines. A card always

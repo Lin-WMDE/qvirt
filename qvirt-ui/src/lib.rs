@@ -9,6 +9,7 @@
 // The macro reaches the crate through this path in whatever crate it is expanded in.
 pub use i18n_embed_fl;
 
+pub mod bridges;
 pub mod create;
 pub mod desktop;
 pub mod drives;

@@ -37,11 +37,16 @@ pub enum Mode {
     /// No network card at all.
     #[serde(rename = "none")]
     None,
+    /// The card is a port of a bridge of the host: the machine sits in the host's network, as
+    /// another computer there, through QEMU's `qemu-bridge-helper` (see [`crate::bridge`]).
+    #[serde(rename = "bridge")]
+    Bridge,
 }
 
 impl Mode {
-    /// Every mode, in the order a front end lists them.
-    pub const ALL: &[Self] = &[Self::Nat, Self::Internal, Self::Tunnel, Self::None];
+    /// Every mode. The bridge came last, so the places of the others stayed; a front end lists
+    /// the modes with a card in its own order.
+    pub const ALL: &[Self] = &[Self::Nat, Self::Internal, Self::Tunnel, Self::None, Self::Bridge];
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -50,6 +55,7 @@ impl Mode {
             Self::Internal => "internal",
             Self::Tunnel => "tunnel",
             Self::None => "none",
+            Self::Bridge => "bridge",
         }
     }
 
@@ -145,6 +151,9 @@ pub struct Network {
     /// The internal network's name, see [`valid_name`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub internal: String,
+    /// The host's bridge the card joins, `br0`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bridge: String,
     /// The tunnel's own UDP port on the host.
     #[serde(skip_serializing_if = "is_zero")]
     pub tunnel_port: u16,
@@ -175,6 +184,7 @@ impl Default for Network {
             nic: None,
             nat_net: String::new(),
             internal: String::new(),
+            bridge: String::new(),
             tunnel_port: 0,
             tunnel_remote: String::new(),
             mac: String::new(),
@@ -260,6 +270,9 @@ impl Network {
                 "'{}' is not a network name: 1 to {NAME_MAX} letters, digits, '-', '_' or '.'",
                 self.internal
             )),
+            Mode::Bridge if !crate::bridge::valid_name(&self.bridge) => {
+                Err(format!("'{}' is not a bridge's name: 1 to 15 characters, no '/'", self.bridge))
+            }
             Mode::Tunnel if self.tunnel_port == 0 => Err("the tunnel has no port of its own".to_owned()),
             Mode::Tunnel if parse_remote(&self.tunnel_remote).is_none() => {
                 Err(format!("'{}' is not a remote end: give HOST:PORT", self.tunnel_remote))
@@ -406,6 +419,8 @@ pub struct NetworkInfo {
     pub capture_file: String,
     /// The boot place, see [`crate::boot`].
     pub boot: u8,
+    /// The host's bridge of a bridged card; empty for the other modes.
+    pub bridge: String,
 }
 
 impl NetworkInfo {
@@ -426,6 +441,7 @@ impl NetworkInfo {
             capture: card.capture,
             capture_file,
             boot: card.boot,
+            bridge: card.bridge.clone(),
         }
     }
 
@@ -454,6 +470,7 @@ impl NetworkInfo {
             nic,
             nat_net: if nat_net == DEFAULT_NAT_NET { String::new() } else { nat_net.to_owned() },
             internal: self.internal.trim().to_owned(),
+            bridge: if mode == Mode::Bridge { self.bridge.trim().to_owned() } else { String::new() },
             tunnel_port: self.tunnel_port,
             tunnel_remote: self.tunnel_remote.trim().to_owned(),
             mac,
@@ -479,7 +496,8 @@ mod tests {
         for mode in Mode::ALL {
             assert_eq!(Mode::parse(mode.as_str()), Some(*mode));
         }
-        assert_eq!(Mode::parse("bridge"), None);
+        assert_eq!(Mode::parse("bridge"), Some(Mode::Bridge));
+        assert_eq!(Mode::parse("macvtap"), None);
     }
 
     #[test]
@@ -583,6 +601,12 @@ mod tests {
         let first = NetworkInfo::of(&Network::default(), uuid, 0, Nic::E1000e, String::new());
         assert_eq!(first.nic, "e1000e");
         assert_eq!(NetworkInfo { nic: String::new(), ..first }.to_card(uuid, 0), Ok(Network::default()));
+        assert!(NetworkInfo { mode: "macvtap".into(), ..NetworkInfo::default() }.to_card(uuid, 0).is_err());
+        // A bridged card needs its bridge, and keeps it only in that mode.
         assert!(NetworkInfo { mode: "bridge".into(), ..NetworkInfo::default() }.to_card(uuid, 0).is_err());
+        let bridged = NetworkInfo { mode: "bridge".into(), bridge: " br0 ".into(), ..NetworkInfo::default() };
+        assert_eq!(bridged.to_card(uuid, 0).map(|card| card.bridge), Ok("br0".to_owned()));
+        let nat = NetworkInfo { mode: "nat".into(), bridge: "br0".into(), ..NetworkInfo::default() };
+        assert_eq!(nat.to_card(uuid, 0).map(|card| card.bridge), Ok(String::new()));
     }
 }

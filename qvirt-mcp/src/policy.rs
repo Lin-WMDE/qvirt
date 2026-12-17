@@ -336,6 +336,7 @@ mod tests {
             capture: false,
             capture_file: String::new(),
             boot: 0,
+            bridge: String::new(),
         }
     }
 

@@ -167,6 +167,7 @@ pub fn network_mode(mode: Mode) -> String {
     match mode {
         Mode::Nat => fl!("network-nat"),
         Mode::Internal => fl!("network-internal"),
+        Mode::Bridge => fl!("network-bridge"),
         Mode::Tunnel => fl!("network-tunnel"),
         Mode::None => fl!("network-none"),
     }

@@ -1251,6 +1251,7 @@ impl Manager {
         storage::check(&machine.hardware, &machine.disks, &machine.cds).map_err(failed)?;
         network::check_cards(&machine.networks, &uuid).map_err(failed)?;
         board_cards(machine.hardware.board, &machine.networks)?;
+        let mut bridge_helper = None;
         for card in &machine.networks {
             match card.mode {
                 Mode::Nat => {
@@ -1260,6 +1261,7 @@ impl Manager {
                 }
                 Mode::Internal => self.shared.start_hub(&card.internal).await.map_err(failed)?,
                 Mode::Tunnel => port_free("udp", "0.0.0.0", card.tunnel_port).map_err(failed)?,
+                Mode::Bridge => bridge_helper = Some(crate::bridge::check(&card.bridge).map_err(failed)?),
                 Mode::None => {}
             }
         }
@@ -1310,6 +1312,7 @@ impl Manager {
             runtime: &dirs.runtime(&uuid),
             hubs: &dirs.hubs(),
             boot: boot.as_ref(),
+            bridge_helper: bridge_helper.as_deref(),
         };
         let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
         argv.extend(qemu::args(&machine, &host));
@@ -1669,6 +1672,12 @@ impl Manager {
         let written = write_guest_file(&mut agent, handle, &data).await;
         close_guest_file(&mut agent, handle, &path).await;
         written
+    }
+
+    /// The host's bridges a card can join, QEMU's helper and what its ACL file allows.
+    #[allow(clippy::unused_self)] // a method of the bus, which reads the host and nothing of the daemon
+    fn host_bridges(&self) -> qvirt_lib::bridge::Bridges {
+        crate::bridge::host_bridges()
     }
 
     async fn drivers_status(&self) -> DriversStatus {
@@ -2272,7 +2281,16 @@ fn read_vbox(path: &Path) -> fdo::Result<vbox::Plan> {
     }
     let xml = std::fs::read_to_string(path).map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
     let dir = path.parent().unwrap_or(Path::new("/"));
-    vbox::plan(&xml, dir).map_err(failed)
+    let mut plan = vbox::plan(&xml, dir).map_err(failed)?;
+    // A card bridged to a device of the host joins the bridge that device is, or is a port of,
+    // when the ACL file allows it; an ACL file this user cannot read is left to the helper.
+    let bridges = crate::bridge::host_bridges();
+    vbox::resolve_bridges(&mut plan, |device| {
+        crate::bridge::bridge_for(device).filter(|bridge| {
+            !bridges.acl_read || bridges.bridges.iter().any(|known| &known.name == bridge && known.allowed)
+        })
+    });
+    Ok(plan)
 }
 
 /// A process of this user that has `path` open, by its descriptors in `/proc`: VirtualBox runs
