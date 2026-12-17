@@ -30,7 +30,9 @@ fn main() {
 
     let mut manifest = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gresources>\n  <gresource prefix=\"{PREFIX}\">\n");
     for name in &names {
-        writeln!(manifest, "    <file alias=\"qvirt-{name}.svg\">{name}.svg</file>").expect("a String takes it");
+        // In a directory of hicolor's, as GTK takes an icon of the resource for one of that
+        // theme's: X11's window icon (`_NET_WM_ICON`) is made only of an icon with sizes.
+        writeln!(manifest, "    <file alias=\"scalable/apps/qvirt-{name}.svg\">{name}.svg</file>").expect("a String takes it");
     }
     manifest.push_str("  </gresource>\n</gresources>\n");
     let manifest_path = out.join("icons.gresource.xml");

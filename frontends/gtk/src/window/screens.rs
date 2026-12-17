@@ -791,10 +791,11 @@ impl App {
 }
 
 /// The window's own app id under Wayland, the machine's, by which the task bar finds its desktop
-/// entry; under X11 the window's own icon stands for it.
+/// entry; under X11 the window's own icon stands for it. Once the window is mapped: GDK gives the
+/// toplevel the program's id when it shows it, and takes another only for one shown.
 fn set_app_id(window: &gtk::ApplicationWindow, uuid: &str) {
     let app_id = desktop::machine_app_id(uuid);
-    window.connect_realize(move |window| {
+    window.connect_map(move |window| {
         if let Some(toplevel) = window.surface().and_then(|surface| surface.downcast::<gdk_wayland::WaylandToplevel>().ok()) {
             toplevel.set_application_id(&app_id);
         }
