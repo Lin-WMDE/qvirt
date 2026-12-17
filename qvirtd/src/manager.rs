@@ -35,7 +35,7 @@ use zbus::object_server::SignalEmitter;
 use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
-use crate::{drivers, firmware, hub, proc, qemu, raspi, unit};
+use crate::{appliance, drivers, firmware, hub, proc, qemu, raspi, unit};
 
 /// How long a starting QEMU gets to open its monitor.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -918,22 +918,35 @@ impl Manager {
 
     async fn inspect_import(&self, path: String) -> fdo::Result<vbox::ImportPlan> {
         let path = PathBuf::from(path);
-        let plan = read_vbox(&path, true)?;
-        let mut info = plan.info();
-        for (disk, source) in info.disks.iter_mut().zip(&plan.disks) {
-            (disk.size, disk.used) = disk_sizes(&source.path, source.format).await;
+        let import = read_import(&path, true)?;
+        if let Some(check) = &import.descriptor {
+            appliance::verify(&which(check.digest.program())?, check, |_| {}).await.map_err(failed)?;
+        }
+        let mut info = import.plan.info();
+        for (disk, source) in info.disks.iter_mut().zip(&import.plan.disks) {
+            let name = appliance::qemu_name(&source.path, source.within.as_ref());
+            (disk.size, disk.used) = disk_sizes(&name, source.format).await;
+            // An appliance's disk is compressed: its copy takes what qemu-img reckons.
+            if import.appliance {
+                disk.used = copy_size(&name, source.format).await;
+            }
         }
         Ok(info)
     }
 
-    /// Imports a VirtualBox machine: reads its settings file again, checks what it reads against
-    /// `sources` when given, refuses a disk another program has open (VirtualBox running the
-    /// machine) or of another format than the file says, copies the disks into qcow2 unless
-    /// `link`, and writes the machine as `CreateMachine` does.
+    /// Imports a VirtualBox machine or an appliance: reads its settings file or its descriptor
+    /// again, checks what it reads against `sources` when given, refuses a disk another program
+    /// has open (VirtualBox running the machine) or of another format than the file says, checks
+    /// an appliance's sums, copies the disks into qcow2 unless `link` (which an appliance has
+    /// not), and writes the machine as `CreateMachine` does.
     #[allow(clippy::too_many_lines)] // one sequence: the plan, the checks, the disks, the machine
     async fn import_machine(&self, path: String, options: ImportOptions) -> fdo::Result<String> {
         let _creating = self.shared.creating.lock().await;
-        let plan = read_vbox(Path::new(&path), options.bridges != Some(false))?;
+        let import = read_import(Path::new(&path), options.bridges != Some(false))?;
+        if import.appliance && options.link == Some(true) {
+            return Err(failed("an appliance's disks are copied: it is not imported with link"));
+        }
+        let plan = &import.plan;
         if let Some(allowed) = &options.sources {
             let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
             let allowed: Vec<PathBuf> = allowed.iter().map(|path| canonical(Path::new(path))).collect();
@@ -942,6 +955,10 @@ impl Manager {
             }
         }
         for disk in &plan.disks {
+            if let Some(member) = &disk.within {
+                member_format(&disk.path, member).await?;
+                continue;
+            }
             if !disk.path.is_file() {
                 return Err(failed(format!("{} is not there", disk.path.display())));
             }
@@ -984,13 +1001,18 @@ impl Manager {
         if !link {
             let mut need = 0;
             for disk in &plan.disks {
-                need += disk_sizes(&disk.path, disk.format).await.1;
+                need += if import.appliance {
+                    copy_size(&appliance::qemu_name(&disk.path, disk.within.as_ref()), disk.format).await
+                } else {
+                    disk_sizes(&disk.path, disk.format).await.1
+                };
             }
             let root = self.shared.dirs.machine("");
             let free = rustix::fs::statvfs(&root).map_or(u64::MAX, |stat| stat.f_bavail.saturating_mul(stat.f_frsize));
             if need > free {
+                let link = if import.appliance { "" } else { "; import with link to use VirtualBox's disks" };
                 return Err(failed(format!(
-                    "the copies of the disks take about {} GiB, and {} has {} GiB free; import with link to use VirtualBox's disks",
+                    "the copies of the disks take about {} GiB, and {} has {} GiB free{link}",
                     need.div_ceil(GIB),
                     root.display(),
                     free / GIB
@@ -1045,11 +1067,15 @@ impl Manager {
         let made = async {
             if !link {
                 let qemu_img = which("qemu-img")?;
+                let names: Vec<PathBuf> = plan.disks.iter().map(|source| appliance::qemu_name(&source.path, source.within.as_ref())).collect();
                 let mut sizes = Vec::new();
-                for source in &plan.disks {
-                    sizes.push(disk_sizes(&source.path, source.format).await.1.max(1));
+                for (source, name) in plan.disks.iter().zip(&names) {
+                    sizes.push(disk_sizes(name, source.format).await.1.max(1));
                 }
-                let total: u64 = sizes.iter().sum();
+                // An appliance's sums are checked first, on the same bar: reading the disks
+                // counts as copying them does.
+                let checked: u64 = import.disks.iter().map(appliance::Check::size).sum();
+                let total: u64 = checked + sizes.iter().sum::<u64>();
                 // The copy reports through a watch, the reporter sends at most a few signals a
                 // second, whatever qemu-img prints.
                 let (progress, mut seen) = tokio::sync::watch::channel(0u64);
@@ -1071,8 +1097,21 @@ impl Manager {
                     }
                 });
                 let mut before = 0;
-                for ((disk, source), size) in machine.disks.iter().zip(&plan.disks).zip(&sizes) {
-                    let copied = convert_progress(&qemu_img, &source.path, source.format, &disk.path(&dir), |fraction| {
+                for check in &import.disks {
+                    let program = which(check.digest.program())?;
+                    if let Err(error) = appliance::verify(&program, check, |done| {
+                        progress.send_replace(before + done);
+                    })
+                    .await
+                    {
+                        drop(progress);
+                        let _ = reporter.await;
+                        return Err(failed(error));
+                    }
+                    before += check.size();
+                }
+                for (((disk, source), size), name) in machine.disks.iter().zip(&plan.disks).zip(&sizes).zip(&names) {
+                    let copied = convert_progress(&qemu_img, name, source.format, &disk.path(&dir), |fraction| {
                         // reason: a fraction of a size in bytes, far below the precision lost.
                         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         let part = (fraction.clamp(0.0, 1.0) * *size as f64) as u64;
@@ -2262,6 +2301,51 @@ fn image_of(info: &serde_json::Value) -> Result<(Format, Vec<String>), String> {
     Ok((format, extents))
 }
 
+/// The format of the disk `member` of the archive `path`: a sparse VMDK (VirtualBox's and
+/// `VMware`'s appliances have streamOptimized ones) of one extent, itself, which reads no other
+/// file.
+async fn member_format(path: &Path, member: &qvirt_lib::ova::Member) -> fdo::Result<Format> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.seek(SeekFrom::Start(member.offset)).and_then(|_| file.read_exact(&mut magic)))
+        .map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
+    if &magic != b"KDMV" {
+        return Err(failed(format!("{} in the archive is no VMDK image QVirt takes", member.name)));
+    }
+    let name = appliance::qemu_name(path, Some(member));
+    let info = run(&which("qemu-img")?, &[OsStr::new("info"), OsStr::new("--output=json"), OsStr::new("-f"), OsStr::new("vmdk"), name.as_os_str()]).await?;
+    let info = serde_json::from_str::<serde_json::Value>(&info).map_err(|error| failed(format!("{}: qemu-img said no JSON: {error}", member.name)))?;
+    let (format, extents) = image_of(&info).map_err(|error| failed(format!("{}: {error}", member.name)))?;
+    if extents.len() != 1 || !extents[0].starts_with("json:") {
+        return Err(failed(format!("{}: its parts are other files: a disk in an archive stands alone", member.name)));
+    }
+    Ok(format)
+}
+
+/// What the qcow2 copy of the image `name` of `format` takes, as `qemu-img measure` reckons it;
+/// 0 when it cannot.
+async fn copy_size(name: &Path, format: Format) -> u64 {
+    let Ok(qemu_img) = which("qemu-img") else {
+        return 0;
+    };
+    let measure = run(&qemu_img, &[
+        OsStr::new("measure"),
+        OsStr::new("--output=json"),
+        OsStr::new("-f"),
+        OsStr::new(format.as_str()),
+        OsStr::new("-O"),
+        OsStr::new("qcow2"),
+        name.as_os_str(),
+    ])
+    .await;
+    measure
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|info| info.get("required").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0)
+}
+
 /// Makes an empty qcow2 disk of `gib` GiB.
 async fn make_disk(path: &Path, gib: u64) -> fdo::Result<()> {
     let size = format!("{gib}G");
@@ -2285,33 +2369,40 @@ fn board_cards(board: Board, cards: &[Network]) -> fdo::Result<()> {
     Ok(())
 }
 
-/// The plan of the VirtualBox machine whose settings file is `path`, an absolute path; with
-/// `bridges` false its bridged cards come on NAT instead of joining the host's bridges.
-fn read_vbox(path: &Path, bridges: bool) -> fdo::Result<vbox::Plan> {
+/// What importing `path`, an absolute path, makes: the plan of a VirtualBox machine of its
+/// settings file, or of an appliance (`.ova`, `.ovf`) with its manifest's sums. With `bridges`
+/// false its bridged cards come on NAT instead of joining the host's bridges.
+fn read_import(path: &Path, bridges: bool) -> fdo::Result<appliance::Import> {
     // Far more than any machine's settings file.
     const MAX_SIZE: u64 = 16 << 20;
     if !path.is_absolute() || !path.is_file() {
         return Err(failed(format!("{} is not a file", path.display())));
     }
-    if std::fs::metadata(path).map_or(0, |meta| meta.len()) > MAX_SIZE {
-        return Err(failed(format!("{} is no VirtualBox machine: it is too large", path.display())));
-    }
-    let xml = std::fs::read_to_string(path).map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
-    let dir = path.parent().unwrap_or(Path::new("/"));
-    let mut plan = vbox::plan(&xml, dir).map_err(failed)?;
+    let mut import = if qvirt_lib::ova::is_appliance(path) {
+        appliance::read(path).map_err(failed)?
+    } else {
+        if std::fs::metadata(path).map_or(0, |meta| meta.len()) > MAX_SIZE {
+            return Err(failed(format!("{} is no VirtualBox machine: it is too large", path.display())));
+        }
+        let xml = std::fs::read_to_string(path).map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        let plan = vbox::plan(&xml, dir).map_err(failed)?;
+        appliance::Import { plan, appliance: false, descriptor: None, disks: Vec::new() }
+    };
+    let plan = &mut import.plan;
     if !bridges {
-        vbox::drop_bridges(&mut plan);
-        return Ok(plan);
+        vbox::drop_bridges(plan);
+        return Ok(import);
     }
     // A card bridged to a device of the host joins the bridge that device is, or is a port of,
     // when the ACL file allows it; an ACL file this user cannot read is left to the helper.
     let bridges = crate::bridge::host_bridges();
-    vbox::resolve_bridges(&mut plan, |device| {
+    vbox::resolve_bridges(plan, |device| {
         crate::bridge::bridge_for(device).filter(|bridge| {
             !bridges.acl_read || bridges.bridges.iter().any(|known| &known.name == bridge && known.allowed)
         })
     });
-    Ok(plan)
+    Ok(import)
 }
 
 /// A process of this user that has `path` open, by its descriptors in `/proc`: VirtualBox runs

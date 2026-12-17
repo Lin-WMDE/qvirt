@@ -57,7 +57,7 @@ one of 7.1 (settings 1.20), which moved them into `Machine/Platform`; a `Platfor
 | `Hardware/Network/Adapter` with `enabled="true"`, by `slot` | the cards: the model (`Am79C970A`, `Am79C973`, `Am79C960` `pcnet`; `82540EM`, `82543GC`, `82545EM` `e1000`; `82574`, `82583V` `e1000e`; `virtio`; any other `e1000`, noted), `MACAddress`, `cable` |
 | `Adapter/NAT/Forwarding` | NAT and its forwards: `proto` 0 UDP and 1 TCP, an empty `hostip` every address (`0.0.0.0`) as VirtualBox has it |
 | `Adapter/InternalNetwork@name` | an internal network of that name, what `network::valid_name` refuses a dash |
-| `BridgedInterface name=<device>` | a bridged card on the bridge `bridge::bridge_for` finds for the device - the device itself when it is a bridge, else the bridge it is a port of - if the ACL file allows it (or cannot be read); else NAT, noted (`bridge`). `read_vbox` does it, so `InspectImport` shows what `ImportMachine` makes; with `ImportOptions::bridges` false `ImportMachine` puts every bridged card on NAT instead (`drop_bridges`, noted `bridge-off`), the cable as it was |
+| `BridgedInterface name=<device>` | a bridged card on the bridge `bridge::bridge_for` finds for the device - the device itself when it is a bridge, else the bridge it is a port of - if the ACL file allows it (or cannot be read); else NAT, noted (`bridge`). `read_import` does it, so `InspectImport` shows what `ImportMachine` makes; with `ImportOptions::bridges` false `ImportMachine` puts every bridged card on NAT instead (`drop_bridges`, noted `bridge-off`), the cable as it was |
 | any other attachment (`HostOnlyInterface`, `NATNetwork`, ...) | NAT, noted (`network-mode`); no attachment: NAT with the cable out, noted (`not-attached`) |
 | `Machine@stateFile` | nothing: the machine comes powered off, noted (`saved-state`) |
 | `Snapshot`, `currentSnapshot` | noted (`snapshots`) |
@@ -98,6 +98,63 @@ The copy is one long call, so its progress goes out as signals. `convert_progres
 takes, in a `tokio::sync::watch`. A task of its own sends the latest value as `ImportProgress`,
 waits `PROGRESS_STEP` (400 ms) and the next change, so a fast copy sends few signals; it sends
 `total` before the call answers.
+
+### Import of an appliance
+
+An appliance is an `.ova`, a tar archive of a descriptor (`.ovf`), a manifest (`.mf`), maybe a
+certificate (`.cert`) and the disks, or an `.ovf` with those files beside it.
+`qvirtd/src/appliance.rs` reads one by its extension (`ova::is_appliance`); every other file is
+read as a `.vbox`.
+
+- `.ova`: `ova::index` reads the archive's headers in place - ustar, pax's `path` and `size`, GNU
+  tar's long names and base-256 sizes, each header's checksum - into `Member`s: a name (without a
+  leading `./`), the offset of its bytes, a size. A file running past the archive's end, a header
+  that does not read and more than 4096 files are refused. The descriptor is the first `.ovf`,
+  the manifest the first `.mf`; a `.cert` is noted (`signature`): the signature is not checked.
+  The archive's path must be UTF-8, as QEMU is given it in JSON.
+- `.ovf`: its files are under its directory by relative names - a URL, an absolute name or `..`
+  is no file of it - and its manifest and certificate are the files of its name with `.mf` and
+  `.cert`.
+
+`ovf::plan` reads the descriptor. When its `VirtualSystem` has VirtualBox's own `vbox:Machine`
+(every VirtualBox export), that element goes through `vbox::machine_plan` as a `.vbox`'s `Machine`
+does, with the table above and the same notes; its drives' disks are the appliance's `Disk`s by
+`vbox:uuid` (braces and case ignored). Otherwise the standard sections make the machine:
+
+| Of the descriptor | Becomes |
+|---|---|
+| `VirtualSystem/Name`, else `@ovf:id` | the name; no group |
+| `OperatingSystemSection` | the template: VirtualBox's `vbox:ostype` or `vbox:OSType` through `vbox::template_of`; `VMware`'s `vmw:osType`; the CIM number `@ovf:id` (the table of VirtualBox's `ovfreader.h`, up to Windows 10); the words of `Description`; else the generic one |
+| `DeploymentOptionSection` | the items of its default configuration (`ovf:default`, else the first) are read, those of the others not |
+| `Item` 3, 4 | processors; memory in MiB by `AllocationUnits` (`byte * 2^20`, `MegaBytes` and the like) |
+| `Item` 5, 6, 20 | controllers: IDE; virtio-scsi as virtio; AHCI as SATA; another SCSI or storage controller (`lsilogic`, `VirtualSCSI`, NVMe) as SATA, noted (`controller`) |
+| `Item` 17 | the disks, by their controller's place in the section and `AddressOnParent`; `HostResource` `ovf:/disk/ID` names the `Disk`, its `fileRef` the `File` |
+| `Item` 15, 16 | empty CD drives; one with a file of the appliance noted (`cd-empty`) |
+| `Item` 14 | noted (`floppy`) |
+| `Item` 10 | a NAT card: `E1000`, `E1000e`, `PCNet32`, `virtio` as they are, another model (`VmxNet3`) as e1000, noted (`nic-model`); a `Connection` other than NAT noted (`network-named`); the MAC of `Address` when it has one |
+| `Item` 23 | xHCI for an xHCI or EHCI controller, else UHCI |
+| `vmw:Config` `firmware=efi` | UEFI, noted (`uefi-variables`); else BIOS |
+| the rest | the template's video, clock, Hyper-V and TPM |
+
+`StorageItem` and `EthernetPortItem` of OVF 2 are read as `Item`s. What is refused: a file that is
+no OVF appliance, several machines (`VirtualSystemCollection`), none, a machine without hardware
+or without a disk, a disk without a file, compressed (`ovf:compression` other than `identity`),
+in chunks (`ovf:chunkSize`), of another format than VMDK (`ovf:format`) or whose file is not there.
+
+The disks are never unpacked. `appliance::qemu_name` names a disk in an `.ova` for QEMU as the
+archive's bytes at its offset, `json:{"file":{"driver":"raw","offset":N,"size":S,"file":{"driver":"file","filename":ARCHIVE}}}`,
+and `qemu-img` gets `-f vmdk` beside it; a disk of an `.ovf` is its file. `ImportMachine` takes a
+disk in an archive when its bytes begin with `KDMV` (a sparse VMDK, as streamOptimized is) and
+`qemu-img info` finds one extent, itself (`member_format`). What its copy takes is what
+`qemu-img measure -O qcow2` reckons (`copy_size`): `ImportDisk.used` and the space check use it,
+as the archive's VMDK is compressed. `link` is refused: the disks are in the archive, and QEMU
+writes no streamOptimized VMDK.
+
+The manifest's sums are checked by coreutils' `sha1sum`, `sha256sum` or `sha512sum`, fed the
+file's bytes (`appliance::verify`): `InspectImport` checks the descriptor's, `ImportMachine` the
+disks' before it copies them, on the same `ImportProgress` (its `total` is the bytes checked and
+the copies' together). A sum that differs refuses the import (`... does not match the sum in the
+appliance's manifest`). A file the manifest gives no sum for is not checked.
 
 ### Machine update
 

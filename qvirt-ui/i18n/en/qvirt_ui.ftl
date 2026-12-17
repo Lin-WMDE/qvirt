@@ -275,10 +275,12 @@ size-gb = { $value } GB
 size-tb = { $value } TB
 size-rate = { $size }/s
 
-# Import from VirtualBox.
+# Import of a VirtualBox machine or an appliance.
 import = Import
-import-title = Import from VirtualBox
+import-title = Import a machine
 choose-vbox-title = Choose a VirtualBox machine (.vbox)
+choose-import-title = Choose a machine to import: VirtualBox (.vbox), OVA or OVF
+import-filter = VirtualBox machines, OVA and OVF
 import-hardware = Hardware
 import-link = Use the disks where they are
 import-link-hint = Without a copy: VirtualBox and QVirt share the disks, so never run the machine in both. Otherwise the disks are copied, and VirtualBox's machine stays as it was.
@@ -288,6 +290,7 @@ import-disk-link = { $file }, { $format }, { $bus }, { $size }; used where it is
 import-notes = What does not come along
 import-preparing = Preparing the import...
 import-copying = Copying the disks: { $percent } % ({ $done } of { $total })
+import-checking = Checking and copying the disks: { $percent } % ({ $done } of { $total })
 import-confirm = Import
 import-mode-bridged = a bridged adapter
 import-mode-host-only = a host-only network
@@ -310,3 +313,5 @@ import-note-shared-folders = Shared folders ({ $count }) do not come along.
 import-note-3d = 3D acceleration does not come along: the screen is VGA.
 import-note-too-many = More than a QVirt machine has ({ $what }): the rest stay behind.
 import-note-nested-group = The group { $group } is nested: the machine comes into the first group of the path.
+import-note-network-named = Network card { $card } is on the network { $network }, which QVirt has not: it comes on NAT.
+import-note-signature = The OVA's signature is not checked, only the sums of its files.

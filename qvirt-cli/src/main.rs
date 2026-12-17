@@ -4,7 +4,7 @@
 //! daemon over the session bus. Machines are named by their names here; the daemon knows them
 //! by uuid.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use qvirt_lib::boot::{self, BootDevice, Places};
@@ -66,9 +66,11 @@ Commands:
   move NAME GROUP put a machine in a group; \"\" takes it out of any
   import FILE [--name NAME] [--group GROUP] [--link] [--dry-run]
                   make a machine of a powered-off VirtualBox machine, FILE being its settings
-                  file (.vbox): its disks copied into qcow2, or used where they are with --link
-                  (VirtualBox and QVirt then share them and must not run the machine both);
-                  prints what comes along and what does not. --dry-run makes nothing
+                  file (.vbox), or of an appliance (.ova, .ovf): its disks copied into qcow2,
+                  or, of a .vbox, used where they are with --link (VirtualBox and QVirt then
+                  share them and must not run the machine both); an appliance's sums are
+                  checked first. Prints what comes along and what does not. --dry-run makes
+                  nothing
   delete NAME     delete a stopped or saved machine with its disk
   start NAME      start a machine, or bring a saved one back where it was
   stop NAME       ask the guest to power off, as the power button does
@@ -638,7 +640,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             Some(other) => return Err(format!("unknown option '{other}'")),
         },
         "import" => {
-            let path = PathBuf::from(args.next().ok_or("import needs a VirtualBox machine's settings file")?);
+            let path = PathBuf::from(args.next().ok_or("import needs a VirtualBox machine's settings file or an appliance")?);
             let (mut options, mut dry_run) = (ImportOptions::default(), false);
             while let Some(option) = args.next() {
                 match option.as_str() {
@@ -648,6 +650,9 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                     "--group" => options.group = Some(args.next().ok_or("--group needs a value")?),
                     other => return Err(format!("unknown option '{other}'")),
                 }
+            }
+            if options.link == Some(true) && qvirt_lib::ova::is_appliance(&path) {
+                return Err("--link uses a VirtualBox machine's disks where they are; an appliance's are copied".into());
             }
             return Ok(Command::Import { path, options: Box::new(options), dry_run });
         }
@@ -1210,6 +1215,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 // one call runs.
                 let mut progress = manager.receive_import_progress().await.map_err(call)?;
                 let show = std::io::stderr().is_terminal() && options.link != Some(true);
+                let what = if qvirt_lib::ova::is_appliance(Path::new(&path)) { "checking and copying the disks" } else { "copying the disks" };
                 let import = manager.import_machine(&path, *options);
                 tokio::pin!(import);
                 let mut shown = false;
@@ -1223,7 +1229,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                                 && args.total > 0
                             {
                                 let percent = args.done.saturating_mul(100) / args.total;
-                                eprint!("\rcopying the disks: {percent}% ({} of {})   ", size(args.done), size(args.total));
+                                eprint!("\r{what}: {percent}% ({} of {})   ", size(args.done), size(args.total));
                                 shown = true;
                             }
                         }
@@ -1390,6 +1396,8 @@ mod tests {
         );
         assert!(parse(words("import")).is_err());
         assert!(parse(words("import a.vbox --copy")).is_err());
+        assert!(parse(words("import a.ova --link")).unwrap_err().contains("copied"));
+        assert!(parse(words("import a.OVF --dry-run")).is_ok());
     }
 
     #[test]

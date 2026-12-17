@@ -30,6 +30,7 @@ use cosmic::iced::keyboard::{self, key};
 use cosmic::iced::{Limits, Point, Size, Subscription, event, mouse, window};
 use cosmic::prelude::*;
 use cosmic::widget;
+use cosmic::dialog::file_chooser::FileFilter;
 use cosmic::widget::segmented_button;
 
 use qvirt_lib::display::Display;
@@ -1114,7 +1115,10 @@ impl App {
             }
 
             Message::New => return self.open_form(),
-            Message::Import => return choose_file(fl!("choose-vbox-title"), Message::ImportChosen),
+            Message::Import => {
+                let filter = qvirt_ui::import::PATTERNS.iter().fold(FileFilter::new(&fl!("import-filter")), |filter, pattern| filter.glob(pattern));
+                return choose_file_of(fl!("choose-import-title"), Some(filter), Message::ImportChosen);
+            }
             Message::ImportChosen(Some(path)) => {
                 return self.call(
                     move |manager| async move {
@@ -1777,10 +1781,17 @@ fn choose_image(done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) 
 }
 
 fn choose_file(title: String, done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
+    choose_file_of(title, None, done)
+}
+
+/// [`choose_file`] offering the files of `filter`.
+fn choose_file_of(title: String, filter: Option<FileFilter>, done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
     cosmic::task::future(async move {
-        let chosen = cosmic::dialog::file_chooser::open::Dialog::new()
-            .title(title)
-            .modal(true)
+        let mut dialog = cosmic::dialog::file_chooser::open::Dialog::new().title(title).modal(true);
+        if let Some(filter) = filter {
+            dialog = dialog.filter(filter);
+        }
+        let chosen = dialog
             .open_file()
             .await
             .ok()
