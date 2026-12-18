@@ -934,7 +934,10 @@ top is the line `divider::horizontal::default`, under it a `Container::Primary` 
 padding on top and bottom and `space_m` on the sides: on the left the text, on the right `cancel`
 ("Скасувати") and `apply` ("Застосувати", suggested). `cancel` returns the fields to the machine
 (`SettingsForm::reset`); `apply` is available when the fields pass `SettingsForm::changes` and
-something differs. The text is the refusal of `changes` from the table below, otherwise
+something differs. The answer of `UpdateMachine` carries the machine (`Message::SettingsApplied`)
+and goes to its form alone: a form of another machine selected meanwhile keeps its fields. A file
+chosen for a drive or a disk of the form (`Message::SettingsIso`, `Message::ImageChosen`) likewise
+goes to the form of the machine it was chosen for, while that form is open. The text is the refusal of `changes` from the table below, otherwise
 `settings-unsaved` "Є незбережені зміни.". `changes` sends only what differs from the machine and
 refuses (`Invalid`):
 
@@ -978,8 +981,8 @@ copy's share (`ImportForm::fraction`), and under it `ImportForm::progress_text`:
 ({ done } з { total })", for an appliance `import-checking` "Перевірка і копіювання дисків: ...". The fields and the button are gray meanwhile, the main window works and
 the dialog closes. Otherwise the place holds the daemon's refusal. The answer of `ImportMachine`
 carries the dialog's window (`Message::Imported`): a dialog closed or replaced since takes nothing
-of it, and the list is read again. On success the window closes and the list selects the new
-machine.
+of it - a success reads the list again, a refusal is the error dialog. On success the window
+closes and the list selects the new machine.
 
 ### The form and the screen window
 
@@ -1047,11 +1050,14 @@ mode the three numbers are integers greater than zero, and the hardware does not
 (`Form::request`, `Form::conflict`). On a conflict `Conflict::UefiWithIde`, the text `conflict-uefi-ide`
 is shown under the fields: "UEFI не працює з диском IDE: такий диск дає старий чипсет i440FX, який
 тут завантажується лише з BIOS." The group name is sent as entered, the daemon brings it to one
-form. `cancel` closes the window. A refusal of the daemon is shown as text in the form itself, a
-success closes the form.
+form. `cancel` closes the window, also while `CreateMachine` goes on, which it does not stop. The
+answer carries the form's window (`Message::Created`): a refusal is shown as text in that form, a
+success closes it and the list selects the new machine; a form closed since takes nothing of it -
+a success reads the list again, a refusal is the error dialog.
 
 The screen window is `CONSOLE_WINDOW` = `WindowPreset::utility` 1024x800, minimum 320x240, with
-`Chrome::normal`; the title is the machine name. Under the frame is a status line: the drive
+`Chrome::normal`; the title is the machine name, and a machine renamed while the window is open
+gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line: the drive
 indicators (`drive_lights`) with a `space_xxs` padding on top and bottom and `space_xs` on the
 sides.
 
@@ -1094,7 +1100,8 @@ writes a hidden desktop entry by that id (`qvirt_ui::desktop::write`: `Name` the
 `Icon` its icon as the theme has it, `names::machine_icon_name`, `Exec=wmde-qvirt`,
 `NoDisplay=true`) into `~/.local/share/applications`. WMDE's panel finds a window's icon by its
 app id and reads the entries again when it meets an unknown one, so it finds the entry written
-just before; a name or icon changed while the window is open shows the next time it opens. Every
+just before; a name changed while the window is open writes the entry again, an icon changed
+shows the next time it opens. Every
 list read removes the entries of machines that are gone (`qvirt_ui::desktop::prune`).
 
 The strings are qvirt-ui's, one set for every graphical frontend:

@@ -935,6 +935,13 @@ The embedded screen receives keys only after the grab (`App::captured`).
   (`Console::release_keys`) and turns `keyboard_nav` back on.
 - The right Ctrl never goes from the embedded screen to the guest: with the keyboard grabbed its
   press returns the keyboard to the window, the release is dropped.
+- A screen window gives every key to the guest, and libcosmic's navigation keys do not act for it:
+  `App::on_escape` and `App::on_fullscreen` do nothing while a screen window has the focus
+  (`App::console_focused`), so its Escape closes no dialog and its F11 does not maximize the main
+  window.
+- A mouse press on the main window while a dialog is up (`App::dialog_open`) does not go to the
+  embedded screen: the dialog's layer takes it, and the screen hears no pointer leave meanwhile. A
+  release goes, for a press made before the dialog.
 
 ## Key layout
 
