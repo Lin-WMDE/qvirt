@@ -820,7 +820,10 @@ impl Manager {
             if hardware.chipset() != machine.hardware.chipset() {
                 machine.machine_type = machine_type_of(&machine.arch, hardware.chipset()).await?;
             }
-            if hardware.firmware != machine.hardware.firmware || machine.firmware.is_none() {
+            // A board starts the kernel on its card: it has no firmware to find, whatever its
+            // hardware says.
+            let generic = hardware.board == Board::Generic;
+            if generic && (hardware.firmware != machine.hardware.firmware || machine.firmware.is_none()) {
                 let uefi = find_firmware(&machine.arch, &machine.machine_type, hardware.firmware)?;
                 drop_vars = uefi.is_none() && machine.firmware.is_some();
                 if uefi.is_some() && machine.firmware.is_none() {
