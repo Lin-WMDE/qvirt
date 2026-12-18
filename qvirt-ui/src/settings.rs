@@ -82,7 +82,7 @@ impl DiskFields {
             let gib = self.size_gib.trim().parse::<u64>().ok().filter(|gib| *gib > 0).ok_or(Invalid::Number)?;
             // The size as it is when the field says what it said: a size that is not whole GiB
             // stays.
-            if !self.new && gib == self.size.div_ceil(GIB) { self.size } else { gib * GIB }
+            if !self.new && gib == self.size.div_ceil(GIB) { self.size } else { gib.checked_mul(GIB).ok_or(Invalid::Number)? }
         } else {
             self.size
         };
@@ -1046,6 +1046,10 @@ mod tests {
         settings.edit_disk(0, DiskEdit::Bus(DiskBus::Virtio));
         settings.edit_disk(0, DiskEdit::Size("lots".into()));
         assert_eq!(settings.changes(), Err(Invalid::Number));
+        // GiB that overflow bytes are no size, not one that wrapped round to a plausible one.
+        settings.edit_disk(0, DiskEdit::Size("17179869216".into()));
+        assert_eq!(settings.changes(), Err(Invalid::Number));
+        assert_eq!(crate::text::device_detail(&settings, Device::Disk(0), None).split(", ").next(), Some("17179869216"));
     }
 
     #[test]

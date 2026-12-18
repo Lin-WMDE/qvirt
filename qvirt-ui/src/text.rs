@@ -204,7 +204,8 @@ pub fn device_detail(settings: &SettingsForm, device: Device, drivers: Option<&D
     let number = |text: &str| text.trim().parse::<u64>().ok();
     match device {
         Device::Memory => number(&settings.memory_mib)
-            .map_or_else(|| settings.memory_mib.clone(), |mib| units::size(mib * MIB)),
+            .and_then(|mib| mib.checked_mul(MIB))
+            .map_or_else(|| settings.memory_mib.clone(), units::size),
         Device::Cpus => settings.cpus.trim().to_owned(),
         Device::Disk(index) => {
             let Some(disk) = settings.disks.get(index) else {
@@ -212,7 +213,7 @@ pub fn device_detail(settings: &SettingsForm, device: Device, drivers: Option<&D
             };
             let mut parts = Vec::new();
             if disk.sized() {
-                parts.push(number(&disk.size_gib).map_or_else(|| disk.size_gib.clone(), |gib| units::size(gib * 1024 * MIB)));
+                parts.push(number(&disk.size_gib).and_then(|gib| gib.checked_mul(1024 * MIB)).map_or_else(|| disk.size_gib.clone(), units::size));
             } else if disk.size > 0 {
                 parts.push(units::size(disk.size));
             }
