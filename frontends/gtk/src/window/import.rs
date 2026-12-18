@@ -307,11 +307,13 @@ impl App {
             let asking = app.import.borrow().as_ref().is_some_and(|open| open.window == window);
             match imported {
                 Ok(uuid) => {
+                    // The machine is made whether its dialog is still open or not; it is chosen
+                    // only for the dialog that asked, as in the WMDE window.
                     if asking {
                         app.import.borrow_mut().take();
                         window.close();
+                        *app.select_after_list.borrow_mut() = Some(uuid);
                     }
-                    *app.select_after_list.borrow_mut() = Some(uuid);
                     app.list();
                 }
                 Err(error) => {

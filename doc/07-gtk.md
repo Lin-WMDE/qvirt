@@ -52,7 +52,7 @@ types, the group order, the display client and the key tables.
 
 | The WMDE window (libcosmic) | `qvirt-gtk` |
 |---|---|
-| the spacing scale of WMDE's standard: 4, 8, 12, 16, 24, 32 | the same steps in code, `SPACE_XXXS` (4) to `SPACE_M` (24) in `window.rs` (nothing in the window is 32 apart): every margin and gap the window sets is one of them, as WMDE's view sets it. The shape of the widgets - heights, paddings, corners, fills of buttons, tabs, entries, switches, list rows, popovers - is the GTK theme's: the window has no CSS of its own for it |
+| the spacing scale of WMDE's standard: 4, 8, 12, 16, 24, 32 | the same steps in code, `SPACE_XXXS` (4) to `SPACE_L` (32) in `window.rs`: every margin and gap the window sets is one of them, as WMDE's view sets it. The shape of the widgets - heights, paddings, corners, fills of buttons, tabs, entries, switches, list rows, popovers - is the GTK theme's: the window has no CSS of its own for it |
 | `text::title3`, `text::title4` | the machine's name in the Overview and the device's in Hardware as Pango markup, bold at 200% and 167% of the body's size |
 | `text::caption` | plain text of the body's size and colour, as WMDE's caption is (no `<small>`, no `dim-label`) |
 | the header strip | a strip of flat buttons under the title bar, without margins, 8 apart, a button's icon 4 from its name; between groups a line 16 high. On WMDE's GTK theme the strip and the bars of changes stand on its layer one step up, `@wmde_component_bg_color` (`load_layer`), without a line; on another theme, which names no such colour, a line parts them from the page |
@@ -62,7 +62,7 @@ types, the group order, the display client and the key tables.
 | `text_input`, `toggler`, `dropdown` | `gtk::Entry`, `gtk::Switch`, `gtk::DropDown`; the system list of the New dialog draws each template's icon through a list item factory |
 | a `flex_row` of two columns | a `gtk::FlowBox` of at most two columns of 380 px |
 | a popover (the icons, the Add menu) | a `gtk::Popover` of a `gtk::MenuButton` |
-| the dialogs (`widget::dialog`) | a modal `gtk::Window` of 570 over the main one (`message.rs`), laid out as libcosmic's dialog: 24 around, the title at 200% bold, the text 8 under it, the buttons at the right 32 under the text, the chosen action last and destructive (Delete) or suggested (Restart); Escape and the window's close answer as the other button. Its lines, and the refusal over the import dialog's buttons, wrap at the window's width: they ask for one character (`max_width_chars`), as a wrapped label asks for its whole line and the window would grow to it. In place of `gtk::AlertDialog`, which lays its buttons across the bottom and takes no class for them |
+| the dialogs (`widget::dialog`) | a modal `gtk::Window` of 570 over the main one (`message.rs`), laid out as libcosmic's dialog: 24 around, the title at 200% bold, the text 8 under it, the buttons at the right 32 under the text, the chosen action last and destructive (Delete) or suggested (Restart); Escape and the window's close answer as the other button, except in the outdated build's message, which goes only by Restart (as the WMDE window's `on_escape` leaves it). One error at a time: a newer one takes the open message's text. Its lines, and the refusal over the import dialog's buttons, wrap at the window's width: they ask for one character (`max_width_chars`), as a wrapped label asks for its whole line and the window would grow to it. In place of `gtk::AlertDialog`, which lays its buttons across the bottom and takes no class for them |
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
 | a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws: the body requests that size less its margins of 24 |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240 |
@@ -73,12 +73,14 @@ types, the group order, the display client and the key tables.
 | the accent colour of a busy drive's light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
 
 A page of the WMDE window is drawn anew with every message; a GTK page is built and then follows.
-The Overview's lists are built anew with every change of the details, the agent's answer or the
-drivers image. Settings and Hardware are built anew when the machine, its state or the call under
-way changes (`settings::Built`), and the Hardware device's cards after an edit that changes which
-fields there are (a bus, a CD drive's image or drivers switch, a card's mode, capture or forwards),
-once the control that made it is done; typing moves only the bars and the device list. A page built
-anew keeps where its scroll was.
+The Overview's lists are built anew with every change of the details, the agent's answer, the
+drivers image or a call under way on the machine. Settings and Hardware are built anew when the
+machine, its state or the call under way changes (`settings::Built`), and the Hardware device's
+cards after an edit that changes which fields there are (a bus, a CD drive's image or drivers
+switch, a card's mode, bridge, capture or forwards), once the control that made it is done. Typing
+moves the bars, the device list, the line under the device's name and the boot order of Settings
+(`follow_drivers` does the same for the drivers image, and the cards of a CD drive); the agent's
+answer sets the agent's line of Settings. A page built anew keeps where its scroll was.
 
 ## Threads
 

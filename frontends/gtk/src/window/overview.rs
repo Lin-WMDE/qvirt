@@ -174,7 +174,8 @@ impl OverviewPage {
 }
 
 impl App {
-    /// A click on the screen in small opens the Screen section, while there is a screen.
+    /// A click on the screen in small, or on the words in its place, opens the Screen section
+    /// while the machine runs.
     pub(super) fn connect_overview(self: &Rc<Self>) {
         let click = gtk::GestureClick::new();
         let weak = Rc::downgrade(self);
@@ -184,7 +185,7 @@ impl App {
                 app.sections.set_visible_child_name(section_id(Section::Screen));
             }
         });
-        self.overview.thumbnail.add_controller(click);
+        self.overview.screen.add_controller(click);
     }
 
     /// The details, cards and drives of the selected machine, in one task; the Overview, the
@@ -273,6 +274,7 @@ impl App {
                 Ok(status) => {
                     app.model.borrow_mut().drivers = Some(status);
                     app.sync_overview();
+                    app.follow_drivers();
                 }
                 Err(error) => tracing::warn!("no state of the drivers image: {error}"),
             }
@@ -464,6 +466,7 @@ impl App {
                 }
             }
             app.sync_overview();
+            app.sync_settings_agent();
         });
     }
 

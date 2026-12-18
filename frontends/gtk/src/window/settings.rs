@@ -228,6 +228,8 @@ impl App {
                 Ok(()) => {
                     app.model.borrow_mut().settings = None;
                     app.model.borrow_mut().built = None;
+                    // Loading, without the bar, until the machine's new details come.
+                    app.sync_form_pages();
                     app.load_details();
                 }
                 Err(error) => {
@@ -476,7 +478,7 @@ impl App {
     /// The boot order of Settings: a row a device, first the ones the machine boots from in their
     /// order, then the rest; a check for whether it boots and Up and Down for its place. It
     /// changes only while the machine is stopped.
-    fn rebuild_boot_order(self: &Rc<Self>) {
+    pub(super) fn rebuild_boot_order(self: &Rc<Self>) {
         let holder = &self.settings_page.boot_order;
         while let Some(child) = holder.first_child() {
             holder.remove(&child);

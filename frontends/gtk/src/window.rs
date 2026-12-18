@@ -108,10 +108,11 @@ struct Model {
     title: String,
 }
 
-/// The dialogs that are open: one of each at a time.
+/// The dialogs that are open: one of each at a time; the error's text, which a newer error
+/// takes.
 #[derive(Default)]
 struct Dialogs {
-    error: bool,
+    error: Option<gtk::Label>,
     outdated: bool,
 }
 
@@ -340,6 +341,8 @@ impl App {
                 Err(error) => return app.show_error(error),
             };
             app.model.borrow_mut().manager = Some(manager.clone());
+            // New and Import from the connection on, whatever the list does.
+            app.sync_actions();
             app.list();
             app.read_drivers();
             match daemon::call(&manager, |manager| async move { manager.version().await }).await {
@@ -471,9 +474,25 @@ impl App {
             model.settings = None;
             model.built = None;
         }
+        self.sync_list_selection();
         self.load_section();
         self.sync_screen();
         self.sync_all();
+    }
+
+    /// The list's highlight on the selected machine, as when a screen window brings its own
+    /// machine back; without the list's own signal.
+    fn sync_list_selection(&self) {
+        let selected = self.model.borrow().selected.clone();
+        let row = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|(_, uuid)| Some(uuid) == selected.as_ref())
+            .map(|(row, _)| row.clone());
+        let was = self.rebuilding.replace(true);
+        self.list.select_row(row.as_ref());
+        self.rebuilding.set(was);
     }
 
     fn section(&self) -> Section {
@@ -559,12 +578,15 @@ impl App {
         self.model.borrow_mut().busy = true;
         self.sync_actions();
         self.sync_window_menus();
+        // The Overview's drive buttons wait too.
+        self.sync_overview();
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let done = daemon::call(&manager, move |manager| call(manager, uuid)).await;
             app.model.borrow_mut().busy = false;
             app.sync_actions();
             app.sync_window_menus();
+            app.sync_overview();
             if let Err(error) = done {
                 app.show_error(error);
             }
@@ -594,6 +616,7 @@ impl App {
             &fl!("delete-body"),
             (&fl!("delete"), message::Kind::Destructive),
             Some(&fl!("cancel")),
+            true,
             move |delete| {
                 if delete {
                     app.act_on(uuid, |manager, uuid| async move { manager.delete_machine(&uuid).await });
@@ -610,17 +633,18 @@ impl App {
             self.show_outdated(Outdated::side());
             return;
         }
-        if self.model.borrow().dialogs.error {
-            tracing::warn!("{error}");
+        // One error at a time, the newest, as the WMDE window shows it.
+        if let Some(text) = &self.model.borrow().dialogs.error {
+            text.set_text(&error);
             return;
         }
-        self.model.borrow_mut().dialogs.error = true;
         let app = Rc::clone(self);
-        self.message(&fl!("error-title"), &error, (&fl!("ok"), message::Kind::Standard), None, move |_| {
-            app.model.borrow_mut().dialogs.error = false;
+        let text = self.message(&fl!("error-title"), &error, (&fl!("ok"), message::Kind::Standard), None, true, move |_| {
+            app.model.borrow_mut().dialogs.error = None;
             // A screen that failed to open gets another try once the error is read.
             app.sync_screen();
         });
+        self.model.borrow_mut().dialogs.error = Some(text);
     }
 
     /// The window and the daemon are of different builds: restarting is the only way on, so
@@ -634,7 +658,10 @@ impl App {
             Outdated::Daemon => fl!("outdated-daemon"),
         };
         let app = Rc::clone(self);
-        self.message(&fl!("outdated-title"), &detail, (&fl!("restart"), message::Kind::Suggested), None, move |_| app.restart(side));
+        // Restarting is the only way on: Escape and the window's close leave the message.
+        self.message(&fl!("outdated-title"), &detail, (&fl!("restart"), message::Kind::Suggested), None, false, move |_| {
+            app.restart(side);
+        });
     }
 
     fn restart(self: &Rc<Self>, side: Outdated) {
@@ -868,10 +895,12 @@ fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Sta
 /// The Log section: the refresh button, and the journal's lines under it.
 fn log_page() -> (gtk::Box, gtk::TextBuffer, gtk::Button) {
     let refresh = gtk::Button::builder().label(fl!("refresh")).halign(gtk::Align::End).build();
+    // Long lines wrap, as the WMDE window's journal does.
     let text = gtk::TextView::builder()
         .editable(false)
         .cursor_visible(false)
         .monospace(true)
+        .wrap_mode(gtk::WrapMode::WordChar)
         .build();
     let scroll = gtk::ScrolledWindow::builder().child(&text).vexpand(true).build();
     let page = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XS);
