@@ -1417,11 +1417,13 @@ impl Manager {
         } else {
             tracing::info!("machine {} started, kvm {}", machine.name, host.kvm);
         }
-        // QEMU has no option for a card without its cable; the cable comes out at once.
-        for (index, _) in machine.networks.iter().enumerate().filter(|(_, card)| !card.link) {
-            let unplugged = qmp.execute("set_link", Some(json!({ "name": qemu::netdev_id(index), "up": false }))).await;
-            if let Err(error) = unplugged {
-                tracing::warn!("the cable of card {} of {} stays in: {error}", index + 1, machine.name);
+        // QEMU has no option for a card without its cable; the cable comes out at once. A
+        // restored card has the cable it was saved with, which may have changed since: every
+        // card of a restored machine gets the one it has now.
+        for (index, card) in machine.networks.iter().enumerate().filter(|(_, card)| host.incoming || !card.link) {
+            let set = qmp.execute("set_link", Some(json!({ "name": qemu::netdev_id(index), "up": card.link }))).await;
+            if let Err(error) = set {
+                tracing::warn!("the cable of card {} of {} is not set: {error}", index + 1, machine.name);
             }
         }
         self.shared.attach(uuid.clone(), qmp).await;

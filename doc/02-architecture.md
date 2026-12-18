@@ -500,8 +500,10 @@ participant. A sender without a socket name is skipped.
 checks deletes the old sockets of all `MAX_CARDS` cards. Ports: for NAT every host port of a
 forward, for a tunnel its own UDP port is opened by a trial bind (`port_free`); a failure is a
 refusal with the OS reason. A cable pulled in `machine.toml` is pulled by `set_link` of its card
-right after the QMP connection: QEMU has no option for a card without a cable. A failed `set_link`
-is a `warn` line in the journal, the machine runs with the cable.
+right after the QMP connection: QEMU has no option for a card without a cable. A restored machine
+has every card's cable as it was saved, and the cable may have changed since (a saved machine takes
+that change): each of its cards gets `set_link` with the cable `machine.toml` has. A failed
+`set_link` is a `warn` line in the journal, the card keeps the cable it has.
 
 **Live** (`apply_network` in `UpdateMachine` for a machine with QEMU), before `machine.toml` is
 written but after the trial serialization of the machine (`Machine::to_toml`): QEMU gets a change
