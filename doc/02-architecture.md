@@ -283,7 +283,8 @@ format go to `machine.toml`; the variables template is needed only at creation.
 7. For a machine with TPM, `Shared::start_tpm` (section below).
 8. `unit::start`: `StartTransientUnit` of the user systemd manager, mode `fail`, the unit
    `qvirt-<uuid>.service` with the properties `Description` = `QVirt machine <name>`, `ExecStart` =
-   argv, `CollectMode` = `inactive-or-failed`: a crashed machine leaves no unit that would block
+   argv with every `$` doubled (`exec_argv`: systemd puts the environment in for `$NAME` and
+   `${NAME}` and makes `$$` one `$`, so a `$` in a path or a name reaches QEMU as it is), `CollectMode` = `inactive-or-failed`: a crashed machine leaves no unit that would block
    the next start. systemd did not accept the unit - only the swtpm unit started at step 7 is
    stopped, and a refusal.
 9. The daemon connects to `qmp.sock` every 100 ms up to `START_TIMEOUT` (10 s), an attempt not
@@ -323,7 +324,7 @@ directory.
 
 `qemu::args` in `qvirtd/src/qemu.rs` is a pure function of the machine and the host (`qemu::Host`:
 the machine directory, the path of `qmp.sock`, KVM). Values in option lists are escaped by
-`qemu::escape`: a comma is doubled. The emulator is `qemu-system-<arch>` (`qemu::binary`) by the
+`qemu::escape`: a comma is doubled; a bridge's name too, which Linux allows a comma in. The emulator is `qemu-system-<arch>` (`qemu::binary`) by the
 machine's `arch`. KVM (`Host::kvm`) is on only for a guest of the host's own architecture
 (`std::env::consts::ARCH`) whose user opens `/dev/kvm`; an ARM machine on an x86 host runs under
 TCG. `QVIRT_NO_KVM` in the daemon's environment, set to anything but empty or `0`, keeps every
