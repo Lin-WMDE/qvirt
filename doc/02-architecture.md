@@ -657,7 +657,9 @@ at level `debug`, another read error as a warning.
 `Shutdown` is `system_powerdown`, a press of the ACPI power button: whether to shut down is decided
 by the guest. `PowerOff` is `quit`: QEMU exits and may close the monitor before the reply, so the
 daemon does not return the reply error. The machine becomes stopped on the QMP break, not on the
-reply to the command.
+reply to the command. If `quit` fails and the QEMU unit is still active 3 s later
+(`UNIT_END_TIMEOUT`), QEMU's main loop is stuck: the daemon stops the unit (`StopUnit`), and only
+a refusal of that is returned.
 
 ## Pause, save and restore
 

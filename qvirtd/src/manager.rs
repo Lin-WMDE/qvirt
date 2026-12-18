@@ -1567,8 +1567,15 @@ impl Manager {
 
     async fn power_off(&self, uuid: String) -> fdo::Result<()> {
         let qmp = self.shared.qmp(&uuid).await?;
-        // QEMU may close the monitor before it answers; either way it is gone.
-        let _ = qmp.execute("quit", None).await;
+        // QEMU may close the monitor before it answers; either way it is gone. One that does not
+        // answer at all, its main loop stuck, is stopped with its unit.
+        if let Err(error) = qmp.execute("quit", None).await {
+            let unit = unit::name(&uuid);
+            if !unit::ended_within(&self.shared.conn, &unit, UNIT_END_TIMEOUT).await {
+                tracing::warn!("QEMU of {uuid} did not quit ({error}): its unit is stopped");
+                unit::stop(&self.shared.conn, &unit).await.map_err(|error| failed(format!("cannot stop {unit}: {error}")))?;
+            }
+        }
         Ok(())
     }
 
