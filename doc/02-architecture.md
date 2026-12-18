@@ -469,7 +469,8 @@ tap device is made by QEMU's own helper, which is.
 its network manager; QVirt only joins one. The helper is the first of `HELPERS` that is there
 (`/usr/lib/qemu/` on Arch and Debian, `/usr/libexec/` on Fedora and openSUSE); it runs as root
 when it is set user id root (Arch's `qemu-common` ships it so, mode 4755) or has
-`security.capability`. Its ACL file is read as the helper reads it: `#` begins a comment, a line
+`security.capability`. Its ACL file is read as the helper reads it: a line that begins with `#`
+is a comment (a `#` after a rule is part of its argument, so `allow br0 # LAN` allows no `br0`), a line
 is `allow NAME|all`, `deny NAME|all` or `include FILE`, anything else makes the helper refuse
 every bridge; a bridge is allowed when some rule allows it and none denies it, whatever the order.
 Arch's file allows `virbr0` alone. The bridges are the devices with `/sys/class/net/<name>/bridge`;

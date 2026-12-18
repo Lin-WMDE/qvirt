@@ -105,8 +105,10 @@ fn parse_into(
     }
     let text = read(path).map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
     for line in text.lines() {
-        let line = line.split('#').next().unwrap_or_default().trim();
-        if line.is_empty() {
+        // As the helper reads it: a line that begins with '#' is a comment, a '#' after a rule is
+        // part of its argument.
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let (command, argument) = line.split_once(char::is_whitespace).map_or((line, ""), |(command, argument)| (command, argument.trim()));
@@ -152,18 +154,20 @@ mod tests {
     #[test]
     fn the_acl_reads_as_the_helper_reads_it() {
         let mut read = |path: &Path| match path.to_str() {
-            Some("/etc/qemu/bridge.conf") => Ok("allow br0  # the LAN\n\n  allow virbr0\ninclude /etc/qemu/user.conf\n".to_owned()),
+            Some("/etc/qemu/bridge.conf") => Ok("  # the LAN\nallow br0\n\n  allow virbr0\ninclude /etc/qemu/user.conf\nallow br2 # no comment\n".to_owned()),
             Some("/etc/qemu/user.conf") => Ok("deny virbr0\nallow\tbr1\n".to_owned()),
             Some("/etc/qemu/loop.conf") => Ok("include /etc/qemu/loop.conf\n".to_owned()),
             Some("/etc/qemu/bad.conf") => Ok("permit br0\n".to_owned()),
             _ => Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
         };
         let rules = parse_acl(Path::new("/etc/qemu/bridge.conf"), &mut read).unwrap();
-        assert_eq!(rules.len(), 4);
+        assert_eq!(rules.len(), 5);
         assert_eq!(rules[3], Rule::Allow("br1".into()));
+        // A '#' after a rule is no comment: the helper allows a bridge named "br2 # no comment".
+        assert_eq!(rules[4], Rule::Allow("br2 # no comment".into()));
         // A deny wins whatever comes first; no rule is no.
         assert!(allowed(&rules, "br0") && allowed(&rules, "br1"));
-        assert!(!allowed(&rules, "virbr0") && !allowed(&rules, "br2"));
+        assert!(!allowed(&rules, "virbr0") && !allowed(&rules, "br2") && !allowed(&rules, "br3"));
         assert!(allowed(&[Rule::AllowAll], "any") && !allowed(&[Rule::AllowAll, Rule::DenyAll], "any"));
         assert!(!allowed(&[Rule::AllowAll, Rule::Deny("br0".into())], "br0"));
 
