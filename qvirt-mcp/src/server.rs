@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use qvirt_lib::network::Mode;
 use qvirt_lib::{CreateOptions, ImportOptions, MachineChanges, MachineInfo, ManagerProxy, State, boot, describe, keymap, template};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -522,7 +523,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Makes a machine of a VirtualBox machine, from its settings file (.vbox), or of an appliance (.ova, or .ovf with its files beside it); it is stopped, start boots it. The file, the disks and the CD images it names must be files in a directory this server takes files from. The disks are copied into qcow2, which can take minutes, and the originals stay as they are; an appliance's sums are checked first, its signature is not. With link a .vbox machine runs on VirtualBox's own disks instead, and QVirt and VirtualBox must never run it both. Its forwards listen on 127.0.0.1, and a card bridged into the host's network comes on NAT. dry_run tells what the import would make and what does not come along (snapshots, a saved state, the UEFI variables, shared folders, ...) and imports nothing. A client that stops waiting does not stop the import: the machine shows in list_machines when it is done.",
+        description = "Makes a machine of a VirtualBox machine, from its settings file (.vbox), or of an appliance (.ova, or .ovf with its files beside it); it is stopped, start boots it. The file, the disks and the CD images it names must be files in a directory this server takes files from. The disks are copied into qcow2, which can take minutes, and the originals stay as they are; an appliance's sums are checked first, its signature is not. With link a .vbox machine runs on VirtualBox's own disks instead, and QVirt and VirtualBox must never run it both. Its forwards listen on 127.0.0.1, and a card bridged into the host's network comes on NAT. With a group, a card on an internal network no machine of the group is on refuses the import. dry_run tells what the import would make and what does not come along (snapshots, a saved state, the UEFI variables, shared folders, ...) and imports nothing. A client that stops waiting does not stop the import: the machine shows in list_machines when it is done.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn import_machine(&self, Parameters(args): Parameters<ImportArgs>) -> Answer {
@@ -530,7 +531,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Changes a machine. A running, paused or saved machine takes name, group, sync_time, agent_shutdown and, of networks, the forwards and the cable of each card; everything else wants it stopped. networks replaces every card: read them from machine_info, change them, send them all back. A new forward listens on 127.0.0.1 only; a tunnel card and a bridged card stay only as they are.",
+        description = "Changes a machine. A running, paused or saved machine takes name, group, sync_time, agent_shutdown and, of networks, the forwards and the cable of each card; everything else wants it stopped. networks replaces every card: read them from machine_info, change them, send them all back. A new forward listens on 127.0.0.1 only; a tunnel card and a bridged card stay only as they are; with a group, an internal card joins only a network a machine of the group is on.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn update_machine(&self, Parameters(args): Parameters<UpdateArgs>) -> Answer {
@@ -598,6 +599,20 @@ impl Server {
             (None, Some(group)) => Err(format!("no machine named {name} in the group '{group}'")),
             (None, None) => Err(format!("no machine named {name}")),
         }
+    }
+
+    /// With `--group`, the names of the internal networks the group's machines are on; `None`
+    /// without it.
+    async fn group_networks(&self) -> Result<Option<Vec<String>>, String> {
+        if self.policy.group.is_none() {
+            return Ok(None);
+        }
+        let mut names = Vec::new();
+        for machine in self.machines().await? {
+            let cards = self.manager.machine_networks(&machine.uuid).await.map_err(call)?;
+            names.extend(cards.into_iter().filter(|card| card.mode == Mode::Internal.as_str()).map(|card| card.internal));
+        }
+        Ok(Some(names))
     }
 
     /// Runs one call of the daemon on the machine `name` names.
@@ -710,6 +725,7 @@ impl Server {
         let plan = self.manager.inspect_import(&settings).await.map_err(call)?;
         let sources = self.policy.host_files(&plan.sources)?;
         let group = self.policy.group_for(args.group.as_deref())?;
+        policy::check_internal(&plan.networks, self.group_networks().await?.as_deref())?;
         let mut import = Import::of(&plan);
         if args.dry_run {
             if let Some(name) = args.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
@@ -768,6 +784,9 @@ impl Server {
                 None => before.clone(),
             };
             policy::check_cards(&before, &cards)?;
+            if args.networks.is_some() {
+                policy::check_internal(&cards, self.group_networks().await?.as_deref())?;
+            }
             if let Some(names) = &args.boot_order {
                 let order = shape::boot_order(names)?;
                 let storage = self.manager.machine_storage(uuid).await.map_err(call)?;

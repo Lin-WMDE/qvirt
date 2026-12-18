@@ -34,7 +34,8 @@ pub struct Card {
     /// `nat`: ports of the host that lead to ports of the guest.
     #[serde(default)]
     pub forwards: Vec<CardForward>,
-    /// `internal`: the network's name; the machines on one name see each other.
+    /// `internal`: the network's name; the machines on one name see each other. With a group,
+    /// only a network a machine of the group is on.
     #[serde(default)]
     pub internal: String,
     /// `tunnel`: the host's UDP port. Tunnels are made in QVirt itself.
