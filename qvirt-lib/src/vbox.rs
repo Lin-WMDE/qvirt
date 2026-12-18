@@ -693,14 +693,9 @@ pub(crate) struct Parts {
 pub(crate) fn assemble(parts: Parts) -> Plan {
     let Parts { name, group, template, memory_mib, cpus, firmware, video, usb, tpm, clock, hyperv, mut disks, mut cds, mut networks, mut notes } = parts;
     let mut note = |code: &str, detail: String| notes.push(ImportNote { code: code.to_owned(), detail });
-    if disks.len() > MAX_DISKS {
-        note(NOTE_TOO_MANY, format!("disks {}", disks.len()));
-        disks.truncate(MAX_DISKS);
-    }
-    if cds.len() > MAX_CDS {
-        note(NOTE_TOO_MANY, format!("cd {}", cds.len()));
-        cds.truncate(MAX_CDS);
-    }
+    let (all_disks, all_cds) = (disks.len(), cds.len());
+    disks.truncate(MAX_DISKS);
+    cds.truncate(MAX_CDS);
     if networks.len() > MAX_CARDS {
         note(NOTE_TOO_MANY, format!("cards {}", networks.len()));
         networks.truncate(MAX_CARDS);
@@ -738,6 +733,21 @@ pub(crate) fn assemble(parts: Parts) -> Plan {
         } else if disk.bus != DiskBus::Virtio && disk.bus != controller {
             disk.bus = controller;
         }
+    }
+    // The controller's places take the disks off virtio and every CD drive: what does not fit
+    // stays behind, the CD drives before the disks.
+    let room = storage::controller_places(&hardware);
+    let mut taken = 0;
+    disks.retain(|disk| {
+        taken += usize::from(disk.bus == controller);
+        disk.bus != controller || taken <= room
+    });
+    cds.truncate(room.saturating_sub(taken.min(room)));
+    if disks.len() < all_disks {
+        note(NOTE_TOO_MANY, format!("disks {all_disks}"));
+    }
+    if cds.len() < all_cds {
+        note(NOTE_TOO_MANY, format!("cd {all_cds}"));
     }
     Plan { name, group, template, memory_mib, cpus: cpus.max(1), hardware, disks, cds, networks, notes }
 }
@@ -910,6 +920,25 @@ mod tests {
         assert!(super::plan("not xml", Path::new("/vms")).is_err());
         let saved = UBUNTU_61.replace("OSType=\"Ubuntu_64\"", "OSType=\"Ubuntu_64\" stateFile=\"x.sav\"");
         assert!(codes(&super::plan(&saved, Path::new("/vms")).unwrap()).contains(&NOTE_SAVED_STATE));
+        // Four more disks on SATA move onto i440FX's IDE, which has four places: one disk and
+        // the CD drive stay behind, as the plan says, and the machine passes the checks.
+        let crowded = UBUNTU_61
+            .replace(
+                "format=\"VDI\" type=\"Normal\"/></HardDisks>",
+                "format=\"VDI\" type=\"Normal\"/><HardDisk uuid=\"{e}\" location=\"e.vdi\" format=\"VDI\"/><HardDisk uuid=\"{f}\" location=\"f.vdi\" format=\"VDI\"/><HardDisk uuid=\"{g}\" location=\"g.vdi\" format=\"VDI\"/><HardDisk uuid=\"{h}\" location=\"h.vdi\" format=\"VDI\"/></HardDisks>",
+            )
+            .replace(
+                "</StorageControllers>",
+                "<StorageController name=\"SATA\" type=\"AHCI\" PortCount=\"4\"><AttachedDevice type=\"HardDisk\" port=\"0\" device=\"0\"><Image uuid=\"{e}\"/></AttachedDevice><AttachedDevice type=\"HardDisk\" port=\"1\" device=\"0\"><Image uuid=\"{f}\"/></AttachedDevice><AttachedDevice type=\"HardDisk\" port=\"2\" device=\"0\"><Image uuid=\"{g}\"/></AttachedDevice><AttachedDevice type=\"HardDisk\" port=\"3\" device=\"0\"><Image uuid=\"{h}\"/></AttachedDevice></StorageController></StorageControllers>",
+            );
+        let plan = super::plan(&crowded, Path::new("/vms/ubuntu")).unwrap();
+        assert_eq!((plan.disks.len(), plan.cds.len()), (4, 0));
+        assert!(plan.disks.iter().all(|disk| disk.bus == DiskBus::Ide));
+        let too_many: Vec<&str> = plan.notes.iter().filter(|note| note.code == super::NOTE_TOO_MANY).map(|note| note.detail.as_str()).collect();
+        assert_eq!(too_many, ["disks 5", "cd 1"]);
+        let disks: Vec<crate::storage::Disk> =
+            plan.disks.iter().map(|disk| crate::storage::Disk { file: disk.path.clone(), format: disk.format, bus: Some(disk.bus), read_only: false, boot: 0 }).collect();
+        assert_eq!(crate::storage::check(&plan.hardware, &disks, &[]), Ok(()));
     }
 
     #[test]

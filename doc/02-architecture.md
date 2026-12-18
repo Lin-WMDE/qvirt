@@ -71,7 +71,10 @@ VirtualBox's difference images (`the machine has snapshots: ... delete the snaps
 VirtualBox and import it again`). The machine's video is VGA and its drivers drive none; a UEFI
 machine's IDE first disk goes on SATA (`ide-to-sata`), as IDE makes an i440FX machine that boots
 BIOS; the other disks go on the controller the machine has, as a change of bus moves them. More
-disks, drives or cards than a machine has stay behind, noted (`too-many`).
+disks, drives or cards than a machine has stay behind, noted (`too-many`), and so do the disks off
+virtio and the drives the controller has no place for (`storage::controller_places`: 6 SATA ports,
+4 IDE places), the drives before the disks: the plan `InspectImport` shows is the machine
+`ImportMachine` makes.
 
 `InspectImport` reads the file (16 MiB at most, an absolute path) and returns the plan
 (`ImportPlan`) with each disk's size and what it takes (`qemu-img info`) and `sources`, every
