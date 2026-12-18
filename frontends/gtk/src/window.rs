@@ -422,6 +422,7 @@ impl App {
         }
         self.close_stopped_windows();
         self.follow_window_icons();
+        self.follow_window_names();
         self.prune_entries();
         // The state may have changed with the list, the drives of a window's machine with an
         // update.

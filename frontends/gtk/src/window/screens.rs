@@ -154,12 +154,23 @@ impl App {
         self.wire_screen(&page.view, Target::Embedded);
 
         // Keys reach the guest before the window sees them: no focus moves, no shortcut fires
-        // while the guest has the keyboard.
+        // while the guest has the keyboard. Else F11 maximizes the main window or brings it
+        // back, as in the WMDE window.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, _, keycode, _| match weak.upgrade() {
-            Some(app) => app.key(keycode, true),
+        keys.connect_key_pressed(move |_, keyval, keycode, _| match weak.upgrade() {
+            Some(app) => match app.key(keycode, true) {
+                glib::Propagation::Proceed if keyval == gdk::Key::F11 => {
+                    if app.window.is_maximized() {
+                        app.window.unmaximize();
+                    } else {
+                        app.window.maximize();
+                    }
+                    glib::Propagation::Stop
+                }
+                propagation => propagation,
+            },
             None => glib::Propagation::Proceed,
         });
         let weak = Rc::downgrade(self);
@@ -694,6 +705,34 @@ impl App {
             if window.window.icon_name().as_deref() != Some(icon.as_str()) {
                 window.window.set_icon_name(Some(&icon));
             }
+        }
+    }
+
+    /// A renamed machine's screens take its new name: a screen window in its title and in the
+    /// desktop entry the task bar shows it by.
+    pub(super) fn follow_window_names(&self) {
+        let named = |uuid: &str| {
+            let model = self.model.borrow();
+            model.machines.iter().find(|machine| machine.uuid == uuid).map(|machine| machine.name.clone())
+        };
+        let renamed: Vec<(gtk::ApplicationWindow, String, String)> = self
+            .windows
+            .borrow_mut()
+            .iter_mut()
+            .filter_map(|window| {
+                let name = named(&window.console.uuid).filter(|name| *name != window.console.name)?;
+                window.console.name.clone_from(&name);
+                Some((window.window.clone(), window.console.uuid.clone(), name))
+            })
+            .collect();
+        for (window, uuid, name) in renamed {
+            window.set_title(Some(&name));
+            self.write_entry(&uuid);
+        }
+        if let Screen::Embedded(console) = &mut *self.screen.borrow_mut()
+            && let Some(name) = named(&console.uuid)
+        {
+            console.name = name;
         }
     }
 

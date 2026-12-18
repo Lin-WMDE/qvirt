@@ -26,7 +26,7 @@ types, the group order, the display client and the key tables.
 | Application id | `fun.wmde.QVirt.Gtk` (`APP_ID` in `frontends/gtk/src/window.rs`): the GTK application's name on the session bus, the Wayland app id, the X11 window class (the program name is set to it) and the desktop entry's name. Not the WMDE window's `fun.wmde.QVirt`: an application holds its id on the bus, and both windows may be installed. A second `qvirt-gtk` brings the open window forward |
 | Icon | `fun.wmde.QVirt` (`ICON`), of the package `qvirt` |
 | Desktop entry | `frontends/gtk/res/fun.wmde.QVirt.Gtk.desktop`, installed to `/usr/share/applications/`. It is no WMDE application: no `WMDE;` in `Keywords` |
-| A screen window | a program of its own on the task bar, as in VirtualBox: the machine's icon. Under X11 the window's own icon (`_NET_WM_ICON`, `gtk::Window::set_icon_name`), the machine's or `computer`; under Wayland the app id `fun.wmde.QVirt.Machine.m<uuid>` (`qvirt_ui::desktop::machine_app_id`, set through `gdk4-wayland` once the window is mapped: GDK gives a toplevel the program's id as it shows it) and a hidden desktop entry by that id in `~/.local/share/applications` with the machine's name and its icon of the system theme, else `computer` (`qvirt_ui::desktop::write`, before the window opens, `Exec=qvirt-gtk`). The entries of machines no longer listed go after every reading of the list (`prune`) |
+| A screen window | a program of its own on the task bar, as in VirtualBox: the machine's icon. Under X11 the window's own icon (`_NET_WM_ICON`, `gtk::Window::set_icon_name`), the machine's or `computer`; under Wayland the app id `fun.wmde.QVirt.Machine.m<uuid>` (`qvirt_ui::desktop::machine_app_id`, set through `gdk4-wayland` once the window is mapped: GDK gives a toplevel the program's id as it shows it) and a hidden desktop entry by that id in `~/.local/share/applications` with the machine's name and its icon of the system theme, else `computer` (`qvirt_ui::desktop::write`, before the window opens, `Exec=qvirt-gtk`). The entries of machines no longer listed go after every reading of the list (`prune`); a renamed machine's window takes the new name in its title and its entry (`follow_window_names`) |
 | Icons | its own, in the program: `frontends/gtk/res/icons`, one SVG per icon name, from the Qogir icon theme as the WMDE desktop carries it (GPL-3.0; source and list in that folder's `README.md`). `build.rs` compiles them into a `GResource` under `/fun/wmde/QVirt/Gtk/icons/scalable/apps` as `qvirt-<name>`, which no theme has (in a directory of hicolor's, as X11's window icon is made only of an icon of a theme), and `icons::name` maps a name the window draws by to that. So the window looks the same on every theme and as the WMDE window, whose theme has those icons; GTK recolours the symbolic ones in the theme's text colour |
 | Strings | `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl` through `qvirt_ui::fl!`; `frontends/gtk/i18n.toml` names those files and the domain `qvirt_ui`, so that the ids are checked when the macro expands here |
 
@@ -82,6 +82,11 @@ moves the bars, the device list, the line under the device's name and the boot o
 (`follow_drivers` does the same for the drivers image, and the cards of a CD drive); the agent's
 answer sets the agent's line of Settings. A page built anew keeps where its scroll was.
 
+An answer goes to what asked for it: Apply's to the form of its machine, a file chosen in Hardware
+to the form it was chosen for, Create's and Import's to their own dialog. A machine is made
+whether its dialog is still open or not; a refusal whose dialog was closed meanwhile is the error
+message.
+
 ## Threads
 
 zbus and the display client need a Tokio runtime, and GTK keeps the main thread. `daemon::RUNTIME`
@@ -124,7 +129,9 @@ compositor through `keyboard-shortcuts-inhibit`, and a compositor without it kee
 shortcuts while every other key still goes to the guest.
 
 A key controller of the main window, in the capture phase, takes every key while the keyboard is
-grabbed and stops it there: no focus moves and no shortcut of the window fires. GDK's hardware key
+grabbed and stops it there: no focus moves and no shortcut of the window fires. Without the grab
+F11 maximizes the main window or brings it back, as libcosmic's `on_fullscreen` does in the WMDE
+window; in a screen window F11 is the guest's. GDK's hardware key
 code is the Linux input code plus 8 under X11 and Wayland alike (`screen::evdev`); the number QEMU
 takes is `keymap::qnum_of_evdev` of it, and a key without a number is dropped with a `debug` line.
 The right Ctrl gives the keyboard back as in the WMDE window, and so do the window losing the

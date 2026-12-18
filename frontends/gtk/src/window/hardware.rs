@@ -231,10 +231,20 @@ impl App {
         self.hardware_page.add.set_popover(Some(&popover));
     }
 
+    /// The Settings and Hardware form is still the machine `uuid`'s: a file chosen for it goes to
+    /// no other.
+    fn form_is(&self, uuid: &str) -> bool {
+        self.model.borrow().settings.as_ref().is_some_and(|settings| settings.uuid == uuid)
+    }
+
     fn add_device(self: &Rc<Self>, device: NewDevice) {
         if device == NewDevice::Image {
+            let Some(uuid) = self.model.borrow().settings.as_ref().map(|settings| settings.uuid.clone()) else { return };
             let app = Rc::clone(self);
             self.choose_file(fl!("choose-image-title"), move |path| {
+                if !app.form_is(&uuid) {
+                    return;
+                }
                 let added = app.model.borrow_mut().settings.as_mut().and_then(|settings| settings.add_image(&path));
                 if let Some(added) = added {
                     app.device.set(added);
@@ -493,10 +503,15 @@ impl App {
             buttons.set_halign(gtk::Align::End);
             let choose = gtk::Button::with_label(&fl!("choose-iso"));
             choose.set_sensitive(iso_free);
+            let uuid = settings.uuid.clone();
             choose.connect_clicked(
                 self.handler(move |app, _: gtk::Button| {
                     let target = Rc::clone(app);
+                    let uuid = uuid.clone();
                     app.choose_file(fl!("choose-iso-title"), move |path| {
+                        if !target.form_is(&uuid) {
+                            return;
+                        }
                         target.device_edit(|settings| settings.edit_cd(index, CdEdit::Iso(Some(path))), true);
                     });
                 })

@@ -335,6 +335,9 @@ impl App {
                 }
                 Err(error) => {
                     if !asking {
+                        // Its dialog is gone: the refusal is told all the same (an outdated
+                        // daemon as the restart's message).
+                        app.show_error(error);
                         return;
                     }
                     if let Some(open) = app.form.borrow_mut().as_mut() {
