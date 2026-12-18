@@ -1157,12 +1157,13 @@ impl App {
                     }
                     // Opened for a machine no longer shown: dropping it closes the connection.
                     Ok(_) => {}
-                    Err(error) => {
-                        if wanted {
-                            self.screen = Screen::Closed;
-                        }
+                    // A screen nobody waits for any more - the machine stopped at once, another
+                    // was selected - goes to the journal alone.
+                    Err(error) if wanted => {
+                        self.screen = Screen::Closed;
                         self.show_error(error);
                     }
+                    Err(error) => tracing::warn!("the screen of {uuid}, no longer awaited, did not open: {error}"),
                 }
             }
 
@@ -1575,6 +1576,8 @@ impl App {
                 }
             }
             Message::Tick => {
+                // The application's own zoom, not the output's scale: the guest gets the
+                // desktop's logical pixels (`guest_size`).
                 let scale = self.core.scale_factor();
                 for console in self.windows.values_mut() {
                     console.refresh();

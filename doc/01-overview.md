@@ -1087,9 +1087,12 @@ With "Підгонка розміру екрана" on - the machine's `fit_scre
 window reads with the details and the check writes back (`UpdateMachine`), so every window and
 the next opening keep it - the guest's
 screen follows the window, as VirtualBox's "Auto-resize Guest Display": the frame's area, as
-`frame` lays it out (`Console::area`), goes through `guest_size` - physical pixels at the
-window's scale, the width down to a multiple of 8, at least 640x480, millimetres of 96 logical
-pixels to the inch - and once it has held for `FIT_SETTLE` (500 ms) on the window's ticks,
+`frame` lays it out (`Console::area`), goes through `guest_size` - the desktop's logical pixels,
+not the output's physical ones (the WMDE window multiplies by the application's own zoom,
+`core.scale_factor()`, 1 unless `COSMIC_SCALE` says otherwise; the GTK window takes its widget's
+size as it is): a guest runs at 100 % and on a HiDPI output would otherwise get a screen too fine
+to read; the width down to a multiple of 8, at least 640x480, millimetres of 96 logical pixels to
+the inch - and once it has held for `FIT_SETTLE` (500 ms) on the window's ticks,
 `Console::fit` sends it as `Input::ScreenSize`; the same size is not sent twice. Turning it on
 sends the area as it is. A Linux guest with `virtio_gpu` takes the size; Windows takes it with
 `viogpudo` from virtio-win; a guest without the driver, the standard VGA and a board keep their
