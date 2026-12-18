@@ -188,7 +188,7 @@ pub struct NetworkFields {
 }
 
 impl NetworkFields {
-    fn of(info: &NetworkInfo) -> Self {
+    pub(crate) fn of(info: &NetworkInfo) -> Self {
         Self {
             mode: Mode::parse(&info.mode).unwrap_or_default(),
             nic: Nic::parse(&info.nic).unwrap_or_default(),

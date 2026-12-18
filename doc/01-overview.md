@@ -866,7 +866,9 @@ with the path. `group-connection` "Підключення": `field-network-mode`
 `network-nat` "NAT", `network-bridge` "Мережевий міст", `network-internal` "Внутрішня мережа",
 `network-tunnel` "UDP-тунель" (an edit names the mode by its place in `Mode::ALL`, where the bridge
 came last); further by mode: NAT - `field-nat-net` "Мережа NAT" (hint `10.0.2.0/24`); bridge -
-`field-bridge` "Міст", a dropdown of `qvirt_ui::bridges::choice` with `bridge-wifi-hint` "Лише
+`field-bridge` "Міст", a dropdown of `qvirt_ui::bridges::choice` (the bridges `Bridges::usable`
+gives: those the ACL file allows, or every one when this user cannot read the file, which is left
+to the helper as `Start` leaves it) with `bridge-wifi-hint` "Лише
 дротова мережа: через Wi-Fi міст не працює" under its title, then the problem as a caption -
 `bridge-helper-missing`, `bridge-helper-not-root`, `bridge-none`, `bridge-gone`,
 `bridge-not-allowed`, `bridge-wireless` - and, when there is nothing to join, the link

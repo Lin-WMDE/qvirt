@@ -65,9 +65,10 @@ pub struct Bridges {
 }
 
 impl Bridges {
-    /// The bridges a card may join: there and allowed.
+    /// The bridges a card may join: there and allowed, or all there are when the ACL file could
+    /// not be read, which is left to the helper, as `Start` leaves it.
     pub fn usable(&self) -> impl Iterator<Item = &BridgeInfo> {
-        self.bridges.iter().filter(|bridge| bridge.allowed)
+        self.bridges.iter().filter(|bridge| bridge.allowed || !self.acl_read)
     }
 }
 
