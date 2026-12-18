@@ -2237,10 +2237,16 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
         if !path.is_absolute() || !path.is_file() {
             return Err(failed(format!("{} is not a file", path.display())));
         }
+        // Any file in another machine's directory is that machine's, a disk it left out too:
+        // deleting that machine deletes its directory.
+        let real = path.canonicalize().map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
         for other in dirs.load_all().iter().filter(|other| other.uuid != machine.uuid) {
             let other_dir = dirs.machine(&other.uuid);
             if other.disks.iter().any(|disk| disk.path(&other_dir) == path) {
                 return Err(failed(format!("{} is a disk of {}", path.display(), other.name)));
+            }
+            if other_dir.canonicalize().is_ok_and(|other_dir| real.starts_with(other_dir)) {
+                return Err(failed(format!("{} lies in the directory of {}, which goes with that machine", path.display(), other.name)));
             }
         }
         // A guest could write an installation image given as a disk; it goes into a CD drive.
@@ -2886,6 +2892,54 @@ mod tests {
         assert_eq!(super::progress_of("(0.00/100%)"), Some(0.0));
         assert_eq!(super::progress_of(""), None);
         assert_eq!(super::progress_of("qemu-img: error"), None);
+    }
+
+    #[tokio::test]
+    async fn a_file_in_another_machine_s_directory_is_that_machine_s() {
+        use crate::machine::{Dirs, Machine};
+        let root = std::env::temp_dir().join(format!("qvirt-foreign-{}", std::process::id()));
+        let dirs = Dirs { machines: root.join("machines"), runtime: root.join("run"), drivers: root.join("drivers") };
+        let machine = |name: &str, uuid: &str| Machine {
+            name: name.into(),
+            group: String::new(),
+            uuid: uuid.into(),
+            arch: "x86_64".into(),
+            machine_type: "pc-q35-11.1".into(),
+            cpus: 1,
+            memory_mib: 512,
+            os: String::new(),
+            icon: String::new(),
+            disks: vec![qvirt_lib::storage::Disk::first()],
+            cds: Vec::new(),
+            hardware: qvirt_lib::hardware::Hardware::default(),
+            agent: qvirt_lib::agent::AgentUse::default(),
+            screen: crate::machine::ScreenUse::default(),
+            networks: Vec::new(),
+            firmware: None,
+        };
+        let (a, b) = (machine("a", "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"), machine("b", "1f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"));
+        for machine in [&a, &b] {
+            std::fs::create_dir_all(dirs.machine(&machine.uuid)).unwrap();
+            dirs.save(machine).unwrap();
+        }
+        // A disk `a` left out, and the same file by a way round through `b`'s directory.
+        std::fs::write(dirs.machine(&a.uuid).join("disk-2.qcow2"), b"").unwrap();
+        let roundabout = dirs.machine(&b.uuid).join("..").join(&a.uuid).join("disk-2.qcow2");
+        for file in [dirs.machine(&a.uuid).join("disk-2.qcow2"), roundabout] {
+            let info = qvirt_lib::storage::DiskInfo {
+                file: file.to_string_lossy().into_owned(),
+                format: "qcow2".into(),
+                bus: "virtio".into(),
+                read_only: false,
+                size: 0,
+                used: 0,
+                own: false,
+                boot: 0,
+            };
+            let refused = super::plan_disks(&dirs, &b, &[info]).await.err().map(|error| error.to_string());
+            assert!(refused.as_deref().is_some_and(|error| error.ends_with("lies in the directory of a, which goes with that machine")), "{refused:?}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -714,7 +714,9 @@ by the next `Start`.
 (`not_running_unheld`, like `DiscardState`). It deletes the directory `~/.qvirt/machines/<uuid>/`
 whole, together with its own disks, and after it, if it exists, `$XDG_RUNTIME_DIR/qvirt/<uuid>/`
 with the leftover socket, and sends `MachinesChanged`. Images given to the machine lie outside the
-directory and stay.
+directory and stay: `UpdateMachine` gives no machine a file from another machine's directory, a
+disk that machine left out too, by its real path (`... lies in the directory of <name>, which goes
+with that machine`).
 `CreateMachine` holds the lock `Shared::creating` from the name check to the end: two creations
 with one name do not both pass.
 Methods that read a machine from disk (`MachineDetails`, `MachineStorage`, `UpdateMachine`,
