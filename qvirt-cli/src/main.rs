@@ -884,10 +884,10 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             other => return Err(format!("unknown option '{other}'")),
         }
     }
-    // The bus of a disk named by number, or of the first when the disks change anyway: it goes
-    // with the disks; alone it is the machine's.
+    // The bus of a disk named by number, or of the first when the disks change anyway - a boot
+    // order sends them too: it goes with the disks; alone it is the machine's.
     if let Some(bus) = changes.disk_bus.take() {
-        if drives.touches_disks() {
+        if drives.touches_disks() || boot.is_some() {
             drives.bus = Some(bus);
         } else {
             changes.disk_bus = Some(bus);
@@ -1328,8 +1328,15 @@ async fn exec(manager: &ManagerProxy<'_>, uuid: &str, program: &str, args: &[Str
     if status.stdout_truncated || status.stderr_truncated {
         eprintln!("qvirt: the guest agent kept only the beginning of the output");
     }
-    let code = if status.signal > 0 { 128 + status.signal } else { status.exit_code };
-    Ok(ExitCode::from(u8::try_from(code & 0xff).unwrap_or(1)))
+    Ok(ExitCode::from(exit_code(status.exit_code, status.signal)))
+}
+
+/// The exit code of a program the guest ran: its own, or 128 and the signal that ended it. One
+/// that does not fit a byte - Windows gives any 32-bit code, and its crashes as a negative
+/// signal - is 1: it must not read as success.
+fn exit_code(code: i64, signal: i64) -> u8 {
+    let code = if signal == 0 { code } else { 128 + signal };
+    if code == 0 { 0 } else { u8::try_from(code).ok().filter(|code| *code != 0).unwrap_or(1) }
 }
 
 async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> {
@@ -1485,7 +1492,20 @@ mod tests {
             panic!("set did not parse");
         };
         assert_eq!((changes.disk_bus.as_deref(), *drives), (Some("ide"), DriveEdits::default()));
+        // A boot order sends the disks, and the first disk's bus with them, which the daemon
+        // takes for the machine's.
+        let Ok(Command::Set { changes, drives, .. }) = parse(words("set xp --disk-bus ide --boot cd1,disk1")) else {
+            panic!("set did not parse");
+        };
+        assert_eq!((changes.disk_bus, drives.bus.as_deref()), (None, Some("ide")));
         assert!(parse(words("set alpine --remove-cd 0")).is_err());
+    }
+
+    #[test]
+    fn a_guest_s_program_ends_with_its_code() {
+        assert_eq!([super::exit_code(0, 0), super::exit_code(3, 0), super::exit_code(255, 0), super::exit_code(0, 9)], [0, 3, 255, 137]);
+        // Codes that do not fit a byte, and Windows' crashes, are no success.
+        assert_eq!([super::exit_code(256, 0), super::exit_code(512, 0), super::exit_code(-1, 0), super::exit_code(0, -1_073_741_819)], [1, 1, 1, 1]);
     }
 
     #[test]

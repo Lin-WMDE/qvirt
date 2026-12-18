@@ -196,8 +196,9 @@ pub enum Message {
     /// Opens or closes the Add menu of the Hardware section.
     DeviceMenu(bool),
     AddDevice(settings::NewDevice),
-    /// The image chosen for a disk to add; `None` when nothing was chosen.
-    ImageChosen(Option<PathBuf>),
+    /// The image chosen for a disk to add to the form of the machine with this uuid; `None` when
+    /// nothing was chosen.
+    ImageChosen(String, Option<PathBuf>),
     /// The chosen device goes, if it may.
     RemoveDevice,
     SettingsMemory(String),
@@ -210,8 +211,9 @@ pub enum Message {
     SettingsBoot(settings::BootEdit),
     /// Opens the file chooser for the image of the CD drive of this position.
     SettingsChooseIso(usize),
-    /// The image chosen for the CD drive of this position; `None` when nothing was chosen.
-    SettingsIso(usize, Option<PathBuf>),
+    /// The image chosen for the CD drive of this position in the form of the machine with this
+    /// uuid; `None` when nothing was chosen.
+    SettingsIso(String, usize, Option<PathBuf>),
     SettingsHardware(fields::HardwareField),
     /// "Звіряти час після відновлення" switched.
     SettingsSyncTime(bool),
@@ -221,7 +223,8 @@ pub enum Message {
     SettingsNetwork(usize, settings::NetworkEdit),
     SettingsReset,
     SettingsApply,
-    SettingsApplied(Result<(), String>),
+    /// The answer to the changes of the machine with this uuid.
+    SettingsApplied(String, Result<(), String>),
     FormChooseIso,
     FormIso(Option<PathBuf>),
     /// The Overview's button: an image for the selected machine's CD drive of this position,
@@ -233,7 +236,8 @@ pub enum Message {
     /// The Overview's button: the selected machine's CD drive of this position is emptied at once.
     EjectIso(usize),
     FormSubmit,
-    Created(Result<String, String>),
+    /// The answer to the New window with this id.
+    Created(window::Id, Result<String, String>),
 
     Tick,
     Key(window::Id, key::Physical, bool),
@@ -333,7 +337,7 @@ impl App {
             .any(|machine| machine.uuid == uuid && machine.state().is_some_and(State::alive))
     }
 
-    fn call<F, Fut, T>(&self, call: F, done: fn(Result<T, String>) -> Message) -> Task<Message>
+    fn call<F, Fut, T>(&self, call: F, done: impl FnOnce(Result<T, String>) -> Message + Send + 'static) -> Task<Message>
     where
         F: FnOnce(ManagerProxy<'static>) -> Fut + Send + 'static,
         Fut: Future<Output = zbus::Result<T>> + Send + 'static,
@@ -522,6 +526,21 @@ impl App {
             let log = manager.log(&uuid, LOG_LINES).await.map_err(|error| describe(&error));
             Message::Log(uuid, log)
         })
+    }
+
+    /// A dialog is up over the main window (`view_dialog`).
+    fn dialog_open(&self) -> bool {
+        self.outdated.is_some() || self.error.is_some() || self.confirm_delete.is_some()
+    }
+
+    /// A screen window has the focus: Escape and F11 are the guest's there.
+    fn console_focused(&self) -> bool {
+        self.core.focused_window().is_some_and(|id| self.windows.contains_key(&id))
+    }
+
+    /// The Settings and Hardware form, if it is the machine `uuid`'s.
+    fn settings_of(&mut self, uuid: &str) -> Option<&mut SettingsForm> {
+        self.settings.as_mut().filter(|settings| settings.uuid == uuid)
     }
 
     /// Makes `uuid` the selected machine and loads what its sections show.
@@ -862,6 +881,38 @@ impl App {
         Task::batch([open.map(|_| cosmic::action::none()), self.load_window_storage()])
     }
 
+    /// A renamed machine's screens take its new name: a screen window in its title and in the
+    /// desktop entry the panel shows it by.
+    fn sync_window_names(&mut self) -> Task<Message> {
+        let renamed: Vec<(window::Id, qvirt_lib::MachineInfo)> = self
+            .windows
+            .iter()
+            .filter_map(|(id, console)| {
+                let machine = self.machines.iter().find(|machine| machine.uuid == console.uuid)?;
+                (machine.name != console.name).then(|| (*id, machine.clone()))
+            })
+            .collect();
+        let mut titles = Vec::new();
+        for (id, machine) in renamed {
+            if let Some(console) = self.windows.get_mut(&id) {
+                console.name.clone_from(&machine.name);
+            }
+            if let Some(dir) = qvirt_ui::desktop::applications_dir() {
+                let icon = names::machine_icon_name(view::machine_icon(&machine));
+                if let Err(error) = qvirt_ui::desktop::write(&dir, &machine.uuid, &machine.name, icon, EXEC) {
+                    tracing::warn!("the screen window's desktop entry not written: {error}");
+                }
+            }
+            titles.push(self.set_window_title(machine.name, id));
+        }
+        if let Screen::Embedded(console) = &mut self.screen
+            && let Some(machine) = self.machines.iter().find(|machine| machine.uuid == console.uuid)
+        {
+            console.name.clone_from(&machine.name);
+        }
+        Task::batch(titles)
+    }
+
     /// Closes the screen windows of machines that no longer run.
     fn close_stopped_windows(&self) -> Task<Message> {
         let gone: Vec<window::Id> = self
@@ -943,7 +994,8 @@ impl App {
                 };
                 // The state in the title may have changed with the list, the drives of a screen
                 // window's machine with an update.
-                return Task::batch([task, self.close_stopped_windows(), self.sync_title(), self.load_window_storage()]);
+                let names = self.sync_window_names();
+                return Task::batch([task, self.close_stopped_windows(), self.sync_title(), names, self.load_window_storage()]);
             }
             Message::Listed(Err(error)) => {
                 self.error_after_list = None;
@@ -1188,6 +1240,10 @@ impl App {
                     } else {
                         form.stop(Some(error));
                     }
+                } else {
+                    // The dialog was closed while the import went on: the refusal is told all
+                    // the same.
+                    self.show_error(error);
                 }
             }
             Message::Bridges(Ok(bridges)) => self.bridges = Some(bridges),
@@ -1302,10 +1358,12 @@ impl App {
                 }
             }
             Message::AddDevice(settings::NewDevice::Image) => {
+                // The image goes to the form it is chosen for, while that form is still open.
                 if let Some(settings) = self.settings.as_mut() {
                     settings.device_menu = false;
+                    let uuid = settings.uuid.clone();
+                    return choose_image(move |path| Message::ImageChosen(uuid, path));
                 }
-                return choose_image(Message::ImageChosen);
             }
             Message::AddDevice(device) => {
                 if let Some(settings) = self.settings.as_mut() {
@@ -1315,8 +1373,8 @@ impl App {
                     }
                 }
             }
-            Message::ImageChosen(Some(path)) => {
-                if let Some(added) = self.settings.as_mut().and_then(|settings| settings.add_image(&path)) {
+            Message::ImageChosen(uuid, Some(path)) => {
+                if let Some(added) = self.settings_of(&uuid).and_then(|settings| settings.add_image(&path)) {
                     self.device = added;
                 }
             }
@@ -1358,9 +1416,13 @@ impl App {
                     settings.edit_boot(edit);
                 }
             }
-            Message::SettingsChooseIso(index) => return choose_iso(move |iso| Message::SettingsIso(index, iso)),
-            Message::SettingsIso(index, Some(iso)) => {
-                if let Some(settings) = self.settings.as_mut() {
+            Message::SettingsChooseIso(index) => {
+                if let Some(uuid) = self.settings.as_ref().map(|settings| settings.uuid.clone()) {
+                    return choose_iso(move |iso| Message::SettingsIso(uuid, index, iso));
+                }
+            }
+            Message::SettingsIso(uuid, index, Some(iso)) => {
+                if let Some(settings) = self.settings_of(&uuid) {
                     settings.edit_cd(index, settings::CdEdit::Iso(Some(iso)));
                 }
             }
@@ -1402,19 +1464,23 @@ impl App {
                 }
                 settings.busy = true;
                 let uuid = settings.uuid.clone();
+                let answered = uuid.clone();
                 return self.call(
                     move |manager| async move { manager.update_machine(&uuid, changes).await },
-                    Message::SettingsApplied,
+                    move |result| Message::SettingsApplied(answered, result),
                 );
             }
-            Message::SettingsApplied(Ok(())) => {
+            // The answer is the form's of that machine alone: another may be open by now.
+            Message::SettingsApplied(uuid, Ok(())) => {
                 // Applied: the fields start over from the machine as it is now.
-                self.settings = None;
-                return self.load_details();
+                if self.settings_of(&uuid).is_some() {
+                    self.settings = None;
+                    return self.load_details();
+                }
             }
-            Message::SettingsApplied(Err(error)) => {
+            Message::SettingsApplied(uuid, Err(error)) => {
                 // Refused: the fields stay as typed, to be put right.
-                if let Some(settings) = self.settings.as_mut() {
+                if let Some(settings) = self.settings_of(&uuid) {
                     settings.busy = false;
                 }
                 self.show_error(error);
@@ -1445,9 +1511,9 @@ impl App {
             Message::MenuRoot
             | Message::WindowIsoChosen(_, _, None)
             | Message::FormIso(None)
-            | Message::SettingsIso(_, None)
+            | Message::SettingsIso(_, _, None)
             | Message::IsoChosen(_, _, None)
-            | Message::ImageChosen(None)
+            | Message::ImageChosen(_, None)
             | Message::ImportChosen(None) => {}
             Message::FormSubmit => {
                 let Some(form) = self.form.as_mut() else {
@@ -1458,31 +1524,39 @@ impl App {
                 };
                 form.busy = true;
                 form.error = None;
+                let window = form.window;
                 return self.call(
                     move |manager| async move {
                         manager
                             .create_machine(&request.name, &request.os, request.options)
                             .await
                     },
-                    Message::Created,
+                    move |result| Message::Created(window, result),
                 );
             }
-            Message::Created(Ok(uuid)) => {
-                let close = self
-                    .form
-                    .take()
-                    .map_or_else(Task::none, |form| window::close(form.window));
-                self.select_after_list = Some(uuid);
-                return Task::batch([close, self.list()]);
+            // The answer is the New window's that asked, which may be closed, or another by now:
+            // the machine is made whether its window is still open or not.
+            Message::Created(id, Ok(uuid)) => {
+                if self.form.as_ref().is_some_and(|form| form.window == id) {
+                    self.form = None;
+                    self.select_after_list = Some(uuid);
+                    return Task::batch([window::close(id), self.list()]);
+                }
+                return self.list();
             }
-            Message::Created(Err(error)) => {
-                if let Some(form) = self.form.as_mut() {
-                    form.busy = false;
-                    if error == qvirt_lib::OUTDATED {
-                        self.outdated = Some(Outdated::side());
-                    } else {
-                        form.error = Some(error);
+            Message::Created(id, Err(error)) => {
+                if error == qvirt_lib::OUTDATED {
+                    self.outdated = Some(Outdated::side());
+                }
+                match self.form.as_mut().filter(|form| form.window == id) {
+                    Some(form) => {
+                        form.busy = false;
+                        if error != qvirt_lib::OUTDATED {
+                            form.error = Some(error);
+                        }
                     }
+                    // Its window is gone: the refusal is told all the same.
+                    None => self.show_error(error),
                 }
             }
 
@@ -1527,6 +1601,11 @@ impl App {
                 }
             }
             Message::Button(id, button, pressed) => {
+                // The main window under a dialog takes no click: the dialog's layer has it, and the
+                // screen hears no pointer leave meanwhile. A release goes, for a press before it.
+                if pressed && Some(id) == self.core.main_window_id() && self.dialog_open() {
+                    return Task::none();
+                }
                 if let Some(console) = self.console_mut(id) {
                     console.button(button, pressed);
                 }
@@ -1685,6 +1764,31 @@ impl cosmic::Application for App {
 
     fn dialog(&self) -> Option<Element<'_, Self::Message>> {
         self.view_dialog()
+    }
+
+    /// Escape, and closing a dialog's window, answer the dialog as its Cancel does. In a
+    /// console window Escape is the guest's key, and the dialog of an outdated build has no
+    /// answer but restarting.
+    fn on_escape(&mut self) -> Task<Self::Message> {
+        if self.console_focused() || self.outdated.is_some() {
+            return Task::none();
+        }
+        if self.error.is_some() {
+            return self.handle(Message::DismissError);
+        }
+        if self.confirm_delete.is_some() {
+            return self.handle(Message::DeleteCancelled);
+        }
+        Task::none()
+    }
+
+    /// F11 maximizes the main window or brings it back, but in a screen window, where the key is
+    /// the guest's.
+    fn on_fullscreen(&mut self) -> Task<Self::Message> {
+        if self.console_focused() {
+            return Task::none();
+        }
+        self.core.toggle_maximize(None)
     }
 
     fn update(&mut self, message: Self::Message) -> Task<Self::Message> {

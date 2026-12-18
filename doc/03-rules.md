@@ -28,8 +28,8 @@
   neither start, save, change nor delete a machine.
 - **A machine runs while the daemon holds its QMP.** A dropped connection is a shutdown of the
   machine and `StateChanged` with `stopped`.
-- **One request that changes a machine at a time.** `Start`, `SaveState`, `Resume`, `UpdateMachine`,
-  `DiscardState` and `DeleteMachine` hold the machine lock (`Shared::hold`); a second such call to
+- **One request that changes a machine at a time.** `Start`, `SaveState`, `Resume`, `Reset`,
+  `UpdateMachine`, `DiscardState` and `DeleteMachine` hold the machine lock (`Shared::hold`); a second such call to
   the same machine gets a refusal and does not wait. A new method that starts, saves, changes or
   deletes a machine takes this lock.
 - **An active QEMU unit is neither started a second time nor left without an owner.** `Start` takes
@@ -92,7 +92,8 @@
 - **The machine type is written with a version.** `CreateMachine` expands the chipset alias (`q35`,
   with an `ide` disk `pc`) through `qemu::resolve_alias`, and only the type with a version reaches
   `machine.toml` and the command line. An alias without a version is not written: with it a new QEMU
-  changes the guest hardware.
+  changes the guest hardware. A board's type (`raspi3b`, `raspi4b`) is the exception: QEMU gives
+  it no versions.
 - **A key in `CreateOptions` and in `MachineChanges` that the daemon does not know is rejected.** A
   missing key in `CreateOptions` is taken from the template, in `MachineChanges` it keeps the value
   of the machine; a hardware value that is not in the list is a refusal, not a default.
@@ -110,7 +111,7 @@
 - **A uuid from a call becomes a path only after it is parsed as a UUID** (`Manager::load`).
 - **`machine.toml` is written only by `Dirs::save`:** whole, as a new file next to the old one and
   renamed over it. A failed write leaves the previous file. The write happens under the lock
-  `Shared::creating` (`CreateMachine`, `UpdateMachine`, `SetGroup`).
+  `Shared::creating` (`CreateMachine`, `ImportMachine`, `UpdateMachine`, `SetGroup`).
 - **`~/.qvirt` is readable only by its owner** (mode 0700, `Dirs::prepare`): it holds the disks, the
   memory and the recorded traffic of the guests.
 - **Text written by a guest or an image is shown without control characters.** The host name from
@@ -228,6 +229,8 @@
   (`src/wmde_graph.rs` of libcosmic WMDE), the same one as in the system monitor applet and the task
   manager. QVirt has no graph widget of its own; what is missing is added to the shared module.
 - **Every window opens with `APP_ID`** (`WindowPreset::settings(APP_ID)`): without it the window is
-  not grouped with the main one and does not find the desktop entry and the icon.
+  not grouped with the main one and does not find the desktop entry and the icon. The one exception
+  is the screen window, a program of its machine's own on the panel: it opens with
+  `qvirt_ui::desktop::machine_app_id` and the desktop entry written for it.
 - **The title of a secondary window is set immediately on opening** (`set_window_title` after
   `window::open`): the compositor reads it once, when the window opens.

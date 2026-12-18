@@ -27,7 +27,7 @@ equals the version in the root `Cargo.toml`.
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
-| `install-qvirt` | `qvirtd`, `qvirt`, the activation file, the unit |
+| `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, the application icon |
 | `install-ice` | `wmde-qvirt`, the desktop entry |
 | `install-gtk` | `qvirt-gtk`, its desktop entry |
 | `clean` | `cargo clean` in every workspace |
@@ -48,7 +48,7 @@ file has one package.
 
 | Package | Dependencies |
 |---|---|
-| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
+| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl`, `xz`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
 | `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `wayland`; optional `wmde-icons-base` |
 | `qvirt-gtk` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `glib2`, `gtk4` |
 
@@ -73,7 +73,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
 lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
-window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
+window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `frontends/gtk/src/icons.rs`).
 
 | Test | Where | What it holds |
 |---|---|---|
@@ -110,7 +110,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
 | `the_disk_bus_decides_the_chipset` | `qvirt-lib/src/hardware.rs` | a disk on `ide` gives i440FX, anything else q35; UEFI with `ide` gives `Conflict::UefiWithIde`, BIOS with `ide` gives no conflict |
 | `a_virtualbox_7_1_windows_machine` | `qvirt-lib/src/vbox.rs` | a Windows 10 machine of VirtualBox 7.1 (`Platform`): name, first group, template, 8192 MiB and 4 processors, UEFI, TPM, local time, Hyper-V by default, USB 3; the NVMe disk first and on SATA, the VDI after it relative to the settings file; an ISO not there an empty drive; four cards: NAT with a TCP forward on every address and a UDP one on 127.0.0.1 and the address `08:00:27:a1:b2:c3`, an internal network `my-lab` on virtio, a bridged one on NAT, one attached to nothing with its cable out; the notes; `sources`; `info` |
 | `a_virtualbox_6_1_ubuntu_machine` | `qvirt-lib/src/vbox.rs` | an Ubuntu machine of 6.1 (everything in `Hardware`): BIOS, IDE, UTC, `pcnet`, no Hyper-V, an empty drive and no notes |
-| `what_cannot_come_is_refused_or_noted` | `qvirt-lib/src/vbox.rs` | UEFI with IDE goes on SATA, noted; a difference image (snapshots), an iSCSI disk, an ARM machine, no machine and no XML are refused; a saved state is noted |
+| `what_cannot_come_is_refused_or_noted` | `qvirt-lib/src/vbox.rs` | UEFI with IDE goes on SATA, noted; a difference image (snapshots), an iSCSI disk, an ARM machine, no machine and no XML are refused; a saved state is noted; four more SATA disks of a BIOS machine move onto IDE's four places, one disk and the drive stay behind, noted `disks 5` and `cd 1`, and the rest passes `storage::check` |
 | `guest_types_name_templates` | `qvirt-lib/src/vbox.rs` | `template_of` for Windows 11, 10 32-bit, 7, XP, Server 2019, Debian 12, Ubuntu 22 LTS, Fedora, openSUSE Leap, Arch, a generic Linux and FreeBSD |
 | `import_takes_a_settings_file_and_its_options` | `qvirt-cli/src/main.rs` | `qvirt import FILE --link --name --group --dry-run`; without a file and with an unknown option a usage error; `--link` with an `.ova` refused, an `.OVF` taken |
 | `an_archive_s_files_are_found_where_they_are` | `qvirt-lib/src/ova.rs` | a tar of ustar, a GNU long name, a pax path and a directory: three files at their offsets and sizes; a base-256 size; no tar, a file past the end and a damaged header refused |
@@ -168,16 +168,18 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
 | `an_image_that_reads_another_file_is_refused` | `qvirtd/src/manager.rs` | `image_of`: a plain qcow2 passes; a backing file and a data file are rejected with the path in the text; for VMDK the part files are returned; a format not from `storage::Format` is rejected |
 | `keys_are_checked_before_any_goes` | `qvirtd/src/manager.rs` | `key_numbers`: `Ctrl+Alt+Delete` and `a` give their numbers; an unknown key, an empty chord and 4097 chords are errors; `chord_time` of three keys is 80 ms |
 | `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
+| `a_dollar_reaches_the_program_as_it_is` | `qvirtd/src/unit.rs` | `exec_argv` doubles every `$` of the argv given to systemd, in a name, a path and before `{` |
+| `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine` |
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
-| `the_acl_reads_as_the_helper_reads_it` | `qvirt-lib/src/bridge.rs` | comments, blanks and tabs; an include's rules after the file's; a deny wins over an allow in any order, no rule is no, `allow all` and `deny all`; an include loop, an unknown line and an unreadable file are errors; bridge names |
-| `a_card_is_offered_the_bridges_qemu_may_join` | `qvirt-ui/src/bridges.rs` | the allowed bridges, the card's own when not among them with why; a Wi-Fi bridge, a bridge gone, no bridge and no helper give a problem, the last two the help; before the daemon answers the card's own alone |
+| `the_acl_reads_as_the_helper_reads_it` | `qvirt-lib/src/bridge.rs` | comment lines, blanks and tabs; a `#` after a rule is part of its argument; an include's rules after the file's; a deny wins over an allow in any order, no rule is no, `allow all` and `deny all`; an include loop, an unknown line and an unreadable file are errors; bridge names |
+| `a_card_is_offered_the_bridges_qemu_may_join` | `qvirt-ui/src/bridges.rs` | the allowed bridges, the card's own when not among them with why; a Wi-Fi bridge, a bridge gone, no bridge and no helper give a problem, the last two the help; an ACL file that cannot be read offers every bridge with no problem, and a card made bridged takes the first; before the daemon answers the card's own alone |
 | `qemu_img_s_progress_reads_as_a_fraction` | `qvirtd/src/manager.rs` | `progress_of`: `(12.50/100%)` with or without spaces is 0.125, 0 and 100 too; an empty line and an error line are none |
 | `a_card_on_the_machine_model_follows_it_when_it_changes` | `qvirtd/src/manager.rs` | `follow_machine_model`: a card with the old or the new machine model loses its own model, a card with its own model keeps it |
 | `the_agent_switches_go_alone` | `qvirt-ui/src/settings.rs` | either agent switch changed alone gives `MachineChanges` with only `agent_shutdown` or `sync_time`; `reset` leaves the form clean |
 | `a_board_has_its_own_devices` | `qvirt-ui/src/settings.rs` | the form of a `raspi4b` machine has the board, its first disk the bus `sd` alone, an Add menu of a network card only, no video and USB devices, and no changes untouched |
 | `an_arm_machine_keeps_its_disks_on_virtio` | `qvirt-ui/src/settings.rs` | the form of an `aarch64` machine offers only VirtIO for the first disk and makes no changes untouched; VGA gives `Invalid::Conflict(NotOnArm)`, the Add menu has no TPM; an x86 machine's first disk takes every bus |
 | `only_what_differs_is_sent` | `qvirt-ui/src/settings.rs` | a form without edits gives an empty `MachineChanges`; edits of the name (trimmed), group, icon, memory and image go alone, the image as `cds` with all CD drives; `reset` returns the form |
-| `a_disk_does_not_shrink_and_uefi_needs_no_ide` | `qvirt-ui/src/settings.rs` | a disk smaller than the current one gives `Invalid::Shrink`, a larger one gives `disks` with the new size in bytes; IDE on the first disk with UEFI gives `Invalid::Conflict`; a non-number gives `Invalid::Number` |
+| `a_disk_does_not_shrink_and_uefi_needs_no_ide` | `qvirt-ui/src/settings.rs` | a disk smaller than the current one gives `Invalid::Shrink`, a larger one gives `disks` with the new size in bytes; IDE on the first disk with UEFI gives `Invalid::Conflict`; a non-number gives `Invalid::Number`, and so do GiB that overflow bytes, which the Hardware list shows as typed |
 | `disks_and_drives_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | `addable` - disk, image, CD drive, card, TPM; a new disk goes without a file, with 16 GiB on the machine's bus, a given image with a path, without a size, read-only; a CD drive becomes a drivers drive; `bus_choices` of a second disk - virtio and SATA; a first disk on SATA does not take "read-only"; BIOS and IDE on the first disk move a SATA disk to IDE; two IDE disks and three CD drives give `Invalid::Storage`; without disks and CD drives empty `disks` and `cds` go, the machine's bus stays |
 | `the_boot_order_goes_with_the_devices` | `qvirt-ui/src/settings.rs` | default rows: the disk and the CD drive boot, the card does not; the card up, the disk cleared - `cds` and `networks` go with places 2 and 1, no `disks`; the default order - nothing changes; no devices at all - `Invalid::Boot` and rows without checkboxes; the first disk removed - the order shifts and is the default again |
 | `a_machine_with_an_iso_under_kvm` | `qvirtd/src/qemu.rs` | the whole QEMU command line for default hardware: KVM, firmware, disk, ISO, CD drive `id=cdrom`, devices, guest agent channel, display, QMP, `-pidfile`, no `-incoming` |
@@ -206,13 +208,13 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
 | `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
 | `forwards_read_as_the_command_line_writes_them` | `qvirt-lib/src/network.rs` | `Forward::parse`: TCP and `127.0.0.1` by default, `hostfwd` and `host_side`, refusal without a port, with a foreign protocol, a zero port or a name instead of an address; `clashes` - the same protocol and port |
 | `a_nat_network_leaves_room_for_the_dhcp_addresses` | `qvirt-lib/src/network.rs` | `parse_net`: N from 8 to 27, host bits zero; `guest_address` is `.15` |
-| `a_mac_address_is_of_one_card_and_stays_with_the_machine` | `qvirt-lib/src/network.rs` | `parse_mac` lowercases and rejects a group address and a foreign format; `default_mac` is constant for a uuid and differs between different ones |
+| `a_mac_address_is_of_one_card_and_stays_with_the_machine` | `qvirt-lib/src/network.rs` | `parse_mac` lowercases and rejects a group address, a foreign format and a pair with a sign (`+2`); `default_mac` is constant for a uuid and differs between different ones |
 | `names_and_remote_ends_keep_out_of_qemus_option_syntax` | `qvirt-lib/src/network.rs` | `valid_name` and `parse_remote` do not let through a comma, a slash, a leading dot, a long name, a zero port |
 | `a_machine_without_a_network_table_is_nat_with_the_cable_in` | `qvirt-lib/src/network.rs` | `Network::default`: NAT, cable, no capture; `check` rejects two rules on one port and an internal network without a name, accepts a tunnel |
 | `cards_are_checked_together_and_cross_the_bus_both_ways` | `qvirt-lib/src/network.rs` | `default_mac_for`; `free_mac` skips a taken address regardless of case; `check_cards`: a forward of one port by two cards, a shared MAC, nine cards and a card without a mode are rejected; `NetworkInfo::of` gives the values in force, `to_card` returns defaults as empty, rejects a foreign mode |
 | `card_edits_go_onto_the_cards_the_machine_has` | `qvirt-cli/src/main.rs` | `CardEdits::apply`: `--add-card` adds a NAT card with an address the remaining card does not have, and `--card 2` changes it; `--network none` removes the card, a number that does not exist is an error |
 | `a_network_with_every_value_survives_its_file` | `qvirtd/src/machine.rs` | `[network]` with all keys, an unplugged cable, capture and two forwards is written and read back; two cards give two `[[network]]`, no cards give `[network]` with `mode = "none"`, both forms read back; a machine with one default card has no table |
-| `the_network_card_follows_the_mode` | `qvirtd/src/qemu.rs` | `-netdev` for NAT without and with a network and forwards, for an internal network and a tunnel; `mac=` default and given; `filter-dump` when capturing; without cards no backend, no card, no capture; a `pcnet` card; the second card is `net1` with its own model, a MAC address by `default_mac_for`, the socket `net1.sock` and the capture `capture1` into `network-2.pcap`, the first stays `net0` |
+| `the_network_card_follows_the_mode` | `qvirtd/src/qemu.rs` | `-netdev` for NAT without and with a network and forwards, for an internal network and a tunnel; `mac=` default and given; `filter-dump` when capturing; without cards no backend, no card, no capture; a `pcnet` card; the second card is `net1` with its own model, a MAC address by `default_mac_for`, the socket `net1.sock` and the capture `capture1` into `network-2.pcap`, the first stays `net0`; a bridge with its helper, a comma in the bridge's name doubled |
 | `a_frame_goes_to_every_other_member_and_a_gone_one_leaves` | `qvirtd/src/hub.rs` | the switch on real sockets: a member joins with its first frame, a frame goes to all the others and does not return, a member with a removed socket leaves, the rest keep receiving |
 | `set_takes_the_network` | `qvirt-cli/src/main.rs` | the network keys of `set`: `--network`, `default` and `auto`, `--forward`, `--no-forward` with and without a protocol, `--tunnel`; refusal on an unknown mode and on an unparsable forward and tunnel; the `network` command; `--no-sync-time` with `--agent-shutdown`, `--clock localtime` with `--no-hyperv` |
 | `forward_edits_go_onto_the_list_the_machine_has` | `qvirt-cli/src/main.rs` | `ForwardEdits::apply`: a new rule on a taken port replaces the old one, `--no-forward` removes its own, a rule of another protocol stays, `--no-forwards` clears |
@@ -238,8 +240,9 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
 | `create_takes_its_options_in_any_order` | `qvirt-cli/src/main.rs` | the options of `create`, including `--group`, in any order, omitted ones without a value (the daemon decides by the template) |
 | `create_takes_a_template_and_hardware` | `qvirt-cli/src/main.rs` | `--os`, `--nic`, `--disk-bus`, `--tpm` and `--no-tpm` (the latter wins), the `templates` command |
 | `set_takes_what_changes` | `qvirt-cli/src/main.rs` | `set` takes `--name`, `--memory`, `--eject`, `--no-tpm`, `--icon` in any order, `--eject` goes into the CD drive edits; without options, and `--iso` together with `--eject`, is a parse error |
-| `set_takes_the_disks_and_drives` | `qvirt-cli/src/main.rs` | the disk and CD drive options of `set` go into `DriveEdits`; `--disk-bus` with disk options is the disk bus, alone it is the machine's `disk_bus`; `--remove-cd 0` is a parse error |
+| `set_takes_the_disks_and_drives` | `qvirt-cli/src/main.rs` | the disk and CD drive options of `set` go into `DriveEdits`; `--disk-bus` with disk options or `--boot` is the disk bus, alone it is the machine's `disk_bus`; `--remove-cd 0` is a parse error |
 | `drive_edits_go_onto_the_drives_the_machine_has` | `qvirt-cli/src/main.rs` | `DriveEdits::apply_disks`: new and given disks go onto the machine's bus, options go onto the disk `--disk-number`, then removal; `--disk` grows the first; a number that does not exist is an error. `apply_cds`: a new CD drive and an image in it, an image in the drivers drive is an error, `--no-drivers` removes it, `--drivers` adds nothing when it is present. `size`: `0 B`, `1.5 GiB`, `20 GiB` |
+| `a_guest_s_program_ends_with_its_code` | `qvirt-cli/src/main.rs` | `exit_code`: 0, 3 and 255 are the program's, signal 9 is 137; 256, 512, -1 and a negative signal (a Windows crash) are 1 |
 | `boot_orders_go_onto_the_devices` | `qvirt-cli/src/main.rs` | `--boot net1,disk2` parses, `floppy1` is an error; `BootOrder::apply` sets places 1 and 2, `default` clears all; a device that does not exist is an error |
 | `screen_keys_clicks_and_the_guest_s_programs_and_files` | `qvirt-cli/src/main.rs` | `screenshot`, `keys` (chords parsed, an unknown key and no chord are errors), `type` (the text as chords, a character with no key is an error), `click` with `--double` and `--button`, `exec` with `--timeout` and the program's own `--help`, `exec --help` is help, `cat` and `put`, an extra argument is an error |
 | `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
@@ -274,8 +277,8 @@ needed; the path to it below is `$ISO`.
    `/dev/kvm` the machine runs on TCG. The QEMU output is `journalctl --user -u 'qvirt-*'`.
 4. List: `wmde-qvirt`. At the top, without a heading, `solo`; below it a bold heading "Тест" with
    `alpine`, then a heading "Тест/Linux" with `spare`. The rows have a colored template icon (all
-   three `distributor-logo`), at the end of the row `media-playback-start-symbolic` for `alpine`,
-   `media-playback-stop-symbolic` for the others. The window title is `alpine [Працює] - QVirt`,
+   three `distributor-logo`), under the name the state and the system (`machine-summary`):
+   "Працює" for `alpine`, "Вимкнена" for the others. The window title is `alpine [Працює] - QVirt`,
    after a click on `solo` it is `solo [Вимкнена] - QVirt`. A click on a heading does nothing, a
    click on a row selects the machine and highlights the row. The look is checked against the
    Files sidebar.
@@ -295,8 +298,8 @@ needed; the path to it below is `$ISO`.
    moves the pointer and clicks over the picture. Each movement and press is a line of three
    bytes: the mouse goes to the guest even without keyboard capture.
 9. "Ctrl+Alt+Del" under the screen reboots Alpine; `qvirt list` shows `running` the whole time.
-10. Pause and save: `qvirt pause alpine` - `list` shows `paused`, in the window a pause icon at the
-    row, the title `alpine [На паузі] - QVirt`, the screen frame stands still, "Процесор" is
+10. Pause and save: `qvirt pause alpine` - `list` shows `paused`, in the window "На паузі" under
+    the row's name, the title `alpine [На паузі] - QVirt`, the screen frame stands still, "Процесор" is
     around 0 %; `qvirt resume alpine` - `running` again. Type a line in the guest console,
     `qvirt save alpine` - `list` shows `saved`, the machine directory has `state.sav`, there is no
     QEMU process; on the "Екран" page "Стан машини збережено". `qvirt start alpine` - the same
@@ -319,8 +322,8 @@ needed; the path to it below is `$ISO`.
     `running` again, the journal has `machine alpine runs, taken over`.
 15. Stop: "Відкріпити", then `qvirt stop alpine`; if the guest did not shut down,
     `qvirt kill alpine`. `list` shows `stopped`, the screen window closes by itself, on the "Екран"
-    page - "Машину вимкнено" and "Запустити", at the end of the `alpine` row in the list
-    `media-playback-stop-symbolic`, the window title is `alpine [Вимкнена] - QVirt`.
+    page - "Машину вимкнено" and "Запустити", "Вимкнена" under the name of the `alpine` row in the
+    list, the window title is `alpine [Вимкнена] - QVirt`.
 16. Template by label and refusals:
 
     ```bash
@@ -334,7 +337,8 @@ needed; the path to it below is `$ISO`.
     ```
 
     `probe` - `from template alpine`, `plain` - `linux`, `forced` - `windows10`: `--os` overrides
-    the label. `qvirt templates` prints 28 lines with the same hardware numbers as `TEMPLATES`. The
+    the label. `qvirt templates` prints a header and a line for each of the 38 templates, with the
+    same hardware numbers as `TEMPLATES`. The
     last three commands refuse with the daemon's text: about IDE and i440FX,
     `unknown network card 'foo'`, `there is no template nope`; there are no `bad` machines in the
     list, no directory in `~/.qvirt/machines/`. The `machine.toml` of `probe` has `os = "alpine"`,
@@ -366,14 +370,14 @@ needed; the path to it below is `$ISO`.
 19. Saving with TPM: `qvirt start w11`, `qvirt save w11` - `list` shows `saved`, the TPM unit is
     not `active`, `tpm/` is in place. `qvirt start w11` - `running`, the TPM unit is `active`,
     no `state.sav`.
-20. The new-machine form. "Нова машина" opens the window in basic mode: the fields "Назва", "Образ
-    ISO", "Операційна система" ("Інший Linux"), "Група" (the group of the selected machine), two
+20. The new-machine form. "Нова машина" opens the window in basic mode: the fields "Назва", "Образ",
+    "Архітектура" ("x86-64"), "Операційна система" ("Інший Linux"), "Група" (the group of the selected machine), two
     rows under them - memory, processors and disk of the template, and its hardware. The button
     "Експертний режим" is on the left. Choosing the Alpine ISO sets "Alpine Linux" with an icon in
     the list, the rows under the fields change to the numbers and hardware of the `alpine`
     template. Choosing "Windows 11" in the list gives the hardware
     `UEFI + Secure Boot, SATA, Intel e1000e, VGA, USB 3, TPM 2.0`. "Експертний режим" - the window
-    becomes taller, the fields "Памʼять, МБ", "Процесори", "Диск, ГБ" and six hardware fields are
+    becomes taller, the fields "Памʼять, МБ", "Процесори", "Диск, ГБ" and seven hardware fields are
     filled from the template; choose `IDE` in "Шина диска" with "Прошивка" `UEFI + Secure Boot` -
     under the fields the text "UEFI не працює з диском IDE: ...", "Створити" is unavailable;
     "Прошивка" `BIOS` - the text is gone, "Створити" is available. Close the form and open it
@@ -573,7 +577,7 @@ needed; the path to it below is `$ISO`.
     "Вимикати через агента" under "Гостьовий агент" as the machine has them; both stay switches
     while the machine runs, a change brings up the changes bar, and "Застосувати" writes it.
 35. ARM. With `alpine-virt-3.25.0-aarch64.iso` (label `alpine-virt 3.25.0 aarch64`): `qvirt
-    templates` lists the six `-arm64` templates with `aarch64` in `ARCH`; `qvirt create aarm --iso
+    templates` lists the seven `-arm64` templates with `aarch64` in `ARCH`; `qvirt create aarm --iso
     <it> --disk 2` picks `alpine-arm64`, `machine.toml` has `arch = "aarch64"` and
     `machine = "virt-11.1"`, and the machine directory has `efivars.qcow2`. Started, its
     `/proc/<pid>/cmdline` has `-machine virt-11.1,pflash0=fw-code,pflash1=fw-vars`, `-accel tcg

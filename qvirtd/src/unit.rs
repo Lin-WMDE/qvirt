@@ -55,7 +55,7 @@ pub async fn start(
     description: &str,
     argv: &[String],
 ) -> zbus::Result<()> {
-    let exec_start: Vec<(String, Vec<String>, bool)> = vec![(argv[0].clone(), argv.to_vec(), false)];
+    let exec_start: Vec<(String, Vec<String>, bool)> = vec![(argv[0].clone(), exec_argv(argv), false)];
     let properties = [
         ("Description", Variant::from(description)),
         ("ExecStart", Variant::from(exec_start)),
@@ -67,6 +67,12 @@ pub async fn start(
         .start_transient_unit(unit, "fail", &properties, &[])
         .await?;
     Ok(())
+}
+
+/// `argv` as `ExecStart` takes it: systemd puts the environment in for `$NAME` and `${NAME}`
+/// and makes `$$` one `$`, so every `$` of a path or a name is doubled to reach the program.
+fn exec_argv(argv: &[String]) -> Vec<String> {
+    argv.iter().map(|arg| arg.replace('$', "$$")).collect()
 }
 
 /// Whether the unit `unit` is there and its program runs, starts or stops. A unit that is not
@@ -108,4 +114,16 @@ pub async fn ended_within(conn: &zbus::Connection, unit: &str, wait: Duration) -
 pub async fn stop(conn: &zbus::Connection, unit: &str) -> zbus::Result<()> {
     SystemdProxy::new(conn).await?.stop_unit(unit, "replace").await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_dollar_reaches_the_program_as_it_is() {
+        let argv = ["qemu-system-x86_64", "-name", "guest=a$b", "file=/home/u/w$$11/${HOME}.iso"].map(String::from);
+        assert_eq!(
+            super::exec_argv(&argv),
+            ["qemu-system-x86_64", "-name", "guest=a$$b", "file=/home/u/w$$$$11/$${HOME}.iso"]
+        );
+    }
 }

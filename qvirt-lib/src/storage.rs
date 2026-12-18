@@ -160,6 +160,17 @@ pub fn controller(hardware: &Hardware) -> DiskBus {
     }
 }
 
+/// The places the machine's controller has for its disks off virtio and its CD drives.
+#[must_use]
+pub fn controller_places(hardware: &Hardware) -> usize {
+    match controller(hardware) {
+        DiskBus::Ide => IDE_PLACES.len(),
+        DiskBus::Sata => usize::from(SATA_PORTS),
+        DiskBus::Virtio => MAX_CDS,
+        DiskBus::Sd => 0,
+    }
+}
+
 /// The size an SD card of at least `bytes` has: QEMU takes cards of a power of two only.
 #[must_use]
 pub fn sd_size(bytes: u64) -> u64 {

@@ -89,9 +89,12 @@ struct Shared {
     conn: zbus::Connection,
     dirs: Dirs,
     running: Mutex<HashMap<String, Live>>,
-    /// Held while a machine is created or its file written: two at once could both find the name
-    /// free, or the later write undo the earlier one.
+    /// Held while a machine's name is checked or its file written: two at once could both find
+    /// the name free, or the later write undo the earlier one. Not held while a new machine's
+    /// disks are made, which takes minutes: its name is in `making` meanwhile.
     creating: Mutex<()>,
+    /// The names of machines whose disks are being made; no other machine takes one.
+    making: std::sync::Mutex<HashSet<String>>,
     /// One lock a machine, held while it starts, is saved, resumed, changed, discards its state
     /// or is deleted: two of these at once would undo each other, and a second start would take
     /// the first one's sockets and unit.
@@ -113,6 +116,7 @@ impl Manager {
                 dirs,
                 running: Mutex::new(HashMap::new()),
                 creating: Mutex::new(()),
+                making: std::sync::Mutex::default(),
                 busy: std::sync::Mutex::default(),
                 next_fd: AtomicU64::new(1),
                 next_dump: AtomicU64::new(1),
@@ -139,7 +143,34 @@ impl Manager {
     }
 }
 
+/// A name held in `Shared::making` for a machine being made, let go when the machine is written
+/// or given up.
+struct NameHeld<'a> {
+    shared: &'a Shared,
+    name: String,
+}
+
+impl Drop for NameHeld<'_> {
+    fn drop(&mut self) {
+        self.shared.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.name);
+    }
+}
+
 impl Shared {
+    /// The names machines have, but the machine `except`'s, and the names of machines being
+    /// made. Asked under `creating`.
+    fn taken_names(&self, except: Option<&str>) -> HashSet<String> {
+        let mut names = self.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        names.extend(self.dirs.load_all().into_iter().filter(|machine| Some(machine.uuid.as_str()) != except).map(|machine| machine.name));
+        names
+    }
+
+    /// Holds `name` for a machine whose disks are made outside `creating`. Asked under it.
+    fn hold_name(&self, name: &str) -> NameHeld<'_> {
+        self.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned());
+        NameHeld { shared: self, name: name.to_owned() }
+    }
+
     /// Holds the machine for one request that starts, saves, resumes, changes or deletes it; a
     /// second one meanwhile is refused rather than kept waiting.
     fn hold(&self, uuid: &str) -> fdo::Result<OwnedMutexGuard<()>> {
@@ -502,8 +533,8 @@ impl Shared {
         }
     }
 
-    /// Creates the machine's files, its first disk empty or of the system `image`; the caller
-    /// removes the directory on failure.
+    /// Creates the machine's files, its first disk empty or of the system `image`, but
+    /// `machine.toml`, which the caller writes; the caller removes the directory on failure.
     async fn build(
         &self,
         machine: &Machine,
@@ -522,7 +553,7 @@ impl Shared {
         if let Some(uefi) = uefi {
             create_efivars(dir, uefi).await?;
         }
-        self.dirs.save(machine).map_err(failed)
+        Ok(())
     }
 }
 
@@ -727,7 +758,7 @@ impl Manager {
             if !machine::valid_name(&name) {
                 return Err(failed("the name is empty, too long or has a control character"));
             }
-            if self.shared.dirs.load_all().iter().any(|other| other.name == name && other.uuid != uuid) {
+            if self.shared.taken_names(Some(&uuid)).contains(&name) {
                 return Err(failed(format!("a machine named {name} exists")));
             }
             machine.name = name;
@@ -820,7 +851,10 @@ impl Manager {
             if hardware.chipset() != machine.hardware.chipset() {
                 machine.machine_type = machine_type_of(&machine.arch, hardware.chipset()).await?;
             }
-            if hardware.firmware != machine.hardware.firmware || machine.firmware.is_none() {
+            // A board starts the kernel on its card: it has no firmware to find, whatever its
+            // hardware says.
+            let generic = hardware.board == Board::Generic;
+            if generic && (hardware.firmware != machine.hardware.firmware || machine.firmware.is_none()) {
                 let uefi = find_firmware(&machine.arch, &machine.machine_type, hardware.firmware)?;
                 drop_vars = uefi.is_none() && machine.firmware.is_some();
                 if uefi.is_some() && machine.firmware.is_none() {
@@ -941,7 +975,7 @@ impl Manager {
     /// not), and writes the machine as `CreateMachine` does.
     #[allow(clippy::too_many_lines)] // one sequence: the plan, the checks, the disks, the machine
     async fn import_machine(&self, path: String, options: ImportOptions) -> fdo::Result<String> {
-        let _creating = self.shared.creating.lock().await;
+        let creating = self.shared.creating.lock().await;
         let import = read_import(Path::new(&path), options.bridges != Some(false))?;
         if import.appliance && options.link == Some(true) {
             return Err(failed("an appliance's disks are copied: it is not imported with link"));
@@ -973,8 +1007,8 @@ impl Manager {
                 return Err(failed(format!("{} is a {} image, not {} as the machine says", disk.path.display(), found.as_str(), disk.format.as_str())));
             }
         }
-        let machines = self.shared.dirs.load_all();
-        let taken = |name: &str| machines.iter().any(|machine| machine.name == name);
+        let names = self.shared.taken_names(None);
+        let taken = |name: &str| names.contains(name);
         let name = match options.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
             Some(name) if taken(name) => return Err(failed(format!("a machine named {name} exists"))),
             Some(name) => name.to_owned(),
@@ -1064,6 +1098,9 @@ impl Manager {
             firmware: uefi.as_ref().map(|uefi| Firmware { code: uefi.code.clone(), code_format: uefi.code_format.clone() }),
         };
         std::fs::create_dir_all(&dir).map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
+        // The sums and the copies take minutes; other machines change meanwhile.
+        let _name = self.shared.hold_name(&machine.name);
+        drop(creating);
         let made = async {
             if !link {
                 let qemu_img = which("qemu-img")?;
@@ -1135,6 +1172,7 @@ impl Manager {
             if let Some(uefi) = &uefi {
                 create_efivars(&dir, uefi).await?;
             }
+            let _creating = self.shared.creating.lock().await;
             self.shared.dirs.save(&machine).map_err(failed)
         };
         if let Err(error) = made.await {
@@ -1146,15 +1184,16 @@ impl Manager {
         Ok(uuid)
     }
 
+    #[allow(clippy::too_many_lines)] // one sequence: the checks, the machine, its files
     async fn create_machine(&self, name: String, os: String, options: CreateOptions) -> fdo::Result<String> {
-        let _creating = self.shared.creating.lock().await;
+        let creating = self.shared.creating.lock().await;
         let name = name.trim().to_owned();
         if !machine::valid_name(&name) {
             return Err(failed("the name is empty, too long or has a control character"));
         }
         let template = template::find(&os).ok_or_else(|| failed(format!("there is no template {os}")))?;
         let group = normalize_group(options.group.as_deref().unwrap_or_default())?;
-        if self.shared.dirs.load_all().iter().any(|machine| machine.name == name) {
+        if self.shared.taken_names(None).contains(&name) {
             return Err(failed(format!("a machine named {name} exists")));
         }
         let disk_gib = options.disk_gib.unwrap_or(template.disk_gib);
@@ -1239,7 +1278,15 @@ impl Manager {
         let dir = self.shared.dirs.machine(&machine.uuid);
         std::fs::create_dir_all(&dir)
             .map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
-        if let Err(error) = self.shared.build(&machine, &dir, disk_gib, image.as_deref(), uefi.as_ref()).await {
+        // An image is unpacked and copied for minutes; other machines change meanwhile.
+        let _name = self.shared.hold_name(&machine.name);
+        drop(creating);
+        let built = async {
+            self.shared.build(&machine, &dir, disk_gib, image.as_deref(), uefi.as_ref()).await?;
+            let _creating = self.shared.creating.lock().await;
+            self.shared.dirs.save(&machine).map_err(failed)
+        };
+        if let Err(error) = built.await {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
         }
@@ -1414,11 +1461,13 @@ impl Manager {
         } else {
             tracing::info!("machine {} started, kvm {}", machine.name, host.kvm);
         }
-        // QEMU has no option for a card without its cable; the cable comes out at once.
-        for (index, _) in machine.networks.iter().enumerate().filter(|(_, card)| !card.link) {
-            let unplugged = qmp.execute("set_link", Some(json!({ "name": qemu::netdev_id(index), "up": false }))).await;
-            if let Err(error) = unplugged {
-                tracing::warn!("the cable of card {} of {} stays in: {error}", index + 1, machine.name);
+        // QEMU has no option for a card without its cable; the cable comes out at once. A
+        // restored card has the cable it was saved with, which may have changed since: every
+        // card of a restored machine gets the one it has now.
+        for (index, card) in machine.networks.iter().enumerate().filter(|(_, card)| host.incoming || !card.link) {
+            let set = qmp.execute("set_link", Some(json!({ "name": qemu::netdev_id(index), "up": card.link }))).await;
+            if let Err(error) = set {
+                tracing::warn!("the cable of card {} of {} is not set: {error}", index + 1, machine.name);
             }
         }
         self.shared.attach(uuid.clone(), qmp).await;
@@ -1564,8 +1613,15 @@ impl Manager {
 
     async fn power_off(&self, uuid: String) -> fdo::Result<()> {
         let qmp = self.shared.qmp(&uuid).await?;
-        // QEMU may close the monitor before it answers; either way it is gone.
-        let _ = qmp.execute("quit", None).await;
+        // QEMU may close the monitor before it answers; either way it is gone. One that does not
+        // answer at all, its main loop stuck, is stopped with its unit.
+        if let Err(error) = qmp.execute("quit", None).await {
+            let unit = unit::name(&uuid);
+            if !unit::ended_within(&self.shared.conn, &unit, UNIT_END_TIMEOUT).await {
+                tracing::warn!("QEMU of {uuid} did not quit ({error}): its unit is stopped");
+                unit::stop(&self.shared.conn, &unit).await.map_err(|error| failed(format!("cannot stop {unit}: {error}")))?;
+            }
+        }
         Ok(())
     }
 
@@ -2237,10 +2293,16 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo]) -> fdo::
         if !path.is_absolute() || !path.is_file() {
             return Err(failed(format!("{} is not a file", path.display())));
         }
+        // Any file in another machine's directory is that machine's, a disk it left out too:
+        // deleting that machine deletes its directory.
+        let real = path.canonicalize().map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
         for other in dirs.load_all().iter().filter(|other| other.uuid != machine.uuid) {
             let other_dir = dirs.machine(&other.uuid);
             if other.disks.iter().any(|disk| disk.path(&other_dir) == path) {
                 return Err(failed(format!("{} is a disk of {}", path.display(), other.name)));
+            }
+            if other_dir.canonicalize().is_ok_and(|other_dir| real.starts_with(other_dir)) {
+                return Err(failed(format!("{} lies in the directory of {}, which goes with that machine", path.display(), other.name)));
             }
         }
         // A guest could write an installation image given as a disk; it goes into a CD drive.
@@ -2886,6 +2948,54 @@ mod tests {
         assert_eq!(super::progress_of("(0.00/100%)"), Some(0.0));
         assert_eq!(super::progress_of(""), None);
         assert_eq!(super::progress_of("qemu-img: error"), None);
+    }
+
+    #[tokio::test]
+    async fn a_file_in_another_machine_s_directory_is_that_machine_s() {
+        use crate::machine::{Dirs, Machine};
+        let root = std::env::temp_dir().join(format!("qvirt-foreign-{}", std::process::id()));
+        let dirs = Dirs { machines: root.join("machines"), runtime: root.join("run"), drivers: root.join("drivers") };
+        let machine = |name: &str, uuid: &str| Machine {
+            name: name.into(),
+            group: String::new(),
+            uuid: uuid.into(),
+            arch: "x86_64".into(),
+            machine_type: "pc-q35-11.1".into(),
+            cpus: 1,
+            memory_mib: 512,
+            os: String::new(),
+            icon: String::new(),
+            disks: vec![qvirt_lib::storage::Disk::first()],
+            cds: Vec::new(),
+            hardware: qvirt_lib::hardware::Hardware::default(),
+            agent: qvirt_lib::agent::AgentUse::default(),
+            screen: crate::machine::ScreenUse::default(),
+            networks: Vec::new(),
+            firmware: None,
+        };
+        let (a, b) = (machine("a", "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"), machine("b", "1f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"));
+        for machine in [&a, &b] {
+            std::fs::create_dir_all(dirs.machine(&machine.uuid)).unwrap();
+            dirs.save(machine).unwrap();
+        }
+        // A disk `a` left out, and the same file by a way round through `b`'s directory.
+        std::fs::write(dirs.machine(&a.uuid).join("disk-2.qcow2"), b"").unwrap();
+        let roundabout = dirs.machine(&b.uuid).join("..").join(&a.uuid).join("disk-2.qcow2");
+        for file in [dirs.machine(&a.uuid).join("disk-2.qcow2"), roundabout] {
+            let info = qvirt_lib::storage::DiskInfo {
+                file: file.to_string_lossy().into_owned(),
+                format: "qcow2".into(),
+                bus: "virtio".into(),
+                read_only: false,
+                size: 0,
+                used: 0,
+                own: false,
+                boot: 0,
+            };
+            let refused = super::plan_disks(&dirs, &b, &[info]).await.err().map(|error| error.to_string());
+            assert!(refused.as_deref().is_some_and(|error| error.ends_with("lies in the directory of a, which goes with that machine")), "{refused:?}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

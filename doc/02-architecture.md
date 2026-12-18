@@ -71,7 +71,10 @@ VirtualBox's difference images (`the machine has snapshots: ... delete the snaps
 VirtualBox and import it again`). The machine's video is VGA and its drivers drive none; a UEFI
 machine's IDE first disk goes on SATA (`ide-to-sata`), as IDE makes an i440FX machine that boots
 BIOS; the other disks go on the controller the machine has, as a change of bus moves them. More
-disks, drives or cards than a machine has stay behind, noted (`too-many`).
+disks, drives or cards than a machine has stay behind, noted (`too-many`), and so do the disks off
+virtio and the drives the controller has no place for (`storage::controller_places`: 6 SATA ports,
+4 IDE places), the drives before the disks: the plan `InspectImport` shows is the machine
+`ImportMachine` makes.
 
 `InspectImport` reads the file (16 MiB at most, an absolute path) and returns the plan
 (`ImportPlan`) with each disk's size and what it takes (`qemu-img info`) and `sources`, every
@@ -283,7 +286,8 @@ format go to `machine.toml`; the variables template is needed only at creation.
 7. For a machine with TPM, `Shared::start_tpm` (section below).
 8. `unit::start`: `StartTransientUnit` of the user systemd manager, mode `fail`, the unit
    `qvirt-<uuid>.service` with the properties `Description` = `QVirt machine <name>`, `ExecStart` =
-   argv, `CollectMode` = `inactive-or-failed`: a crashed machine leaves no unit that would block
+   argv with every `$` doubled (`exec_argv`: systemd puts the environment in for `$NAME` and
+   `${NAME}` and makes `$$` one `$`, so a `$` in a path or a name reaches QEMU as it is), `CollectMode` = `inactive-or-failed`: a crashed machine leaves no unit that would block
    the next start. systemd did not accept the unit - only the swtpm unit started at step 7 is
    stopped, and a refusal.
 9. The daemon connects to `qmp.sock` every 100 ms up to `START_TIMEOUT` (10 s), an attempt not
@@ -323,7 +327,7 @@ directory.
 
 `qemu::args` in `qvirtd/src/qemu.rs` is a pure function of the machine and the host (`qemu::Host`:
 the machine directory, the path of `qmp.sock`, KVM). Values in option lists are escaped by
-`qemu::escape`: a comma is doubled. The emulator is `qemu-system-<arch>` (`qemu::binary`) by the
+`qemu::escape`: a comma is doubled; a bridge's name too, which Linux allows a comma in. The emulator is `qemu-system-<arch>` (`qemu::binary`) by the
 machine's `arch`. KVM (`Host::kvm`) is on only for a guest of the host's own architecture
 (`std::env::consts::ARCH`) whose user opens `/dev/kvm`; an ARM machine on an x86 host runs under
 TCG. `QVIRT_NO_KVM` in the daemon's environment, set to anything but empty or `0`, keeps every
@@ -468,7 +472,8 @@ tap device is made by QEMU's own helper, which is.
 its network manager; QVirt only joins one. The helper is the first of `HELPERS` that is there
 (`/usr/lib/qemu/` on Arch and Debian, `/usr/libexec/` on Fedora and openSUSE); it runs as root
 when it is set user id root (Arch's `qemu-common` ships it so, mode 4755) or has
-`security.capability`. Its ACL file is read as the helper reads it: `#` begins a comment, a line
+`security.capability`. Its ACL file is read as the helper reads it: a line that begins with `#`
+is a comment (a `#` after a rule is part of its argument, so `allow br0 # LAN` allows no `br0`), a line
 is `allow NAME|all`, `deny NAME|all` or `include FILE`, anything else makes the helper refuse
 every bridge; a bridge is allowed when some rule allows it and none denies it, whatever the order.
 Arch's file allows `virbr0` alone. The bridges are the devices with `/sys/class/net/<name>/bridge`;
@@ -500,8 +505,10 @@ participant. A sender without a socket name is skipped.
 checks deletes the old sockets of all `MAX_CARDS` cards. Ports: for NAT every host port of a
 forward, for a tunnel its own UDP port is opened by a trial bind (`port_free`); a failure is a
 refusal with the OS reason. A cable pulled in `machine.toml` is pulled by `set_link` of its card
-right after the QMP connection: QEMU has no option for a card without a cable. A failed `set_link`
-is a `warn` line in the journal, the machine runs with the cable.
+right after the QMP connection: QEMU has no option for a card without a cable. A restored machine
+has every card's cable as it was saved, and the cable may have changed since (a saved machine takes
+that change): each of its cards gets `set_link` with the cable `machine.toml` has. A failed
+`set_link` is a `warn` line in the journal, the card keeps the cable it has.
 
 **Live** (`apply_network` in `UpdateMachine` for a machine with QEMU), before `machine.toml` is
 written but after the trial serialization of the machine (`Machine::to_toml`): QEMU gets a change
@@ -657,7 +664,9 @@ at level `debug`, another read error as a warning.
 `Shutdown` is `system_powerdown`, a press of the ACPI power button: whether to shut down is decided
 by the guest. `PowerOff` is `quit`: QEMU exits and may close the monitor before the reply, so the
 daemon does not return the reply error. The machine becomes stopped on the QMP break, not on the
-reply to the command.
+reply to the command. If `quit` fails and the QEMU unit is still active 3 s later
+(`UNIT_END_TIMEOUT`), QEMU's main loop is stuck: the daemon stops the unit (`StopUnit`), and only
+a refusal of that is returned.
 
 ## Pause, save and restore
 
@@ -714,17 +723,24 @@ by the next `Start`.
 (`not_running_unheld`, like `DiscardState`). It deletes the directory `~/.qvirt/machines/<uuid>/`
 whole, together with its own disks, and after it, if it exists, `$XDG_RUNTIME_DIR/qvirt/<uuid>/`
 with the leftover socket, and sends `MachinesChanged`. Images given to the machine lie outside the
-directory and stay.
-`CreateMachine` holds the lock `Shared::creating` from the name check to the end: two creations
-with one name do not both pass.
+directory and stay: `UpdateMachine` gives no machine a file from another machine's directory, a
+disk that machine left out too, by its real path (`... lies in the directory of <name>, which goes
+with that machine`).
+`CreateMachine` and `ImportMachine` hold the lock `Shared::creating` while they check the name and
+again while they write `machine.toml`, not while the disks are made: unpacking an image, checking
+an appliance's sums and copying disks take minutes, and `UpdateMachine`, `SetGroup` and another
+creation of other machines go on meanwhile. The new machine's name is held in `Shared::making`
+from the check until it is written or given up (`Shared::hold_name`, let go when its guard goes);
+`Shared::taken_names` gives the names of the machines and of those being made, so two machines with
+one name do not both pass, a rename to such a name neither.
 Methods that read a machine from disk (`MachineDetails`, `MachineStorage`, `UpdateMachine`,
 `SetGroup`, `Log`, `DeleteMachine`, `Start`) first parse the uuid as a UUID (`Manager::load`), so
 the path does not leave the machines directory.
 
 ### One request per machine
 
-`Start`, `SaveState`, `Resume`, `UpdateMachine`, `DiscardState` and `DeleteMachine` hold the machine
-lock (`Shared::hold`: a `tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call.
+`Start`, `SaveState`, `Resume`, `Reset`, `UpdateMachine`, `DiscardState` and `DeleteMachine` hold the
+machine lock (`Shared::hold`: a `tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call.
 The lock is taken without waiting: a second such call to the same machine while the first runs gets
 a refusal `the machine is busy with another request`. Other machines are not affected by the lock.
 
@@ -919,6 +935,13 @@ The embedded screen receives keys only after the grab (`App::captured`).
   (`Console::release_keys`) and turns `keyboard_nav` back on.
 - The right Ctrl never goes from the embedded screen to the guest: with the keyboard grabbed its
   press returns the keyboard to the window, the release is dropped.
+- A screen window gives every key to the guest, and libcosmic's navigation keys do not act for it:
+  `App::on_escape` and `App::on_fullscreen` do nothing while a screen window has the focus
+  (`App::console_focused`), so its Escape closes no dialog and its F11 does not maximize the main
+  window.
+- A mouse press on the main window while a dialog is up (`App::dialog_open`) does not go to the
+  embedded screen: the dialog's layer takes it, and the screen hears no pointer leave meanwhile. A
+  release goes, for a press made before the dialog.
 
 ## Key layout
 

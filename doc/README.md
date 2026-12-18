@@ -5,9 +5,10 @@ A virtual machine manager on QEMU, without libvirt. A separate project, reposito
 `qvirt` (the daemon `qvirtd` and the `qvirt` command), `wmde-qvirt` (the window for WMDE on
 libcosmic) and `qvirt-gtk` (the window on GTK 4 for other desktops).
 
-It creates, changes, starts, stops and deletes x86_64 machines, arranges them in groups, shows their
-screen with keyboard and mouse and the log of their QEMU. A machine is created from a guest system
-template (Linux, Windows from XP to 11, other): the template sets memory, processors, disk and
+It creates, changes, starts, stops and deletes x86_64 and ARM 64 machines and Raspberry Pi boards,
+arranges them in groups, shows their screen with keyboard and mouse and the log of their QEMU. A
+machine is created from a guest system template (Linux, Windows from XP to 11, ARM systems, boards,
+other): the template sets memory, processors, disk and
 hardware. A machine is a directory with `machine.toml` and the disks made for it, for a UEFI machine
 with the UEFI variables, for a machine with a TPM with the TPM state; disk images given to the
 machine stay where they were; its QEMU runs in a transient systemd user unit, swtpm in its own.
@@ -21,7 +22,7 @@ machine stay where they were; its QEMU runs in a transient systemd user unit, sw
 | [03-rules.md](03-rules.md) | Rules: what to do and what not to do |
 | [04-build-and-verify.md](04-build-and-verify.md) | Build, `just` recipes, package contents, tests, verification on a VM |
 | [05-templates.md](05-templates.md) | Guest system templates, hardware profiles, what QEMU gets for each choice, the firmware and disk conflict, detecting a template from the ISO label |
-| [06-mcp.md](06-mcp.md) | The MCP server `qvirt-mcp`: options and levels, tools and the daemon calls behind them, the checks of host files, forwards, tunnels and the group, connecting a client, tests, verification on a VM |
+| [06-mcp.md](06-mcp.md) | The MCP server `qvirt-mcp`: options and levels, tools and the daemon calls behind them, the checks of host files, forwards, tunnels, bridges and the group, connecting a client, tests, verification on a VM |
 | [07-gtk.md](07-gtk.md) | The GTK window `qvirt-gtk`: identifiers, modules, how GTK draws the WMDE window's layout, the bus runtime, the screen and the keyboard grab under X11 and Wayland, the load graph, verification on a VM |
 
 The window for WMDE looks like the rest of the WMDE desktop: its colours, fonts, sizes and

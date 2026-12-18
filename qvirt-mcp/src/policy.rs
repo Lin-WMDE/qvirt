@@ -13,17 +13,20 @@ pub const USAGE: &str = "\
 Usage: qvirt-mcp [--guest] [--manage [--allow-dir DIR]..] [--group GROUP]
 
 QVirt's MCP server on stdin and stdout, for an MCP client to start. Without options the
-assistant sees the machines, their screens and logs, and starts, stops, pauses and saves them.
+assistant sees the machines, their screens and logs, and starts, stops, resets, pauses and
+saves them.
 
 Options:
   --guest          also work inside the guests: keys, text and clicks, and commands and files
                    by the guest agent
   --manage         also create, change and delete machines and change the images in their CD
                    drives
-  --allow-dir DIR  with --manage: a directory whose files a machine may get as ISO images;
-                   none without it. May be given more than once
-  --group GROUP    see and touch only the machines of this group, and create machines in it;
-                   \"\" holds the assistant to the machines of no group
+  --allow-dir DIR  with --manage: a directory whose files a machine may get - ISO and system
+                   images, a VirtualBox machine or an appliance to import; none without it.
+                   May be given more than once
+  --group GROUP    see and touch only the machines of this group, create machines in it, and
+                   join only the internal networks its machines are on; \"\" holds the
+                   assistant to the machines of no group
   -h, --help       show this help
   -V, --version    show the version of this program";
 
@@ -222,13 +225,36 @@ pub fn check_cards(before: &[NetworkInfo], after: &[NetworkInfo]) -> Result<(), 
     Ok(())
 }
 
+/// Checks the internal networks of `cards` against `group_networks`, the names of those the
+/// machines of the `--group` are on, `None` without `--group`. A card of the group joins only
+/// one of them: the machines of other groups, which the assistant does not see, are not reached
+/// over a network of theirs.
+///
+/// # Errors
+///
+/// A card on an internal network that no machine of the group is on.
+pub fn check_internal(cards: &[NetworkInfo], group_networks: Option<&[String]>) -> Result<(), String> {
+    let Some(names) = group_networks else {
+        return Ok(());
+    };
+    let internal = Mode::Internal.as_str();
+    match cards.iter().position(|card| card.mode == internal && !names.contains(&card.internal)) {
+        Some(index) => Err(format!(
+            "card {}: no machine of this server's group is on the internal network '{}'; join one the group's machines are on, or make it in QVirt itself",
+            index + 1,
+            cards[index].internal
+        )),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use qvirt_lib::network::{Forward, NetworkInfo};
 
-    use super::{Command, FORWARD_ADDR, Policy, check_cards, parse};
+    use super::{Command, FORWARD_ADDR, Policy, check_cards, check_internal, parse};
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -424,5 +450,24 @@ mod tests {
         assert!(check_cards(&[card("nat", &[])], std::slice::from_ref(&bridged)).is_err());
         let other = NetworkInfo { bridge: "br1".into(), ..bridged.clone() };
         assert!(check_cards(&[bridged], &[other]).is_err());
+    }
+
+    #[test]
+    fn a_group_joins_only_its_own_internal_networks() {
+        let on = |name: &str| NetworkInfo { internal: name.into(), ..card("internal", &[]) };
+        let lab = [on("lab")];
+        // Without --group any network goes.
+        assert_eq!(check_internal(&[on("corp")], None), Ok(()));
+        let group = ["lab".to_owned()];
+        assert_eq!(check_internal(&[card("nat", &[]), on("lab")], Some(&group)), Ok(()));
+        // Only an internal card counts: a NAT card's leftover name joins nothing.
+        let nat = NetworkInfo { internal: "corp".into(), ..card("nat", &[]) };
+        assert_eq!(check_internal(&[nat], Some(&group)), Ok(()));
+        assert_eq!(
+            check_internal(&[lab[0].clone(), on("corp")], Some(&group)).unwrap_err(),
+            "card 2: no machine of this server's group is on the internal network 'corp'; join one the group's machines are on, or make it in QVirt itself"
+        );
+        // A group whose machines are on no internal network joins none.
+        assert!(check_internal(&lab, Some(&[])).is_err());
     }
 }

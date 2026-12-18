@@ -392,7 +392,7 @@ fn netdev(network: &Network, index: usize, host: &Host) -> Option<String> {
         // The helper, set user id root, makes the tap device and puts it on the bridge.
         Mode::Bridge => {
             let helper = host.bridge_helper.map(|helper| format!(",helper={}", escape(&helper.to_string_lossy())));
-            Some(format!("bridge,id={id},br={}{}", network.bridge, helper.unwrap_or_default()))
+            Some(format!("bridge,id={id},br={}{}", escape(&network.bridge), helper.unwrap_or_default()))
         }
         Mode::None => None,
     }
@@ -869,6 +869,10 @@ mod tests {
         let helper = Path::new("/usr/lib/qemu/qemu-bridge-helper");
         let bridge = super::args(&bridged, &Host { bridge_helper: Some(helper), ..host(true) });
         assert_eq!(values(&bridge, "-netdev"), ["bridge,id=net0,br=br0,helper=/usr/lib/qemu/qemu-bridge-helper"]);
+        // Linux allows a comma in a bridge's name; QEMU's option list takes it doubled.
+        bridged.networks[0].bridge = "br,lan".into();
+        let bridge = super::args(&bridged, &Host { bridge_helper: Some(helper), ..host(true) });
+        assert_eq!(values(&bridge, "-netdev"), ["bridge,id=net0,br=br,,lan,helper=/usr/lib/qemu/qemu-bridge-helper"]);
 
         // No network: neither a backend nor a card, and nothing to record.
         let mut bare = machine(None);

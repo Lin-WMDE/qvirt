@@ -15,7 +15,7 @@ windows are. Crate and directory `qvirt-mcp/`, binary `qvirt-mcp`, package `qvir
 | Module | What is in it |
 |---|---|
 | `qvirt-mcp/src/main.rs` | options, the log to stderr, the session bus, one MCP session on `rmcp::transport::stdio` |
-| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `host_files`), `normalize`, `check_cards`, `FORWARD_ADDR` |
+| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `import_file`, `host_files`), `normalize`, `check_cards`, `check_internal`, `FORWARD_ADDR` |
 | `qvirt-mcp/src/server.rs` | `Server`, the routers `always_tools`, `guest_tools`, `manage_tools`, `tools`, the parameters of each tool, `get_info` with the instructions |
 | `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `Details`, `Import`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
 
@@ -67,8 +67,8 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `guest_read_file` | `--guest` | `GuestReadFile` | true / - |
 | `guest_write_file` | `--guest` | `GuestWriteFile` | false / true |
 | `create_machine` | `--manage` | `CreateMachine` | false / false |
-| `import_machine` | `--manage` | `InspectImport`, then, unless `dry_run`, `ImportMachine` | false / false |
-| `update_machine` | `--manage` | `MachineNetworks`, for `boot_order` `MachineStorage`, then `UpdateMachine` | false / true |
+| `import_machine` | `--manage` | `InspectImport`, with `--group` `MachineNetworks` of each machine of the group, then, unless `dry_run`, `ImportMachine` | false / false |
+| `update_machine` | `--manage` | `MachineNetworks`, with `--group` and `networks` of each machine of the group, for `boot_order` `MachineStorage`, then `UpdateMachine` | false / true |
 | `insert_iso`, `eject_iso` | `--manage` | `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
 | `discard_state`, `delete_machine` | `--manage` | `DiscardState`, `DeleteMachine` | false / true |
 
@@ -136,6 +136,13 @@ What comes from inside a guest - output, file contents, what its agent reports -
 - **`--group`** (`Policy::sees`, `group_for`). `list_machines` and every lookup see only the group;
   `create_machine` and `import_machine` put the machine into it, a `group` that is another one is
   refused; `update_machine` refuses a `group` that is another one.
+- **Internal networks within the group** (`check_internal`, `Server::group_networks`). With
+  `--group` a card of mode `internal` passes only on a network a machine of the group is on: the
+  machines on one network see each other, and a machine of another group, which the assistant
+  does not see, is not reached over a network of its own. `update_machine` checks the `networks`
+  it is given; `import_machine` checks the plan's cards, also with `dry_run`, and a card the
+  VirtualBox machine has on another internal network refuses the import. A network of the group's
+  own is made in QVirt itself. Without `--group` any name goes.
 
 `update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib`, `sync_time`,
 `agent_shutdown` as they are;
@@ -189,7 +196,8 @@ Over ssh the program runs in the remote user's session: it finds the session bus
 ## Tests
 
 The tests need neither the bus nor the daemon; `host_files_come_only_from_the_allowed_directories`
-makes files and links in a temporary directory.
+and `an_ovf_s_manifest_comes_from_the_allowed_directories` make files and links in a temporary
+directory.
 
 | Test | Where | What it holds |
 |---|---|---|
@@ -201,6 +209,7 @@ makes files and links in a temporary directory.
 | `forwards_listen_on_the_host_alone` | `qvirt-mcp/src/policy.rs` | a new forward on `127.0.0.1`; the user's forward on another address stays on any card; a new one there is refused |
 | `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
 | `a_bridge_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a bridged card the machine has stays on any place, with its cable and model changed; a new one and one on another bridge are refused |
+| `a_group_joins_only_its_own_internal_networks` | `qvirt-mcp/src/policy.rs` | without a group any network; with one, a network of the group's machines; a NAT card's leftover name joins nothing; another network refused, naming the card; a group on no network joins none |
 | `a_card_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | `Card::of` and `to_info` give the card back, the recording and the boot place from the card before; a new card has neither; a bridged card's bridge is its own |
 | `a_forward_without_an_address_listens_on_the_host_alone` | `qvirt-mcp/src/shape.rs` | the defaults `tcp`, `127.0.0.1` and a plugged cable; an unknown key is refused |
 | `boot_orders_name_devices` | `qvirt-mcp/src/shape.rs` | names in order, `["default"]` alone is `None`, an unknown name and `default` among others are refused |
@@ -227,7 +236,10 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
    `~/qvirt-test/../.ssh/authorized_keys` and with a link in `~/qvirt-test` to a file outside is
    refused in the same words.
 3. Group: `--group Lab` with a machine in `Lab` and one outside: `list_machines` shows the first,
-   `machine_info` of the second says there is no such machine in the group.
+   `machine_info` of the second says there is no such machine in the group. With
+   `--manage --group Lab`, the machine outside on the internal network `corp` and the one in
+   `Lab` on `lab`: `update_machine` puts the `Lab` machine's card on `lab` and refuses `corp`;
+   `import_machine` of a settings file whose card is on `corp` is refused, also with `dry_run`.
 4. Screen: `start`, then `screenshot` gives the PNG and its size; the picture is the guest's console.
    `reset` of a machine without a system, at the firmware's "no bootable device": the next
    `screenshot` is the firmware starting again, smaller, and QEMU's process is the same; a paused

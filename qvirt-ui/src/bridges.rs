@@ -46,7 +46,7 @@ pub fn choice(bridges: Option<&Bridges>, current: &str) -> BridgeChoice {
     let problem = match bridges.helper.as_str() {
         helper::MISSING => Some(fl!("bridge-helper-missing")),
         helper::NOT_ROOT => Some(fl!("bridge-helper-not-root")),
-        _ if bridges.usable().next().is_none() && bridges.acl_read => Some(fl!("bridge-none")),
+        _ if bridges.usable().next().is_none() => Some(fl!("bridge-none")),
         _ if !current.is_empty() && chosen.is_none() => Some(fl!("bridge-gone", name = current.to_owned())),
         _ if chosen.is_some_and(|bridge| !bridge.allowed) && bridges.acl_read => {
             Some(fl!("bridge-not-allowed", name = current.to_owned()))
@@ -102,6 +102,15 @@ mod tests {
         assert!(none.problem.is_some() && none.help && none.names.is_empty());
         let no_helper = choice(Some(&Bridges { helper: helper::MISSING.into(), ..host.clone() }), "br0");
         assert!(no_helper.problem.is_some() && no_helper.help);
+        // An ACL file this user cannot read is left to the helper: every bridge is offered, the
+        // first taken by a card made bridged, and none is said to be denied.
+        let unread = Bridges { acl_read: false, bridges: vec![bridge("br0", false, false), bridge("virbr0", false, false)], ..host.clone() };
+        let offered = choice(Some(&unread), "");
+        assert_eq!((offered.names.as_slice(), offered.problem, offered.help), (&["br0".to_owned(), "virbr0".to_owned()][..], None, false));
+        assert_eq!(choice(Some(&unread), "virbr0").problem, None);
+        let mut fields = crate::settings::NetworkFields::of(&qvirt_lib::network::NetworkInfo { mode: "bridge".into(), ..qvirt_lib::network::NetworkInfo::default() });
+        super::settle(&mut fields, Some(&unread));
+        assert_eq!(fields.bridge, "br0");
         // Before the daemon answers: the card's own bridge alone.
         assert_eq!(choice(None, "br0").names, ["br0"]);
         assert_eq!(choice(None, "").names, [] as [String; 0]);
