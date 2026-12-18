@@ -308,7 +308,8 @@ pub fn guest_address(net: &str) -> Option<Ipv4Addr> {
 pub fn parse_mac(text: &str) -> Option<String> {
     let octets: Vec<u8> = text
         .split(':')
-        .map(|pair| (pair.len() == 2).then(|| u8::from_str_radix(pair, 16).ok()).flatten())
+        // from_str_radix takes a leading '+', which QEMU does not.
+        .map(|pair| (pair.len() == 2 && pair.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| u8::from_str_radix(pair, 16).ok()).flatten())
         .collect::<Option<_>>()?;
     (octets.len() == 6 && octets[0] & 1 == 0).then(|| text.to_ascii_lowercase())
 }
@@ -531,6 +532,7 @@ mod tests {
         assert!(parse_mac("01:00:5e:00:00:01").is_none());
         assert!(parse_mac("52:54:00:ab:cd").is_none());
         assert!(parse_mac("52-54-00-ab-cd-01").is_none());
+        assert!(parse_mac("+2:54:00:ab:cd:01").is_none());
         let mac = default_mac("3efd2718-b2ad-4ca2-b80e-43dd5b7deb2d");
         assert_eq!(mac, default_mac("3efd2718-b2ad-4ca2-b80e-43dd5b7deb2d"));
         assert_ne!(mac, default_mac("a7e9d35a-e679-4935-9bd6-6b36c52f7dc1"));
