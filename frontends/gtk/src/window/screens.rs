@@ -336,12 +336,13 @@ impl App {
             }
             // Nobody waits for it any more: dropping it closes the connection.
             Ok(_) => {}
-            Err(error) => {
-                if awaited {
-                    *self.screen.borrow_mut() = Screen::Closed;
-                }
+            Err(error) if awaited => {
+                *self.screen.borrow_mut() = Screen::Closed;
                 self.show_error(error);
             }
+            // A screen nobody waits for any more, as of a machine that stopped meanwhile: the
+            // journal has it, no message.
+            Err(error) => tracing::warn!("the screen of {uuid} not opened: {error}"),
         }
         self.sync_screen_page();
     }

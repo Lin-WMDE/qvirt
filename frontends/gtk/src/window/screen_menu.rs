@@ -244,10 +244,12 @@ impl App {
             if !(menu.fit && menu.fit_supported) {
                 continue;
             }
-            // reason: a widget's size and scale, a few thousand and a few at most.
+            // The guest takes the area's logical size, as from the WMDE window: a guest at its
+            // own 100% would be drawn small on the host's physical pixels.
+            // reason: a widget's size, a few thousand at most.
             #[allow(clippy::cast_precision_loss)]
-            let (width, height, scale) = (window.view.width() as f32, window.view.height() as f32, window.view.scale_factor() as f32);
-            let Some(wanted) = guest_size(width, height, scale) else { continue };
+            let (width, height) = (window.view.width() as f32, window.view.height() as f32);
+            let Some(wanted) = guest_size(width, height, 1.0) else { continue };
             if menu.fit_sent == Some(wanted) {
                 menu.fit_pending = None;
                 continue;
