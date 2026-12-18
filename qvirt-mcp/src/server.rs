@@ -817,7 +817,7 @@ impl Server {
             None => {}
         }
         text.push_str(match (policy.guest, policy.manage) {
-            (false, false) => " It looks at machines and starts, stops, pauses and saves them; it does not work inside guests or change machines.",
+            (false, false) => " It looks at machines and starts, stops, resets, pauses and saves them; it does not work inside guests or change machines.",
             (true, false) => " It also works inside guests: keys, text, clicks, and commands and files by the guest agent; it does not change machines.",
             (false, true) => " It also creates, changes and deletes machines; it does not work inside guests.",
             (true, true) => " It also works inside guests and creates, changes and deletes machines.",

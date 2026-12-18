@@ -15,7 +15,7 @@ windows are. Crate and directory `qvirt-mcp/`, binary `qvirt-mcp`, package `qvir
 | Module | What is in it |
 |---|---|
 | `qvirt-mcp/src/main.rs` | options, the log to stderr, the session bus, one MCP session on `rmcp::transport::stdio` |
-| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `host_files`), `normalize`, `check_cards`, `FORWARD_ADDR` |
+| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `import_file`, `host_files`), `normalize`, `check_cards`, `FORWARD_ADDR` |
 | `qvirt-mcp/src/server.rs` | `Server`, the routers `always_tools`, `guest_tools`, `manage_tools`, `tools`, the parameters of each tool, `get_info` with the instructions |
 | `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `Details`, `Import`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
 
@@ -189,7 +189,8 @@ Over ssh the program runs in the remote user's session: it finds the session bus
 ## Tests
 
 The tests need neither the bus nor the daemon; `host_files_come_only_from_the_allowed_directories`
-makes files and links in a temporary directory.
+and `an_ovf_s_manifest_comes_from_the_allowed_directories` make files and links in a temporary
+directory.
 
 | Test | Where | What it holds |
 |---|---|---|

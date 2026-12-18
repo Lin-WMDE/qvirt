@@ -13,15 +13,17 @@ pub const USAGE: &str = "\
 Usage: qvirt-mcp [--guest] [--manage [--allow-dir DIR]..] [--group GROUP]
 
 QVirt's MCP server on stdin and stdout, for an MCP client to start. Without options the
-assistant sees the machines, their screens and logs, and starts, stops, pauses and saves them.
+assistant sees the machines, their screens and logs, and starts, stops, resets, pauses and
+saves them.
 
 Options:
   --guest          also work inside the guests: keys, text and clicks, and commands and files
                    by the guest agent
   --manage         also create, change and delete machines and change the images in their CD
                    drives
-  --allow-dir DIR  with --manage: a directory whose files a machine may get as ISO images;
-                   none without it. May be given more than once
+  --allow-dir DIR  with --manage: a directory whose files a machine may get - ISO and system
+                   images, a VirtualBox machine or an appliance to import; none without it.
+                   May be given more than once
   --group GROUP    see and touch only the machines of this group, and create machines in it;
                    \"\" holds the assistant to the machines of no group
   -h, --help       show this help
