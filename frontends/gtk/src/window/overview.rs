@@ -60,7 +60,8 @@ pub(super) struct Monitor {
 #[derive(Default)]
 pub(super) struct Guest {
     pub(super) info: Option<(String, GuestInfo)>,
-    pending: bool,
+    /// The machine whose agent is being asked.
+    pending: Option<String>,
 }
 
 pub(super) struct OverviewPage {
@@ -445,16 +446,20 @@ impl App {
 
     fn ask_guest_of(self: &Rc<Self>, uuid: String) {
         let Some(manager) = self.model.borrow().manager.clone() else { return };
-        if std::mem::replace(&mut self.model.borrow_mut().guest.pending, true) {
+        // One question at a time a machine; another machine, chosen meanwhile, is asked too.
+        if self.model.borrow().guest.pending.as_ref() == Some(&uuid) {
             return;
         }
+        self.model.borrow_mut().guest.pending = Some(uuid.clone());
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let asked = uuid.clone();
             let guest = daemon::call(&manager, move |manager| async move { manager.guest_info(&asked).await }).await;
             {
                 let mut model = app.model.borrow_mut();
-                model.guest.pending = false;
+                if model.guest.pending.as_ref() == Some(&uuid) {
+                    model.guest.pending = None;
+                }
                 if model.monitor.uuid.as_ref() == Some(&uuid) || model.selected.as_ref() == Some(&uuid) {
                     model.guest.info = match guest {
                         Ok(guest) => Some((uuid, guest)),

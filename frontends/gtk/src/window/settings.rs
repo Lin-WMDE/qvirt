@@ -223,8 +223,12 @@ impl App {
         self.sync_form_pages();
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
-            let applied = daemon::call(&manager, move |manager| async move { manager.update_machine(&uuid, changes).await }).await;
+            let asked = uuid.clone();
+            let applied = daemon::call(&manager, move |manager| async move { manager.update_machine(&asked, changes).await }).await;
+            // Another machine's fields, chosen meanwhile, are not this answer's.
+            let ours = app.model.borrow().settings.as_ref().is_some_and(|settings| settings.uuid == uuid);
             match applied {
+                Ok(()) if !ours => {}
                 Ok(()) => {
                     app.model.borrow_mut().settings = None;
                     app.model.borrow_mut().built = None;
@@ -233,7 +237,7 @@ impl App {
                     app.load_details();
                 }
                 Err(error) => {
-                    if let Some(settings) = app.model.borrow_mut().settings.as_mut() {
+                    if let Some(settings) = app.model.borrow_mut().settings.as_mut().filter(|settings| settings.uuid == uuid) {
                         settings.busy = false;
                     }
                     app.sync_form_pages();

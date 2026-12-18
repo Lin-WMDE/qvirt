@@ -489,7 +489,9 @@ impl App {
     /// Moves the embedded screen into a window of its own, on the same connection.
     fn detach(self: &Rc<Self>) {
         self.release_keyboard();
-        let console = match std::mem::replace(&mut *self.screen.borrow_mut(), Screen::Closed) {
+        // Taken first: the scrutinee's borrow would last the whole match.
+        let taken = std::mem::replace(&mut *self.screen.borrow_mut(), Screen::Closed);
+        let console = match taken {
             Screen::Embedded(console) => console,
             other => {
                 *self.screen.borrow_mut() = other;
