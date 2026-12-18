@@ -89,9 +89,12 @@ struct Shared {
     conn: zbus::Connection,
     dirs: Dirs,
     running: Mutex<HashMap<String, Live>>,
-    /// Held while a machine is created or its file written: two at once could both find the name
-    /// free, or the later write undo the earlier one.
+    /// Held while a machine's name is checked or its file written: two at once could both find
+    /// the name free, or the later write undo the earlier one. Not held while a new machine's
+    /// disks are made, which takes minutes: its name is in `making` meanwhile.
     creating: Mutex<()>,
+    /// The names of machines whose disks are being made; no other machine takes one.
+    making: std::sync::Mutex<HashSet<String>>,
     /// One lock a machine, held while it starts, is saved, resumed, changed, discards its state
     /// or is deleted: two of these at once would undo each other, and a second start would take
     /// the first one's sockets and unit.
@@ -113,6 +116,7 @@ impl Manager {
                 dirs,
                 running: Mutex::new(HashMap::new()),
                 creating: Mutex::new(()),
+                making: std::sync::Mutex::default(),
                 busy: std::sync::Mutex::default(),
                 next_fd: AtomicU64::new(1),
                 next_dump: AtomicU64::new(1),
@@ -139,7 +143,34 @@ impl Manager {
     }
 }
 
+/// A name held in `Shared::making` for a machine being made, let go when the machine is written
+/// or given up.
+struct NameHeld<'a> {
+    shared: &'a Shared,
+    name: String,
+}
+
+impl Drop for NameHeld<'_> {
+    fn drop(&mut self) {
+        self.shared.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.name);
+    }
+}
+
 impl Shared {
+    /// The names machines have, but the machine `except`'s, and the names of machines being
+    /// made. Asked under `creating`.
+    fn taken_names(&self, except: Option<&str>) -> HashSet<String> {
+        let mut names = self.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        names.extend(self.dirs.load_all().into_iter().filter(|machine| Some(machine.uuid.as_str()) != except).map(|machine| machine.name));
+        names
+    }
+
+    /// Holds `name` for a machine whose disks are made outside `creating`. Asked under it.
+    fn hold_name(&self, name: &str) -> NameHeld<'_> {
+        self.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned());
+        NameHeld { shared: self, name: name.to_owned() }
+    }
+
     /// Holds the machine for one request that starts, saves, resumes, changes or deletes it; a
     /// second one meanwhile is refused rather than kept waiting.
     fn hold(&self, uuid: &str) -> fdo::Result<OwnedMutexGuard<()>> {
@@ -502,8 +533,8 @@ impl Shared {
         }
     }
 
-    /// Creates the machine's files, its first disk empty or of the system `image`; the caller
-    /// removes the directory on failure.
+    /// Creates the machine's files, its first disk empty or of the system `image`, but
+    /// `machine.toml`, which the caller writes; the caller removes the directory on failure.
     async fn build(
         &self,
         machine: &Machine,
@@ -522,7 +553,7 @@ impl Shared {
         if let Some(uefi) = uefi {
             create_efivars(dir, uefi).await?;
         }
-        self.dirs.save(machine).map_err(failed)
+        Ok(())
     }
 }
 
@@ -727,7 +758,7 @@ impl Manager {
             if !machine::valid_name(&name) {
                 return Err(failed("the name is empty, too long or has a control character"));
             }
-            if self.shared.dirs.load_all().iter().any(|other| other.name == name && other.uuid != uuid) {
+            if self.shared.taken_names(Some(&uuid)).contains(&name) {
                 return Err(failed(format!("a machine named {name} exists")));
             }
             machine.name = name;
@@ -944,7 +975,7 @@ impl Manager {
     /// not), and writes the machine as `CreateMachine` does.
     #[allow(clippy::too_many_lines)] // one sequence: the plan, the checks, the disks, the machine
     async fn import_machine(&self, path: String, options: ImportOptions) -> fdo::Result<String> {
-        let _creating = self.shared.creating.lock().await;
+        let creating = self.shared.creating.lock().await;
         let import = read_import(Path::new(&path), options.bridges != Some(false))?;
         if import.appliance && options.link == Some(true) {
             return Err(failed("an appliance's disks are copied: it is not imported with link"));
@@ -976,8 +1007,8 @@ impl Manager {
                 return Err(failed(format!("{} is a {} image, not {} as the machine says", disk.path.display(), found.as_str(), disk.format.as_str())));
             }
         }
-        let machines = self.shared.dirs.load_all();
-        let taken = |name: &str| machines.iter().any(|machine| machine.name == name);
+        let names = self.shared.taken_names(None);
+        let taken = |name: &str| names.contains(name);
         let name = match options.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
             Some(name) if taken(name) => return Err(failed(format!("a machine named {name} exists"))),
             Some(name) => name.to_owned(),
@@ -1067,6 +1098,9 @@ impl Manager {
             firmware: uefi.as_ref().map(|uefi| Firmware { code: uefi.code.clone(), code_format: uefi.code_format.clone() }),
         };
         std::fs::create_dir_all(&dir).map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
+        // The sums and the copies take minutes; other machines change meanwhile.
+        let _name = self.shared.hold_name(&machine.name);
+        drop(creating);
         let made = async {
             if !link {
                 let qemu_img = which("qemu-img")?;
@@ -1138,6 +1172,7 @@ impl Manager {
             if let Some(uefi) = &uefi {
                 create_efivars(&dir, uefi).await?;
             }
+            let _creating = self.shared.creating.lock().await;
             self.shared.dirs.save(&machine).map_err(failed)
         };
         if let Err(error) = made.await {
@@ -1149,15 +1184,16 @@ impl Manager {
         Ok(uuid)
     }
 
+    #[allow(clippy::too_many_lines)] // one sequence: the checks, the machine, its files
     async fn create_machine(&self, name: String, os: String, options: CreateOptions) -> fdo::Result<String> {
-        let _creating = self.shared.creating.lock().await;
+        let creating = self.shared.creating.lock().await;
         let name = name.trim().to_owned();
         if !machine::valid_name(&name) {
             return Err(failed("the name is empty, too long or has a control character"));
         }
         let template = template::find(&os).ok_or_else(|| failed(format!("there is no template {os}")))?;
         let group = normalize_group(options.group.as_deref().unwrap_or_default())?;
-        if self.shared.dirs.load_all().iter().any(|machine| machine.name == name) {
+        if self.shared.taken_names(None).contains(&name) {
             return Err(failed(format!("a machine named {name} exists")));
         }
         let disk_gib = options.disk_gib.unwrap_or(template.disk_gib);
@@ -1242,7 +1278,15 @@ impl Manager {
         let dir = self.shared.dirs.machine(&machine.uuid);
         std::fs::create_dir_all(&dir)
             .map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
-        if let Err(error) = self.shared.build(&machine, &dir, disk_gib, image.as_deref(), uefi.as_ref()).await {
+        // An image is unpacked and copied for minutes; other machines change meanwhile.
+        let _name = self.shared.hold_name(&machine.name);
+        drop(creating);
+        let built = async {
+            self.shared.build(&machine, &dir, disk_gib, image.as_deref(), uefi.as_ref()).await?;
+            let _creating = self.shared.creating.lock().await;
+            self.shared.dirs.save(&machine).map_err(failed)
+        };
+        if let Err(error) = built.await {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
         }

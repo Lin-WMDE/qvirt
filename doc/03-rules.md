@@ -110,7 +110,7 @@
 - **A uuid from a call becomes a path only after it is parsed as a UUID** (`Manager::load`).
 - **`machine.toml` is written only by `Dirs::save`:** whole, as a new file next to the old one and
   renamed over it. A failed write leaves the previous file. The write happens under the lock
-  `Shared::creating` (`CreateMachine`, `UpdateMachine`, `SetGroup`).
+  `Shared::creating` (`CreateMachine`, `ImportMachine`, `UpdateMachine`, `SetGroup`).
 - **`~/.qvirt` is readable only by its owner** (mode 0700, `Dirs::prepare`): it holds the disks, the
   memory and the recorded traffic of the guests.
 - **Text written by a guest or an image is shown without control characters.** The host name from

@@ -722,8 +722,13 @@ with the leftover socket, and sends `MachinesChanged`. Images given to the machi
 directory and stay: `UpdateMachine` gives no machine a file from another machine's directory, a
 disk that machine left out too, by its real path (`... lies in the directory of <name>, which goes
 with that machine`).
-`CreateMachine` holds the lock `Shared::creating` from the name check to the end: two creations
-with one name do not both pass.
+`CreateMachine` and `ImportMachine` hold the lock `Shared::creating` while they check the name and
+again while they write `machine.toml`, not while the disks are made: unpacking an image, checking
+an appliance's sums and copying disks take minutes, and `UpdateMachine`, `SetGroup` and another
+creation of other machines go on meanwhile. The new machine's name is held in `Shared::making`
+from the check until it is written or given up (`Shared::hold_name`, let go when its guard goes);
+`Shared::taken_names` gives the names of the machines and of those being made, so two machines with
+one name do not both pass, a rename to such a name neither.
 Methods that read a machine from disk (`MachineDetails`, `MachineStorage`, `UpdateMachine`,
 `SetGroup`, `Log`, `DeleteMachine`, `Start`) first parse the uuid as a UUID (`Manager::load`), so
 the path does not leave the machines directory.
