@@ -21,7 +21,7 @@ machine stay where they were; its QEMU runs in a transient systemd user unit, sw
 | [03-rules.md](03-rules.md) | Rules: what to do and what not to do |
 | [04-build-and-verify.md](04-build-and-verify.md) | Build, `just` recipes, package contents, tests, verification on a VM |
 | [05-templates.md](05-templates.md) | Guest system templates, hardware profiles, what QEMU gets for each choice, the firmware and disk conflict, detecting a template from the ISO label |
-| [06-mcp.md](06-mcp.md) | The MCP server `qvirt-mcp`: options and levels, tools and the daemon calls behind them, the checks of host files, forwards, tunnels and the group, connecting a client, tests, verification on a VM |
+| [06-mcp.md](06-mcp.md) | The MCP server `qvirt-mcp`: options and levels, tools and the daemon calls behind them, the checks of host files, forwards, tunnels, bridges and the group, connecting a client, tests, verification on a VM |
 | [07-gtk.md](07-gtk.md) | The GTK window `qvirt-gtk`: identifiers, modules, how GTK draws the WMDE window's layout, the bus runtime, the screen and the keyboard grab under X11 and Wayland, the load graph, verification on a VM |
 
 The window for WMDE looks like the rest of the WMDE desktop: its colours, fonts, sizes and
