@@ -4,7 +4,7 @@
 
 | What | Value |
 |---|---|
-| Application id: all windows, desktop entry, icon | `fun.wmde.QVirt` (`APP_ID` in `frontends/wmde/src/main.rs`) |
+| Application id: all windows but the screen window, desktop entry, icon | `fun.wmde.QVirt` (`APP_ID` in `frontends/wmde/src/main.rs`); a screen window has its machine's own (`qvirt_ui::desktop::machine_app_id`) |
 | Application id of the GTK window, its desktop entry | `fun.wmde.QVirt.Gtk` ([07-gtk.md](07-gtk.md)); its icon is `fun.wmde.QVirt` |
 | Daemon name on the session bus | `fun.wmde.QVirtd` (`qvirt_lib::BUS_NAME`) |
 | Object | `/fun/wmde/QVirtd` (`qvirt_lib::OBJECT_PATH`) |
@@ -80,7 +80,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
 | `frontends/wmde/src/fields.rs` | the hardware rows of the expert form and "Налаштування" drawn: `item` - one row, `rows` - all in one card, `board_rows` - a board's |
-| `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `template_icons`; the names are `qvirt_ui::names`' |
+| `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `machine_icon_name`; the names are `qvirt_ui::names`' |
 | `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input, keys held down at the guest |
 | `qvirt-ui/src/localize.rs` | the interface text of every frontend, `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, `fl!` and `localize` |
 | `qvirt-ui/src/units.rs` | sizes and rates as the WMDE stack prints them: `size`, `rate` |
@@ -141,7 +141,7 @@ Keys of `machine.toml` (`machine::Machine`):
 | `group` | group name in the `group::normalize` form; a machine without a group has no key |
 | `uuid` | uuid v4, also the directory name |
 | `arch` | guest architecture, `x86_64` or `aarch64` (`hardware::Arch`): the template's at creation, fixed after it; another value makes the file no machine |
-| `machine` | machine type with version: `pc-q35-<version>`, with the machine bus `ide` - `pc-i440fx-<version>` |
+| `machine` | machine type with version: `pc-q35-<version>`, with the machine bus `ide` - `pc-i440fx-<version>`, an ARM machine `virt-<version>`; a board's type has no version, `raspi3b` or `raspi4b` |
 | `cpus` | processors |
 | `memory_mib` | memory, MiB |
 | `os` | template id (`qvirt_lib::template`); a machine created before templates has no key; does not change after creation |
@@ -358,6 +358,7 @@ in `disks` of `UpdateMachine` they are read as stated in the `MachineChanges` ta
 | `size` | `t` | size for the guest, bytes; 0 if it could not be read |
 | `used` | `t` | what the image occupies on the host, bytes; 0 if it could not be read |
 | `own` | `b` | the disk was made by QVirt: it is in the machine directory and goes away with it |
+| `boot` | `y` | the disk's place in the boot order, from 1; 0 - it does not boot (`qvirt_lib::boot`) |
 
 Fields of `CdInfo` (`storage::CdInfo`), in order:
 
@@ -365,6 +366,7 @@ Fields of `CdInfo` (`storage::CdInfo`), in order:
 |---|---|---|
 | `iso` | `s` | absolute path of the image or an empty string |
 | `drivers` | `b` | the drivers drive: the daemon puts the virtio-win image into it |
+| `boot` | `y` | the drive's place in the boot order, from 1; 0 - it does not boot (`qvirt_lib::boot`) |
 
 Fields of `GuestInfo`, in order. For a machine without an agent or with an agent that did not
 answer within `qga::SYNC_TIMEOUT` (1 s), `agent` is false and the rest is empty; the agent of a
@@ -453,12 +455,12 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `SetGroup` | a group name with a control character or longer than 64 characters; `machine.toml` was not written |
 | `Log` | there is no `journalctl` in `PATH`; `journalctl` ended with an error |
 | `DeleteMachine`, `Start`, `DiscardState` | the machine has QEMU |
-| `Start`, `SaveState`, `Resume`, `UpdateMachine`, `DiscardState`, `DeleteMachine` | another of these calls to the same machine is still in progress: `the machine is busy with another request` |
+| `Start`, `SaveState`, `Resume`, `Reset`, `UpdateMachine`, `DiscardState`, `DeleteMachine` | another of these calls to the same machine is still in progress: `the machine is busy with another request` |
 | `DeleteMachine`, `DiscardState` | the machine QEMU unit is active though the daemon does not hold it, and did not go away within 3 s |
 | `Start` | `storage::check` rejects the disks and drives from `machine.toml` (including a disk `file` that is neither an absolute path nor a file name); the QEMU unit is active, its QMP did not answer within 2 s and the unit did not go away within 3 s: a refusal with the advice `systemctl --user stop qvirt-<uuid>.service` (an answering QMP is not a refusal: the machine is taken over); systemd did not accept the unit, the swtpm unit is stopped meanwhile; QEMU did not open QMP within `START_TIMEOUT` (10 s), the QEMU unit and the swtpm unit are stopped meanwhile |
 | `Start` of a machine with a TPM | there is no `swtpm` in `PATH`; the path of the `tpm/` directory or of the `swtpm.sock` socket has a comma (swtpm does not accept a comma in a value); systemd did not accept the swtpm unit even after a retry; swtpm did not open the socket within `START_TIMEOUT`, the swtpm unit is stopped meanwhile |
 | `Start` of `saved` | the state did not load: the unit is stopped, `state.sav` stays, the refusal text carries the QEMU reason and the advice to discard the state; `state.sav` was not removed after loading: the units are stopped before the guest ran, the state stays |
-| `Pause`, `Resume`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DriveActivity`, `GuestInfo`, `CaptureScreen`, `SendKeys`, `Click`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
+| `Pause`, `Resume`, `Reset`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DriveActivity`, `GuestInfo`, `CaptureScreen`, `SendKeys`, `Click`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
 | `Pause`, `Shutdown`, `SendKeys`, `Click` | the machine is paused |
 | `SendKeys` | more than 4096 chords; a chord of no key or of more than 16; a key `keymap::key` does not know (`no key named '<name>'`) - checked before any key goes to the guest |
 | `Click` | a button other than `left`, `middle`, `right`; a count outside 1-3; the point is off the screen (`(<x>, <y>) is off the screen of <width>x<height>`); the screen dump is no PNG |
@@ -656,7 +658,7 @@ column, not along the text.
 | Part | What |
 |---|---|
 | header | the machine icon 48 px and, after `space_s`, the name `text::title3`, under it `machine-summary` |
-| screen | a button `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. The snapshot and the label are not clickable |
+| screen | a button `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. A click opens "Екран" while the machine has QEMU, the `waiting-screen` tile too; the snapshot and the other labels are not clickable |
 | details | three `facts` lists separated by `space_m`: a header `text::heading` with a `space_xxxs` padding at the bottom, under it the rows - the name in a column of `KEY_WIDTH` = 150 and the value after `space_s`, vertically centered. A row is no lower than the `line_tool` button: `LINE_ICON` (16) plus `space_xxxs` on top and bottom, 24 px - so a row with buttons stands level with the others. The value is `text::body` (`texts`) or a row with buttons. There are no panels and no frames |
 
 A hardware value that the window does not know is read as the default value

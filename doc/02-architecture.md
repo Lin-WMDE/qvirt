@@ -739,8 +739,8 @@ the path does not leave the machines directory.
 
 ### One request per machine
 
-`Start`, `SaveState`, `Resume`, `UpdateMachine`, `DiscardState` and `DeleteMachine` hold the machine
-lock (`Shared::hold`: a `tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call.
+`Start`, `SaveState`, `Resume`, `Reset`, `UpdateMachine`, `DiscardState` and `DeleteMachine` hold the
+machine lock (`Shared::hold`: a `tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call.
 The lock is taken without waiting: a second such call to the same machine while the first runs gets
 a refusal `the machine is busy with another request`. Other machines are not affected by the lock.
 

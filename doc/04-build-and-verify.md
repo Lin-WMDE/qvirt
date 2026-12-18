@@ -27,7 +27,7 @@ equals the version in the root `Cargo.toml`.
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
-| `install-qvirt` | `qvirtd`, `qvirt`, the activation file, the unit |
+| `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, the application icon |
 | `install-ice` | `wmde-qvirt`, the desktop entry |
 | `install-gtk` | `qvirt-gtk`, its desktop entry |
 | `clean` | `cargo clean` in every workspace |
@@ -48,7 +48,7 @@ file has one package.
 
 | Package | Dependencies |
 |---|---|
-| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
+| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl`, `xz`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
 | `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `wayland`; optional `wmde-icons-base` |
 | `qvirt-gtk` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `glib2`, `gtk4` |
 
@@ -73,7 +73,7 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
 lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
-window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`).
+window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `frontends/gtk/src/icons.rs`).
 
 | Test | Where | What it holds |
 |---|---|---|
@@ -277,8 +277,8 @@ needed; the path to it below is `$ISO`.
    `/dev/kvm` the machine runs on TCG. The QEMU output is `journalctl --user -u 'qvirt-*'`.
 4. List: `wmde-qvirt`. At the top, without a heading, `solo`; below it a bold heading "Тест" with
    `alpine`, then a heading "Тест/Linux" with `spare`. The rows have a colored template icon (all
-   three `distributor-logo`), at the end of the row `media-playback-start-symbolic` for `alpine`,
-   `media-playback-stop-symbolic` for the others. The window title is `alpine [Працює] - QVirt`,
+   three `distributor-logo`), under the name the state and the system (`machine-summary`):
+   "Працює" for `alpine`, "Вимкнена" for the others. The window title is `alpine [Працює] - QVirt`,
    after a click on `solo` it is `solo [Вимкнена] - QVirt`. A click on a heading does nothing, a
    click on a row selects the machine and highlights the row. The look is checked against the
    Files sidebar.
@@ -298,8 +298,8 @@ needed; the path to it below is `$ISO`.
    moves the pointer and clicks over the picture. Each movement and press is a line of three
    bytes: the mouse goes to the guest even without keyboard capture.
 9. "Ctrl+Alt+Del" under the screen reboots Alpine; `qvirt list` shows `running` the whole time.
-10. Pause and save: `qvirt pause alpine` - `list` shows `paused`, in the window a pause icon at the
-    row, the title `alpine [На паузі] - QVirt`, the screen frame stands still, "Процесор" is
+10. Pause and save: `qvirt pause alpine` - `list` shows `paused`, in the window "На паузі" under
+    the row's name, the title `alpine [На паузі] - QVirt`, the screen frame stands still, "Процесор" is
     around 0 %; `qvirt resume alpine` - `running` again. Type a line in the guest console,
     `qvirt save alpine` - `list` shows `saved`, the machine directory has `state.sav`, there is no
     QEMU process; on the "Екран" page "Стан машини збережено". `qvirt start alpine` - the same
@@ -322,8 +322,8 @@ needed; the path to it below is `$ISO`.
     `running` again, the journal has `machine alpine runs, taken over`.
 15. Stop: "Відкріпити", then `qvirt stop alpine`; if the guest did not shut down,
     `qvirt kill alpine`. `list` shows `stopped`, the screen window closes by itself, on the "Екран"
-    page - "Машину вимкнено" and "Запустити", at the end of the `alpine` row in the list
-    `media-playback-stop-symbolic`, the window title is `alpine [Вимкнена] - QVirt`.
+    page - "Машину вимкнено" and "Запустити", "Вимкнена" under the name of the `alpine` row in the
+    list, the window title is `alpine [Вимкнена] - QVirt`.
 16. Template by label and refusals:
 
     ```bash
@@ -337,7 +337,8 @@ needed; the path to it below is `$ISO`.
     ```
 
     `probe` - `from template alpine`, `plain` - `linux`, `forced` - `windows10`: `--os` overrides
-    the label. `qvirt templates` prints 28 lines with the same hardware numbers as `TEMPLATES`. The
+    the label. `qvirt templates` prints a header and a line for each of the 38 templates, with the
+    same hardware numbers as `TEMPLATES`. The
     last three commands refuse with the daemon's text: about IDE and i440FX,
     `unknown network card 'foo'`, `there is no template nope`; there are no `bad` machines in the
     list, no directory in `~/.qvirt/machines/`. The `machine.toml` of `probe` has `os = "alpine"`,
@@ -369,14 +370,14 @@ needed; the path to it below is `$ISO`.
 19. Saving with TPM: `qvirt start w11`, `qvirt save w11` - `list` shows `saved`, the TPM unit is
     not `active`, `tpm/` is in place. `qvirt start w11` - `running`, the TPM unit is `active`,
     no `state.sav`.
-20. The new-machine form. "Нова машина" opens the window in basic mode: the fields "Назва", "Образ
-    ISO", "Операційна система" ("Інший Linux"), "Група" (the group of the selected machine), two
+20. The new-machine form. "Нова машина" opens the window in basic mode: the fields "Назва", "Образ",
+    "Архітектура" ("x86-64"), "Операційна система" ("Інший Linux"), "Група" (the group of the selected machine), two
     rows under them - memory, processors and disk of the template, and its hardware. The button
     "Експертний режим" is on the left. Choosing the Alpine ISO sets "Alpine Linux" with an icon in
     the list, the rows under the fields change to the numbers and hardware of the `alpine`
     template. Choosing "Windows 11" in the list gives the hardware
     `UEFI + Secure Boot, SATA, Intel e1000e, VGA, USB 3, TPM 2.0`. "Експертний режим" - the window
-    becomes taller, the fields "Памʼять, МБ", "Процесори", "Диск, ГБ" and six hardware fields are
+    becomes taller, the fields "Памʼять, МБ", "Процесори", "Диск, ГБ" and seven hardware fields are
     filled from the template; choose `IDE` in "Шина диска" with "Прошивка" `UEFI + Secure Boot` -
     under the fields the text "UEFI не працює з диском IDE: ...", "Створити" is unavailable;
     "Прошивка" `BIOS` - the text is gone, "Створити" is available. Close the form and open it
@@ -576,7 +577,7 @@ needed; the path to it below is `$ISO`.
     "Вимикати через агента" under "Гостьовий агент" as the machine has them; both stay switches
     while the machine runs, a change brings up the changes bar, and "Застосувати" writes it.
 35. ARM. With `alpine-virt-3.25.0-aarch64.iso` (label `alpine-virt 3.25.0 aarch64`): `qvirt
-    templates` lists the six `-arm64` templates with `aarch64` in `ARCH`; `qvirt create aarm --iso
+    templates` lists the seven `-arm64` templates with `aarch64` in `ARCH`; `qvirt create aarm --iso
     <it> --disk 2` picks `alpine-arm64`, `machine.toml` has `arch = "aarch64"` and
     `machine = "virt-11.1"`, and the machine directory has `efivars.qcow2`. Started, its
     `/proc/<pid>/cmdline` has `-machine virt-11.1,pflash0=fw-code,pflash1=fw-vars`, `-accel tcg

@@ -5,9 +5,10 @@ A virtual machine manager on QEMU, without libvirt. A separate project, reposito
 `qvirt` (the daemon `qvirtd` and the `qvirt` command), `wmde-qvirt` (the window for WMDE on
 libcosmic) and `qvirt-gtk` (the window on GTK 4 for other desktops).
 
-It creates, changes, starts, stops and deletes x86_64 machines, arranges them in groups, shows their
-screen with keyboard and mouse and the log of their QEMU. A machine is created from a guest system
-template (Linux, Windows from XP to 11, other): the template sets memory, processors, disk and
+It creates, changes, starts, stops and deletes x86_64 and ARM 64 machines and Raspberry Pi boards,
+arranges them in groups, shows their screen with keyboard and mouse and the log of their QEMU. A
+machine is created from a guest system template (Linux, Windows from XP to 11, ARM systems, boards,
+other): the template sets memory, processors, disk and
 hardware. A machine is a directory with `machine.toml` and the disks made for it, for a UEFI machine
 with the UEFI variables, for a machine with a TPM with the TPM state; disk images given to the
 machine stay where they were; its QEMU runs in a transient systemd user unit, swtpm in its own.
