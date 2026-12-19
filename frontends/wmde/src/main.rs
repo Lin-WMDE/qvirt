@@ -320,6 +320,9 @@ struct App {
     /// A machine's details or log that could not be read, shown once the list read again still
     /// has the machine: one deleted meanwhile, by `qvirt delete` or another window, is no error.
     error_after_list: Option<(String, String)>,
+    /// A screen that did not open, shown once the list read again still has its machine running
+    /// and the screen awaited: one killed meanwhile fails its `OpenDisplay` before its state comes.
+    screen_error_after_list: Option<(String, String)>,
     /// What the main window's title says now.
     title: String,
 }
@@ -992,6 +995,16 @@ impl App {
                 } else {
                     self.sync_screen()
                 };
+                // A screen nobody waits for any more - its machine stopped, another was
+                // selected - goes to the journal alone.
+                if let Some((uuid, error)) = self.screen_error_after_list.take() {
+                    if matches!(&self.screen, Screen::Opening(opening) if *opening == uuid) {
+                        self.screen = Screen::Closed;
+                        self.show_error(error);
+                    } else {
+                        tracing::warn!("the screen of {uuid}, no longer awaited, did not open: {error}");
+                    }
+                }
                 // The state in the title may have changed with the list, the drives of a screen
                 // window's machine with an update.
                 let names = self.sync_window_names();
@@ -999,6 +1012,12 @@ impl App {
             }
             Message::Listed(Err(error)) => {
                 self.error_after_list = None;
+                if let Some((uuid, failed)) = self.screen_error_after_list.take() {
+                    if matches!(&self.screen, Screen::Opening(opening) if *opening == uuid) {
+                        self.screen = Screen::Closed;
+                    }
+                    tracing::warn!("the screen of {uuid} did not open: {failed}");
+                }
                 self.show_error(error);
             }
             Message::Details(uuid, Err(error)) | Message::Log(uuid, Err(error)) => {
@@ -1157,12 +1176,12 @@ impl App {
                     }
                     // Opened for a machine no longer shown: dropping it closes the connection.
                     Ok(_) => {}
-                    // A screen nobody waits for any more - the machine stopped at once, another
-                    // was selected - goes to the journal alone.
+                    // Still awaited: the list read again tells whether the machine still runs.
                     Err(error) if wanted => {
-                        self.screen = Screen::Closed;
-                        self.show_error(error);
+                        self.screen_error_after_list = Some((uuid, error));
+                        return self.list();
                     }
+                    // Another machine was selected meanwhile.
                     Err(error) => tracing::warn!("the screen of {uuid}, no longer awaited, did not open: {error}"),
                 }
             }
@@ -1748,6 +1767,7 @@ impl cosmic::Application for App {
             select_after_list: None,
             bridges: None,
             error_after_list: None,
+            screen_error_after_list: None,
             title: String::new(),
         };
         let title = app.sync_title();
