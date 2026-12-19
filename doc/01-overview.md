@@ -624,9 +624,11 @@ is from the "State" column; for a state the window does not know there are no ac
 
 A window too narrow for the names (at the minimum width of 900 the strip with them runs past the
 right edge) has every action as a `tool` icon with its name in the tooltip. The strip is laid
-out twice, with the names and without (`fit::Fit`, `fit.rs`): the named one is taken while none
-of its buttons ends past the strip, that is while the spacer before `delete` still has room;
-otherwise the one of icons. So the threshold follows the language, the font and the zoom rather
+out twice, with the names and without (`fit::Fit`, `fit.rs`): the named one is taken while its
+natural width - every button at its own width, the spacer before `delete` at none, measured
+shrunk and without an end - is no more than the strip's; otherwise the one of icons. A row
+short of room does not let its buttons run past its end but squeezes the last ones, which is
+why the width is measured apart. So the threshold follows the language, the font and the zoom rather
 than a number of pixels.
 
 | Icon | Name | uk string | State | Action |

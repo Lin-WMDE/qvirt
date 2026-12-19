@@ -9,8 +9,9 @@ use cosmic::iced::advanced::widget::{Operation, Tree, tree};
 use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use cosmic::iced::{Event, Length, Rectangle, Size, Vector};
 
-/// `wide` where its children all fit in the width given, `narrow` where they do not. Both are
-/// rows of the full width; the wide one fits while none of its children ends past the row.
+/// `wide` where it fits in the width given, `narrow` where it does not. Both are rows of the full
+/// width; the wide one fits while its own width, every child at its natural width and its Fill
+/// children at none, is no more than the width given.
 pub(crate) struct Fit<'a, Message> {
     rows: [Element<'a, Message>; 2],
 }
@@ -52,18 +53,17 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for Fit<'_, Messa
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &cosmic::Renderer, limits: &layout::Limits) -> layout::Node {
-        let wide = self.rows[0].as_widget_mut().layout(&mut tree.children[0], renderer, limits);
-        // A row short of room gives its Fill children nothing and lets the rest run past its end.
-        let end = wide.size().width + 0.5;
-        let fits = wide.children().iter().all(|child| {
-            let bounds = child.bounds();
-            bounds.x + bounds.width <= end
-        });
-        let (index, node) = if fits {
-            (0, wide)
-        } else {
-            (1, self.rows[1].as_widget_mut().layout(&mut tree.children[1], renderer, limits))
-        };
+        // A row short of room squeezes its last children rather than letting them run past its
+        // end, so the wide row is first measured shrunk and without an end: each child at its
+        // natural width, a Fill one at none.
+        let natural = layout::Limits::with_compression(
+            Size::ZERO,
+            Size::new(f32::INFINITY, limits.max().height),
+            Size::new(true, false),
+        );
+        let wanted = self.rows[0].as_widget_mut().layout(&mut tree.children[0], renderer, &natural).size().width;
+        let index = usize::from(wanted > limits.max().width + 0.5);
+        let node = self.rows[index].as_widget_mut().layout(&mut tree.children[index], renderer, limits);
         tree.state.downcast_ref::<Chosen>().0.set(index);
         layout::Node::with_children(node.size(), vec![node])
     }
