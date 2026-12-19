@@ -317,11 +317,14 @@ impl App {
                     app.list();
                 }
                 Err(error) => {
+                    if !asking {
+                        // The dialog was closed while the import went on: the refusal is told
+                        // all the same (an outdated daemon as the restart's message).
+                        app.show_error(error);
+                        return;
+                    }
                     if error == qvirt_lib::OUTDATED {
                         app.show_outdated(qvirt_ui::sections::Outdated::side());
-                    }
-                    if !asking {
-                        return;
                     }
                     if let Some(open) = app.import.borrow_mut().as_mut() {
                         open.form.stop((error != qvirt_lib::OUTDATED).then_some(error));
