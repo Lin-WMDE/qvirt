@@ -887,6 +887,7 @@ fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Sta
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
     list.add_css_class("navigation-sidebar");
+    list.add_css_class(SIDEBAR_CLASS);
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&list)
@@ -1074,11 +1075,15 @@ pub(super) const LAYER_CLASS: &str = "qvirt-layer";
 const TAB_LINE_COLOR: &str = "wmde_accent_text_color";
 /// The class of the tab bar's line on past its last tab.
 const TAB_LINE_CLASS: &str = "qvirt-tab-line";
+/// The class of the window's sidebar lists: the machines and the Hardware section's devices.
+pub(super) const SIDEBAR_CLASS: &str = "qvirt-sidebar";
 
 /// Whether the theme names WMDE's layer colour, that is, whether it is WMDE's; if so, the
-/// window's rules for it are loaded: `LAYER_CLASS` on that layer, and the tab bar's line on to
-/// the window's edge in the colour of the theme's own under the tabs. On another theme none is
-/// loaded at all, as a colour the theme lacks is an error there: the tabs are the theme's own.
+/// window's rules for it are loaded: `LAYER_CLASS` on that layer, the tab bar's line on to the
+/// window's edge in the colour of the theme's own under the tabs, and the sidebar lists'
+/// selection across their whole column, as the stack's sidebars have it. On another theme none is
+/// loaded at all, as a colour the theme lacks is an error there: the tabs and the rows are the
+/// theme's own.
 fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
     // reason: GTK 4.10 has no other way to ask the theme for a colour it names.
     #[allow(deprecated)]
@@ -1090,7 +1095,14 @@ fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
         } else {
             String::new()
         };
-        let css = format!(".{LAYER_CLASS} {{ background-color: @{LAYER_COLOR}; }} {tab_line}");
+        // adw-gtk3, which WMDE's theme is built on, sets a sidebar row 6 in from either side of
+        // its column: the 6 go inside the row, around its content, so that the selection fills
+        // the column and the content stays where it was.
+        let css = format!(
+            ".{LAYER_CLASS} {{ background-color: @{LAYER_COLOR}; }} \
+             .{SIDEBAR_CLASS} > row, .{SIDEBAR_CLASS} > row:selected {{ margin-left: 0; margin-right: 0; border-radius: 0; }} \
+             .{SIDEBAR_CLASS} > row > * {{ margin-left: 6px; margin-right: 6px; }} {tab_line}"
+        );
         let provider = gtk::CssProvider::new();
         provider.load_from_data(&css);
         gtk::style_context_add_provider_for_display(&window.display(), &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
