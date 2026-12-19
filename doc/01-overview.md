@@ -665,9 +665,11 @@ running are closed.
 
 Until `MachineDetails` answers - `loading` with a `space_m` padding. Then two columns from the very
 top with a `space_m` gap and a `space_m` padding on top and on the sides: on the left the header
-(`header`) and under it, after `space_m`, the details in a scroll; on the right a column of width
-`SCREEN_WIDTH` = 480 - the screen (`App::view_screen_small`) and under it, after `space_s`, the load
-(`App::view_load`). The only buttons on "Огляд" are the two in the row of each CD drive with an
+(`header`) and under it, after `space_m`, the details in a scroll; on the right a column of at
+most `SCREEN_WIDTH` = 480 - the screen (`App::view_screen_small`) and under it, after `space_s`, the
+load (`App::view_load`). The details keep their natural width (`Length::Shrink`): no value is cut
+or broken across lines. The right column takes what is left, up to 480, at the right end, so in a
+narrow window it narrows first, the screen with it. The only buttons on "Огляд" are the two in the row of each CD drive with an
 ISO: the actions on the machine are in the strip under the title bar, the actions on its screen
 are on the "Екран" page. The right column is not scrolled: `responsive` gives the graphs their width, and
 `responsive` inside `scrollable` mutes clicks in the whole window. The details in the scroll keep
@@ -677,7 +679,7 @@ column, not along the text.
 | Part | What |
 |---|---|
 | header | the machine icon 48 px and, after `space_s`, the name `text::title3`, under it `machine-summary` |
-| screen | a button `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. A click opens "Екран" while the machine has QEMU, the `waiting-screen` tile too; the snapshot and the other labels are not clickable |
+| screen | a button as wide as the right column, at most `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, always 16:9 (`aspect_ratio_container`), `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. A click opens "Екран" while the machine has QEMU, the `waiting-screen` tile too; the snapshot and the other labels are not clickable |
 | details | three `facts` lists separated by `space_m`: a header `text::heading` with a `space_xxxs` padding at the bottom, under it the rows - the name in a column of `KEY_WIDTH` = 150 and the value after `space_s`, vertically centered. A row is no lower than the `line_tool` button: `LINE_ICON` (16) plus `space_xxxs` on top and bottom, 24 px - so a row with buttons stands level with the others. The value is `text::body` (`texts`) or a row with buttons. There are no panels and no frames |
 
 A hardware value that the window does not know is read as the default value

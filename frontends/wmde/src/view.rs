@@ -44,7 +44,8 @@ const KEY_WIDTH: f32 = 150.0;
 const SETTINGS_COLUMN: f32 = 380.0;
 /// The width of the icon popup in Settings: seven icons a row.
 const ICON_POPUP_WIDTH: f32 = 300.0;
-/// The guest's screen in the Overview's right column, 16:9.
+/// The guest's screen in the Overview's right column at its widest, 16:9; the column narrows
+/// with the window and the screen with it.
 const SCREEN_WIDTH: f32 = 480.0;
 const SCREEN_HEIGHT: f32 = 270.0;
 /// The size of a symbolic icon in an icon button, libcosmic's for them.
@@ -344,9 +345,12 @@ impl App {
             ),
         ])
         .spacing(spacing.space_m);
+        // The details keep their natural width, so that no value is cut or broken; the screen and
+        // the load take what is left, up to their own width, at the right end, and give way first.
         let right = widget::column::with_children(vec![self.view_screen_small(machine), self.view_load(details)])
             .spacing(spacing.space_s)
-            .width(Length::Fixed(SCREEN_WIDTH));
+            .width(Length::Fill)
+            .max_width(SCREEN_WIDTH);
         let left = widget::column::with_children(vec![
             header(machine),
             // The scrollbar runs in the room before the right column, not over the lists.
@@ -355,7 +359,8 @@ impl App {
                 .into(),
         ])
         .spacing(spacing.space_m)
-        .width(Length::Fill);
+        .width(Length::Shrink);
+        let right = widget::container(right).width(Length::Fill).align_x(Alignment::End);
         widget::row::with_children(vec![left.into(), right.into()])
             .spacing(spacing.space_m)
             .padding([spacing.space_m, spacing.space_m, 0, spacing.space_m])
@@ -408,12 +413,16 @@ impl App {
                 .class(cosmic::theme::Container::List)
                 .into()
         };
-        widget::button::custom(screen)
+        // As wide as the column, which narrows with the window, and always 16:9.
+        let button = widget::button::custom(screen)
             .padding(0)
-            .width(Length::Fixed(SCREEN_WIDTH))
-            .height(Length::Fixed(SCREEN_HEIGHT))
+            .width(Length::Fill)
+            .height(Length::Fill)
             .on_press_maybe(alive.then_some(Message::Section(Section::Screen)))
-            .class(cosmic::theme::Button::Image)
+            .class(cosmic::theme::Button::Image);
+        widget::aspect_ratio::aspect_ratio_container(button, SCREEN_WIDTH / SCREEN_HEIGHT)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into()
     }
 
