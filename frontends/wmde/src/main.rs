@@ -9,6 +9,7 @@
 mod console;
 mod create;
 mod fields;
+mod fit;
 mod monitor;
 mod names;
 mod view;

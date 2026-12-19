@@ -285,7 +285,9 @@ needed; the path to it below is `$ISO`.
    "Працює" for `alpine`, "Вимкнена" for the others. The window title is `alpine [Працює] - QVirt`,
    after a click on `solo` it is `solo [Вимкнена] - QVirt`. A click on a heading does nothing, a
    click on a row selects the machine and highlights the row. The look is checked against the
-   Files sidebar.
+   Files sidebar. Narrowed to its minimum width of 900, the window has the strip under the title
+   as icons, "Видалити" too, none cut by the right edge, each with its name in a tooltip on
+   hover; widened again, the names come back.
 5. Move: `spare`, "Налаштування", type ` Інше ` into the "Група" field and "Застосувати". The
    field shows `Інше`, `spare` moves under the heading "Інше". While the name in the field after
    trimming equals the machine's group, "Застосувати" is unavailable. `qvirt move spare ''` -

@@ -79,6 +79,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
 | `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
+| `frontends/wmde/src/fit.rs` | `Fit`: the action strip with the names while they fit, as icons when not |
 | `frontends/wmde/src/fields.rs` | the hardware rows of the expert form and "Налаштування" drawn: `item` - one row, `rows` - all in one card, `board_rows` - a board's |
 | `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `machine_icon_name`; the names are `qvirt_ui::names`' |
 | `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input, keys held down at the guest |
@@ -620,6 +621,13 @@ gray. Order from left to right: `new-machine`, `import` "Імпорт" (`documen
 the full width, `delete` at the right edge. The separator is `divider::vertical::default` of height
 `space_s`. An action is available when a machine is selected, no call is in progress and its state
 is from the "State" column; for a state the window does not know there are no actions.
+
+A window too narrow for the names (at the minimum width of 900 the strip with them runs past the
+right edge) has every action as a `tool` icon with its name in the tooltip. The strip is laid
+out twice, with the names and without (`fit::Fit`, `fit.rs`): the named one is taken while none
+of its buttons ends past the strip, that is while the spacer before `delete` still has room;
+otherwise the one of icons. So the threshold follows the language, the font and the zoom rather
+than a number of pixels.
 
 | Icon | Name | uk string | State | Action |
 |---|---|---|---|---|

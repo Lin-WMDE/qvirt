@@ -138,8 +138,9 @@ impl App {
     }
 
     /// The strip under the title: a new machine, then what can be done to the selected one. The
-    /// common actions carry their names, the rare ones are icons with their names in tooltips;
-    /// deleting stands apart at the right end.
+    /// common actions carry their names while they fit, the rare ones are always icons with their
+    /// names in tooltips; deleting stands apart at the right end. A window too narrow for the
+    /// names has all of them as icons (`fit::Fit`), so that no button runs past its edge.
     pub(crate) fn view_strip(&self) -> Vec<Element<'_, Message>> {
         let spacing = cosmic::theme::spacing();
         // No machine, a call under way or a state this window does not know: nothing to do.
@@ -161,44 +162,56 @@ impl App {
                 .height(Length::Fixed(f32::from(spacing.space_s)))
                 .into()
         };
-        vec![
-            action("list-add-symbolic", fl!("new-machine"), self.manager.as_ref().map(|_| Message::New)),
-            action("document-import-symbolic", fl!("import"), self.manager.as_ref().map(|_| Message::Import)),
-            separator(),
-            action("media-playback-start-symbolic", play_name, play),
-            action(
-                "media-playback-pause-symbolic",
-                fl!("pause"),
-                when(&[State::Running], Message::Pause),
-            ),
-            action(
-                "document-save-symbolic",
-                fl!("save-state"),
-                when(&[State::Running, State::Paused], Message::SaveState),
-            ),
-            action(
-                "system-shutdown-symbolic",
-                fl!("shutdown"),
-                when(&[State::Running], Message::Shutdown),
-            ),
-            separator(),
-            tool(
-                "process-stop-symbolic",
-                fl!("power-off"),
-                when(&[State::Running, State::Paused], Message::PowerOff),
-            ),
-            tool(
-                "edit-clear-symbolic",
-                fl!("discard-state"),
-                when(&[State::Saved], Message::DiscardState),
-            ),
-            widget::space::horizontal().width(Length::Fill).into(),
-            action(
-                "edit-delete-symbolic",
-                fl!("delete"),
-                when(&[State::Stopped, State::Saved], Message::Delete),
-            ),
-        ]
+        // The strip with the common actions named, or with them as icons too.
+        let strip = |named: bool| -> Element<'static, Message> {
+            let common = |icon, name, on_press| {
+                if named { action(icon, name, on_press) } else { tool(icon, name, on_press) }
+            };
+            // The row libcosmic lays the strip's elements in: the same spacing and alignment.
+            widget::row::with_children(vec![
+                common("list-add-symbolic", fl!("new-machine"), self.manager.as_ref().map(|_| Message::New)),
+                common("document-import-symbolic", fl!("import"), self.manager.as_ref().map(|_| Message::Import)),
+                separator(),
+                common("media-playback-start-symbolic", play_name.clone(), play.clone()),
+                common(
+                    "media-playback-pause-symbolic",
+                    fl!("pause"),
+                    when(&[State::Running], Message::Pause),
+                ),
+                common(
+                    "document-save-symbolic",
+                    fl!("save-state"),
+                    when(&[State::Running, State::Paused], Message::SaveState),
+                ),
+                common(
+                    "system-shutdown-symbolic",
+                    fl!("shutdown"),
+                    when(&[State::Running], Message::Shutdown),
+                ),
+                separator(),
+                tool(
+                    "process-stop-symbolic",
+                    fl!("power-off"),
+                    when(&[State::Running, State::Paused], Message::PowerOff),
+                ),
+                tool(
+                    "edit-clear-symbolic",
+                    fl!("discard-state"),
+                    when(&[State::Saved], Message::DiscardState),
+                ),
+                widget::space::horizontal().width(Length::Fill).into(),
+                common(
+                    "edit-delete-symbolic",
+                    fl!("delete"),
+                    when(&[State::Stopped, State::Saved], Message::Delete),
+                ),
+            ])
+            .spacing(spacing.space_xxs)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+        };
+        vec![crate::fit::Fit::new(strip(true), strip(false)).into()]
     }
 
     /// The Overview in two columns from the top: the machine's name and under it what the machine
