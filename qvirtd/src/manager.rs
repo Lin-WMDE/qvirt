@@ -2227,9 +2227,10 @@ fn port_free(protocol: &str, addr: &str, port: u16) -> Result<(), String> {
 }
 
 /// The icon a machine wears: its own, or its template's for a machine made before there were
-/// icons, or a computer.
+/// icons or whose icon has left the list (`distributor-logo`, the host's logo, which Alpine,
+/// Armbian and other Linux machines wore), or a computer.
 fn icon_of(machine: &Machine) -> String {
-    if !machine.icon.is_empty() {
+    if icons::known(&machine.icon) {
         return machine.icon.clone();
     }
     template::find(&machine.os).map_or(icons::FALLBACK, |template| template.icon).to_owned()
@@ -2901,7 +2902,25 @@ mod tests {
     use qvirt_lib::{MachineChanges, State};
     use serde_json::json;
 
-    use super::{allowed, chord_time, follow_machine_model, image_of, key_numbers, only_media_changes, png_size, pointer_axis};
+    use super::{allowed, chord_time, follow_machine_model, icon_of, image_of, key_numbers, only_media_changes, png_size, pointer_axis};
+
+    #[test]
+    fn an_icon_off_the_list_gives_way_to_the_template_s() {
+        let machine = |os: &str, icon: &str| {
+            let text = format!(
+                "name = \"m\"\nuuid = \"0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90\"\narch = \"x86_64\"\nmachine = \"pc-q35-11.1\"\ncpus = 1\nmemory_mib = 512\nos = \"{os}\"\nicon = \"{icon}\"\n"
+            );
+            crate::machine::Machine::from_toml(&text).unwrap()
+        };
+        // Alpine, Armbian and other Linux machines wore the host's distributor-logo.
+        assert_eq!(icon_of(&machine("alpine", "distributor-logo")), "distributor-logo-alpine");
+        assert_eq!(icon_of(&machine("armbian-arm64", "distributor-logo")), "distributor-logo-armbian");
+        assert_eq!(icon_of(&machine("linux", "distributor-logo")), "tux");
+        assert_eq!(icon_of(&machine("alpine", "")), "distributor-logo-alpine");
+        // An icon the user picked stays; an unknown template wears a computer.
+        assert_eq!(icon_of(&machine("alpine", "printer")), "printer");
+        assert_eq!(icon_of(&machine("gone", "distributor-logo")), "computer");
+    }
 
     #[test]
     fn keys_are_checked_before_any_goes() {

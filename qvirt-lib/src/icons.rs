@@ -7,6 +7,10 @@
 /// The fallback for a machine without an icon of its own and without a template.
 pub const FALLBACK: &str = "computer";
 
+/// The icons of the list QVirt carries itself, as no icon theme has them: the files of
+/// `res/icons/hicolor/scalable/apps`, installed into the hicolor theme with the daemon.
+pub const OWN: [&str; 3] = ["distributor-logo-alpine", "distributor-logo-armbian", "tux"];
+
 /// How a front end groups the icons, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -59,7 +63,9 @@ pub const ICONS: &[MachineIcon] = &[
     system("distributor-logo-rhel", "Red Hat Enterprise Linux"),
     system("distributor-logo-nixos", "NixOS"),
     system("distributor-logo-void", "Void Linux"),
-    system("distributor-logo", "Linux"),
+    system("distributor-logo-alpine", "Alpine Linux"),
+    system("distributor-logo-armbian", "Armbian"),
+    system("tux", "Linux"),
     system("windows", "Windows"),
     generic("network-server", Group::Service),
     generic("applications-internet", Group::Service),
@@ -88,7 +94,7 @@ pub fn known(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FALLBACK, Group, ICONS, known};
+    use super::{FALLBACK, Group, ICONS, OWN, known};
     use crate::template::TEMPLATES;
 
     #[test]
@@ -98,6 +104,17 @@ mod tests {
         }
         assert!(known(FALLBACK));
         assert!(!known("firefox"));
+    }
+
+    #[test]
+    fn the_icons_qvirt_carries_are_there_and_on_the_list() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../res/icons/hicolor/scalable/apps");
+        for name in OWN {
+            assert!(known(name), "{name}");
+            assert!(dir.join(format!("{name}.svg")).is_file(), "{name}");
+        }
+        // The theme's own distributor logo is the host's system, not a guest's.
+        assert!(!known("distributor-logo"));
     }
 
     #[test]

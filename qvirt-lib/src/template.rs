@@ -180,17 +180,17 @@ pub const TEMPLATES: &[Template] = &[
     linux("mint", Some("Linux Mint"), "distributor-logo-linux-mint", 4096, 2, 25),
     linux("fedora", Some("Fedora"), "distributor-logo-fedora", 4096, 2, 20),
     linux("opensuse", Some("openSUSE"), "distributor-logo-opensuse", 2048, 2, 20),
-    linux("alpine", Some("Alpine Linux"), "distributor-logo", 1024, 1, 8),
-    linux(FALLBACK, None, "distributor-logo", 2048, 2, 20),
+    linux("alpine", Some("Alpine Linux"), "distributor-logo-alpine", 1024, 1, 8),
+    linux(FALLBACK, None, "tux", 2048, 2, 20),
     arm("debian-arm64", Some("Debian"), "distributor-logo-debian", 2048, 2, 20),
     arm("ubuntu-arm64", Some("Ubuntu"), "distributor-logo-ubuntu", 4096, 2, 25),
     arm("fedora-arm64", Some("Fedora"), "distributor-logo-fedora", 4096, 2, 20),
     arm("opensuse-arm64", Some("openSUSE"), "distributor-logo-opensuse", 2048, 2, 20),
-    arm("alpine-arm64", Some("Alpine Linux"), "distributor-logo", 1024, 1, 8),
+    arm("alpine-arm64", Some("Alpine Linux"), "distributor-logo-alpine", 1024, 1, 8),
     // Armbian's image for UEFI machines: the system of Orange Pi, Rock, Pine and other boards
     // QEMU does not emulate, on `virt`.
-    arm("armbian-arm64", Some("Armbian"), "distributor-logo", 2048, 2, 8),
-    arm(FALLBACK_ARM, None, "distributor-logo", 2048, 2, 20),
+    arm("armbian-arm64", Some("Armbian"), "distributor-logo-armbian", 2048, 2, 8),
+    arm(FALLBACK_ARM, None, "tux", 2048, 2, 20),
     board("rpi3", "Raspberry Pi 3", Board::Raspi3b, 8),
     board("rpi4", "Raspberry Pi 4", Board::Raspi4b, 8),
     // QEMU has no Pi 5: a system for it boots on the Pi 4, whose kernel its image carries too.

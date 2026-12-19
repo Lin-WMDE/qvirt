@@ -101,15 +101,16 @@ patch-libcosmic:
         done
     } > '{{libcosmic-patch}}'
 
-# Installs the daemon, the command line, the MCP server, D-Bus activation, the user unit and
-# the application icon, which every window of QVirt wears: package qvirt
+# Installs the daemon, the command line, the MCP server, D-Bus activation, the user unit, the
+# application icon, which every window of QVirt wears, and the machine icons no icon theme
+# has (res/icons/README.md): package qvirt
 install-qvirt:
     install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirtd' }} {{ bin-dir / 'qvirtd' }}
     install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirt' }} {{ bin-dir / 'qvirt' }}
     install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirt-mcp' }} {{ bin-dir / 'qvirt-mcp' }}
     install -Dm0644 res/fun.wmde.QVirtd.service {{ data-dir / 'dbus-1' / 'services' / 'fun.wmde.QVirtd.service' }}
     install -Dm0644 res/qvirtd.service {{ lib-dir / 'systemd' / 'user' / 'qvirtd.service' }}
-    install -Dm0644 res/icons/hicolor/scalable/apps/{{appid}}.svg {{ data-dir / 'icons' / 'hicolor' / 'scalable' / 'apps' / appid + '.svg' }}
+    for icon in res/icons/hicolor/scalable/apps/*.svg; do install -Dm0644 "$icon" {{ data-dir / 'icons' / 'hicolor' / 'scalable' / 'apps' }}/"$(basename "$icon")"; done
 
 # Installs the window and its desktop entry: package wmde-qvirt
 install-ice:
