@@ -288,7 +288,8 @@ needed; the path to it below is `$ISO`.
    Files sidebar. Narrowed to its minimum width of 900, the window has the strip under the title
    as icons, "Видалити" too, none cut by the right edge, each with its name in a tooltip on
    hover; widened again, the names come back. The page tabs stand right by the list's rule, and
-   the line under them runs on to the window's right edge.
+   the line under them runs on to the right edge of the content, 7 px short of the window's border
+   as the pages are.
 5. Move: `spare`, "Налаштування", type ` Інше ` into the "Група" field and "Застосувати". The
    field shows `Інше`, `spare` moves under the heading "Інше". While the name in the field after
    trimming equals the machine's group, "Застосувати" is unavailable. `qvirt move spare ''` -
