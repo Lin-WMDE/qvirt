@@ -30,6 +30,7 @@ use qvirt_ui::fl;
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::text;
 
+use crate::fit::Fit;
 use crate::{daemon, icons};
 use form::FormSlot;
 use hardware::HardwarePage;
@@ -757,9 +758,9 @@ impl App {
 }
 
 /// The strip of actions above the list and the page, without margins of its own, as WMDE's.
-fn strip() -> (gtk::Box, Actions) {
-    let strip = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XXS);
-
+/// The common actions carry their names while they fit, the rare ones are icons with their
+/// names in tooltips; a window too narrow for the names has all of them as icons (`fit::Fit`).
+fn strip() -> (Fit, Actions) {
     let (new_machine, _) = action("list-add-symbolic", &fl!("new-machine"));
     let (import, _) = action("document-import-symbolic", &fl!("import"));
     let (start, start_label) = action("media-playback-start-symbolic", &fl!("start"));
@@ -770,19 +771,21 @@ fn strip() -> (gtk::Box, Actions) {
     let discard = tool("edit-clear-symbolic", &fl!("discard-state"));
     let (delete, _) = action("edit-delete-symbolic", &fl!("delete"));
 
-    strip.append(&new_machine);
-    strip.append(&import);
-    strip.append(&separator());
-    for button in [&start, &pause, &save, &shutdown] {
-        strip.append(button);
-    }
-    strip.append(&separator());
-    strip.append(&power_off);
-    strip.append(&discard);
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    strip.append(&spacer);
-    strip.append(&delete);
+    let narrow = [
+        twin(&new_machine, "list-add-symbolic", &fl!("new-machine")),
+        twin(&import, "document-import-symbolic", &fl!("import")),
+        twin(&start, "media-playback-start-symbolic", &fl!("start")),
+        twin(&pause, "media-playback-pause-symbolic", &fl!("pause")),
+        twin(&save, "document-save-symbolic", &fl!("save-state")),
+        twin(&shutdown, "system-shutdown-symbolic", &fl!("shutdown")),
+        twin(&power_off, "process-stop-symbolic", &fl!("power-off")),
+        twin(&discard, "edit-clear-symbolic", &fl!("discard-state")),
+        twin(&delete, "edit-delete-symbolic", &fl!("delete")),
+    ];
+    // Start or resume, by the state: the icon's tooltip follows the name.
+    start_label.bind_property("label", &narrow[2], "tooltip-text").sync_create().build();
+    let wide = [&new_machine, &import, &start, &pause, &save, &shutdown, &power_off, &discard, &delete];
+    let strip = Fit::new(&row(wide), &row(narrow.each_ref()));
 
     let actions = Actions {
         new_machine,
@@ -797,6 +800,37 @@ fn strip() -> (gtk::Box, Actions) {
         delete,
     };
     (strip, actions)
+}
+
+/// One row of the strip: new and import, the four common actions, the two rare ones, and
+/// delete at the right end.
+fn row(buttons: [&gtk::Button; 9]) -> gtk::Box {
+    let [new_machine, import, start, pause, save, shutdown, power_off, discard, delete] = buttons;
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XXS);
+    row.append(new_machine);
+    row.append(import);
+    row.append(&separator());
+    for button in [start, pause, save, shutdown] {
+        row.append(button);
+    }
+    row.append(&separator());
+    row.append(power_off);
+    row.append(discard);
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    row.append(&spacer);
+    row.append(delete);
+    row
+}
+
+/// `button`'s icon in the narrow strip: its name in a tooltip, available when `button` is, and
+/// a click on it is a click on `button`.
+fn twin(button: &gtk::Button, icon: &str, name: &str) -> gtk::Button {
+    let twin = tool(icon, name);
+    button.bind_property("sensitive", &twin, "sensitive").sync_create().build();
+    let button = button.clone();
+    twin.connect_clicked(move |_| button.emit_clicked());
+    twin
 }
 
 /// The icon theme of the default display.
