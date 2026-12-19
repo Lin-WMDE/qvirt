@@ -15,11 +15,13 @@ use gtk::prelude::*;
 use qvirt_ui::fl;
 
 fn main() -> glib::ExitCode {
-    // `warn` by default, so that what goes to the journal alone is there; `RUST_LOG` overrides.
+    // `warn` by default, so that what goes to the journal alone is there; `RUST_LOG`, when it has
+    // a valid directive, decides alone. The same as the WMDE window.
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
+                .from_env_lossy(),
         )
         .init();
     qvirt_ui::localize::localize();

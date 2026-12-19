@@ -32,7 +32,7 @@ types, the group order, the display client and the key tables.
 
 | Module | Contents |
 |---|---|
-| `frontends/gtk/src/main.rs` | log (to stderr, `warn` by default, `RUST_LOG` overrides), interface language, program name, the GTK application |
+| `frontends/gtk/src/main.rs` | log (to stderr, `warn` by default, `RUST_LOG` with a valid directive decides alone, as in the WMDE window), interface language, program name, the GTK application |
 | `frontends/gtk/src/window.rs` | `App` and its `Model`: the main window, the list, the strip, the tabs, the Log section, the dialogs, the calls on a machine, the icon fallbacks (`machine_image`, `tool`, `line_tool`) |
 | `frontends/gtk/src/window/overview.rs` | the Overview: details, lists, the ISO buttons, the screen in small, the load (`Monitor`), the guest agent (`Guest`), the drivers image, the file chooser |
 | `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab, a screen window's icon, app id and desktop entry |
