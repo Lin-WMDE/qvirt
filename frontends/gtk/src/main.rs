@@ -4,6 +4,7 @@
 //! A client of the daemon like the WMDE window and the command line: the machines by group on
 //! the left, the sections of the chosen machine on the right, the actions on it at the top.
 
+mod columns;
 mod daemon;
 mod fit;
 mod graph;
