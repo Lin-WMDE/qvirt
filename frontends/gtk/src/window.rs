@@ -898,14 +898,17 @@ fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Sta
     for (section, page) in pages {
         sections.add_titled(page, Some(section_id(*section)), &section.name());
     }
-    let switcher = gtk::StackSwitcher::builder()
-        .stack(&sections)
-        .halign(gtk::Align::Start)
-        .margin_start(SPACE_M)
-        .margin_end(SPACE_M)
-        .build();
+    // The tabs at their own width right by the list's rule; past them the line the theme draws
+    // under its tabs goes on to the window's edge, on WMDE's theme (`load_layer`).
+    let switcher = gtk::StackSwitcher::builder().stack(&sections).build();
+    let tab_line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tab_line.set_hexpand(true);
+    tab_line.add_css_class(TAB_LINE_CLASS);
+    let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tabs.append(&switcher);
+    tabs.append(&tab_line);
     let machine = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    machine.append(&switcher);
+    machine.append(&tabs);
     machine.append(&sections);
 
     let right = gtk::Stack::new();
@@ -1067,16 +1070,29 @@ fn entry_margins(content: &gtk::Box) {
 const LAYER_COLOR: &str = "wmde_component_bg_color";
 /// The class of what stands on that layer.
 pub(super) const LAYER_CLASS: &str = "qvirt-layer";
+/// The colour of the line WMDE's GTK theme draws under every tab, 1 high.
+const TAB_LINE_COLOR: &str = "wmde_accent_text_color";
+/// The class of the tab bar's line on past its last tab.
+const TAB_LINE_CLASS: &str = "qvirt-tab-line";
 
-/// Whether the theme names WMDE's layer colour; if so, its rule is loaded for `LAYER_CLASS`. On
-/// another theme the rule is not loaded at all, as a colour the theme lacks is an error there.
+/// Whether the theme names WMDE's layer colour, that is, whether it is WMDE's; if so, the
+/// window's rules for it are loaded: `LAYER_CLASS` on that layer, and the tab bar's line on to
+/// the window's edge in the colour of the theme's own under the tabs. On another theme none is
+/// loaded at all, as a colour the theme lacks is an error there: the tabs are the theme's own.
 fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
     // reason: GTK 4.10 has no other way to ask the theme for a colour it names.
     #[allow(deprecated)]
-    let named = window.style_context().lookup_color(LAYER_COLOR).is_some();
+    let theme_has = |color: &str| window.style_context().lookup_color(color).is_some();
+    let named = theme_has(LAYER_COLOR);
     if named {
+        let tab_line = if theme_has(TAB_LINE_COLOR) {
+            format!(".{TAB_LINE_CLASS} {{ box-shadow: inset 0 -1px @{TAB_LINE_COLOR}; }}")
+        } else {
+            String::new()
+        };
+        let css = format!(".{LAYER_CLASS} {{ background-color: @{LAYER_COLOR}; }} {tab_line}");
         let provider = gtk::CssProvider::new();
-        provider.load_from_data(&format!(".{LAYER_CLASS} {{ background-color: @{LAYER_COLOR}; }}"));
+        provider.load_from_data(&css);
         gtk::style_context_add_provider_for_display(&window.display(), &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
     named
