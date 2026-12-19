@@ -353,8 +353,10 @@ impl App {
             .max_width(SCREEN_WIDTH);
         let left = widget::column::with_children(vec![
             header(machine),
-            // The scrollbar runs in the room before the right column, not over the lists.
+            // The scrollbar runs in the room before the right column, not over the lists. Shrink:
+            // a Fill one in a shrinking column would be held to the header's width.
             widget::scrollable(widget::container(groups).padding([0, spacing.space_s, spacing.space_m, 0]))
+                .width(Length::Shrink)
                 .height(Length::Fill)
                 .into(),
         ])
