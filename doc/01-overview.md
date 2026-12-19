@@ -493,6 +493,11 @@ overrides it; without colors and without its own timestamps. At `info` the log g
 start, creation, change (`machine <name> changed`), deletion and start of a machine (with the KVM
 flag), a move to a group and the takeover of a running machine. QEMU output is in the log of the
 machine unit.
+
+The WMDE window writes its log to its standard error: level `warn` by default, so that what goes
+"to the journal alone" (a screen nobody awaits that did not open, desktop entries not removed)
+is there; `RUST_LOG` with a valid directive decides alone (`RUST_LOG=wmde_qvirt=debug`).
+
 ## The `qvirt` command
 
 | Call | What it does |

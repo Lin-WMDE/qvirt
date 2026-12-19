@@ -1963,8 +1963,14 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
 }
 
 fn main() -> cosmic::iced::Result {
+    // Warnings by default, so that what goes "to the journal alone" gets there; RUST_LOG, when it
+    // has a directive, decides alone.
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
+                .from_env_lossy(),
+        )
         .init();
     qvirt_ui::localize::localize();
 
