@@ -1973,6 +1973,7 @@ fn main() -> cosmic::iced::Result {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,usvg=error")),
         )
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .with_writer(std::io::stderr)
         .init();
     qvirt_ui::localize::localize();
 
