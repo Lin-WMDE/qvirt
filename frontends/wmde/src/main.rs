@@ -12,6 +12,7 @@ mod fields;
 mod fit;
 mod monitor;
 mod names;
+mod ratio;
 mod view;
 
 // The interface text and the settings form are the frontends' shared ones.
