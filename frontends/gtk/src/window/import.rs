@@ -112,7 +112,9 @@ impl App {
             .child(&content)
             .build();
         let cancel = gtk::Button::with_label(&fl!("cancel"));
-        let confirm = gtk::Button::builder().label(fl!("import-confirm")).css_classes(["suggested-action"]).build();
+        let confirm = gtk::Button::with_label(&fl!("import-confirm"));
+        // Added, not set in the builder, where it would replace the button's `text-button` class.
+        confirm.add_css_class("suggested-action");
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);

@@ -11,7 +11,7 @@ use qvirt_lib::hardware::{Board, Clock, Firmware, Hardware, Nic, Usb, Video};
 use qvirt_ui::fields::{HardwareField, MACHINE_BUSES, Part};
 use qvirt_ui::{fl, names};
 
-use super::{SPACE_M, SPACE_XS, SPACE_XXS, margins};
+use super::{SPACE_XS, SPACE_XXS};
 
 /// A card of rows under its title, 8 apart, as libcosmic's settings section; a line between its
 /// rows.
@@ -31,8 +31,10 @@ impl Card {
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .show_separators(true)
-            .css_classes(["rich-list"])
             .build();
+        // Added, not set in the builder: `css_classes` there replaces every class, and with it
+        // the `separators` one that `show_separators` gives the list.
+        list.add_css_class("rich-list");
         root.append(&gtk::Frame::builder().child(&list).build());
         Self { root, list }
     }
@@ -73,12 +75,10 @@ impl Card {
         self.add_widget(&row);
     }
 
-    /// A row of a widget of its own, 8 above and below it and 24 at its sides, as libcosmic pads
-    /// a settings item.
+    /// A row of a widget of its own. The theme pads the row, as it pads every `rich-list` row.
     pub(super) fn add_widget(&self, widget: &impl IsA<gtk::Widget>) {
         // A column, so that the widget takes the row's width and its own alignment holds.
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        margins(&content, SPACE_XXS, SPACE_M);
         content.append(widget);
         let row = gtk::ListBoxRow::builder().activatable(false).child(&content).build();
         self.list.append(&row);
