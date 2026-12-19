@@ -4,6 +4,7 @@
 //! list on the left, with Add and Remove under it, and the chosen device's fields on the right.
 //! It edits the same form as Settings and shares its bar of changes.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -42,6 +43,8 @@ pub(super) struct HardwarePage {
     remove: gtk::Button,
     scroll: gtk::ScrolledWindow,
     details: gtk::Box,
+    /// The line under the shown device's name, which follows every edit.
+    head_detail: RefCell<Option<gtk::Label>>,
     pub(super) bar: super::settings::ChangesBar,
 }
 
@@ -99,6 +102,7 @@ impl HardwarePage {
             remove,
             scroll,
             details,
+            head_detail: RefCell::default(),
             bar,
         }
     }
@@ -129,6 +133,7 @@ impl App {
             app.edit(|settings| settings.remove(device));
             app.device.set(Device::Memory);
             app.rebuild_hardware();
+            app.rebuild_boot_order();
         });
     }
 
@@ -236,6 +241,7 @@ impl App {
                 }
                 app.sync_bars();
                 app.rebuild_hardware();
+                app.rebuild_boot_order();
             });
             return;
         }
@@ -245,6 +251,7 @@ impl App {
         }
         self.sync_bars();
         self.rebuild_hardware();
+        self.rebuild_boot_order();
     }
 
     /// Add and Remove: only for a stopped machine without a call in progress; Remove only for a
@@ -256,11 +263,14 @@ impl App {
         self.hardware_page.remove.set_sensitive(free && self.shown_device().optional());
     }
 
-    /// An edit of the chosen device's fields: the list's lines and the bars follow; an edit that
-    /// changes which fields there are builds them anew, once its control is done with it.
+    /// An edit of the chosen device's fields: the list's lines, the line under its name, the
+    /// boot order of Settings and the bars follow; an edit that changes which fields there are
+    /// builds them anew, once its control is done with it.
     fn device_edit(self: &Rc<Self>, edit: impl FnOnce(&mut SettingsForm), relayout: bool) {
         self.edit(edit);
         self.rebuild_device_list();
+        self.sync_device_head();
+        self.rebuild_boot_order();
         if relayout {
             let weak = Rc::downgrade(self);
             glib::idle_add_local_once(move || {
@@ -303,13 +313,13 @@ impl App {
                 glib::markup_escape_text(&text::device_name(device, settings))
             ));
             names.append(&name);
-            names.append(
-                &gtk::Label::builder()
-                    .label(text::device_detail(settings, device, model.drivers.as_ref()))
-                    .xalign(0.0)
-                    .wrap(true)
-                    .build(),
-            );
+            let detail = gtk::Label::builder()
+                .label(text::device_detail(settings, device, model.drivers.as_ref()))
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            names.append(&detail);
+            *page.head_detail.borrow_mut() = Some(detail);
             head.append(&names);
             page.details.append(&head);
             self.device_cards(settings, device, model.drivers.as_ref())
@@ -318,6 +328,26 @@ impl App {
             page.details.append(&card.root);
         }
         restore_scroll(&page.scroll, scrolled);
+    }
+
+    /// The line under the shown device's name, as the form and the drivers image are now.
+    fn sync_device_head(&self) {
+        let model = self.model.borrow();
+        let (Some(settings), Some(detail)) = (model.settings.as_ref(), self.hardware_page.head_detail.borrow().clone()) else {
+            return;
+        };
+        detail.set_text(&text::device_detail(settings, self.shown_device(), model.drivers.as_ref()));
+    }
+
+    /// A new state of the drivers image: the device list, the shown device and the boot order
+    /// say it as it is now.
+    pub(super) fn follow_drivers(self: &Rc<Self>) {
+        self.rebuild_device_list();
+        self.sync_device_head();
+        if matches!(self.shown_device(), Device::Cd(_)) {
+            self.rebuild_device_details();
+        }
+        self.rebuild_boot_order();
     }
 
     #[allow(clippy::too_many_lines)] // one arm per device
@@ -658,7 +688,8 @@ impl App {
             Mode::Bridge => {
                 let choice = qvirt_ui::bridges::choice(self.model.borrow().bridges.as_ref(), &fields.bridge);
                 let control: gtk::Widget = if free && !choice.names.is_empty() {
-                    let apply = edit(false);
+                    // Built anew: the problem under it and the list follow the bridge chosen.
+                    let apply = edit(true);
                     let names = choice.names.clone();
                     rows::dropdown(&choice.names, choice.selected, self.handler(move |app, index: usize| {
                         apply(app, NetworkEdit::Bridge(names.get(index).cloned().unwrap_or_default()));

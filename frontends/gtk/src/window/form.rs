@@ -314,6 +314,7 @@ impl App {
             request
         };
         let Some(manager) = self.model.borrow().manager.clone() else { return };
+        let Some(window) = self.form.borrow().as_ref().map(|open| open.window.clone()) else { return };
         self.rebuild_form();
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
@@ -321,24 +322,29 @@ impl App {
                 manager.create_machine(&request.name, &request.os, request.options).await
             })
             .await;
+            // The answer is the dialog's that asked: one opened after a Cancel is another's.
+            let asking = app.form.borrow().as_ref().is_some_and(|open| open.window == window);
             match created {
                 Ok(uuid) => {
-                    let window = app.form.borrow_mut().take().map(|open| open.window);
-                    if let Some(window) = window {
+                    if asking {
+                        app.form.borrow_mut().take();
                         window.close();
+                        *app.select_after_list.borrow_mut() = Some(uuid);
                     }
-                    *app.select_after_list.borrow_mut() = Some(uuid);
                     app.list();
                 }
                 Err(error) => {
-                    if error == qvirt_lib::OUTDATED {
-                        if let Some(open) = app.form.borrow_mut().as_mut() {
-                            open.form.busy = false;
-                        }
-                        app.show_outdated(qvirt_ui::sections::Outdated::side());
-                    } else if let Some(open) = app.form.borrow_mut().as_mut() {
+                    if !asking {
+                        return;
+                    }
+                    if let Some(open) = app.form.borrow_mut().as_mut() {
                         open.form.busy = false;
-                        open.form.error = Some(error);
+                        if error != qvirt_lib::OUTDATED {
+                            open.form.error = Some(error.clone());
+                        }
+                    }
+                    if error == qvirt_lib::OUTDATED {
+                        app.show_outdated(qvirt_ui::sections::Outdated::side());
                     }
                     app.rebuild_form();
                 }

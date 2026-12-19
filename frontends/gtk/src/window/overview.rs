@@ -60,7 +60,8 @@ pub(super) struct Monitor {
 #[derive(Default)]
 pub(super) struct Guest {
     pub(super) info: Option<(String, GuestInfo)>,
-    pending: bool,
+    /// The machine whose agent is being asked.
+    pending: Option<String>,
 }
 
 pub(super) struct OverviewPage {
@@ -174,7 +175,8 @@ impl OverviewPage {
 }
 
 impl App {
-    /// A click on the screen in small opens the Screen section, while there is a screen.
+    /// A click on the screen in small, or on the words in its place, opens the Screen section
+    /// while the machine runs.
     pub(super) fn connect_overview(self: &Rc<Self>) {
         let click = gtk::GestureClick::new();
         let weak = Rc::downgrade(self);
@@ -184,7 +186,7 @@ impl App {
                 app.sections.set_visible_child_name(section_id(Section::Screen));
             }
         });
-        self.overview.thumbnail.add_controller(click);
+        self.overview.screen.add_controller(click);
     }
 
     /// The details, cards and drives of the selected machine, in one task; the Overview, the
@@ -273,6 +275,7 @@ impl App {
                 Ok(status) => {
                     app.model.borrow_mut().drivers = Some(status);
                     app.sync_overview();
+                    app.follow_drivers();
                 }
                 Err(error) => tracing::warn!("no state of the drivers image: {error}"),
             }
@@ -443,16 +446,20 @@ impl App {
 
     fn ask_guest_of(self: &Rc<Self>, uuid: String) {
         let Some(manager) = self.model.borrow().manager.clone() else { return };
-        if std::mem::replace(&mut self.model.borrow_mut().guest.pending, true) {
+        // One question at a time a machine; another machine, chosen meanwhile, is asked too.
+        if self.model.borrow().guest.pending.as_ref() == Some(&uuid) {
             return;
         }
+        self.model.borrow_mut().guest.pending = Some(uuid.clone());
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let asked = uuid.clone();
             let guest = daemon::call(&manager, move |manager| async move { manager.guest_info(&asked).await }).await;
             {
                 let mut model = app.model.borrow_mut();
-                model.guest.pending = false;
+                if model.guest.pending.as_ref() == Some(&uuid) {
+                    model.guest.pending = None;
+                }
                 if model.monitor.uuid.as_ref() == Some(&uuid) || model.selected.as_ref() == Some(&uuid) {
                     model.guest.info = match guest {
                         Ok(guest) => Some((uuid, guest)),
@@ -464,6 +471,7 @@ impl App {
                 }
             }
             app.sync_overview();
+            app.sync_settings_agent();
         });
     }
 
