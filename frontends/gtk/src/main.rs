@@ -16,13 +16,16 @@ use qvirt_ui::fl;
 
 fn main() -> glib::ExitCode {
     // `warn` by default, so that what goes to the journal alone is there; `RUST_LOG`, when it has
-    // a valid directive, decides alone. The same as the WMDE window.
+    // a valid directive, decides alone. The same as the WMDE window. Started from the menu, the
+    // window's stderr is the journal: no colours there.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::builder()
                 .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
                 .from_env_lossy(),
         )
+        .with_ansi(false)
         .init();
     qvirt_ui::localize::localize();
 
