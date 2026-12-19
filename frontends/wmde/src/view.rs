@@ -129,7 +129,7 @@ impl App {
         let spacing = cosmic::theme::spacing();
         let mut column = widget::column::with_capacity(self.machines.len() * 2)
             .spacing(spacing.space_xxxs)
-            .padding([spacing.space_xxxs, spacing.space_xxs]);
+            .padding(sidebar::column_padding());
         for (group, members) in qvirt_lib::group::arrange(&self.machines) {
             if !group.is_empty() {
                 column = column.push(sidebar::header(group.to_owned()));
