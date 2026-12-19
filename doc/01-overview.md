@@ -496,7 +496,10 @@ machine unit.
 
 The WMDE window writes its log to its standard error: level `warn` by default, so that what goes
 "to the journal alone" (a screen nobody awaits that did not open, desktop entries not removed)
-is there; `RUST_LOG` with a valid directive decides alone (`RUST_LOG=wmde_qvirt=debug`).
+is there, and `error` for `usvg`, whose warnings about theme icons come by the dozen a minute; a
+valid `RUST_LOG` decides alone (`RUST_LOG=wmde_qvirt=debug`). Started from the menu, the window
+runs as a unit of the session and its standard error is the session journal
+(`journalctl --user`); colour codes go only to a terminal.
 
 ## The `qvirt` command
 
