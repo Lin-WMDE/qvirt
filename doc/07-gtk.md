@@ -34,6 +34,7 @@ types, the group order, the display client and the key tables.
 |---|---|
 | `frontends/gtk/src/main.rs` | log (to stderr without colours, `warn` by default, `RUST_LOG` with a valid directive decides alone, as in the WMDE window), interface language, program name, the GTK application |
 | `frontends/gtk/src/window.rs` | `App` and its `Model`: the main window, the list, the strip, the tabs, the Log section, the dialogs, the calls on a machine, the icon fallbacks (`machine_image`, `tool`, `line_tool`) |
+| `frontends/gtk/src/fit.rs` | `Fit`: the strip with the names while they fit, as icons when not |
 | `frontends/gtk/src/window/overview.rs` | the Overview: details, lists, the ISO buttons, the screen in small, the load (`Monitor`), the guest agent (`Guest`), the drivers image, the file chooser |
 | `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab, a screen window's icon, app id and desktop entry |
 | `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine (Reset among them), its drives, hardware and cards read for them, a card's cable switched by sending every card with that one's `link` the other way; the guest's screen following the window (`fit_windows`), the machine's choice `fit_screen`, on unless the machine says otherwise, which the switch sends to the daemon |
@@ -55,7 +56,7 @@ types, the group order, the display client and the key tables.
 | the spacing scale of WMDE's standard: 4, 8, 12, 16, 24, 32 | the same steps in code, `SPACE_XXXS` (4) to `SPACE_L` (32) in `window.rs`: every margin and gap the window sets is one of them, as WMDE's view sets it. The shape of the widgets - heights, paddings, corners, fills of buttons, tabs, entries, switches, list rows, popovers - is the GTK theme's: the window has no CSS of its own for it |
 | `text::title3`, `text::title4` | the machine's name in the Overview and the device's in Hardware as Pango markup, bold at 200% and 167% of the body's size |
 | `text::caption` | plain text of the body's size and colour, as WMDE's caption is (no `<small>`, no `dim-label`) |
-| the header strip | a strip of flat buttons under the title bar, without margins, 8 apart, a button's icon 4 from its name; between groups a line 16 high. On WMDE's GTK theme the strip and the bars of changes stand on its layer one step up, `@wmde_component_bg_color` (`load_layer`), without a line; on another theme, which names no such colour, a line parts them from the page |
+| the header strip | a strip of flat buttons under the title bar, without margins, 8 apart, a button's icon 4 from its name; between groups a line 16 high. On WMDE's GTK theme the strip and the bars of changes stand on its layer one step up, `@wmde_component_bg_color` (`load_layer`), without a line; on another theme, which names no such colour, a line parts them from the page. A window too narrow for the names has every action as an icon with its name in a tooltip, as the WMDE window: the strip is two rows, with the names and of icons (whose clicks and availability are the named buttons'), and `fit::Fit` gives it the icons' minimum width and draws the named row while the width is at least that row's minimum, the icons otherwise. So no button gets cut however narrow the window, and the threshold follows the language, the font and the scale. The window's minimum width is the larger of its 900 and what its pages need, as the sections' stack is as wide as its widest page: on WMDE's theme in Ukrainian about 1064, at which the names still fit |
 | the sidebar entries of the list | a `gtk::ListBox` of style `navigation-sidebar`; an entry's content 8 from the row's top and bottom and 12 from its sides, its icon 24 and 12 from the name; a group's heading a bold row that selects nothing, 12 above the name, 4 under it, 8 at its sides. The Hardware section's device list is drawn the same |
 | the tab bar | a `gtk::StackSwitcher` over a `gtk::Stack` of the sections, 24 from the sides |
 | a settings card with its title | a bold title 8 over a `gtk::Frame` holding a `gtk::ListBox` of style `rich-list` with a line between the rows (`show-separators`); a row padded by the GTK theme, as every `rich-list` row, the name and its control at the right 12 apart (`rows::Card`) |
@@ -178,3 +179,8 @@ to a corner and back, and the window takes it for a leave and loses the click.
 2. Icons: on an icon theme other than WMDE's (Adwaita, MATE's `mate`) the strip, the device rows
    (Memory and Processors among them), the drive lights and the machines' icons show the same
    icons as the WMDE window, the symbolic ones in the theme's text colour.
+3. Strip: narrowed to its minimum width, no button of the strip is cut by the right edge. With the
+   strip's names made larger than fit (`XDG_CONFIG_HOME` of a folder whose `gtk-4.0/gtk.css` has
+   `.qvirt-layer button label { font-size: 26px; }`), the strip is icons, "Видалити" too, each
+   with its name in a tooltip on hover and doing what the named button does; without that file
+   the names are there.

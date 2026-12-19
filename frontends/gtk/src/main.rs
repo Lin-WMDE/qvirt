@@ -5,6 +5,7 @@
 //! the left, the sections of the chosen machine on the right, the actions on it at the top.
 
 mod daemon;
+mod fit;
 mod graph;
 mod icons;
 mod screen;
