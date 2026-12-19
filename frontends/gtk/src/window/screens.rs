@@ -336,15 +336,40 @@ impl App {
             }
             // Nobody waits for it any more: dropping it closes the connection.
             Ok(_) => {}
+            // Still awaited: the list read again tells whether the machine still runs.
             Err(error) if awaited => {
-                *self.screen.borrow_mut() = Screen::Closed;
-                self.show_error(error);
+                *self.screen_error_after_list.borrow_mut() = Some((uuid, error));
+                self.list();
             }
-            // A screen nobody waits for any more, as of a machine that stopped meanwhile: the
-            // journal has it, no message.
+            // Another machine was selected meanwhile.
             Err(error) => tracing::warn!("the screen of {uuid} not opened: {error}"),
         }
         self.sync_screen_page();
+    }
+
+    /// After the list read again: a screen that did not open is the message if it is still
+    /// awaited; one whose machine stopped, or another was selected, goes to the journal alone.
+    pub(super) fn screen_error_listed(self: &Rc<Self>) {
+        let Some((uuid, error)) = self.screen_error_after_list.borrow_mut().take() else { return };
+        let awaited = matches!(&*self.screen.borrow(), Screen::Opening(opening) if *opening == uuid);
+        if awaited {
+            *self.screen.borrow_mut() = Screen::Closed;
+            self.show_error(error);
+            self.sync_screen_page();
+        } else {
+            tracing::warn!("the screen of {uuid} not opened: {error}");
+        }
+    }
+
+    /// The list could not be read again: a screen still awaited closes, and its error goes to
+    /// the journal, as the list's error is the message.
+    pub(super) fn screen_error_after_list_failed(&self) {
+        let Some((uuid, error)) = self.screen_error_after_list.borrow_mut().take() else { return };
+        if matches!(&*self.screen.borrow(), Screen::Opening(opening) if *opening == uuid) {
+            *self.screen.borrow_mut() = Screen::Closed;
+            self.sync_screen_page();
+        }
+        tracing::warn!("the screen of {uuid} not opened: {error}");
     }
 
     /// Starts the frame and the drive timers unless they run; each stops itself when no screen is

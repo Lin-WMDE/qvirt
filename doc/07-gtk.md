@@ -107,7 +107,12 @@ released.
 `App::screen` is `Closed`, `Opening(uuid)`, `Embedded(Console)` or `Detached(key)`, the key of a
 `ConsoleWindow` in `App::windows`. `App::sync_screen` follows the WMDE window's `sync_screen`: the
 selected machine's screen is in its window if it has one; otherwise it is open while the machine
-has a QEMU and "Екран" or "Огляд" is open, and stays open on its machine.
+has a QEMU and "Екран" or "Огляд" is open, and stays open on its machine. An opening error of the
+machine still awaited reads the list again first (`screen_error_after_list`), as in the WMDE
+window: a machine killed while its `OpenDisplay` waits gets the error before its new state. If the
+screen is still `Opening` after the list, the error is the message and the screen `Closed`, and
+the message's closing tries again; if the machine stopped, or another was selected before or
+meanwhile, it is a `warn` line in the journal alone, as is the error when the list cannot be read.
 
 | What | How |
 |---|---|
