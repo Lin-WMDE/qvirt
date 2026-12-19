@@ -168,6 +168,9 @@ pub struct App {
     /// A machine's details or log that could not be read, shown once the list read again still
     /// has the machine: one deleted meanwhile, by `qvirt delete` or another window, is no error.
     error_after_list: RefCell<Option<(String, String)>>,
+    /// A screen that did not open, shown once the list read again still has its machine running
+    /// and the screen awaited: one killed meanwhile fails its `OpenDisplay` before its state comes.
+    screen_error_after_list: RefCell<Option<(String, String)>>,
     /// New machine in place of the list while there are no machines.
     empty_new: gtk::Button,
     /// The machine rows of the list and their machines.
@@ -265,6 +268,7 @@ impl App {
             expert_mode: Cell::new(false),
             select_after_list: RefCell::new(None),
             error_after_list: RefCell::new(None),
+            screen_error_after_list: RefCell::new(None),
             empty_new,
             rows: RefCell::new(Vec::new()),
             rebuilding: Cell::new(false),
@@ -378,6 +382,7 @@ impl App {
                 Ok(machines) => app.listed(machines),
                 Err(error) => {
                     app.error_after_list.borrow_mut().take();
+                    app.screen_error_after_list_failed();
                     app.show_error(error);
                 }
             }
@@ -420,6 +425,7 @@ impl App {
         } else {
             self.select(next);
         }
+        self.screen_error_listed();
         self.close_stopped_windows();
         self.follow_window_icons();
         self.follow_window_names();
