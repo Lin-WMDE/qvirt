@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The window's own icons: every icon it draws, from the Qogir icon theme (res/icons, see
-//! res/icons/README.md), in a `GResource` under `qvirt-<name>`. No theme has those names, so the
+//! The window's own icons: every icon it draws, from the Qogir icon theme and QVirt's own logos
+//! (res/icons, see res/icons/README.md), in a `GResource` under `qvirt-<name>`. No theme has those names, so the
 //! window looks the same on every theme; symbolic ones still take the theme's text colour, as
 //! GTK recolours them. A name the window carries no icon for, such as a machine's icon from
 //! another set, goes to the theme as it is.
