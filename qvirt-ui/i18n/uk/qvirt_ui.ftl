@@ -279,7 +279,6 @@ size-rate = { $size }/с
 # Import of a VirtualBox machine or an appliance.
 import = Імпорт
 import-title = Імпорт машини
-choose-vbox-title = Виберіть машину VirtualBox (.vbox)
 choose-import-title = Виберіть машину для імпорту: VirtualBox (.vbox), OVA або OVF
 import-filter = Машини VirtualBox, OVA і OVF
 import-hardware = Обладнання
