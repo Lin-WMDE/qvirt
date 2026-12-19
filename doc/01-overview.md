@@ -103,6 +103,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `res/fun.wmde.QVirt.desktop` | `/usr/share/applications/` | window desktop entry |
 | `frontends/gtk/res/fun.wmde.QVirt.Gtk.desktop` | `/usr/share/applications/` | GTK window desktop entry |
 | `res/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` | `/usr/share/icons/hicolor/scalable/apps/` | the application icon, of the package `qvirt`: every window wears it |
+| `res/icons/hicolor/scalable/apps/distributor-logo-alpine.svg`, `distributor-logo-armbian.svg`, `tux.svg` | `/usr/share/icons/hicolor/scalable/apps/` | the machine icons no theme has (`icons::OWN`), of the package `qvirt`; sources and licenses in `res/icons/README.md` |
 
 ## Machine files
 
@@ -206,7 +207,7 @@ for a person.
 | Method | Arguments | Returns | What it does |
 |---|---|---|---|
 | `Version` | - | `s` | daemon build `qvirt_lib::BUILD`: the `pkgver` of the package, which `PKGBUILD` passes to the build in `QVIRT_BUILD`; without it - the workspace version |
-| `ListMachines` | - | `a(ssssss)` | all machines as `MachineInfo` (`uuid`, `name`, `state`, `group`, `os`, `icon`), by name; `icon` - the machine's own icon, without it the template icon, without a template `icons::FALLBACK` (`computer`) (`icon_of`) |
+| `ListMachines` | - | `a(ssssss)` | all machines as `MachineInfo` (`uuid`, `name`, `state`, `group`, `os`, `icon`), by name; `icon` - the machine's own icon if it is in `icons::ICONS`, else the template icon, without a template `icons::FALLBACK` (`computer`) (`icon_of`) |
 | `MachineDetails` | `uuid s` | `(suuttssssssssssbbsbbbb)` | machine details, the `MachineDetails` structure |
 | `MachineStats` | `uuid s` | `(ttttt)` | load reading of a machine with QEMU, the `stats::MachineStats` structure |
 | `DriveActivity` | `uuid s` | `a(stt)` | requests served by the drives of a machine with QEMU: disks together, CD drives together, the drivers drive; the `stats::DriveActivity` structure |

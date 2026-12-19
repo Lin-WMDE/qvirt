@@ -76,13 +76,19 @@ board's (`Board::size`), its disk is the SD card a system image is written to.
 
 The template icon (`Template::icon`) is a name from the icon theme; a new machine gets it as its icon
 (`icon` in `machine.toml`), later the icon is changed from the list `qvirt_lib::icons::ICONS`
-(`UpdateMachine`, "Налаштування").
+(`UpdateMachine`, "Налаштування"). The logos of Alpine and Armbian and the neutral Tux are
+QVirt's own (`icons::OWN`, `res/icons`, installed into hicolor with the package `qvirt`; sources
+and licenses in `res/icons/README.md`): no theme has them, and a theme's `distributor-logo` is the
+logo of the host's system. A machine that still wears `distributor-logo`, made before, or any
+other icon no longer on the list, shows its template's (`icon_of`).
 
 | Templates | Icon |
 |---|---|
 | `arch`, `debian`, `ubuntu`, `fedora`, `opensuse` | `distributor-logo-archlinux`, `-debian`, `-ubuntu`, `-fedora`, `-opensuse` |
 | `mint` | `distributor-logo-linux-mint` |
-| `alpine`, `linux`, `alpine-arm64`, `armbian-arm64`, `linux-arm64` | `distributor-logo` |
+| `alpine`, `alpine-arm64` | `distributor-logo-alpine` |
+| `armbian-arm64` | `distributor-logo-armbian` |
+| `linux`, `linux-arm64` | `tux` |
 | `rpi3`, `rpi4`, `rpi5` | `distributor-logo-raspbian` |
 | `debian-arm64`, `ubuntu-arm64`, `fedora-arm64`, `opensuse-arm64` | as their x86 templates |
 | all Windows and Server | `windows` |

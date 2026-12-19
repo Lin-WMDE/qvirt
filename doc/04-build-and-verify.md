@@ -39,7 +39,7 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, t
 
 | Package | Files |
 |---|---|
-| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` |
+| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
 | `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop` |
 | `qvirt-gtk` | `usr/bin/qvirt-gtk`, `usr/share/applications/fun.wmde.QVirt.Gtk.desktop` |
 
@@ -129,6 +129,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `an_arm_machine_is_virt_with_uefi_and_virtio` | `qvirt-lib/src/hardware.rs` | an `aarch64` machine is `Chipset::Virt` (alias `virt`) and without a conflict on the default hardware; `bios`, `uefi-secure-boot`, a SATA disk, VGA, UHCI, a TPM and Hyper-V each give `Conflict::NotOnArm`; `Arch::parse` knows `aarch64`, not `riscv64` |
 | `every_group_has_icons_and_only_logos_have_titles` | `qvirt-lib/src/icons.rs` | every group has icons; only the system logos have a title |
 | `every_template_wears_an_icon_of_the_list` | `qvirt-lib/src/icons.rs` | the icon of every template and `FALLBACK` are in `ICONS`, no foreign name |
+| `the_icons_qvirt_carries_are_there_and_on_the_list` | `qvirt-lib/src/icons.rs` | every name of `OWN` is in `ICONS` and has its file in `res/icons/hicolor/scalable/apps`; `distributor-logo` is not on the list |
 | `every_template_is_one_a_daemon_can_build` | `qvirt-lib/src/template.rs` | template ids do not repeat, none has a conflict, numbers are within the limits of `CreateMachine`; `FALLBACK` and `other` exist |
 | `labels_of_linux_media` | `qvirt-lib/src/template.rs` | `detect` by the labels of Arch, Ubuntu, Kubuntu, Mint, Debian, Fedora, openSUSE, Alpine; an unknown label gives `None` |
 | `board_templates_are_the_boards_and_images_find_theirs` | `qvirt-lib/src/template.rs` | `rpi5` is the `raspi4b` board with 2048 MiB and 4 processors; a template is of `Family::Board` exactly when it has a board, and its numbers are the board's; `detect_image` gives `rpi4` for Raspberry Pi OS and Ubuntu's `+raspi` image, `armbian-arm64` for Armbian's `Uefi-arm64` image, none for an Armbian board image or another name |
@@ -166,6 +167,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_daemon_serves_the_interface_its_clients_call` | `qvirtd/src/main.rs` | the interface name of the daemon equals `INTERFACE` |
 | `what_a_machine_takes_in_each_state` | `qvirtd/src/manager.rs` | `allowed`: `stopped` accepts everything; `running` and `paused` accept the name, icon and `cds`, not the memory, not the disk bus and not `disks`; `saved` accepts the name, icon and `cds` (CD drives are resolved after reading), not the memory and not `disks` |
 | `an_image_that_reads_another_file_is_refused` | `qvirtd/src/manager.rs` | `image_of`: a plain qcow2 passes; a backing file and a data file are rejected with the path in the text; for VMDK the part files are returned; a format not from `storage::Format` is rejected |
+| `an_icon_off_the_list_gives_way_to_the_template_s` | `qvirtd/src/manager.rs` | `icon_of`: a machine of `alpine`, `armbian-arm64` or `linux` that wears `distributor-logo` shows its template's icon, so does one without an icon; an icon from the list stays; an unknown template gives `computer` |
 | `keys_are_checked_before_any_goes` | `qvirtd/src/manager.rs` | `key_numbers`: `Ctrl+Alt+Delete` and `a` give their numbers; an unknown key, an empty chord and 4097 chords are errors; `chord_time` of three keys is 80 ms |
 | `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
 | `a_dollar_reaches_the_program_as_it_is` | `qvirtd/src/unit.rs` | `exec_argv` doubles every `$` of the argv given to systemd, in a name, a path and before `{` |
@@ -277,8 +279,9 @@ needed; the path to it below is `$ISO`.
    `journalctl --user -u qvirtd` has the line `machine alpine started, kvm <true|false>`: without
    `/dev/kvm` the machine runs on TCG. The QEMU output is `journalctl --user -u 'qvirt-*'`.
 4. List: `wmde-qvirt`. At the top, without a heading, `solo`; below it a bold heading "Тест" with
-   `alpine`, then a heading "Тест/Linux" with `spare`. The rows have a colored template icon (all
-   three `distributor-logo`), under the name the state and the system (`machine-summary`):
+   `alpine`, then a heading "Тест/Linux" with `spare`. The rows have a colored template icon (the
+   Alpine hexagon for `alpine`, Tux for `spare` and `solo`), under the name the state and the
+   system (`machine-summary`):
    "Працює" for `alpine`, "Вимкнена" for the others. The window title is `alpine [Працює] - QVirt`,
    after a click on `solo` it is `solo [Вимкнена] - QVirt`. A click on a heading does nothing, a
    click on a row selects the machine and highlights the row. The look is checked against the
