@@ -891,9 +891,12 @@ of the selected machine and the closing of the error dialog.
    `DisplayOpened`.
 
 `DisplayOpened` for a machine that is no longer awaited is dropped together with the connection. An
-opening error of the machine still awaited is an error dialog and the screen `Closed`, and the
-closing of the dialog starts the opening anew; of a machine no longer awaited (it stopped at once,
-another was selected) it is a `warn` line in the journal alone. The GTK window does the same.
+opening error of a machine still awaited reads the list again first (`screen_error_after_list`):
+a machine killed while its `OpenDisplay` waits gets the error before its new state. If the list
+still has the machine running and its screen `Opening`, the error is a dialog and the screen
+`Closed`, and the closing of the dialog starts the opening anew; if the machine stopped, or
+another was selected before or meanwhile, it is a `warn` line in the journal alone, as is the
+error when the list cannot be read.
 
 ### Detaching and returning
 
