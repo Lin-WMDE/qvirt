@@ -6,7 +6,7 @@ theme has; GTK recolours the symbolic ones in the theme's text colour.
 
 ## Source and license
 
-The icons are from the [Qogir icon theme](https://github.com/vinceliuice/Qogir-icon-theme) by
+Most icons are from the [Qogir icon theme](https://github.com/vinceliuice/Qogir-icon-theme) by
 Vince Liuice, as the WMDE desktop's base icon theme carries them (the same icons the WMDE
 window of QVirt shows), unchanged. Qogir is licensed under the GNU General Public License
 version 3 (GPL-3.0), as QVirt is; its own sources are arc-icon-theme, faba-icon-theme and the
@@ -14,6 +14,11 @@ Tela icon theme.
 
 An alias of the theme is copied as the icon it stands for: `windows` is the theme's
 `wine.svg`, for one, as a theme that has it shows it.
+
+The logos no theme has - `distributor-logo-alpine`, `distributor-logo-armbian` and `tux` - are
+QVirt's own from `res/icons/hicolor/scalable/apps` of the repository, unchanged; their sources
+and licenses (public domain for the Alpine and Armbian logos, CC0 1.0 for Tux) are in
+`res/icons/README.md`. A theme's `distributor-logo` is the host's logo, which no machine wears.
 
 | Icon name | File in the theme |
 |---|---|
@@ -27,8 +32,9 @@ An alias of the theme is copied as the icon it stands for: `windows` is the them
 | `applications-utilities` | `scalable/apps/applications-utilities.svg` |
 | `computer` | `scalable/devices/computer.svg` |
 | `computer-chip-symbolic` | `symbolic/devices/computer-chip-symbolic.svg` |
-| `distributor-logo` | `scalable/apps/distributor-logo-ubuntu.svg` |
+| `distributor-logo-alpine` | QVirt's `res/icons/hicolor/scalable/apps/distributor-logo-alpine.svg` |
 | `distributor-logo-archlinux` | `scalable/apps/distributor-logo-archlinux.svg` |
+| `distributor-logo-armbian` | QVirt's `res/icons/hicolor/scalable/apps/distributor-logo-armbian.svg` |
 | `distributor-logo-centos` | `scalable/apps/distributor-logo-centos.svg` |
 | `distributor-logo-debian` | `scalable/apps/distributor-logo-debian.svg` |
 | `distributor-logo-elementary` | `scalable/apps/distributor-logo-elementary.svg` |
@@ -70,6 +76,7 @@ An alias of the theme is copied as the icon it stands for: `windows` is the them
 | `security-high-symbolic` | `symbolic/status/security-high-symbolic.svg` |
 | `security-medium` | `scalable/apps/passwordsafe.svg` |
 | `system-shutdown-symbolic` | `symbolic/actions/system-shutdown-symbolic.svg` |
+| `tux` | QVirt's `res/icons/hicolor/scalable/apps/tux.svg` |
 | `utilities-system-monitor` | `scalable/apps/utilities-system-monitor.svg` |
 | `utilities-terminal` | `scalable/apps/utilities-terminal.svg` |
 | `video-display-symbolic` | `symbolic/devices/video-display-symbolic.svg` |
