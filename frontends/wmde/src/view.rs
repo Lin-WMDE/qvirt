@@ -89,13 +89,26 @@ impl App {
             Section::Overview | Section::Settings | Section::Hardware => 0,
             Section::Screen | Section::Log => spacing.space_m,
         };
+        // The tabs at their own width right by the list's rule, and the tab bar's line under them,
+        // 1 px of the accent text colour, drawn on to the window's edge.
+        let tab_line = widget::container(widget::space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fixed(1.0))
+            .class(cosmic::theme::Container::custom(|theme| cosmic::iced::widget::container::Style {
+                background: Some(cosmic::iced::Background::Color(theme.cosmic().accent_text_color().into())),
+                // Snapped as the tab bar's own line is, so that the two meet without a seam.
+                snap: true,
+                ..cosmic::iced::widget::container::Style::default()
+            }));
         let content = widget::column::with_children(vec![
-            widget::container(
+            widget::row::with_children(vec![
                 widget::tab_bar::horizontal(&self.tabs)
                     .on_activate(Message::Tab)
-                    .width(Length::Shrink),
-            )
-            .padding([0, spacing.space_m])
+                    .width(Length::Shrink)
+                    .into(),
+                tab_line.into(),
+            ])
+            .align_y(Alignment::End)
             .into(),
             widget::container(body)
                 .padding(padding)
