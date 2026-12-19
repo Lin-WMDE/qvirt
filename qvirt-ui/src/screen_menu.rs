@@ -230,10 +230,12 @@ pub fn fit_supported(details: &qvirt_lib::MachineDetails) -> bool {
         && qvirt_lib::hardware::Board::of_machine_type(&details.machine_type) == qvirt_lib::hardware::Board::Generic
 }
 
-/// The size to ask of the guest's screen for an area of `width` x `height` logical pixels at
-/// the window's `scale`: its physical pixels, the width down to a multiple of 8 as some drivers
-/// want, at least 640x480; the millimetres of 96 logical pixels to the inch, so the guest
-/// reckons the host's scale. None for an area not laid out yet.
+/// The size to ask of the guest's screen for an area of `width` x `height` units of the toolkit
+/// times `scale`, the application's own zoom where the toolkit has one: the desktop's logical
+/// pixels, not the output's physical ones, as a guest runs at 100 % and on a high-density
+/// output would get a screen too fine to read. The width goes down to a multiple of 8 as some
+/// drivers want, at least 640x480; the millimetres are of 96 logical pixels to the inch. None
+/// for an area not laid out yet.
 #[must_use]
 pub fn guest_size(width: f32, height: f32, scale: f32) -> Option<(u32, u32, u16, u16)> {
     if !(width > 0.0 && height > 0.0 && scale > 0.0) {

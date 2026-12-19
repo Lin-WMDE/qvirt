@@ -169,6 +169,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `keys_are_checked_before_any_goes` | `qvirtd/src/manager.rs` | `key_numbers`: `Ctrl+Alt+Delete` and `a` give their numbers; an unknown key, an empty chord and 4097 chords are errors; `chord_time` of three keys is 80 ms |
 | `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
 | `a_dollar_reaches_the_program_as_it_is` | `qvirtd/src/unit.rs` | `exec_argv` doubles every `$` of the argv given to systemd, in a name, a path and before `{` |
+| `a_board_s_card_needs_the_room_it_grows_into` | `qvirtd/src/manager.rs` | `sd_room`: a card of 8 GiB passes with 8 GiB free, or 2 free and 6 taken; with 1 taken and 3 free it is refused with how much more it takes and what is free; `free_space` of a directory not made yet measures the file system it would be on |
 | `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine` |
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
 | `the_acl_reads_as_the_helper_reads_it` | `qvirt-lib/src/bridge.rs` | comment lines, blanks and tabs; a `#` after a rule is part of its argument; an include's rules after the file's; a deny wins over an allow in any order, no rule is no, `allow all` and `deny all`; an include loop, an unknown line and an unreadable file are errors; bridge names |
@@ -614,7 +615,8 @@ needed; the path to it below is `$ISO`.
     `Armbian_26.11.3_Uefi-arm64_trixie_current_6.18.65_minimal.img.xz`, `qvirt create arm
     --image <it>` picks `armbian-arm64`, makes a qcow2 of 8 GiB and `efivars.qcow2`; started, the
     guest boots UEFI to its first login setup in about two and a half minutes and takes the
-    keyboard. A board's SD card takes up to its whole size on the host.
+    keyboard. A board's SD card grows to its whole size on the host as the guest writes it;
+    with less free than that, `qvirt create` and `qvirt start` of the board refuse (`sd_room`).
 37. Import from VirtualBox, with no VirtualBox on the machine: a VDI made by `qemu-img create -f
     vdi` holding a copy of the Alpine ISO's boot (`dd` of the ISO into it) and a `.vbox` written
     by hand in the 7.1 layout - an `Alpine Linux` machine (`OSType="Linux26_64"`), BIOS, the VDI

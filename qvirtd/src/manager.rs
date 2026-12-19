@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1042,7 +1042,7 @@ impl Manager {
                 };
             }
             let root = self.shared.dirs.machine("");
-            let free = rustix::fs::statvfs(&root).map_or(u64::MAX, |stat| stat.f_bavail.saturating_mul(stat.f_frsize));
+            let free = free_space(&root);
             if need > free {
                 let link = if import.appliance { "" } else { "; import with link to use VirtualBox's disks" };
                 return Err(failed(format!(
@@ -1228,6 +1228,9 @@ impl Manager {
             if memory_mib != board_memory || cpus != board_cpus {
                 return Err(failed(board_size(board)));
             }
+            // The card is at least this large; the image's own size is known once it is unpacked.
+            let machines = &self.shared.dirs.machines;
+            sd_room(storage::sd_size(u64::from(disk_gib) * GIB), 0, free_space(machines), machines)?;
         }
         if hardware.tpm {
             // Found now rather than at the first start.
@@ -1384,6 +1387,8 @@ impl Manager {
         let boot = match machine.disks.first() {
             Some(card) if board != Board::Generic => {
                 let (card, into) = (card.path(&dir), dirs.runtime(&uuid).join("boot"));
+                let (size, used) = std::fs::metadata(&card).map_or((0, 0), |meta| (meta.len(), meta.blocks() * 512));
+                sd_room(size, used, free_space(&card), &dir)?;
                 let prepared = tokio::task::spawn_blocking(move || raspi::prepare(&card, board, &into))
                     .await
                     .map_err(|error| failed(format!("the start of the board failed: {error}")))?;
@@ -2488,6 +2493,31 @@ fn board_size(board: Board) -> String {
     format!("a {} has {} GiB of memory and {cpus} processors, and no other", board.as_str(), memory_mib / 1024)
 }
 
+/// What the file system holding `path`, or its nearest ancestor there is, has free for this
+/// user, in bytes; none to be read is no limit.
+fn free_space(path: &Path) -> u64 {
+    path.ancestors()
+        .find_map(|path| rustix::fs::statvfs(path).ok())
+        .map_or(u64::MAX, |stat| stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+/// A board's SD card of `size` bytes, `used` of them taken on the host, grows to its whole size
+/// as its guest writes it: QEMU writes every block the guest erases. The rest must be free in
+/// `dir`, which has `free` bytes, or the host's disk fills up under the guest.
+fn sd_room(size: u64, used: u64, free: u64, dir: &Path) -> fdo::Result<()> {
+    let need = size.saturating_sub(used);
+    if need > free {
+        return Err(failed(format!(
+            "the SD card of {} GiB takes {} GiB more on the host as its guest writes it, and {} has {} GiB free",
+            size.div_ceil(GIB),
+            need.div_ceil(GIB),
+            dir.display(),
+            free / GIB
+        )));
+    }
+    Ok(())
+}
+
 /// Makes the disk `to` of `format` out of the system image `image`, a disk image as `.img` or
 /// `.img.xz`, at least `gib` GiB large: a board's SD card raw and a power of two in size, as
 /// QEMU takes it, another disk qcow2.
@@ -2537,8 +2567,10 @@ async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo:
                 convert(&qemu_img, &part, source, to, Format::Raw).await?;
             }
             let file = std::fs::OpenOptions::new().write(true).open(to).map_err(|error| failed(format!("cannot open {}: {error}", to.display())))?;
-            let len = file.metadata().map_err(|error| failed(format!("cannot read {}: {error}", to.display())))?.len();
-            file.set_len(storage::sd_size(len.max(size))).map_err(|error| failed(format!("cannot grow {}: {error}", to.display())))?;
+            let meta = file.metadata().map_err(|error| failed(format!("cannot read {}: {error}", to.display())))?;
+            let card = storage::sd_size(meta.len().max(size));
+            sd_room(card, meta.blocks() * 512, free_space(to), to.parent().unwrap_or(to))?;
+            file.set_len(card).map_err(|error| failed(format!("cannot grow {}: {error}", to.display())))?;
         } else {
             convert(&qemu_img, &part, source, to, Format::Qcow2).await?;
             let (now, _) = disk_sizes(to, Format::Qcow2).await;
@@ -2948,6 +2980,21 @@ mod tests {
         assert_eq!(super::progress_of("(0.00/100%)"), Some(0.0));
         assert_eq!(super::progress_of(""), None);
         assert_eq!(super::progress_of("qemu-img: error"), None);
+    }
+
+    #[test]
+    fn a_board_s_card_needs_the_room_it_grows_into() {
+        use qvirt_lib::storage::GIB;
+        let dir = std::path::Path::new("/home/u/.qvirt/machines");
+        assert!(super::sd_room(8 * GIB, 0, 8 * GIB, dir).is_ok());
+        assert!(super::sd_room(8 * GIB, 6 * GIB, 2 * GIB, dir).is_ok());
+        let refused = super::sd_room(8 * GIB, GIB, 3 * GIB, dir).err().map(|error| error.to_string());
+        assert!(
+            refused.as_deref().is_some_and(|error| error.ends_with("the SD card of 8 GiB takes 7 GiB more on the host as its guest writes it, and /home/u/.qvirt/machines has 3 GiB free")),
+            "{refused:?}"
+        );
+        // A directory not made yet is measured on the file system it would be made on.
+        assert!(super::free_space(std::path::Path::new("/nonexistent/qvirt/machines")) > 0);
     }
 
     #[tokio::test]

@@ -424,7 +424,8 @@ Pi 3's tree has its USB on.
 
 The kernel, the initramfs and the device tree are copied to `$XDG_RUNTIME_DIR/qvirt/<uuid>/boot/`
 (`kernel`, `initrd`, `board.dtb`), 256 MiB at most a file. What stops the start, in the refusal of
-`Start`: `the SD card has no partition table`, `the SD card has no FAT boot partition`, `the boot
+`Start`: the card's room on the host (`sd_room`, [05-templates.md](05-templates.md)),
+`the SD card has no partition table`, `the SD card has no FAT boot partition`, `the boot
 partition of the SD card does not read as FAT`, `the SD card has no kernel kernel8.img: QVirt boots
 a Raspberry Pi system's 64-bit kernel` (a 32-bit system's card), `the SD card has no initramfs
 <name>`, `the SD card has no device tree of the board, <name>`.
@@ -890,8 +891,9 @@ of the selected machine and the closing of the error dialog.
    `DisplayOpened`.
 
 `DisplayOpened` for a machine that is no longer awaited is dropped together with the connection. An
-opening error is an error dialog; if this machine is still awaited, the screen is `Closed`, and the
-closing of the dialog starts the opening anew.
+opening error of the machine still awaited is an error dialog and the screen `Closed`, and the
+closing of the dialog starts the opening anew; of a machine no longer awaited (it stopped at once,
+another was selected) it is a `warn` line in the journal alone. The GTK window does the same.
 
 ### Detaching and returning
 
