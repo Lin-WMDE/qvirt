@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gio, glib, pango};
 
 use qvirt_lib::vbox::ImportPlan;
 use qvirt_ui::import::ImportForm;
@@ -238,7 +238,10 @@ impl App {
 
         let summary = Card::new(None);
         for (label, value) in form.lines() {
-            summary.add(&label, &rows::text(&value));
+            let value = rows::text(&value);
+            // A file's or a shared directory's name may be longer than the line.
+            value.set_wrap_mode(pango::WrapMode::WordChar);
+            summary.add(&label, &value);
         }
         content.append(&summary.root);
 
@@ -249,7 +252,13 @@ impl App {
             heading.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&fl!("import-notes"))));
             list.append(&heading);
             for note in notes {
-                list.append(&gtk::Label::builder().label(format!("- {note}")).xalign(0.0).wrap(true).build());
+                let note = gtk::Label::builder()
+                    .label(format!("- {note}"))
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar)
+                    .build();
+                list.append(&note);
             }
             content.append(&list);
         }
