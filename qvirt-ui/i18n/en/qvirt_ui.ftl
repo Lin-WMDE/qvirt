@@ -231,6 +231,7 @@ outdated-title = QVirt was updated
 outdated-window = This window is of the previous version and does not understand the new QVirt service. Restart it; the machines keep running.
 outdated-daemon = The QVirt service is of the previous version. It restarts together with the window; the machines keep running.
 restart = Restart
+close = Close
 restart-failed = The window could not restart: { $error }
 field-disk = Disk, GB
 field-memory = Memory, MB
