@@ -205,7 +205,9 @@ impl App {
         let addable = self.model.borrow().settings.as_ref().map(SettingsForm::addable).unwrap_or_default();
         let items = gtk::Box::new(gtk::Orientation::Vertical, 0);
         items.set_width_request(ADD_MENU_WIDTH);
-        let popover = gtk::Popover::new();
+        // From the button's left edge: in its middle the menu, wider than the button, would go over
+        // the list of machines.
+        let popover = gtk::Popover::builder().halign(gtk::Align::Start).build();
         for device in addable {
             let icon = theme_image(text::new_device_icon(device), 16);
             let name = gtk::Label::builder().label(text::new_device_name(device)).xalign(0.0).build();

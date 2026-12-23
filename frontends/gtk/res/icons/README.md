@@ -55,6 +55,7 @@ and licenses (public domain for the Alpine and Armbian logos, CC0 1.0 for Tux) a
 | `document-save-symbolic` | `symbolic/actions/document-save-symbolic.svg` |
 | `drive-harddisk` | `scalable/devices/drive-harddisk.svg` |
 | `drive-harddisk-symbolic` | `symbolic/devices/drive-harddisk-system-symbolic.svg` |
+| `drive-removable-media-usb-symbolic` | `symbolic/devices/drive-removable-media-usb-symbolic.svg` |
 | `edit-clear-symbolic` | `symbolic/actions/edit-clear-symbolic.svg` |
 | `edit-delete-symbolic` | `symbolic/actions/edit-delete-symbolic.svg` |
 | `folder-remote` | `scalable/places/default-network.svg` |
@@ -67,7 +68,6 @@ and licenses (public domain for the Alpine and Armbian logos, CC0 1.0 for Tux) a
 | `media-optical-symbolic` | `symbolic/devices/media-optical-symbolic.svg` |
 | `media-playback-pause-symbolic` | `symbolic/actions/media-playback-pause-symbolic.svg` |
 | `media-playback-start-symbolic` | `symbolic/actions/media-playback-start-symbolic.svg` |
-| `media-removable-symbolic` | `symbolic/devices/media-removable-symbolic.svg` |
 | `network-server` | `scalable/places/network-server.svg` |
 | `network-wired-symbolic` | `symbolic/devices/network-wired-symbolic.svg` |
 | `network-workgroup` | `scalable/apps/network-workgroup.svg` |
