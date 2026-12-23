@@ -562,6 +562,9 @@ impl App {
             builder = builder.application(&application);
         }
         let window = builder.build();
+        // In a group of its own: a modal message over the main window holds that window alone, not
+        // the guest's too, which may lie over the message.
+        gtk::WindowGroup::new().add_window(&window);
         window.set_size_request(WINDOW_MIN.0, WINDOW_MIN.1);
         self.write_entry(&console.uuid);
         set_app_id(&window, &console.uuid);

@@ -222,6 +222,37 @@ device-video = Video card
 device-usb = USB
 device-network-hint = NAT, bridge, internal network, tunnel
 device-tpm-hint = Windows 11 needs it
+device-folder = Shared folder
+device-folder-n = Shared folder { $number }
+device-folder-hint = a folder of this computer in the guest
+choose-folder-title = Choose a folder to share with the guest
+settings-folder-bad = The name of a shared folder: letters, digits, "-", "_" and ".", a letter or a digit first, up to 36 bytes, each folder its own.
+group-folder = Folder
+field-folder-path = Path
+field-folder-name = Name in the guest
+field-folder-state = State
+# The states as words on the folder's page; the short ones stand after its name in the lists.
+folder-new = Comes to the guest once applied and started
+folder-ready = Ready for the machine's start
+folder-shared = The guest has it
+folder-missing = unavailable
+folder-missing-why = The folder is not on this computer or cannot be read: the machine will not start. Put the folder back or remove it from the machine.
+folder-lost = lost
+folder-lost-why = The program that served the folder has ended: the guest's programs that touch the folder hang. Turn the machine off and start it again.
+folder-lost-title = Shared folder lost
+folder-lost-body = The machine { $name } has lost { $count ->
+    [one] the shared folder { $folders }
+   *[other] shared folders: { $folders }
+}. The guest's programs that touch { $count ->
+    [one] it
+   *[other] them
+} hang. Turn the machine off and start it again; if it does not turn off, press "Power off".
+group-folder-guest = Mounting in a Linux guest
+folder-command = Command
+folder-fstab = Line for /etc/fstab
+folder-writers = Root and the user with uid 1000, usually the first of the system, write to the folder. The guest's other users only read what is open to everyone.
+folder-readers = Root and the user with uid 1000, usually the first of the system, read the folder. The guest's other users read only what is open to everyone.
+copy = Copy
 group-medium = Medium
 group-connection = Connection
 group-adapter = Adapter
@@ -313,6 +344,8 @@ import-note-nic-model = Network card { $card } is a { $model }, which QVirt has 
 import-note-cd-empty = The CD image { $image } is not there: the drive comes empty.
 import-note-floppy = Floppy drives do not come along.
 import-note-shared-folders = Shared folders ({ $count }) do not come along.
+import-note-folder-missing = The shared folder { $path } is not on this computer or cannot be read: it does not come along.
+import-note-folders-mount = The shared folders are to be mounted in the guest anew: the folder's page in "Hardware" tells how.
 import-note-3d = 3D acceleration does not come along: the screen is VGA.
 import-note-too-many = More than a QVirt machine has ({ $what }): the rest stay behind.
 import-note-nested-group = The group { $group } is nested: the machine comes into the first group of the path.

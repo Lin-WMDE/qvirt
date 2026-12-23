@@ -37,6 +37,7 @@ use cosmic::widget::segmented_button;
 use qvirt_lib::display::Display;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::network::NetworkInfo;
+use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
@@ -97,6 +98,15 @@ enum Screen {
     Detached(window::Id),
 }
 
+/// What the sections of the selected machine show, read at once.
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    details: MachineDetails,
+    networks: Vec<NetworkInfo>,
+    storage: Storage,
+    folders: Vec<FolderInfo>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
     Connected(Result<ManagerProxy<'static>, String>),
@@ -111,9 +121,9 @@ pub enum Message {
     Section(Section),
     /// A click on a section's tab.
     Tab(segmented_button::Entity),
-    /// The details, the network and the drives, which come together. Boxed: they are many times
-    /// the size of any other message.
-    Details(String, Result<Box<(MachineDetails, Vec<NetworkInfo>, Storage)>, String>),
+    /// The details, the network, the drives and the shared folders, which come together. Boxed:
+    /// they are many times the size of any other message.
+    Details(String, Result<Box<Loaded>, String>),
     Log(String, Result<Vec<String>, String>),
     RefreshLog,
     /// Time for the next reading of the load the Overview shows.
@@ -136,6 +146,13 @@ pub enum Message {
     /// The daemon says the virtio-win image changed: time to ask again.
     DriversChanged,
     Drivers(Result<DriversStatus, String>),
+    /// The daemon says the machine with this uuid lost a shared folder: time to ask which.
+    FoldersChanged(String),
+    Folders(String, Result<Vec<FolderInfo>, String>),
+    /// The dialog about a lost folder is read.
+    DismissLost,
+    /// This text goes to the clipboard.
+    Copy(String),
 
     Start,
     Pause,
@@ -204,6 +221,9 @@ pub enum Message {
     /// The image chosen for a disk to add to the form of the machine with this uuid; `None` when
     /// nothing was chosen.
     ImageChosen(String, Option<PathBuf>),
+    /// The directory chosen for the shared folder of this position in the form of the machine
+    /// with this uuid, or for one to add; `None` in its place when nothing was chosen.
+    FolderChosen(String, Option<usize>, Option<PathBuf>),
     /// The chosen device goes, if it may.
     RemoveDevice,
     SettingsMemory(String),
@@ -226,6 +246,10 @@ pub enum Message {
     SettingsAgentShutdown(bool),
     /// A change to the network card of this position.
     SettingsNetwork(usize, settings::NetworkEdit),
+    /// A change to the shared folder of this position.
+    SettingsFolder(usize, settings::FolderEdit),
+    /// Opens the file chooser for the directory of the shared folder of this position.
+    SettingsChooseFolder(usize),
     SettingsReset,
     SettingsApply,
     /// The answer to the changes of the machine with this uuid.
@@ -288,6 +312,8 @@ struct App {
     /// The daemon is of another build; the restart dialog stands over everything.
     outdated: Option<Outdated>,
     confirm_delete: Option<MachineInfo>,
+    /// The machine that lost a shared folder and what the dialog about it says.
+    folders_lost: Option<(String, String)>,
     form: Option<Form>,
     /// The "Import from VirtualBox" dialog and its window.
     import: Option<(window::Id, qvirt_ui::import::ImportForm)>,
@@ -298,6 +324,8 @@ struct App {
     networks: Option<Vec<NetworkInfo>>,
     /// The selected machine's disks and CD drives, loaded with its details.
     storage: Option<Storage>,
+    /// The selected machine's shared folders, loaded with its details.
+    folders: Option<Vec<FolderInfo>>,
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
@@ -516,12 +544,18 @@ impl App {
                 let details = manager.machine_details(&uuid).await?;
                 let networks = manager.machine_networks(&uuid).await?;
                 let storage = manager.machine_storage(&uuid).await?;
-                Ok::<_, zbus::Error>(Box::new((details, networks, storage)))
+                let folders = manager.machine_folders(&uuid).await?;
+                Ok::<_, zbus::Error>(Box::new(Loaded { details, networks, storage, folders }))
             }
             .await
             .map_err(|error| describe(&error));
             Message::Details(uuid, details)
         })
+    }
+
+    fn read_folders(&self, uuid: String) -> Task<Message> {
+        let of = uuid.clone();
+        self.call(move |manager| async move { manager.machine_folders(&uuid).await }, move |folders| Message::Folders(of, folders))
     }
 
     fn load_log(&self) -> Task<Message> {
@@ -536,7 +570,7 @@ impl App {
 
     /// A dialog is up over the main window (`view_dialog`).
     fn dialog_open(&self) -> bool {
-        self.outdated.is_some() || self.error.is_some() || self.confirm_delete.is_some()
+        self.outdated.is_some() || self.error.is_some() || self.folders_lost.is_some() || self.confirm_delete.is_some()
     }
 
     /// A screen window has the focus: Escape and F11 are the guest's there.
@@ -559,6 +593,7 @@ impl App {
         self.details = None;
         self.networks = None;
         self.storage = None;
+        self.folders = None;
         self.settings = None;
         self.log = None;
         Task::batch([self.load_section(), self.sync_screen(), self.sync_title()])
@@ -969,6 +1004,10 @@ impl App {
             }
             Message::Listed(Ok(machines)) => {
                 self.machines = machines;
+                // A machine that has ended needs no advice about its lost folder.
+                if self.folders_lost.as_ref().is_some_and(|(uuid, _)| !self.alive(uuid)) {
+                    self.folders_lost = None;
+                }
                 // The desktop entries of screen windows of machines that are gone.
                 if let Some(dir) = qvirt_ui::desktop::applications_dir() {
                     let known: Vec<&str> = self.machines.iter().map(|machine| machine.uuid.as_str()).collect();
@@ -1053,23 +1092,28 @@ impl App {
                 return Task::batch([self.load_section(), self.sync_screen()]);
             }
             Message::Details(uuid, Ok(loaded)) => {
-                let (details, networks, storage) = *loaded;
+                let Loaded { details, networks, storage, folders } = *loaded;
                 if self.selected.as_ref() == Some(&uuid) {
                     // The fields follow the machine unless someone is editing them.
                     let keep = self
                         .settings
                         .as_ref()
                         .is_some_and(|settings| settings.uuid == uuid && (settings.busy || settings.dirty()));
-                    if !keep {
+                    if keep {
+                        if let Some(settings) = self.settings.as_mut() {
+                            settings.follow_folders(&folders);
+                        }
+                    } else {
                         let (name, icon) = self
                             .selected_machine()
                             .map(|machine| (machine.name.clone(), machine.icon.clone()))
                             .unwrap_or_default();
-                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details, &networks, &storage));
+                        self.settings = Some(SettingsForm::new(uuid.clone(), name, icon, &details, &networks, &storage, &folders));
                     }
                     self.details = Some((uuid, details));
                     self.networks = Some(networks);
                     self.storage = Some(storage);
+                    self.folders = Some(folders);
                 }
             }
             Message::Log(uuid, Ok(lines)) => {
@@ -1114,6 +1158,23 @@ impl App {
             Message::DriversChanged => return self.read_drivers(),
             Message::Drivers(Ok(status)) => self.drivers = Some(status),
             Message::Drivers(Err(error)) => tracing::warn!("no state of the drivers image: {error}"),
+            Message::FoldersChanged(uuid) => return self.read_folders(uuid),
+            Message::Folders(uuid, Ok(folders)) => {
+                let name = self.machines.iter().find(|machine| machine.uuid == uuid).map(|machine| machine.name.clone());
+                if let Some(text) = name.and_then(|name| qvirt_ui::text::folders_lost(&name, &folders)) {
+                    self.release_keyboard();
+                    self.folders_lost = Some((uuid.clone(), text));
+                }
+                if let Some(settings) = self.settings_of(&uuid) {
+                    settings.follow_folders(&folders);
+                }
+                if self.selected.as_ref() == Some(&uuid) {
+                    self.folders = Some(folders);
+                }
+            }
+            Message::Folders(uuid, Err(error)) => tracing::warn!("no state of the shared folders of {uuid}: {error}"),
+            Message::DismissLost => self.folders_lost = None,
+            Message::Copy(text) => return cosmic::iced::clipboard::write(text),
             Message::Stats(uuid, stats) => {
                 if self.monitor.uuid.as_ref() == Some(&uuid) {
                     match stats {
@@ -1390,6 +1451,13 @@ impl App {
                     return choose_image(move |path| Message::ImageChosen(uuid, path));
                 }
             }
+            Message::AddDevice(settings::NewDevice::Folder) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.device_menu = false;
+                    let uuid = settings.uuid.clone();
+                    return choose_folder(move |path| Message::FolderChosen(uuid, None, path));
+                }
+            }
             Message::AddDevice(device) => {
                 if let Some(settings) = self.settings.as_mut() {
                     settings.device_menu = false;
@@ -1401,6 +1469,26 @@ impl App {
             Message::ImageChosen(uuid, Some(path)) => {
                 if let Some(added) = self.settings_of(&uuid).and_then(|settings| settings.add_image(&path)) {
                     self.device = added;
+                }
+            }
+            Message::FolderChosen(uuid, None, Some(path)) => {
+                if let Some(added) = self.settings_of(&uuid).and_then(|settings| settings.add_folder(&path)) {
+                    self.device = added;
+                }
+            }
+            Message::FolderChosen(uuid, Some(index), Some(path)) => {
+                if let Some(settings) = self.settings_of(&uuid) {
+                    settings.edit_folder(index, settings::FolderEdit::Path(path));
+                }
+            }
+            Message::SettingsChooseFolder(index) => {
+                if let Some(uuid) = self.settings.as_ref().map(|settings| settings.uuid.clone()) {
+                    return choose_folder(move |path| Message::FolderChosen(uuid, Some(index), path));
+                }
+            }
+            Message::SettingsFolder(index, edit) => {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.edit_folder(index, edit);
                 }
             }
             Message::RemoveDevice => {
@@ -1539,6 +1627,7 @@ impl App {
             | Message::SettingsIso(_, _, None)
             | Message::IsoChosen(_, _, None)
             | Message::ImageChosen(_, None)
+            | Message::FolderChosen(_, _, None)
             | Message::ImportChosen(None) => {}
             Message::FormSubmit => {
                 let Some(form) = self.form.as_mut() else {
@@ -1749,12 +1838,14 @@ impl cosmic::Application for App {
             error: None,
             outdated: None,
             confirm_delete: None,
+            folders_lost: None,
             form: None,
             import: None,
             expert_mode: false,
             details: None,
             networks: None,
             storage: None,
+            folders: None,
             log: None,
             monitor: Monitor::default(),
             guest: Guest::default(),
@@ -1790,8 +1881,8 @@ impl cosmic::Application for App {
         self.view_dialog()
     }
 
-    /// Escape, and closing a dialog's window, answer the dialog as its Cancel does, the error as
-    /// its OK and the notice of an update as its Close, which ends the program. In a console
+    /// Escape, and closing a dialog's window, answer the dialog as its Cancel does, the error and
+    /// the lost folder as their OK and the notice of an update as its Close, which ends the program. In a console
     /// window Escape is the guest's key.
     fn on_escape(&mut self) -> Task<Self::Message> {
         if self.console_focused() {
@@ -1802,6 +1893,9 @@ impl cosmic::Application for App {
         }
         if self.error.is_some() {
             return self.handle(Message::DismissError);
+        }
+        if self.folders_lost.is_some() {
+            return self.handle(Message::DismissLost);
         }
         if self.confirm_delete.is_some() {
             return self.handle(Message::DeleteCancelled);
@@ -1911,6 +2005,14 @@ fn choose_image(done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) 
     choose_file(fl!("choose-image-title"), done)
 }
 
+/// Asks for a directory to share with a guest, as `choose_iso` asks for an ISO.
+fn choose_folder(done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
+    cosmic::task::future(async move {
+        let dialog = cosmic::dialog::file_chooser::open::Dialog::new().title(fl!("choose-folder-title")).modal(true);
+        done(dialog.open_folder().await.ok().and_then(|response| response.url().to_file_path().ok()))
+    })
+}
+
 fn choose_file(title: String, done: impl FnOnce(Option<PathBuf>) -> Message + Send + 'static) -> Task<Message> {
     choose_file_of(title, None, done)
 }
@@ -1933,7 +2035,7 @@ fn choose_file_of(title: String, filter: Option<FileFilter>, done: impl FnOnce(O
 
 
 /// `Changed` on every `StateChanged` and `MachinesChanged` of the daemon, `DriversChanged` on its
-/// `DriversChanged`.
+/// `DriversChanged`, `FoldersChanged` on its `FoldersChanged`.
 fn daemon_signals() -> impl stream::Stream<Item = Message> {
     cosmic::iced::stream::channel(8, async |mut output| {
         let subscribed = async {
@@ -1943,12 +2045,16 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let sets = manager.receive_machines_changed().await?;
             let drivers = manager.receive_drivers_changed().await?;
             let imports = manager.receive_import_progress().await?;
+            let folders = manager.receive_folders_changed().await?;
             let machines = stream::select(states.map(|_| Message::Changed), sets.map(|_| Message::Changed));
             let imports = imports.filter_map(|signal| {
                 let message = signal.args().ok().map(|args| Message::ImportProgress(args.path.to_owned(), args.done, args.total));
                 std::future::ready(message)
             });
-            let others = stream::select(drivers.map(|_| Message::DriversChanged), imports);
+            let folders = folders.filter_map(|signal| {
+                std::future::ready(signal.args().ok().map(|args| Message::FoldersChanged(args.uuid.to_owned())))
+            });
+            let others = stream::select(stream::select(drivers.map(|_| Message::DriversChanged), folders), imports);
             Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };
         let (_connection, mut changes) = match subscribed.await {

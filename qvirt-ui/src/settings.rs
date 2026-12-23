@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The fields of the Settings and Hardware sections: the selected machine's name, group, icon,
-//! memory, processors, hardware, disks, CD drives and network cards, and what of them changed,
-//! for `UpdateMachine`.
+//! memory, processors, hardware, disks, CD drives, network cards and shared folders, and what of
+//! them changed, for `UpdateMachine`.
 
 use std::path::{Path, PathBuf};
 
 use qvirt_lib::agent::AgentUse;
 use qvirt_lib::boot::{BootDevice, Places};
+use qvirt_lib::folder::{self, Folder, FolderInfo, FolderState};
 use qvirt_lib::hardware::{Arch, Board, Conflict, DiskBus, Hardware, Nic};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
@@ -31,6 +32,7 @@ struct Machine {
     disks: Vec<DiskFields>,
     cds: Vec<Cd>,
     networks: Vec<NetworkFields>,
+    folders: Vec<FolderFields>,
     boot: Option<Vec<BootDevice>>,
 }
 
@@ -309,6 +311,38 @@ impl NetworkEdit {
     }
 }
 
+/// A shared folder as the fields have it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderFields {
+    /// The directory's absolute path.
+    pub path: String,
+    /// The name the guest mounts the folder by, as typed.
+    pub tag: String,
+    pub read_only: bool,
+    /// Which of the machine's folders it is; none for one that is not the machine's yet.
+    of: Option<usize>,
+}
+
+impl FolderFields {
+    fn of(index: usize, info: &FolderInfo) -> Self {
+        Self { path: info.path.clone(), tag: info.tag.clone(), read_only: info.read_only, of: Some(index) }
+    }
+
+    fn folder(&self) -> Folder {
+        Folder { path: PathBuf::from(&self.path), tag: self.tag.trim().to_owned(), read_only: self.read_only }
+    }
+}
+
+/// A change to a shared folder's fields.
+#[derive(Clone, Debug)]
+pub enum FolderEdit {
+    /// Another directory of the host.
+    Path(PathBuf),
+    /// The name in the guest, as typed.
+    Tag(String),
+    ReadOnly(bool),
+}
+
 /// A device of the Hardware section's list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Device {
@@ -320,6 +354,8 @@ pub enum Device {
     Cd(usize),
     /// The network card of this position, from 0.
     Network(usize),
+    /// The shared folder of this position, from 0.
+    Folder(usize),
     Video,
     Usb,
     Tpm,
@@ -327,10 +363,10 @@ pub enum Device {
 
 impl Device {
     /// A device the machine may have or not: the disks, the CD drives, the network cards, the
-    /// TPM; it always has the others.
+    /// shared folders, the TPM; it always has the others.
     #[must_use]
     pub fn optional(self) -> bool {
-        matches!(self, Device::Disk(_) | Device::Cd(_) | Device::Network(_) | Device::Tpm)
+        matches!(self, Device::Disk(_) | Device::Cd(_) | Device::Network(_) | Device::Folder(_) | Device::Tpm)
     }
 }
 
@@ -343,6 +379,8 @@ pub enum NewDevice {
     Image,
     Cd,
     Network,
+    /// A directory chosen in the file chooser.
+    Folder,
     Tpm,
 }
 
@@ -366,6 +404,8 @@ pub struct SettingsForm {
     pub cds: Vec<Cd>,
     /// The network cards in order.
     pub networks: Vec<NetworkFields>,
+    /// The shared folders in order.
+    pub folders: Vec<FolderFields>,
     /// Where each card of the machine records its traffic.
     pub capture_files: Vec<String>,
     /// The devices the machine boots from, in order; none for the default order, which follows
@@ -377,6 +417,8 @@ pub struct SettingsForm {
     pub icon_picker: bool,
     /// The Hardware section's Add menu is open.
     pub device_menu: bool,
+    /// How each folder of the machine stands, see [`Self::folder_state`].
+    folder_states: Vec<Option<FolderState>>,
     machine: Machine,
 }
 
@@ -397,12 +439,23 @@ pub enum Invalid {
     /// A field of the network makes no value, or the values do not hold together
     /// (`Network::check`).
     Network,
+    /// A shared folder has no name it can have, or the name of another (`folder::check`).
+    Folder,
 }
 
 impl SettingsForm {
     /// The fields of a machine; `name` and `icon` come from the list, the cards from
-    /// `MachineNetworks`, the disks and drives from `MachineStorage`, the rest from its details.
-    pub fn new(uuid: String, name: String, icon: String, details: &MachineDetails, networks: &[NetworkInfo], storage: &Storage) -> Self {
+    /// `MachineNetworks`, the disks and drives from `MachineStorage`, the shared folders from
+    /// `MachineFolders`, the rest from its details.
+    pub fn new(
+        uuid: String,
+        name: String,
+        icon: String,
+        details: &MachineDetails,
+        networks: &[NetworkInfo],
+        storage: &Storage,
+        folders: &[FolderInfo],
+    ) -> Self {
         let machine = Machine {
             name,
             group: details.group.clone(),
@@ -414,6 +467,7 @@ impl SettingsForm {
             disks: storage.disks.iter().map(DiskFields::of).collect(),
             cds: storage.cds.iter().filter_map(|info| info.to_cd().ok()).collect(),
             networks: networks.iter().map(NetworkFields::of).collect(),
+            folders: folders.iter().enumerate().map(|(index, info)| FolderFields::of(index, info)).collect(),
             boot: {
                 let places = Places {
                     disks: storage.disks.iter().map(|disk| disk.boot).collect(),
@@ -435,11 +489,13 @@ impl SettingsForm {
             disks: Vec::new(),
             cds: Vec::new(),
             networks: machine.networks.clone(),
+            folders: Vec::new(),
             capture_files: networks.iter().map(|info| info.capture_file.clone()).collect(),
             boot: None,
             busy: false,
             icon_picker: false,
             device_menu: false,
+            folder_states: folders.iter().map(FolderInfo::state).collect(),
             machine,
         };
         settings.reset();
@@ -459,6 +515,7 @@ impl SettingsForm {
         self.disks.clone_from(&machine.disks);
         self.cds.clone_from(&machine.cds);
         self.networks.clone_from(&machine.networks);
+        self.folders.clone_from(&machine.folders);
         self.boot.clone_from(&machine.boot);
     }
 
@@ -608,6 +665,50 @@ impl SettingsForm {
         }
     }
 
+    /// Changes shared folder `index`. A folder that is not the machine's yet and still has the
+    /// name of its directory takes the name of the new one; a folder the guest may mount already
+    /// keeps its name.
+    pub fn edit_folder(&mut self, index: usize, edit: FolderEdit) {
+        let taken = self.other_tags(index);
+        let Some(folder) = self.folders.get_mut(index) else {
+            return;
+        };
+        match edit {
+            FolderEdit::Path(path) => {
+                let named_after = |path: &Path| folder::free_tag(&directory_name(path), &taken);
+                if folder.of.is_none() && folder.tag == named_after(Path::new(&folder.path)) {
+                    folder.tag = named_after(&path);
+                }
+                folder.path = path.to_string_lossy().into_owned();
+            }
+            FolderEdit::Tag(tag) => folder.tag = tag,
+            FolderEdit::ReadOnly(on) => folder.read_only = on,
+        }
+    }
+
+    /// The names of the folders other than `index`.
+    fn other_tags(&self, index: usize) -> Vec<String> {
+        self.folders.iter().enumerate().filter(|(each, _)| *each != index).map(|(_, folder)| folder.tag.trim().to_owned()).collect()
+    }
+
+    /// How shared folder `index` stands; none for one that is not the machine's yet or has
+    /// another directory in the fields than the machine has.
+    #[must_use]
+    pub fn folder_state(&self, index: usize) -> Option<FolderState> {
+        let folder = self.folders.get(index)?;
+        let of = folder.of?;
+        (self.machine.folders.get(of)?.path == folder.path).then(|| self.folder_states.get(of).copied().flatten())?
+    }
+
+    /// Takes how the machine's folders stand now, under fields someone is editing: they are not
+    /// made anew with every state of the machine.
+    pub fn follow_folders(&mut self, folders: &[FolderInfo]) {
+        let same = folders.len() == self.machine.folders.len() && folders.iter().zip(&self.machine.folders).all(|(info, was)| info.tag == was.tag);
+        if same {
+            self.folder_states = folders.iter().map(FolderInfo::state).collect();
+        }
+    }
+
     /// What differs from the machine, or why the fields cannot go as they are. Nothing that
     /// differs is an empty set of changes.
     ///
@@ -653,6 +754,7 @@ impl SettingsForm {
         }
         self.storage_changes(&mut changes)?;
         self.network_changes(&mut changes)?;
+        self.folder_changes(&mut changes)?;
         Ok(changes)
     }
 
@@ -731,6 +833,18 @@ impl SettingsForm {
         Ok(())
     }
 
+    /// The shared folders' part of `changes`: every folder, when one of them differs. They are
+    /// checked as the daemon checks them.
+    fn folder_changes(&self, changes: &mut MachineChanges) -> Result<(), Invalid> {
+        let folders: Vec<Folder> = self.folders.iter().map(FolderFields::folder).collect();
+        folder::check(&self.effective_hardware(), &folders).map_err(|_| Invalid::Folder)?;
+        if folders != self.machine.folders.iter().map(FolderFields::folder).collect::<Vec<_>>() {
+            // The daemon does not read the state.
+            changes.folders = Some(folders.iter().map(|folder| FolderInfo::of(folder, FolderState::Ready)).collect());
+        }
+        Ok(())
+    }
+
     /// The machine's devices as the fields have them, in the list's order: a device added or
     /// removed in the fields shows before it is applied.
     pub fn devices(&self) -> Vec<Device> {
@@ -739,6 +853,7 @@ impl SettingsForm {
             .chain((0..self.disks.len()).map(Device::Disk))
             .chain((0..self.cds.len()).map(Device::Cd))
             .chain((0..self.networks.len()).map(Device::Network))
+            .chain((0..self.folders.len()).map(Device::Folder))
             .chain([Device::Video, Device::Usb, Device::Tpm])
             .filter(|device| self.has(*device))
             .collect()
@@ -750,6 +865,7 @@ impl SettingsForm {
             Device::Disk(index) => index < self.disks.len(),
             Device::Cd(index) => index < self.cds.len(),
             Device::Network(index) => index < self.networks.len(),
+            Device::Folder(index) => index < self.folders.len(),
             Device::Tpm => self.hardware.tpm,
             // A board's screen and USB are its own, nothing to choose.
             Device::Video | Device::Usb => self.hardware.board == Board::Generic,
@@ -758,11 +874,12 @@ impl SettingsForm {
     }
 
     /// What the Add menu offers, in its order: a new disk and an image while there are fewer
-    /// disks than `MAX_DISKS`, a CD drive, a network card, the TPM while there is none.
+    /// disks than `MAX_DISKS`, a CD drive, a network card, a shared folder, the TPM while there
+    /// is none.
     #[must_use]
     pub fn addable(&self) -> Vec<NewDevice> {
         let mut addable = Vec::new();
-        // A board has its SD card and no other drive, and no TPM.
+        // A board has its SD card and no other drive, no shared folder and no TPM.
         if self.hardware.board != Board::Generic {
             if self.networks.len() < network::MAX_CARDS {
                 addable.push(NewDevice::Network);
@@ -777,6 +894,9 @@ impl SettingsForm {
         }
         if self.networks.len() < network::MAX_CARDS {
             addable.push(NewDevice::Network);
+        }
+        if self.folders.len() < folder::MAX_FOLDERS {
+            addable.push(NewDevice::Folder);
         }
         // An ARM machine takes no TPM: its firmware does not start with one.
         if !self.hardware.tpm && self.hardware.arch != Arch::Aarch64 {
@@ -806,10 +926,23 @@ impl SettingsForm {
         Some(Device::Disk(self.disks.len() - 1))
     }
 
+    /// Shares the directory at `path`, after the other folders, for reading and writing, under
+    /// its own name or one made of it that no other folder has. Returns the device to select.
+    pub fn add_folder(&mut self, path: &Path) -> Option<Device> {
+        if self.folders.len() >= folder::MAX_FOLDERS || !folder::possible(&self.hardware) {
+            return None;
+        }
+        let index = self.folders.len();
+        let tag = folder::free_tag(&directory_name(path), &self.other_tags(index));
+        self.folders.push(FolderFields { path: path.to_string_lossy().into_owned(), tag, read_only: false, of: None });
+        Some(Device::Folder(index))
+    }
+
     /// Puts a device in, after the others of its kind, and returns it to select: an empty disk
     /// on the machine's bus; an empty CD drive; a network card on NAT with the machine's model
     /// and a MAC address of its own that no other card has, so it keeps it when cards before it
-    /// go; a TPM. An image comes through [`Self::add_image`].
+    /// go; a TPM. An image comes through [`Self::add_image`], a shared folder through
+    /// [`Self::add_folder`].
     pub fn add(&mut self, device: NewDevice) -> Option<Device> {
         match device {
             NewDevice::Disk if self.disks.len() < storage::MAX_DISKS => {
@@ -857,8 +990,8 @@ impl SettingsForm {
         }
     }
 
-    /// Takes an optional device out; the ones after it move up a place. A disk's image stays on
-    /// the host.
+    /// Takes an optional device out; the ones after it move up a place. A disk's image and a
+    /// shared folder's directory stay on the host.
     pub fn remove(&mut self, device: Device) {
         match device {
             // Without disks the machine keeps the bus it has, as the daemon keeps it.
@@ -874,6 +1007,9 @@ impl SettingsForm {
                 self.networks.remove(index);
                 self.boot_without(BootDevice::Network(index));
             }
+            Device::Folder(index) if index < self.folders.len() => {
+                self.folders.remove(index);
+            }
             Device::Tpm => self.hardware.tpm = false,
             _ => {}
         }
@@ -886,16 +1022,22 @@ impl SettingsForm {
     }
 }
 
+/// A directory's own name, for its folder's name in the guest.
+fn directory_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
+    use qvirt_lib::folder::{FolderInfo, FolderState};
     use qvirt_lib::hardware::DiskBus;
     use qvirt_lib::network::{Forward, NetworkInfo, default_mac};
     use qvirt_lib::storage::{CdInfo, DiskInfo, GIB, Storage};
     use qvirt_lib::{MachineChanges, MachineDetails};
 
-    use super::{BootEdit, CdEdit, Device, DiskEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
+    use super::{BootEdit, CdEdit, Device, DiskEdit, FolderEdit, Invalid, NetworkEdit, NewDevice, SettingsForm};
 
     fn network() -> NetworkInfo {
         NetworkInfo {
@@ -926,7 +1068,7 @@ mod tests {
     }
 
     fn form() -> SettingsForm {
-        SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()], &storage())
+        SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()], &storage(), &[])
     }
 
     fn details() -> MachineDetails {
@@ -984,7 +1126,7 @@ mod tests {
     #[test]
     fn an_arm_machine_keeps_its_disks_on_virtio() {
         let arm = MachineDetails { arch: "aarch64".into(), machine_type: "virt-11.1".into(), ..details() };
-        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &arm, &[network()], &storage());
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &arm, &[network()], &storage(), &[]);
         assert_eq!(settings.bus_choices(0), [DiskBus::Virtio]);
         assert!(!settings.addable().contains(&NewDevice::Tpm));
         assert_eq!(settings.changes(), Ok(MachineChanges::default()));
@@ -1012,7 +1154,7 @@ mod tests {
             own: true,
             ..DiskInfo::default()
         };
-        let settings = SettingsForm::new("u".into(), "pi".into(), "distributor-logo-raspbian".into(), &pi, &[network()], &Storage { disks: vec![card], cds: Vec::new() });
+        let settings = SettingsForm::new("u".into(), "pi".into(), "distributor-logo-raspbian".into(), &pi, &[network()], &Storage { disks: vec![card], cds: Vec::new() }, &[]);
         assert_eq!(settings.hardware.board, qvirt_lib::hardware::Board::Raspi4b);
         assert_eq!(settings.bus_choices(0), [DiskBus::Sd]);
         // The board's SD card is all the drives it has, and its screen and USB are no choice.
@@ -1095,7 +1237,7 @@ mod tests {
     #[test]
     fn disks_and_drives_come_and_go_in_the_fields() {
         let mut settings = form();
-        assert_eq!(settings.addable(), [NewDevice::Disk, NewDevice::Image, NewDevice::Cd, NewDevice::Network, NewDevice::Tpm]);
+        assert_eq!(settings.addable(), [NewDevice::Disk, NewDevice::Image, NewDevice::Cd, NewDevice::Network, NewDevice::Folder, NewDevice::Tpm]);
         assert_eq!(settings.add(NewDevice::Disk), Some(Device::Disk(1)));
         assert_eq!(settings.add_image(Path::new("/srv/old.vdi")), Some(Device::Disk(2)));
         assert_eq!(settings.add(NewDevice::Cd), Some(Device::Cd(1)));
@@ -1135,6 +1277,49 @@ mod tests {
         assert_eq!(settings.effective_hardware().disk_bus, DiskBus::Virtio);
         let changes = settings.changes().unwrap();
         assert_eq!((changes.disks, changes.cds), (Some(Vec::new()), Some(Vec::new())));
+    }
+
+    #[test]
+    fn shared_folders_come_and_go_in_the_fields() {
+        let shared = |path: &str, tag: &str, state: FolderState| FolderInfo { path: path.into(), tag: tag.into(), read_only: false, state: state.as_str().into() };
+        let has = [shared("/home/u/Docs", "docs", FolderState::Ready)];
+        let mut settings = SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()], &storage(), &has);
+        assert_eq!(settings.changes(), Ok(MachineChanges::default()));
+        assert_eq!(settings.folder_state(0), Some(FolderState::Ready));
+        // A new one is named after its directory, and after another one when that is chosen.
+        assert_eq!(settings.add_folder(Path::new("/srv/docs")), Some(Device::Folder(1)));
+        assert_eq!((settings.folders[1].tag.as_str(), settings.folder_state(1)), ("docs-2", None));
+        settings.edit_folder(1, FolderEdit::Path("/srv/My photos".into()));
+        assert_eq!(settings.folders[1].tag, "My-photos");
+        settings.edit_folder(1, FolderEdit::Tag(" photos ".into()));
+        settings.edit_folder(1, FolderEdit::Path("/srv/Other".into()));
+        settings.edit_folder(1, FolderEdit::ReadOnly(true));
+        assert_eq!(settings.devices()[4..6], [Device::Network(0), Device::Folder(0)]);
+        let sent = settings.changes().unwrap().folders.unwrap();
+        assert_eq!((sent[1].path.as_str(), sent[1].tag.as_str(), sent[1].read_only), ("/srv/Other", "photos", true));
+        // The names are checked as the daemon checks them.
+        settings.edit_folder(1, FolderEdit::Tag("docs".into()));
+        assert_eq!(settings.changes(), Err(Invalid::Folder));
+        settings.edit_folder(1, FolderEdit::Tag("my photos".into()));
+        assert_eq!(settings.changes(), Err(Invalid::Folder));
+        // The machine's folder keeps the name its guest knows, and the state is the old directory's.
+        settings.remove(Device::Folder(1));
+        settings.edit_folder(0, FolderEdit::Path("/home/u/Papers".into()));
+        assert_eq!((settings.folders[0].tag.as_str(), settings.folder_state(0)), ("docs", None));
+        settings.edit_folder(0, FolderEdit::Path("/home/u/Docs".into()));
+        assert_eq!(settings.changes(), Ok(MachineChanges::default()));
+        // The state follows the machine under fields that are being edited.
+        settings.add_folder(Path::new("/srv/a"));
+        settings.follow_folders(&[shared("/home/u/Docs", "docs", FolderState::Lost)]);
+        assert_eq!((settings.folder_state(0), settings.folder_state(1)), (Some(FolderState::Lost), None));
+        settings.remove(Device::Folder(0));
+        assert_eq!((settings.folders[0].path.as_str(), settings.folder_state(0)), ("/srv/a", None));
+        for index in 1..qvirt_lib::folder::MAX_FOLDERS {
+            assert!(settings.addable().contains(&NewDevice::Folder));
+            assert_eq!(settings.add_folder(Path::new("/srv/a")), Some(Device::Folder(index)));
+        }
+        assert!(!settings.addable().contains(&NewDevice::Folder) && settings.add_folder(Path::new("/srv/a")).is_none());
+        assert!(settings.changes().is_ok());
     }
 
     #[test]

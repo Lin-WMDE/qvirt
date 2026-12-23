@@ -61,7 +61,7 @@ one of 7.1 (settings 1.20), which moved them into `Machine/Platform`; a `Platfor
 | any other attachment (`HostOnlyInterface`, `NATNetwork`, ...) | NAT, noted (`network-mode`); no attachment: NAT with the cable out, noted (`not-attached`) |
 | `Machine@stateFile` | nothing: the machine comes powered off, noted (`saved-state`) |
 | `Snapshot`, `currentSnapshot` | noted (`snapshots`) |
-| `Hardware/SharedFolders` | none, noted (`shared-folders`) |
+| `Hardware/SharedFolders/SharedFolder`, up to `MAX_FOLDERS` | the shared folders: `hostPath`, `name` as a tag (`folder::free_tag`: `My docs` is `My-docs`), read-only without `writable="true"`; noted that the guest mounts them anew (`folders-mount`). A directory that is not there or closed to the user stays behind, noted (`folder-missing`): the machine would not start with it. An appliance's folders all stay, noted (`shared-folders`): their paths are the computer's it was exported on, and here would give the guest whatever has the same path |
 
 What is refused: a file that is not a VirtualBox machine, a machine without a disk, a disk not in
 the machine's own media registry (VirtualBox's global one, of settings older than VirtualBox 4,
@@ -78,7 +78,8 @@ virtio and the drives the controller has no place for (`storage::controller_plac
 
 `InspectImport` reads the file (16 MiB at most, an absolute path) and returns the plan
 (`ImportPlan`) with each disk's size and what it takes (`qemu-img info`) and `sources`, every
-file of the host the import reads: the disks and the images. `ImportMachine` reads the file
+file of the host the import reads - the disks and the images - and every directory it shares
+with the guest. `ImportMachine` reads the file
 again under the creation lock and refuses, before anything is written:
 
 - a source not among `sources` when the caller gave them, both canonicalized: the settings file
@@ -178,7 +179,7 @@ to be free stays free until the write, and `SetGroup` does not write a file over
    below); hardware (`hardware_of`: the base is the machine hardware, the machine bus is the bus of
    the first disk from `disks` if it is given, then `Hardware::conflict`); disk buses
    (`storage::settle_buses`); drives (`CdInfo::to_cd`: the image path is absolute; an image new to
-   its drive is a file) and whether drives may change in this state (for `saved` - not at all, for
+   its drive is a file and passes `guard::image`) and whether drives may change in this state (for `saved` - not at all, for
    a machine with QEMU - only images, `only_media_changes`, and the boot places of the drives do not
    change either); the hardware `drivers` against the drives; `storage::check`; for changed
    hardware - the machine type and firmware (table below); network cards (`cards_of`,
@@ -195,7 +196,8 @@ to be free stays free until the write, and `SetGroup` does not write a file over
 5. Images in drives. A machine without QEMU - only a write to `machine.toml`. A machine with QEMU -
    QMP for every drive except the drivers drive whose image changed (`change_medium`, `id` is
    `qemu::cd_id`): image set - `blockdev-change-medium` (`id`, `filename`, `format` = `raw`,
-   `read-only-mode` = `read-only`); image removed - `eject` (`id`, `force` = true: the guest may
+   `read-only-mode` = `read-only`), one of a folder a guest writes in by its descriptor (section
+   "What a guest can replace"); image removed - `eject` (`id`, `force` = true: the guest may
    keep the tray locked, the drive becomes empty anyway).
 6. Network: live changes, section "Network" below.
 7. `Dirs::save`, the `info` line `machine <name> changed`; for a machine with a drivers drive -
@@ -218,6 +220,7 @@ Hardware and machine type on update:
 | between `uefi` and `uefi-secure-boot` | `efivars.qcow2` stays, the firmware code changes |
 | TPM on | `swtpm` must be in `PATH`; no directory `tpm/` - `create_tpm_state` |
 | TPM off | `tpm/` stays: the keys in it belong to the machine |
+| `folders` | `folder::check`; a directory the machine did not share before must open; `guard::folder` for one it did not share before or shared read-only, so that a folder refused today keeps no other from being changed; with at least one folder virtiofsd must be installed |
 
 `plan_disks` parses `disks` one by one and touches nothing on disk:
 
@@ -225,7 +228,7 @@ Hardware and machine type on update:
 |---|---|
 | empty `file` | a new qcow2 disk on `bus`: the volume is `size` rounded up to GiB, 1-65536 GiB; the file is `machine::new_disk_file` among the disks of the machine and those already parsed |
 | `file` is a disk path of the machine (`Disk::path`) | the same disk with new `bus` and `read_only`. `size` above the current one (`disk_sizes`) is growth, if the format grows (`Format::grows`: `qcow2`, `raw`) and the volume is at most 65536 GiB; below - refusal; `size` 0 or an unreadable current volume - the volume does not change |
-| another `file` | an image given to the machine: an absolute path to a file, not a disk of another machine (`Dirs::load_all`), not ISO 9660 (`iso::volume_label`: the guest would overwrite an installation image, it belongs in a drive). `qemu-img info --output=json` (`image_format`) without `-U`: an image that another program holds open for writing is rejected here, not at start. Parsing is `image_of`: a format from `format`, not from `storage::Format` - refusal; `full-backing-filename` or `backing-filename` present - refusal `it reads another file`, `data-file` in `format-specific.data` present - refusal `its data is in another file`; VMDK parts (`format-specific.data.extents[].filename`) after `canonicalize` lie in the same directory as the image itself, otherwise refusal `its part ... is not beside it`. An image from the directory of the machine itself becomes its own disk again: the file name is written to `file` |
+| another `file` | an image given to the machine: an absolute path to a file, not in a folder a guest writes in (`guard::file`), not a disk of any machine (`swap::same`: by device and inode, as the path may have links in it), not ISO 9660 (`iso::volume_label`: the guest would overwrite an installation image, it belongs in a drive). `qemu-img info --output=json` (`image_format`) without `-U`: an image that another program holds open for writing is rejected here, not at start. Parsing is `image_of`: a format from `format`, not from `storage::Format` - refusal; `full-backing-filename` or `backing-filename` present - refusal `it reads another file`, `data-file` in `format-specific.data` present - refusal `its data is in another file`; VMDK parts (`format-specific.data.extents[].filename`) after `canonicalize` lie in the same directory as the image itself, otherwise refusal `its part ... is not beside it`. An image from the directory of the machine itself becomes its own disk again: the file name is written to `file` |
 
 A disk that is not in `disks` leaves `machine.toml`, and its image file stays: an own one - in the
 machine directory until `DeleteMachine`, a given one - where it lay.
@@ -273,30 +276,39 @@ format go to `machine.toml`; the variables template is needed only at creation.
 2. The unit `qvirt-<uuid>.service` is active (`unit::active`: `GetUnit`, then the `ActiveState` of
    the unit is neither `inactive` nor `failed`) - its QEMU is running, and the daemon does not hold
    it. QMP answered within `TAKE_OVER_TIMEOUT` (2 s) - the machine is taken over
-   (`Shared::take_over`, as in `reattach`), the reply carries no error. It did not answer - the
+   (`Shared::take_over`, as in `reattach`), the reply carries no error; one left in the middle of
+   its start is stopped, and this start goes on. It did not answer - the
    daemon waits for the unit to end for up to `UNIT_END_TIMEOUT` (3 s, `unit::ended_within`: a QEMU
    unit that has just exited goes a little after its QMP); the unit did not go - a refusal with the
    hint `systemctl --user stop qvirt-<uuid>.service`.
 3. `storage::check` checks the disks and drives from `machine.toml`, as on update: the file could
-   have been edited by hand; then the cards and ports (section "Network").
-4. `$XDG_RUNTIME_DIR/qvirt/<uuid>/` is created, the `qmp.sock`, `qga.sock` and the sockets of all
+   have been edited by hand; then the cards and ports (section "Network"), then the shared folders:
+   `folder::check`, and each directory must open (`folders::present`). `guard::machine` refuses a
+   disk or a folder a guest can replace, and `guard::image` opens the images of the CD drives that
+   lie in a folder a guest writes in (section "What a guest can replace").
+4. `$XDG_RUNTIME_DIR/qvirt/<uuid>/` is created with the file `starting` in it, the `qmp.sock`, `qga.sock` and the sockets of all
    `MAX_CARDS` cards left there are deleted: their QEMU is gone, its unit is not active.
 5. KVM is enabled if the user opens `/dev/kvm` for reading and writing (`qemu::kvm_usable`).
 6. argv: the absolute path of `qemu-system-<arch>` from `PATH`, followed by `qemu::args`.
-7. For a machine with TPM, `Shared::start_tpm` (section below).
+7. For a machine with TPM, `Shared::start_tpm`, for one with shared folders `Shared::start_folders`
+   (sections below). A refusal here stops what of them already runs (`Shared::stop_helpers`).
 8. `unit::start`: `StartTransientUnit` of the user systemd manager, mode `fail`, the unit
    `qvirt-<uuid>.service` with the properties `Description` = `QVirt machine <name>`, `ExecStart` =
    argv with every `$` doubled (`exec_argv`: systemd puts the environment in for `$NAME` and
    `${NAME}` and makes `$$` one `$`, so a `$` in a path or a name reaches QEMU as it is), `CollectMode` = `inactive-or-failed`: a crashed machine leaves no unit that would block
-   the next start. systemd did not accept the unit - only the swtpm unit started at step 7 is
+   the next start. systemd did not accept the unit - only the units started at step 7 are
    stopped, and a refusal.
 9. The daemon connects to `qmp.sock` every 100 ms up to `START_TIMEOUT` (10 s), an attempt not
-   longer than the deadline. Failed - `Shared::stop_units` stops both units (`unit::stop`,
-   `StopUnit` in mode `replace`): QEMU and swtpm; a still-living QEMU does not hold the unit and
+   longer than the deadline. Failed - `Shared::stop_units` stops the units (`unit::stop`,
+   `StopUnit` in mode `replace`) of QEMU, swtpm and virtiofsd; a still-living QEMU does not hold the unit and
    does not block the next `Start`. A refusal with the hint
-   `journalctl --user -u qvirt-<uuid>.service`. Both units are stopped the same way if the saved
-   state did not load.
-10. `Shared::attach`: the machine is running, `StateChanged` with `running`.
+   `journalctl --user -u qvirt-<uuid>.service`. They are stopped the same way if the saved
+   state did not load, and at a failure of step 10.
+10. With images opened at step 3 QEMU was started with their drives empty and, unless it loads a
+   state, with `-S`: each image goes into its drive (`insert_image`), then `cont`.
+11. The file `starting` goes: for a saved machine once its state is loaded, before `state.sav` is
+   removed, for another one when its guest runs.
+12. `Shared::attach`: the machine is running, `StateChanged` with `running`.
 
 The machine lives in its own unit, separate from `qvirtd.service` and from the window: closing the
 window and restarting the daemon do not stop it.
@@ -314,14 +326,125 @@ For a machine with TPM (`hardware.tpm`) the daemon starts the TPM 2.0 emulator w
    command `swtpm socket --tpm2 --tpmstate dir=<tpm/> --ctrl type=unixio,path=<swtpm.sock>
    --terminate`, `swtpm` from `PATH`. The unit was not accepted - what is left is stopped, a pause
    of one second and one more attempt: a swtpm to which QEMU never connected is still alive.
-4. The daemon waits for `swtpm.sock` to appear for up to `START_TIMEOUT`; it did not appear - the
+4. The daemon waits for `swtpm.sock` to appear for up to `START_TIMEOUT`, and no longer than
+   `HELPER_START` (2 s) when the unit is gone by then; it did not appear - the
    swtpm unit is stopped and a refusal with the hint
-   `journalctl --user -u qvirt-<uuid>-tpm.service`.
+   `journalctl --user -u qvirt-<uuid>-tpm.service`. Steps 3 and 4 are `Shared::start_helper`, which
+   starts virtiofsd too.
 
 `--terminate` ends swtpm when its control connection closes, that is, together with QEMU. There is
 no separate stop of swtpm after the machine runs; the swtpm unit is stopped only after a failed
 start. The TPM state lies in `tpm/`; `DeleteMachine` removes it together with the machine
 directory.
+
+### What a guest can replace
+
+A guest writes in a shared folder with the user's rights: it moves a file away and leaves a link of
+the same name to any file the user can open. Whatever the host opens by a path through that folder
+is then the guest's choice: a disk behind it reads and writes the user's file, a folder shared from
+inside it is any directory. So a machine is given no such path. The rule is `swap::through`
+(`qvirt-lib/src/swap.rs`), one for the daemon and the frontends that check paths:
+
+- the path is walked name by name as the kernel does, every link on the way followed, up to 40;
+- a name looked up in a directory that is a shared folder open for writing is the guest's, and the
+  answer is that folder, the directory and the rest of the path. Directories are compared by device
+  and inode (`~/.qvirt` may be a link, a folder may be shared by two paths);
+- the folder's own directory is looked up in its parent, so one folder is shared with two machines;
+- the folders of all machines count by `machine.toml`, those of stopped machines too: a link left
+  in a folder stays.
+
+`guard.rs` asks it with the folders `guard::written` lists:
+
+| Where | What |
+|---|---|
+| `guard::file` | an image given as a disk, `image` of `CreateMachine`, the file to import and its disks, copied or linked |
+| `guard::folder` | a shared folder, by the rule; one for writing also must not hold a disk or a shared folder of any machine, nor QVirt's directories (`Dirs::own`: `~/.qvirt`, its `machines` and `drivers`, `$XDG_RUNTIME_DIR/qvirt`), nor lie in these |
+| `guard::machine` | both for a whole machine, at `ImportMachine` and at every `Start`: the folders of the other machines change |
+| `guard::image` | an image of a CD drive, below |
+
+Paths are kept and shown as they were given. `qvirt` makes them absolute and leaves the links in
+them: a path with its links resolved no longer says that it led through the folder.
+
+**An image in a CD drive** may lie in such a folder: the guest reads it and never writes it, and a
+folder of downloads is the usual place of an ISO. The daemon opens it and gives QEMU the open file,
+so what the guest leaves under the name later changes nothing:
+
+1. `openat2` from the folder's directory with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS` and
+   `RESOLVE_NO_MAGICLINKS`: a link inside the folder is a refusal. `O_NONBLOCK`, so that a FIFO does
+   not hold the daemon, and only a regular file passes.
+2. QMP `add-fd` with the drive's id as `opaque`, then `blockdev-change-medium` with `filename` =
+   `/dev/fdset/<N>`, `format` = `raw`.
+3. `query-fdsets` and `remove-fd` for the drive's other descriptors (`qmp::fdsets`), after an
+   `eject` too: QEMU keeps one it is given until it is told.
+
+At `Start` this happens before the guest runs or the state is loaded, on a live change at once. Any
+other image goes to QEMU by its path, and its command line is what it was. A state saved with an
+image of one kind loads with the other: it does not hold how the image was opened.
+
+The images in drives keep no folder from being shared for writing.
+
+### Shared folders
+
+A shared folder is a directory of the host the guest mounts over virtiofs. Each has a virtiofsd of
+its own, which QEMU connects to by a socket and which reads and writes the guest's memory itself;
+so the memory of a machine with folders is shared (`memory-backend-memfd`). `Shared::start_folders`
+starts them before QEMU:
+
+1. `virtiofsd` is found in `/usr/lib`, `/usr/libexec` or `/usr/lib/qemu` (`folders::virtiofsd`): it
+   is not in `PATH`.
+2. The sockets `fs<n>.sock` and the files `fs<n>.sock.pid` of all `MAX_FOLDERS` folders left there
+   are deleted.
+3. For each folder, `Shared::start_helper` with the unit `qvirt-<uuid>-folder-<n>.service`
+   (`unit::folder_name`, n from zero), description `QVirt folder <tag> of <name>`, and the command
+   of `folders::command`. It ended or its socket did not appear - a refusal that names the folder.
+
+virtiofsd runs as the user, without root: `--sandbox=namespace` puts it into a user namespace where
+the user is the only one there is (`--uid-map=:0:<uid>:1:`, `newuidmap` and `newgidmap` make the
+map). The options `--translate-uid` and `--translate-gid` then make every file the guest makes the
+user's own, whoever in the guest makes it, and show every file to the guest as its user 1000's. The
+guest's kernel checks the rights: root and the user 1000 write, another user reads what everybody
+may read. A `read_only` folder has `--readonly`: root of the guest does not write it either.
+
+virtiofsd ends with QEMU, when its connection closes, and leaves its socket and its `.pid`: the
+task of `Shared::attach` that waits for the end of QMP removes them (`Shared::remove_folder_sockets`).
+
+**A virtiofsd that ends under its machine.** QEMU does not connect to another one, and every
+program of the guest that touches the folder hangs for good; the guest's other folders and the rest
+of it work on. `Shared::watch_folder`, one task per folder from `attach` on and so after a restart
+of the daemon too, waits for the end of the unit (`unit::gone`: systemd's signal `UnitRemoved`, or
+no such unit at the first look), then `FOLDER_LOST_DELAY` (3 s) for the machine to end: a QEMU that
+quits takes its virtiofsd with it. The machine still runs - the folder's number goes to
+`Live::lost_folders`, an `error` line in the journal, `FoldersChanged`; `MachineFolders` gives the
+state `lost`. `SaveState` refuses then: QEMU would ask the lost virtiofsd for its part of the
+state. The folder comes back with the next `Start`.
+
+**The saved state.** virtiofsd puts its part into `state.sav`: the paths of the files the guest
+knows and what it holds open (`--migration-mode=find-paths`, `--migration-confirm-paths`). What
+happened in the folder meanwhile, the guest sees after the restore as after a pause:
+
+| What changed on the host | The guest that had the file open |
+|---|---|
+| the file was edited | reads what is there now |
+| the file was renamed, replaced or deleted | gets an I/O error until it opens the file again |
+| nothing, but the guest itself had deleted the file it kept open | the same error: such a file is gone |
+
+`--migration-verify-handles` tells a file from one that took its place: without it the guest would
+read and append to a file it never opened. `--migration-on-error=guest-error` keeps the machine
+running: by default one lost file ends QEMU at the restore. The form of this part is virtiofsd's
+own, and a state may not load in another version of it; the refusal of `Start` says so, and
+`state.sav` stays. A folder that is not there at `Start` is a refusal before anything starts.
+
+What the guest wrote to a folder is on the host at once and no part of a state or a disk: going back
+to an older state of the machine does not take it back.
+
+**Open files.** virtiofsd holds one descriptor for every file the guest has looked at and not
+forgotten, 20000 files - 20000 descriptors and 14 MiB of memory, up to the hard limit of the
+process (524288 under systemd). Past it the guest gets "Too many open files in system" until its
+kernel drops its caches.
+
+**Mounting.** A Linux guest since the kernel 5.4 needs nothing installed: `mount -t virtiofs <tag>
+<directory>` (`folder::mount_command`), or a line of `/etc/fstab` (`folder::fstab_line`, with
+`nofail`, so that the guest starts without the folder too).
 
 ### QEMU command line
 
@@ -343,18 +466,19 @@ an x86 machine's command line is the same as before there was ARM.
 |---|---|
 | `-nodefaults -no-user-config` | no default devices and no user configs: everything the guest sees is listed below |
 | `-name guest=<name>`, `-uuid <uuid>` | the name and uuid of the machine |
-| `-machine <type>[,smm=on][,pflash0=fw-code,pflash1=fw-vars]` | the type with version from `machine.toml`; `smm=on` for Secure Boot; `pflash` and the firmware nodes only for a machine with `[firmware]` |
+| `-machine <type>[,smm=on][,pflash0=fw-code,pflash1=fw-vars][,memory-backend=mem]` | the type with version from `machine.toml`; `smm=on` for Secure Boot; `pflash` and the firmware nodes only for a machine with `[firmware]`; `memory-backend` only with shared folders |
 | `-global driver=cfi.pflash01,property=secure,value=on` | only for `uefi-secure-boot` |
 | `-accel kvm -cpu host[,<Hyper-V flags>]` | with KVM; the flags with `hyperv`, see [05-templates.md](05-templates.md) |
 | `-accel tcg -cpu max` | without KVM, no Hyper-V |
 | `-smp <cpus>`, `-m <memory_mib>M` | processors and memory |
+| `-object memory-backend-memfd,id=mem,size=<memory_mib>M,share=on` | the memory shared with virtiofsd; only with shared folders |
 | `-rtc base=localtime` | only with `clock = localtime` |
 | `-blockdev` `fw-code-file` -> `fw-code` | the UEFI code, read-only, the driver is `code_format`; only for a machine with `[firmware]` |
 | `-blockdev` `fw-vars-file` -> `fw-vars` | `efivars.qcow2`, driver `qcow2`; only for a machine with `[firmware]` |
 | `-blockdev` `<node>-file` -> `<node>`, `-device <disk>` | one node pair and one device per disk; the node is `qemu::disk_node`: `disk` for the first, `disk1`, `disk2`... for the following. The file node is the image path (`Disk::path`), the format node is the `format` driver of the disk; for a `read_only` disk, `read-only=on` on both. The device is `virtio-blk-pci,drive=<node>` for a virtio disk, `ide-hd,drive=<node><place>` for a disk on a controller; `bootindex` is its place in the boot order, a disk outside the order has none |
 | `-device ide-cd,id=<id>[,drive=<medium>][<place>][,bootindex=<N>]` (ARM: `scsi-cd`) | one device per CD drive, with an image and without: an empty drive accepts an image live. The id is `qemu::cd_id`: `cdrom` for the first drive, `cdrom<N>` for the following, where N is the number of the drive from zero (`cdrom1` for the second), `drivers` (`qemu::DRIVERS`) for the drivers drive in any position. `bootindex` is the place of the drive in the boot order |
 | `-device virtio-scsi-pci,id=scsi` | ARM only, and only with CD drives: the controller they sit on, as `virt` has neither AHCI nor IDE |
-| `-blockdev` `<file>` -> `<medium>`, `drive=<medium>` in the drive | the image of the drive, driver `raw`, read-only; only with an image: the ISO of the drive, for the drivers drive the virtio-win image when the file exists (`Host::drivers`). Nodes: `cd-file` and `cd` for the first drive, `cd<N>-file` and `cd<N>` for the following, `drivers-file` and `drivers-medium` for the drivers drive |
+| `-blockdev` `<file>` -> `<medium>`, `drive=<medium>` in the drive | the image of the drive, driver `raw`, read-only; only with an image: the ISO of the drive, for the drivers drive the virtio-win image when the file exists (`Host::drivers`). A drive of `Host::handed` has none: its image goes in over QMP. Nodes: `cd-file` and `cd` for the first drive, `cd<N>-file` and `cd<N>` for the following, `drivers-file` and `drivers-medium` for the drivers drive |
 | `-netdev <by mode>,id=net<N>`, `-device <card>,netdev=net<N>[,romfile=],mac=<MAC>[,bootindex=<N>]` | one pair per network card in order (`netdev`, section "Network" below); a machine without cards has neither. The model is the `nic` of the card, without it the `nic` from `[hardware]`: `virtio-net-pci`, `e1000e`, `e1000`, `rtl8139`, `pcnet`; the MAC is `Network::mac_for`. A card outside the boot order gets `romfile=`: without a boot ROM the firmware does not try it. A card in the order gets the QEMU ROM (`efi-<card>.rom`, `pxe-<card>.rom` from `qemu-common`), the firmware boots over the network through it, and with `bootindex` |
 | `-object filter-dump,id=capture<N>,netdev=net<N>,file=<capture file>` | recording of the card traffic (`capture_object`); only with `capture` |
 | `-device <video>` | the screen by `video`: `virtio-vga`, `VGA`, `cirrus-vga`; an ARM machine's `virtio` is `virtio-gpu-pci` |
@@ -362,6 +486,7 @@ an x86 machine's command line is the same as before there was ARM.
 | `-device usb-kbd,bus=usb.0` | ARM only: `virt` has no PS/2 keyboard |
 | `-chardev socket,id=tpm-chr,path=<swtpm.sock>`, `-tpmdev emulator,id=tpm,chardev=tpm-chr`, `-device tpm-crb,tpmdev=tpm` | only for a machine with TPM; on ARM `tpm-tis-device,tpmdev=tpm`, which only a hand-written `machine.toml` reaches: `Conflict::NotOnArm` refuses a TPM to an ARM machine |
 | `-device virtio-serial-pci,id=serial`, `-chardev socket,id=qga,path=<qga.sock>,server=on,wait=off`, `-device virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0` | the guest agent channel, on every machine: the agent in the guest finds it by name, a guest without an agent does not open it. A command line with the channel differs from the earlier one, and a state saved without it may fail to load |
+| `-chardev socket,id=fs<N>-chr,path=<fs<N>.sock>`, `-device vhost-user-fs-pci,id=fs<N>,chardev=fs<N>-chr,tag=<tag>,queue-size=1024` | one pair per shared folder, N from zero. They come after every other device, so a folder more or less moves no other device to another PCI slot. A machine without folders has the command line it had before there were any |
 | `-display dbus,p2p=yes` | D-Bus display without a bus; clients are added by QMP |
 | `-qmp unix:<qmp.sock>,server=on,wait=off` | the monitor for the daemon |
 | `-pidfile <qemu.pid>` | the PID of QEMU for `MachineStats` |
@@ -634,7 +759,7 @@ HTTP.
    refusal `curl is not installed`.
 
 A whole image is inserted by `Shared::insert_drivers` into the `drivers` drive of every running
-machine with `drivers`: QMP `blockdev-change-medium`, read-only. A refusal is written to the
+machine with `drivers` (`change_medium`). A refusal is written to the
 journal. A machine starting later gets the image in the command line.
 
 ## QMP and state
@@ -710,13 +835,18 @@ stopped, `state.sav` stays; `DiscardState` deletes it together with `screen.png`
 
 The devices of the machine do not change between save and restore: the QEMU command line is a pure
 function of `machine.toml` and the host, and `UpdateMachine` for `saved` accepts no hardware, no
-numbers, no disks and no changes in drives. swtpm at `Start` is started anew on the same directory
-`tpm/` (section "swtpm"). A state saved under KVM does not load without KVM: the processor there
+numbers, no disks, no folders and no changes in drives. swtpm at `Start` is started anew on the
+same directory `tpm/` (section "swtpm"), virtiofsd on the same directories (section "Shared
+folders"). A state saved under KVM does not load without KVM: the processor there
 is different (`host` against `max`).
 
 `Manager::reattach` at daemon start, before the object is exposed: for every machine that has a
 `qmp.sock`, the daemon tries to connect, `TAKE_OVER_TIMEOUT` (2 s) per machine. QEMU answered - the
-machine is taken over (`Shared::take_over`: the switches of its internal networks and `attach`);
+machine is taken over (`Shared::take_over`: the switches of its internal networks and `attach`),
+unless the file `starting` is there and the guest does not run: the daemon before was stopped in
+the middle of `Start`, a drive may still wait for its image or the state may not be loaded, so the
+units are stopped, a `warn` line, and the machine is `stopped` or, its `state.sav` being there
+still, `saved`;
 not - the machine is considered stopped, and its QEMU, if it is nevertheless running, is taken over
 by the next `Start`.
 
@@ -734,7 +864,7 @@ creation of other machines go on meanwhile. The new machine's name is held in `S
 from the check until it is written or given up (`Shared::hold_name`, let go when its guard goes);
 `Shared::taken_names` gives the names of the machines and of those being made, so two machines with
 one name do not both pass, a rename to such a name neither.
-Methods that read a machine from disk (`MachineDetails`, `MachineStorage`, `UpdateMachine`,
+Methods that read a machine from disk (`MachineDetails`, `MachineStorage`, `MachineFolders`, `UpdateMachine`,
 `SetGroup`, `Log`, `DeleteMachine`, `Start`) first parse the uuid as a UUID (`Manager::load`), so
 the path does not leave the machines directory.
 
@@ -757,6 +887,7 @@ for its QMP) is taken over by `Start`. `UpdateMachine` of a machine without QMP,
 | `SetGroup` (`Manager::set_group`) | the lock `Shared::creating`, as in `UpdateMachine`: a later write does not overwrite an earlier one; `Manager::load`, the name through `group::normalize`. The same group - a reply without a write and without a signal; otherwise `Dirs::save`, the `info` line `machine <name> moved to group '<group>'`, `MachinesChanged`. The state of the machine is not checked |
 | `MachineDetails` (`Manager::machine_details`) | fields from `machine.toml`; the volume and the used space of the first disk are `virtual-size` and `actual-size` from `qemu-img info -U -f <format> --output=json <image>` (`disk_sizes`). `-U` reads a disk held by a running QEMU; `-f` is the format from `machine.toml`: a raw disk is written by the guest, and a header it wrote there is not read as an image header. No `qemu-img`, it ended with an error or gave non-JSON - both numbers are 0, no refusal; for a machine without disks also 0. `iso` is the image of the first drive |
 | `MachineStorage` (`Manager::machine_storage`) | `Manager::load`; one `DiskInfo::of` per disk with `disk_sizes` of its image and one `CdInfo::of` per drive |
+| `MachineFolders` (`Manager::machine_folders`) | `Manager::load`; one `FolderInfo::of` per folder: with QEMU `lost` by `Live::lost_folders`, else `shared`; without it `ready` or `missing` by `folders::there`, which `Start` asks too |
 | `Log` (`Manager::log`) | `journalctl --user --unit qvirt-<uuid>.service --lines <N> --output short-iso --no-pager --quiet`, `journalctl` from `PATH`; stdout is cut into lines. `--quiet` removes the line `-- No entries --`: an empty journal is an empty list |
 
 ## Screen handover

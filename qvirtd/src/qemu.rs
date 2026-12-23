@@ -36,7 +36,11 @@ pub struct Host<'a> {
     pub qga: &'a Path,
     /// The virtio-win image, for a machine with the drivers drive, once it is downloaded.
     pub drivers: Option<&'a Path>,
-    /// The machine's runtime directory, with its cards' internal network sockets.
+    /// The CD drives, by their index, whose image the daemon puts in by its descriptor (see
+    /// `guard.rs`): they start empty, and a guest that boots waits for them.
+    pub handed: &'a [usize],
+    /// The machine's runtime directory, with its cards' internal network sockets and its shared
+    /// folders' sockets.
     pub runtime: &'a Path,
     /// The directory of the internal networks' switch sockets.
     pub hubs: &'a Path,
@@ -81,6 +85,12 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     if machine.firmware.is_some() {
         machine_option.push_str(",pflash0=fw-code,pflash1=fw-vars");
     }
+    // virtiofsd reads and writes the guest's memory itself, so that memory is shared. A machine
+    // without a folder keeps the memory it always had, and its saved state finds it.
+    let shared_memory = !machine.folders.is_empty();
+    if shared_memory {
+        machine_option.push_str(",memory-backend=mem");
+    }
     push(&["-machine", &machine_option]);
     if secure_boot {
         push(&["-global", "driver=cfi.pflash01,property=secure,value=on"]);
@@ -97,6 +107,9 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     }
     push(&["-smp", &machine.cpus.to_string()]);
     push(&["-m", &format!("{}M", machine.memory_mib)]);
+    if shared_memory {
+        push(&["-object", &format!("memory-backend-memfd,id=mem,size={}M,share=on", machine.memory_mib)]);
+    }
     if hardware.clock == Clock::Localtime {
         push(&["-rtc", "base=localtime"]);
     }
@@ -170,7 +183,7 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         let (file_node, medium) = cd_nodes(&machine.cds, index);
         // The drivers drive holds the image once it is downloaded, a drive its ISO; an empty
         // drive is there too, so that an image can go in while the machine runs.
-        let image = if cd.drivers { host.drivers.map(Path::to_path_buf) } else { cd.iso.clone() };
+        let image = cd_image(cd, host.drivers).filter(|_| !host.handed.contains(&index));
         let mut drive = String::new();
         if let Some(image) = image {
             let image = escape(&image.to_string_lossy());
@@ -246,6 +259,13 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     push(&["-device", "virtio-serial-pci,id=serial"]);
     push(&["-chardev", &format!("socket,id=qga,path={qga},server=on,wait=off")]);
     push(&["-device", &format!("virtserialport,bus=serial.0,chardev=qga,name={AGENT_CHANNEL}")]);
+    // After every other device: QEMU gives PCI slots in this order, and a folder more or less
+    // moves none of them.
+    for (index, folder) in machine.folders.iter().enumerate() {
+        let socket = escape(&host.runtime.join(crate::machine::folder_socket_name(index)).to_string_lossy());
+        push(&["-chardev", &format!("socket,id=fs{index}-chr,path={socket}")]);
+        push(&["-device", &format!("vhost-user-fs-pci,id=fs{index},chardev=fs{index}-chr,tag={},queue-size=1024", escape(&folder.tag))]);
+    }
     push(&["-display", "dbus,p2p=yes"]);
     push(&[
         "-qmp",
@@ -254,6 +274,8 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     push(&["-pidfile", &host.pidfile.to_string_lossy()]);
     if host.incoming {
         push(&["-incoming", "defer"]);
+    } else if !host.handed.is_empty() {
+        push(&["-S"]);
     }
     args
 }
@@ -332,6 +354,11 @@ pub fn cd_id(cds: &[Cd], index: usize) -> String {
     } else {
         format!("{CDROM}{index}")
     }
+}
+
+/// The image drive `cd` holds: its ISO, or `drivers`, the virtio-win image once it is downloaded.
+pub fn cd_image<'a>(cd: &'a Cd, drivers: Option<&'a Path>) -> Option<&'a Path> {
+    if cd.drivers { drivers } else { cd.iso.as_deref() }
 }
 
 /// An id of a CD drive that is not the drivers drive, as [`cd_id`] gives it.
@@ -496,6 +523,7 @@ mod tests {
             agent: qvirt_lib::agent::AgentUse::default(),
             screen: crate::machine::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
+            folders: Vec::new(),
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
@@ -518,6 +546,7 @@ mod tests {
             agent: qvirt_lib::agent::AgentUse::default(),
             screen: crate::machine::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
+            folders: Vec::new(),
             firmware: firmware.map(|code| Firmware { code: code.into(), code_format: "raw".into() }),
             ..machine(Some("/home/u/setup.iso"))
         }
@@ -533,6 +562,7 @@ mod tests {
             swtpm: Path::new("/run/user/1000/qvirt/0f4c/swtpm.sock"),
             qga: Path::new("/run/user/1000/qvirt/0f4c/qga.sock"),
             drivers: None,
+            handed: &[],
             runtime: Path::new("/run/user/1000/qvirt/0f4c"),
             hubs: Path::new("/run/user/1000/qvirt/net"),
             boot: None,
@@ -576,6 +606,38 @@ mod tests {
         // No CD drive, no controller for one.
         arm.cds.clear();
         assert!(!args(&arm, &host(false)).iter().any(|arg| arg.starts_with("virtio-scsi-pci")));
+    }
+
+    #[test]
+    fn a_shared_folder_adds_itself_and_shared_memory_alone() {
+        use qvirt_lib::folder::Folder;
+        let folder = |path: &str, tag: &str| Folder { path: path.into(), tag: tag.into(), read_only: false };
+        for (id, machine_type) in [("linux", "pc-q35-11.1"), ("windows11", "pc-q35-11.1"), ("alpine-arm64", "virt-11.1")] {
+            let mut machine = from_template(id, machine_type, Some("/usr/share/edk2/x64/OVMF_CODE.4m.fd"));
+            let before = args(&machine, &host(false));
+            // The machine as it always was: its saved state finds the memory and the devices.
+            assert!(!before.iter().any(|arg| arg.contains("memory-backend") || arg.contains("vhost")), "{before:?}");
+            machine.folders = vec![folder("/home/u/Docs, old", "docs"), folder("/srv/iso", "iso")];
+            let mut line = args(&machine, &host(false));
+            let memory = format!("memory-backend-memfd,id=mem,size={}M,share=on", machine.memory_mib);
+            for added in [
+                ["-object", &memory],
+                ["-chardev", "socket,id=fs0-chr,path=/run/user/1000/qvirt/0f4c/fs0.sock"],
+                ["-device", "vhost-user-fs-pci,id=fs0,chardev=fs0-chr,tag=docs,queue-size=1024"],
+                ["-chardev", "socket,id=fs1-chr,path=/run/user/1000/qvirt/0f4c/fs1.sock"],
+                ["-device", "vhost-user-fs-pci,id=fs1,chardev=fs1-chr,tag=iso,queue-size=1024"],
+            ] {
+                let at = line.windows(2).position(|pair| pair == added).unwrap_or_else(|| panic!("no {added:?} in {line:?}"));
+                line.drain(at..at + 2);
+            }
+            let at = line.iter().position(|arg| arg == "-machine").unwrap() + 1;
+            line[at] = line[at].strip_suffix(",memory-backend=mem").unwrap().to_owned();
+            assert_eq!(line, before);
+            // The folders come after every other device.
+            let line = args(&machine, &host(false));
+            let devices = values(&line, "-device");
+            assert!(devices[devices.len() - 2..].iter().all(|device| device.starts_with("vhost-user-fs-pci")), "{devices:?}");
+        }
     }
 
     #[test]
@@ -717,6 +779,24 @@ mod tests {
         // Without the drive the image is not attached even when it is there.
         let args = super::args(&machine(None), &with_image);
         assert!(!args.iter().any(|arg| arg.contains("drivers")));
+    }
+
+    #[test]
+    fn a_drive_whose_image_is_handed_over_starts_empty_and_the_guest_waits() {
+        let mut machine = machine(Some("/home/u/share/a.iso"));
+        machine.cds.push(Cd { iso: Some("/home/u/b.iso".into()), ..Cd::default() });
+        let plain = args(&machine, &host(true));
+        assert!(!plain.contains(&"-S".to_owned()));
+        let handed = args(&machine, &Host { handed: &[0], ..host(true) });
+        assert!(handed.contains(&"-S".to_owned()) && !handed.iter().any(|arg| arg.contains("a.iso")));
+        // The drive is the one it is with the image: only the medium is missing.
+        let with = values(&plain, "-device").into_iter().find(|device| device.contains("id=cdrom,")).unwrap();
+        let without = values(&handed, "-device").into_iter().find(|device| device.contains("id=cdrom,")).unwrap();
+        assert_eq!(without, with.replace(",drive=cd", ""));
+        assert_eq!(values(&handed, "-blockdev").iter().filter(|node| node.contains("b.iso")).count(), 1);
+        // A state is loaded into a guest that waits as it is.
+        let restored = args(&machine, &Host { handed: &[0], incoming: true, ..host(true) });
+        assert!(!restored.contains(&"-S".to_owned()) && restored.contains(&"defer".to_owned()));
     }
 
     #[test]

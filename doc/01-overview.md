@@ -51,6 +51,8 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-lib/src/network.rs` | machine network cards: `Network` (one card, the `[network]` table), `Mode`, `Forward`, `NetworkInfo` (a card on the bus, `of` and `to_card`); the checks `Network::check`, `check_cards`, `parse_net`, `parse_mac`, `valid_name`, `parse_remote`; `default_mac`, `default_mac_for`, `free_mac`, `guest_address`, `MAX_CARDS` (8) |
 | `qvirt-lib/src/boot.rs` | boot order: `BootDevice` (`Disk`, `Cd`, `Network` with a number from zero; `name` and `parse` - `disk1`, `cd2`, `net1`), device boot places `Places` (`of`, `write`, `settle`, `none`, `default_order`, `order`, `set`, `index_of`); `set_order`: the places of an order on the devices as the bus carries them, for `UpdateMachine` |
 | `qvirt-lib/src/storage.rs` | machine disks and CD drives: `Disk`, `Cd`, `Format`, the controller `controller`, the disk bus `bus_of`, places on a controller `Place` and `places`, `settle_buses`, the check `check`; on the bus `DiskInfo`, `CdInfo`, `Storage`; `MAX_DISKS` (8), `MAX_CDS` (4), `FIRST_DISK`, `GIB` |
+| `qvirt-lib/src/folder.rs` | shared folders: `Folder` (a `[[folder]]` table), `FolderInfo` (a folder on the bus, `of` and `to_folder`), `FolderState`; `check`, `possible` (a board has none), `valid_tag`, `free_tag` (a tag of a directory's name), `mount_command` and `fstab_line` for a Linux guest; `MAX_FOLDERS` (8), `MAX_TAG` (36 bytes) |
+| `qvirt-lib/src/swap.rs` | what a guest can put another file in the place of: `through` - whether a path is looked up in a shared folder a guest writes in (`Written`), and where (`Through`); `same` - two paths of one file |
 | `qvirt-lib/src/vbox.rs` | VirtualBox import: `plan` of a `.vbox`, `machine_plan` of a VirtualBox `Machine` element (a `.vbox`'s or an appliance's), `assemble` (what a QVirt machine has of the parts), `Plan`, `SourceDisk` (a file, or a member of an archive), `ImportPlan`, `ImportDisk`, `ImportNote` and its `NOTE_` codes, `note_text`, `template_of` |
 | `qvirt-lib/src/ova.rs` | an appliance's archive read in place: `index` (the regular files of a tar archive, `Member`: name, offset, size; ustar, pax, GNU long names and base-256 sizes), `manifest` (`Sum`, `Digest`: SHA1, SHA256, SHA512), `is_appliance`, `IMPORT_PATTERNS` |
 | `qvirt-lib/src/ovf.rs` | an appliance's descriptor: `plan` - VirtualBox's `vbox:Machine` through `vbox::machine_plan`, another program's standard sections otherwise |
@@ -68,10 +70,12 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirtd/src/machine.rs` | directories, `machine.toml` (`Machine`, reading `MachineFile`), new disk name `new_disk_file`, `valid_name` |
 | `qvirtd/src/firmware.rs` | UEFI choice, plain or with Secure Boot, by QEMU descriptors |
 | `qvirtd/src/qemu.rs` | the QEMU command line from the machine hardware, disks and drives, node and device names (`disk_node`, `cd_id`, `netdev_id`), the machine type alias, the KVM check |
-| `qvirtd/src/unit.rs` | transient QEMU and swtpm units |
+| `qvirtd/src/unit.rs` | transient units of QEMU, swtpm and virtiofsd: `start`, `stop`, `active`, `gone` (waits for the end of one) |
 | `qvirtd/src/qmp.rs` | QMP client |
 | `qvirtd/src/qga.rs` | guest agent client `Agent`, guest address parsing `addresses` |
 | `qvirtd/src/drivers.rs` | virtio-win image download through curl: `URL`, `Download`, `content_length` |
+| `qvirtd/src/folders.rs` | virtiofsd: where it is (`virtiofsd`), its command line (`command`), whether the directories are there (`present`), the file it leaves (`pidfile`) |
+| `qvirtd/src/guard.rs` | the refusals over `swap.rs` for disks, imported files and shared folders (`file`, `folder`, `machine`), and an image of a folder a guest writes in opened for QEMU (`image`) |
 | `qvirtd/src/raspi.rs` | the start of a Raspberry Pi board: its SD card's boot partition read as its firmware reads it, `config.txt`, the kernel, the initramfs, the device tree and `cmdline.txt` (`prepare`, `Boot`) |
 | `qvirtd/src/hub.rs` | internal network switch: `start` |
 | `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DriveActivity`), monotonic clock |
@@ -87,12 +91,12 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/log.rs` | the log of a window: `init` |
 | `qvirt-ui/src/units.rs` | sizes and rates as the WMDE stack prints them: `size`, `rate` |
 | `qvirt-ui/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line, `board`, `BOARD_NIC` |
-| `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `drivers_text`, `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
+| `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `folder_lines`, `drivers_text`, what a shared folder's page says (`folder_state`, `folder_access`, `folder_commands` - none for a Windows guest) and the dialog on `FoldersChanged` (`folders_lost`), `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
 | `qvirt-ui/src/import.rs` | the "Імпорт машини" dialog `ImportForm`: `options`, `lines`, `notes`, `copy_size`, `can_link` (false for an appliance); `note`; the copy's progress: `start`, `stop`, `take_progress`, `fraction`, `progress_text`; `PATTERNS` for the file chooser |
 | `qvirt-ui/src/screen_menu.rs` | the menu bar of a screen window: `ScreenMenu::menus` (Машина, Вигляд, Введення, Пристрої) by the machine's state, the call under way, full screen, `Fit` and the CD drives; `Action`, `Keys` with their W3C codes; `fit_supported`, `guest_size` |
 | `qvirt-ui/src/desktop.rs` | a screen window as a program of its own on the panel: `machine_app_id` (`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), the hidden desktop entry by that id with the machine's name and icon (`entry`, `write` into `applications_dir`), `prune` of the entries of machines gone, `remove` |
 | `qvirt-ui/src/create.rs` | new machine form `Form` without a toolkit, its request `Request` |
-| `qvirt-ui/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit` |
+| `qvirt-ui/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`, `add_folder`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit`; shared folder fields `FolderFields`, their edit `FolderEdit` (`edit_folder`), how a folder stands `folder_state` and `follow_folders` |
 | `qvirt-ui/src/fields.rs` | hardware rows shared by the expert form and "Налаштування": `HardwareField` and its `apply`, `Part`, `MACHINE_BUSES` |
 | `qvirt-ui/src/sections.rs` | the sections of a machine `Section` and their names, `Outdated` |
 | `qvirt-ui/src/drives.rs` | the drive lights: `Drive`, `drives_after` |
@@ -129,7 +133,9 @@ UUID, and machines that failed to load, with a `warn` line `machine left out`.
 | `~/.qvirt/machines/<uuid>/state.sav` | guest memory of a saved machine (`machine::SAVED_STATE`, `Dirs::saved_state`); exists only while the machine is `saved`. During saving `state.sav.part` is written and renamed as a whole |
 | `$XDG_RUNTIME_DIR/qvirt/<uuid>/qmp.sock` | QMP socket while QEMU runs (`Dirs::qmp`) |
 | `$XDG_RUNTIME_DIR/qvirt/<uuid>/qemu.pid` | QEMU PID, written by QEMU itself through `-pidfile` (`Dirs::pidfile`) |
+| `$XDG_RUNTIME_DIR/qvirt/<uuid>/starting` | an empty file there while `Start` is not over (`Dirs::starting`): by it a daemon started meanwhile tells a QEMU nobody finishes starting from a paused machine |
 | `$XDG_RUNTIME_DIR/qvirt/<uuid>/swtpm.sock` | swtpm control socket, QEMU connects to it; while swtpm runs (`Dirs::swtpm_socket`) |
+| `$XDG_RUNTIME_DIR/qvirt/<uuid>/fs0.sock`, `fs1.sock`... | socket of the virtiofsd of each shared folder, by its number from zero, QEMU connects to it (`machine::folder_socket_name`, `Dirs::folder_socket`); beside it `fs0.sock.pid`, virtiofsd's process id. virtiofsd leaves both, the daemon removes them when the machine ends |
 | `$XDG_RUNTIME_DIR/qvirt/<uuid>/qga.sock` | guest agent channel socket, listened on by QEMU while it runs (`Dirs::qga`) |
 | `$XDG_RUNTIME_DIR/qvirt/<uuid>/net.sock`, `net1.sock`... | socket from which a machine card on the internal network sends frames and on which it receives them (`machine::net_socket_name`, `Dirs::network_socket`): `net.sock` for the first card, `net<N>.sock` for the card with number N from zero; all are removed before start |
 | `$XDG_RUNTIME_DIR/qvirt/net/<name>.sock` | switch of the internal network `<name>` in the daemon (`Dirs::hub`) |
@@ -155,6 +161,7 @@ Keys of `machine.toml` (`machine::Machine`):
 | `[screen]` | what the windows do with the machine's screen (`Machine::screen`, `machine::ScreenUse`): `fit = false` - the guest's screen keeps its size instead of following its window. Written only when `false`; no table - on |
 | `[agent]` | what the guest agent does for the machine (`Machine::agent`, `qvirt_lib::agent::AgentUse`): `sync_time = false` - no clock sync after a restore and a pause, `shutdown = false` - `Shutdown` is the ACPI power button alone. A key is written only when it is `false`, the table only when one of them is; no table - both on |
 | `[network]`, `[[network]]` | network cards in order (`Machine::networks`, `qvirt_lib::network::Network`): one - the `[network]` table, several - `[[network]]` tables, none - `[network]` with `mode = "none"`; both are read (`read_cards`). Card keys: `mode`, `nic` (model; no key - `nic` from `[hardware]`), `nat_net`, `internal`, `tunnel_port`, `tunnel_remote`, `mac`, `link`, `capture`, `boot` (boot place) and last `[[network.forwards]]` (`protocol`, `host_addr`, `host_port`, `guest_port`). Absent while the machine has one card and everything is default: NAT in the slirp network, the `[hardware]` model, no forwards, MAC from the uuid, cable connected, no recording. A key with its default value is not written |
+| `[[folder]]` | shared folders in order (`Machine::folders`, `folder::Folder`): `path` - the directory of the host, absolute; `tag` - the name the guest mounts it by; `read_only = true` - the guest only reads it, no key - it writes too. A machine without folders has no such table |
 | `[firmware]` `code`, `code_format` | UEFI code file and its format; only for a UEFI machine, a BIOS machine has no table |
 
 Disk sizes are not in the file: they are in the images themselves. The machine list
@@ -174,7 +181,7 @@ order is written without places (`Places::settle`).
 
 `Machine::to_toml` writes through `toml::Value` with the `preserve_order` feature
 (`qvirtd/Cargo.toml`): first plain values, including the empty `disk = []` and `cd = []`, then
-the arrays of tables `[[disk]]`, `[[cd]]`, `[[network]]`, then the tables `[hardware]`,
+the arrays of tables `[[disk]]`, `[[cd]]`, `[[network]]`, `[[folder]]`, then the tables `[hardware]`,
 `[network]`, `[firmware]`; inside each group - in the order of the `Machine` fields.
 
 `Dirs::save` writes `machine.toml` whole: a new file `.machine.toml.new` in the machine directory
@@ -215,9 +222,10 @@ for a person.
 | `DriveActivity` | `uuid s` | `a(stt)` | requests served by the drives of a machine with QEMU: disks together, CD drives together, the drivers drive; the `stats::DriveActivity` structure |
 | `MachineNetworks` | `uuid s` | `a(sssa(ssqq)sqssbbsys)` | machine network cards in any state in order, one `network::NetworkInfo` per card (`NetworkInfo::of`): mode, model, NAT network in effect, forwards, internal network name, port and other end of the tunnel, MAC address in effect, cable, recording and the path of its file, boot place, and the bridge of a bridged card; empty for a machine without a network |
 | `MachineStorage` | `uuid s` | `(a(sssbttby)a(sby))` | machine disks and CD drives in any state in order, the `storage::Storage` structure: one `DiskInfo` per disk (`DiskInfo::of`) and one `CdInfo` per drive, see below; sizes - `disk_sizes` of each image |
+| `MachineFolders` | `uuid s` | `a(ssbs)` | machine shared folders in any state in order, one `folder::FolderInfo` per folder, see below |
 | `CreateMachine` | `name s`, `os s`, `options a{sv}` | `s` | creates a machine from the template `os`, returns its uuid; `options` is the `CreateOptions` structure, see below |
-| `InspectImport` | `path s` | `ImportPlan` | what importing the VirtualBox machine of the settings file `path` (`.vbox`, absolute), or the appliance `path` (`.ova`, `.ovf`; its descriptor's sum checked when its manifest has one), makes: name, group, template, numbers, hardware, disks with their sizes, CD drives, cards, `sources` (every file of the host the import reads) and `notes` (`code`, `detail`) on what does not come along ([02-architecture.md](02-architecture.md)) |
-| `ImportMachine` | `path s`, `options a{sv}` | `s` | imports that machine and returns the new uuid; `options` is `ImportOptions`: `name s`, `group s`, `link b` (VirtualBox's disks used where they are, no copy; refused for an appliance), `sources as` (the files the caller allows), `forward_addr s` (the address every forward listens on), `bridges b` (false: VirtualBox's bridged cards come on NAT, noted `bridge-off`) |
+| `InspectImport` | `path s` | `ImportPlan` | what importing the VirtualBox machine of the settings file `path` (`.vbox`, absolute), or the appliance `path` (`.ova`, `.ovf`; its descriptor's sum checked when its manifest has one), makes: name, group, template, numbers, hardware, disks with their sizes, CD drives, cards, shared folders, `sources` (every file of the host the import reads and every directory it shares) and `notes` (`code`, `detail`) on what does not come along ([02-architecture.md](02-architecture.md)) |
+| `ImportMachine` | `path s`, `options a{sv}` | `s` | imports that machine and returns the new uuid; `options` is `ImportOptions`: `name s`, `group s`, `link b` (VirtualBox's disks used where they are, no copy; refused for an appliance), `sources as` (the files and the shared directories the caller allows), `forward_addr s` (the address every forward listens on), `bridges b` (false: VirtualBox's bridged cards come on NAT, noted `bridge-off`), `folders b` (false: its shared folders stay behind, noted `shared-folders`) |
 | `UpdateMachine` | `uuid s`, `changes a{sv}` | - | changes a machine; what the machine accepts depends on its state; the `MachineChanges` structure, see below |
 | `SetGroup` | `uuid s`, `group s` | - | moves a machine to a group, an empty name - out of the group; a running one too. The same group - nothing is written, no signal |
 | `Log` | `uuid s`, `lines u` | `as` | the last `lines` lines of the machine unit log, one line per element, an empty log - an empty list; `lines` is clamped to 1-10000 |
@@ -276,8 +284,8 @@ drive.
 `ImportOptions` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys optional, an unknown
 one refused: `name` (VirtualBox's when missing, numbered while taken), `group` (VirtualBox's first
 group when missing), `link` (no copy: QVirt and VirtualBox share the disks; an appliance's disks
-are always copied), `sources` (the import is refused when it would read another file; an `.ova`'s
-source is the archive itself), `forward_addr` (the host address every port forward
+are always copied), `sources` (the import is refused when it would read another file or share
+another directory with the guest; an `.ova`'s source is the archive itself), `forward_addr` (the host address every port forward
 listens on, in place of VirtualBox's; a bad one refused as `UpdateMachine` refuses it).
 
 `MachineChanges` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys are optional: a key
@@ -301,9 +309,10 @@ Hardware values are the same strings as in `CreateOptions`.
 | `disks` | `a(sssbttby)` | all disks in order in place of the previous ones, one `DiskInfo` per disk: a machine disk - by `file`, the absolute path of its image, with `size`: larger than the current one grows it, equal or 0 leaves it as is, smaller - refusal; a new qcow2 disk - with an empty `file` and the size `size` in bytes, rounded up to GiB; an image given to the machine - by absolute path. `bus` and `read_only` - for each; `format`, `used` and `own` are not read, the format of a given image is found by the daemon. A disk absent from the list leaves the machine, its image stays on the host | `stopped` |
 | `cds` | `a(sby)` | all CD drives in order in place of the previous ones, one `CdInfo` per drive: `iso` - absolute path of the image, empty - the drive is empty; `drivers` - the drivers drive, without `iso` | see below |
 | `networks` | `a(sssa(ssqq)sqssbbsys)` | all network cards in order in place of the previous ones, one `NetworkInfo` per card; an empty list - a machine without a network. Mode `nat`, `bridge`, `internal` or `tunnel`; a bridge's name for `bridge`, 1-15 characters without `/`, kept only in that mode; model - an empty string for `nic` from `[hardware]`; NAT network `A.B.C.D/N`, N from 8 to 27, host bits zero, empty or `10.0.2.0/24` - the slirp network; forwards - protocol `tcp` or `udp`, host address IPv4, host port, guest port, two rules on one port and protocol are rejected both in one card and in different cards; internal network name - 1-32 characters from letters, digits, `-`, `_`, `.`, not starting with a dot; own tunnel UDP port and other end `HOST:PORT`, two tunnels on one port are rejected; MAC address unicast, empty or the default card address - that one, two equal ones are rejected; `capture_file` is not read | see below |
+| `folders` | `a(ssbs)` | all shared folders in order in place of the previous ones, one `FolderInfo` per folder: `path` - a directory of the host the user can read, though one the machine already shares may be away; `tag`; `read_only`; `state` is not read. A folder absent from the list leaves the machine, its directory stays as it is | `stopped` |
 
-`MachineChanges::needs_stopped` is true if any key from `memory_mib` to `hyperv`, or `disks`, is
-set. Whether a state permits a change is decided by `allowed` in `qvirtd/src/manager.rs`: `stopped`
+`MachineChanges::needs_stopped` is true if any key from `memory_mib` to `hyperv`, `disks` or
+`folders` is set. Whether a state permits a change is decided by `allowed` in `qvirtd/src/manager.rs`: `stopped`
 accepts everything, `running`, `paused` and `saved` accept `name`, `group`, `icon`, `sync_time`,
 `agent_shutdown`, `cds` and `networks`.
 In `cds` of a machine with QEMU only the images in the drives change, while the number of drives
@@ -371,6 +380,23 @@ Fields of `CdInfo` (`storage::CdInfo`), in order:
 | `drivers` | `b` | the drivers drive: the daemon puts the virtio-win image into it |
 | `boot` | `y` | the drive's place in the boot order, from 1; 0 - it does not boot (`qvirt_lib::boot`) |
 
+Fields of `FolderInfo` (`folder::FolderInfo`), in order. `folders` of `UpdateMachine` takes the
+same structure and does not read `state`.
+
+| Field | Type | What |
+|---|---|---|
+| `path` | `s` | absolute path of the directory |
+| `tag` | `s` | the name the guest mounts the folder by (`folder::valid_tag`): letters and digits of any script, `-`, `_`, `.`, a letter or a digit first, 36 bytes at most, unique within the machine |
+| `read_only` | `b` | the guest only reads the folder |
+| `state` | `s` | `FolderState::as_str`, below |
+
+| Folder state | What |
+|---|---|
+| `ready` | the machine has no QEMU, the directory is there and the user can read it |
+| `missing` | the machine has no QEMU, the directory is not there or closed to the user: `Start` refuses, by the same check (`folders::there`) |
+| `shared` | the machine has QEMU, and its guest can mount the folder; whether it has is not known |
+| `lost` | the machine has QEMU, and the folder's virtiofsd ended: programs of the guest that touch the folder hang. The folder comes back when the machine is turned off and started again |
+
 Fields of `GuestInfo`, in order. For a machine without an agent or with an agent that did not
 answer within `qga::SYNC_TIMEOUT` (1 s), `agent` is false and the rest is empty; the agent of a
 paused machine does not answer.
@@ -435,6 +461,7 @@ the reply. Firmware and other devices do not go into the reply.
 |---|---|---|
 | `StateChanged` | `uuid s`, `state s` | the machine state changed, including a machine taken over after a daemon restart |
 | `MachinesChanged` | - | a machine was created or deleted, `SetGroup` changed its group, `UpdateMachine` wrote changes |
+| `FoldersChanged` | `uuid s` | a shared folder of the machine became `lost`; `MachineFolders` tells which. The other states follow from the machine's own, so `StateChanged` stands for them |
 | `DriversChanged` | - | the virtio-win image download started or ended; during the download - when the downloaded amount grew, no more often than once per `drivers::PROGRESS_INTERVAL` (1 s) |
 | `ImportProgress` | `path s`, `done t`, `total t` | `ImportMachine` of the settings file or appliance `path` (the string as the caller sent it) copies the disks: `done` bytes of `total`, over all the disks, `total` being what the images take, and for an appliance also the bytes its sums are checked over, before the copy; 0 first, `total` last, between them no more often than `PROGRESS_STEP` (400 ms). None with `link` |
 
@@ -450,10 +477,10 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 
 | Method | Refuses when |
 |---|---|
-| `CreateMachine` | the name does not pass `valid_name` or is taken; there is no template `os`; a group name with a control character or longer than 64 characters; a disk outside 1-65536 GiB, memory outside 64-1048576 MiB, processors outside 1-256; a key in `options` the daemon does not know; a hardware value not from the list (`unknown firmware 'x'`, `unknown disk bus`, `unknown network card`, `unknown video`, `unknown USB controller`); firmware other than `bios` with the disk `ide` (`Conflict::UefiWithIde`); for an ARM template anything but `uefi`, `virtio` disk and video, `xhci`, no TPM and no Hyper-V (`Conflict::NotOnArm`); a board's template with other memory or processors than the board's, without `image` or with `iso`, other hardware than the board's (`Conflict::Board`), less free on the host than the SD card's size (`the SD card of N GiB takes M GiB more on the host as its guest writes it, ...`); `iso` or `image` is not an absolute path to a file; `xz` does not unpack the image or is not in `PATH`; the image is an ISO, of a format a machine does not take, or reads another file; for a machine with a TPM there is no `swtpm` in `PATH`; there is no `qemu-system-<arch>` (`qemu-system-x86_64`, for an ARM template `qemu-system-aarch64`) or `qemu-img` in `PATH`; QEMU has no `q35` type (`pc` with the disk `ide`); there is no suitable UEFI firmware for the architecture, with `uefi-secure-boot` - one with Secure Boot (the refusal names `edk2-ovmf`, for ARM `edk2-aarch64`); `qemu-img` ended with an error |
-| `InspectImport`, `ImportMachine` | the path is not absolute or not a file, or larger than 16 MiB; the file is no VirtualBox machine or one refused ([02-architecture.md](02-architecture.md): ARM, no disk, a disk outside the machine's registry or of another format, snapshots); an appliance refused (no tar archive, no descriptor, several machines, a disk compressed, in chunks, not VMDK or not there, a sum that differs); for `ImportMachine` also: a source not among `sources`, a disk not there, open in another process or of another format than the file says, a taken name given, a name `valid_name` refuses, too little space for the copies, and what `CreateMachine` refuses for the firmware, the machine type and swtpm |
-| `UpdateMachine` | the uuid does not parse as a UUID or there is no machine; a key in `changes` the daemon does not know; for a machine with QEMU memory, processors, disks or hardware are set (`the machine is running: stop it to change its memory, processors, disk or hardware`); for `saved` the same are set or `cds` differs from the current one (`the machine has a saved state: start it or discard the state first`); for a machine with QEMU `cds` has another number of drives or another drivers drive (`stop the machine to add or remove a CD drive or to make one the drivers drive`); the name does not pass `valid_name` or is taken by another machine; the icon is not in `icons::ICONS` (`there is no machine icon ...`); memory outside 64-1048576 MiB, processors outside 1-256; an image in a drive is not an absolute path or, when new for its drive, not a file; the disk bus is not from the list (`unknown disk bus`); a new disk outside 1-65536 GiB; a machine disk smaller than the current one (`disk N only grows: it has M GiB`), larger than 65536 GiB or growing in a format that does not grow (`a vdi image does not grow`); a given image is not an absolute path to a file, is a disk of another machine (`... is a disk of <name>`) or lies in its directory (`... lies in the directory of <name>, which goes with that machine`), `qemu-img info` refused on it (without `-U`: an image that another program holds open for writing), its format is not from `storage::Format`, it reads another file - a backing file (`it reads another file`) or a data file (`its data is in another file`), or a part of a VMware image does not lie beside it (`its part ... is not beside it`); `storage::check` rejects disks and drives: more than 8 disks or more than 4 drives, a disk neither on virtio nor on a chipset controller, `read_only` not on virtio, two disks on one file, more than one drivers drive, a drivers drive with `iso`, not enough places on the controller for drives and non-virtio disks (6 SATA ports on q35, 4 IDE places on i440FX); a hardware value not from the list; firmware other than `bios` with the bus `ide`; a TPM is turned on and there is no `swtpm` in `PATH`; QEMU has no needed machine type; there is no suitable UEFI firmware; there is no `qemu-img` or it ended with an error; QMP refused a medium change or a card change; for a machine without QEMU in the daemon table the QEMU unit is active and did not go away within 3 s (`the machine's QEMU runs, though the daemon has lost hold of it: ...`) |
-| `MachineDetails`, `MachineStorage`, `MachineScreenshot`, `SetGroup`, `Log`, `DeleteMachine`, `Start` | the uuid does not parse as a UUID or there is no machine |
+| `CreateMachine` | the name does not pass `valid_name` or is taken; there is no template `os`; a group name with a control character or longer than 64 characters; a disk outside 1-65536 GiB, memory outside 64-1048576 MiB, processors outside 1-256; a key in `options` the daemon does not know; a hardware value not from the list (`unknown firmware 'x'`, `unknown disk bus`, `unknown network card`, `unknown video`, `unknown USB controller`); firmware other than `bios` with the disk `ide` (`Conflict::UefiWithIde`); for an ARM template anything but `uefi`, `virtio` disk and video, `xhci`, no TPM and no Hyper-V (`Conflict::NotOnArm`); a board's template with other memory or processors than the board's, without `image` or with `iso`, other hardware than the board's (`Conflict::Board`), less free on the host than the SD card's size (`the SD card of N GiB takes M GiB more on the host as its guest writes it, ...`); `iso` or `image` is not an absolute path to a file; `image` is looked up in a shared folder a guest writes in, or `iso` goes through a link inside one (below); `xz` does not unpack the image or is not in `PATH`; the image is an ISO, of a format a machine does not take, or reads another file; for a machine with a TPM there is no `swtpm` in `PATH`; there is no `qemu-system-<arch>` (`qemu-system-x86_64`, for an ARM template `qemu-system-aarch64`) or `qemu-img` in `PATH`; QEMU has no `q35` type (`pc` with the disk `ide`); there is no suitable UEFI firmware for the architecture, with `uefi-secure-boot` - one with Secure Boot (the refusal names `edk2-ovmf`, for ARM `edk2-aarch64`); `qemu-img` ended with an error |
+| `InspectImport`, `ImportMachine` | the path is not absolute or not a file, or larger than 16 MiB; the file or a disk of it is looked up in a shared folder a guest writes in (below); the file is no VirtualBox machine or one refused ([02-architecture.md](02-architecture.md): ARM, no disk, a disk outside the machine's registry or of another format, snapshots); an appliance refused (no tar archive, no descriptor, several machines, a disk compressed, in chunks, not VMDK or not there, a sum that differs); for `ImportMachine` also: a source not among `sources`, a disk not there, open in another process or of another format than the file says, a taken name given, a name `valid_name` refuses, too little space for the copies, a shared folder `UpdateMachine` would refuse, an image in a drive that goes through a link inside a folder a guest writes in, and what `CreateMachine` refuses for the firmware, the machine type and swtpm |
+| `UpdateMachine` | the uuid does not parse as a UUID or there is no machine; a key in `changes` the daemon does not know; for a machine with QEMU memory, processors, disks, hardware or shared folders are set (`the machine is running: stop it to change its memory, processors, disks, hardware or shared folders`); for `saved` the same are set or `cds` differs from the current one (`the machine has a saved state: start it or discard the state first`); for a machine with QEMU `cds` has another number of drives or another drivers drive (`stop the machine to add or remove a CD drive or to make one the drivers drive`); the name does not pass `valid_name` or is taken by another machine; the icon is not in `icons::ICONS` (`there is no machine icon ...`); memory outside 64-1048576 MiB, processors outside 1-256; an image in a drive is not an absolute path or, when new for its drive, not a file, or goes through a link inside a shared folder a guest writes in; the disk bus is not from the list (`unknown disk bus`); a new disk outside 1-65536 GiB; a machine disk smaller than the current one (`disk N only grows: it has M GiB`), larger than 65536 GiB or growing in a format that does not grow (`a vdi image does not grow`); a given image is not an absolute path to a file, is looked up in a shared folder a guest writes in, is a disk of a machine already, by whatever path (`... is a disk of <name>`) or lies in its directory (`... lies in the directory of <name>, which goes with that machine`), `qemu-img info` refused on it (without `-U`: an image that another program holds open for writing), its format is not from `storage::Format`, it reads another file - a backing file (`it reads another file`) or a data file (`its data is in another file`), or a part of a VMware image does not lie beside it (`its part ... is not beside it`); `storage::check` rejects disks and drives: more than 8 disks or more than 4 drives, a disk neither on virtio nor on a chipset controller, `read_only` not on virtio, two disks on one file, more than one drivers drive, a drivers drive with `iso`, not enough places on the controller for drives and non-virtio disks (6 SATA ports on q35, 4 IDE places on i440FX); `folder::check` rejects the shared folders: more than 8, a path not absolute, a tag that does not pass `valid_tag` or is there twice, a folder of a board; a directory the machine did not share before is not there or cannot be read (`... cannot be shared`); a folder new to the machine, or opened for writing now, that a guest can replace or that holds what a guest must not (below); virtiofsd is not installed; a hardware value not from the list; firmware other than `bios` with the bus `ide`; a TPM is turned on and there is no `swtpm` in `PATH`; QEMU has no needed machine type; there is no suitable UEFI firmware; there is no `qemu-img` or it ended with an error; QMP refused a medium change or a card change; for a machine without QEMU in the daemon table the QEMU unit is active and did not go away within 3 s (`the machine's QEMU runs, though the daemon has lost hold of it: ...`) |
+| `MachineDetails`, `MachineStorage`, `MachineFolders`, `MachineScreenshot`, `SetGroup`, `Log`, `DeleteMachine`, `Start` | the uuid does not parse as a UUID or there is no machine |
 | `MachineScreenshot` | `screen.png` exists but is not readable |
 | `SetGroup` | a group name with a control character or longer than 64 characters; `machine.toml` was not written |
 | `Log` | there is no `journalctl` in `PATH`; `journalctl` ended with an error |
@@ -462,7 +489,10 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `DeleteMachine`, `DiscardState` | the machine QEMU unit is active though the daemon does not hold it, and did not go away within 3 s |
 | `Start` | `storage::check` rejects the disks and drives from `machine.toml` (including a disk `file` that is neither an absolute path nor a file name); a board's SD card may take more on the host than is free (`sd_room`); the QEMU unit is active, its QMP did not answer within 2 s and the unit did not go away within 3 s: a refusal with the advice `systemctl --user stop qvirt-<uuid>.service` (an answering QMP is not a refusal: the machine is taken over); systemd did not accept the unit, the swtpm unit is stopped meanwhile; QEMU did not open QMP within `START_TIMEOUT` (10 s), the QEMU unit and the swtpm unit are stopped meanwhile |
 | `Start` of a machine with a TPM | there is no `swtpm` in `PATH`; the path of the `tpm/` directory or of the `swtpm.sock` socket has a comma (swtpm does not accept a comma in a value); systemd did not accept the swtpm unit even after a retry; swtpm did not open the socket within `START_TIMEOUT`, the swtpm unit is stopped meanwhile |
-| `Start` of `saved` | the state did not load: the unit is stopped, `state.sav` stays, the refusal text carries the QEMU reason and the advice to discard the state; `state.sav` was not removed after loading: the units are stopped before the guest ran, the state stays |
+| `Start` of a machine with shared folders | `folder::check` rejects the folders from `machine.toml`; a directory is missing or cannot be read: the refusal names it and says to put it back or take it off the machine, for a `saved` machine - to put it back or discard the state first; virtiofsd is not installed; systemd did not accept a folder's unit even after a retry, or its virtiofsd ended or did not open the socket within `START_TIMEOUT`: the refusal names the folder and the unit's journal, and the units already started are stopped |
+| `Start` | a disk or a shared folder of the machine is one `UpdateMachine` would refuse now (below); an image in a drive goes through a link inside a folder a guest writes in or cannot be opened there; QEMU did not take such an image or did not let the guest run: the units are stopped, a saved state stays |
+| `SaveState` | a shared folder is `lost`: the state would lack its part |
+| `Start` of `saved` | the state did not load: the unit is stopped, `state.sav` stays, the refusal text carries the QEMU reason, the unit whose journal has more and the advice to discard the state, and for a machine with shared folders that another version of virtiofsd may not take the state; `state.sav` was not removed after loading: the units are stopped before the guest ran, the state stays |
 | `Pause`, `Resume`, `Reset`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DriveActivity`, `GuestInfo`, `CaptureScreen`, `SendKeys`, `Click`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
 | `Pause`, `Shutdown`, `SendKeys`, `Click` | the machine is paused |
 | `SendKeys` | more than 4096 chords; a chord of no key or of more than 16; a key `keymap::key` does not know (`no key named '<name>'`) - checked before any key goes to the guest |
@@ -475,6 +505,20 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `DriveActivity` | QMP refused `query-blockstats` |
 | `Start` with a network | `check_cards` rejects the cards; a forward host port or an own tunnel port cannot be opened (taken, below 1024): `cannot listen on <protocol> port <port> of <address>`; the internal network switch did not start |
 | `UpdateMachine` with a network | a network value is wrong or two rules are on one port; for a running machine the port of a new forward cannot be opened, `hostfwd_add` returned a text, QMP refused `set_link`, `object-add` or `object-del` |
+
+What a guest can replace, a machine is not given ([02-architecture.md](02-architecture.md), section
+"What a guest can replace"). The refusals of `CreateMachine`, `ImportMachine`, `UpdateMachine` and
+`Start`, `<machine>` being the one whose guest writes in the folder:
+
+| What | Refusal |
+|---|---|
+| a disk, `image`, a file to import or a disk of it, looked up in the folder | `<path> lies in <folder>, a shared folder the guest of <machine> writes in, and a guest can put another file of yours in its place: move it out of that folder or make the folder read-only` |
+| a shared folder looked up in the folder, a read-only one too | `<path> cannot be shared: it lies in <folder>, a shared folder the guest of <machine> writes in, and a guest can put a link to another directory in its place: ...` |
+| a folder for writing with a disk or a shared folder of any machine in it | `<folder> cannot be shared for writing: <path>, which <machine> uses, lies in it, and the guest could put another file of yours in its place: move it or share the folder read-only` |
+| a folder for writing that holds `~/.qvirt` or `$XDG_RUNTIME_DIR/qvirt`, or lies in one of them | `<folder> cannot be shared for writing: QVirt keeps its machines in <directory>: share it read-only or choose another directory` |
+| an image for a CD drive that goes through a link, or a `..`, inside the folder | `<path> goes through a link inside <folder>, a shared folder the guest of <machine> writes in: give the image itself` |
+
+An image in the folder itself goes into a CD drive.
 
 Default values for a new machine are set by the template (`Template::memory_mib`, `cpus`,
 `disk_gib`, `hardware`); template numbers and hardware are in [05-templates.md](05-templates.md).
@@ -514,9 +558,9 @@ from the menu hands the variable down to what runs in it.
 | Call | What it does |
 |---|---|
 | `qvirt list` | `ListMachines`: columns `NAME`, `GROUP`, `STATE`, `UUID` |
-| `qvirt create NAME [--os ID] [--group GROUP] [--iso PATH] [--image PATH] [--disk GIB] [--memory MIB] [--cpus N] [--firmware F] [--disk-bus B] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--drivers\|--no-drivers]` | `CreateMachine`; options in any order, omitted ones are taken from the template, there is no default group; the ISO and image paths are made absolute before the call. Template: `--os`; without it, the template by the ISO label (`template::detect`), then by the image's name (`template::detect_image`); if neither says, `linux` (`FALLBACK`). Prints `created NAME (UUID) from template ID` |
-| `qvirt import FILE [--name NAME] [--group GROUP] [--link] [--dry-run]` | FILE a `.vbox`, `.ova` or `.ovf`; `--link` with an appliance refused before any call. `InspectImport`, printed: the name, group, system, numbers, hardware, each disk with what its copy takes (or `used where it is` with `--link`), each drive, each card with its forwards, and the notes in English (`vbox::note_text`); then `ImportMachine` with the options, unless `--dry-run`, and while it runs, on a terminal, the copy's `ImportProgress` in one stderr line `copying the disks: N% (DONE of TOTAL)` (`checking and copying the disks` for an appliance). The path is made absolute before the calls. Prints `imported NAME (UUID)` |
-| `qvirt set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--firmware F] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--clock utc\|localtime] [--hyperv\|--no-hyperv] [--sync-time\|--no-sync-time] [--agent-shutdown\|--no-agent-shutdown] [--fit-screen\|--no-fit-screen] [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N] [--disk GIB] [--disk-bus B] [--read-only\|--writable] [--add-cd] [--remove-cd N] [--cd N] [--iso PATH \| --eject] [--drivers\|--no-drivers] [--boot DEVICE,..\|default] [--add-card] [--card N] [--network M] [--bridge BRIDGE] [--nat-net NET\|default] [--forward SPEC].. [--no-forward [tcp\|udp:]PORT].. [--no-forwards] [--internal NAME] [--tunnel PORT:HOST:PORT] [--mac MAC\|auto] [--link\|--no-link] [--capture\|--no-capture] [--remove-card N]` | `UpdateMachine`; options in any order, only the named ones are sent; ISO paths and disk image paths are made absolute before the call. The disk options (`DriveEdits`) edit the list that `MachineStorage` returns at the moment of the call and are sent as a whole `disks`: first `--add-disk` (a new disk, GiB) and then `--attach-disk` (an image handed to the machine) append disks to the end, on the machine bus (`disk_bus` from `MachineDetails`); then `--disk` (the new size, GiB), `--disk-bus` and `--read-only` or `--writable` change the disk `--disk-number` (a number from 1, default 1); then `--remove-disk` removes the disk by number, its image stays. `--disk-bus` without other disk options and `--boot` is the machine bus (`disk_bus`), with them it is the bus of the disk `--disk-number` (the daemon takes the first disk's for the machine's). `--boot` (`BootOrder`) is the boot order after all other edits: the names `diskN`, `cdN`, `netN` separated by commas, or `default`; a device that does not exist is a refusal; with it all three lists are sent - `disks`, `cds` and `networks` - with the `boot` places. The drive options edit the drives the same way and are sent as a whole `cds`: first `--add-cd` appends an empty drive to the end, then `--iso` or `--eject` change the image of the drive `--cd` (a number from 1, default 1; the drivers drive is a refusal), then `--drivers` appends the drivers drive to the end if there is none, and `--no-drivers` removes it, then `--remove-cd` removes the drive by number. A disk or drive number that the machine does not have is a refusal. The network options (`CardEdits`) edit the list of cards that `MachineNetworks` returns at the moment of the call and are sent as a whole `networks`: first `--add-card` appends a NAT card to the end with the MAC address `network::free_mac`, then the network options change the card `--card` (a number from 1, default 1; `--network none` removes it), then `--remove-card` removes the card by number; a number that does not exist is a refusal. The forward edits (`ForwardEdits`) are applied to the forwards of the card: `--no-forwards` clears them, `--no-forward` removes a rule by protocol and host port, a new rule on a busy port replaces the old one. `--forward` is `[tcp\|udp:][ADDR:]HOST:GUEST`, by default TCP on `127.0.0.1` (`Forward::parse`). `default` and `auto` are an empty `nat_net` and `mac`. Parsing refuses (exit code 2) when nothing is named, when `--iso` is given together with `--eject`, on a number not from 1 in `--disk-number`, `--remove-disk`, `--cd`, `--remove-cd`, on an unknown mode, and on an unparsable forward or tunnel (`parse_set`). Prints nothing |
+| `qvirt create NAME [--os ID] [--group GROUP] [--iso PATH] [--image PATH] [--disk GIB] [--memory MIB] [--cpus N] [--firmware F] [--disk-bus B] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--drivers\|--no-drivers]` | `CreateMachine`; options in any order, omitted ones are taken from the template, there is no default group; the ISO and image paths are made absolute before the call, links in them stay. Template: `--os`; without it, the template by the ISO label (`template::detect`), then by the image's name (`template::detect_image`); if neither says, `linux` (`FALLBACK`). Prints `created NAME (UUID) from template ID` |
+| `qvirt import FILE [--name NAME] [--group GROUP] [--link] [--dry-run]` | FILE a `.vbox`, `.ova` or `.ovf`; `--link` with an appliance refused before any call. `InspectImport`, printed: the name, group, system, numbers, hardware, each disk with what its copy takes (or `used where it is` with `--link`), each drive, each card with its forwards, and the notes in English (`vbox::note_text`); then `ImportMachine` with the options, unless `--dry-run`, and while it runs, on a terminal, the copy's `ImportProgress` in one stderr line `copying the disks: N% (DONE of TOTAL)` (`checking and copying the disks` for an appliance). The path is made absolute before the calls, links in it stay. Prints `imported NAME (UUID)` |
+| `qvirt set NAME [--name NEW] [--group GROUP] [--icon ICON] [--memory MIB] [--cpus N] [--firmware F] [--nic N] [--video V] [--usb U] [--tpm\|--no-tpm] [--clock utc\|localtime] [--hyperv\|--no-hyperv] [--sync-time\|--no-sync-time] [--agent-shutdown\|--no-agent-shutdown] [--fit-screen\|--no-fit-screen] [--add-disk GIB].. [--attach-disk PATH].. [--remove-disk N] [--disk-number N] [--disk GIB] [--disk-bus B] [--read-only\|--writable] [--add-cd] [--remove-cd N] [--cd N] [--iso PATH \| --eject] [--drivers\|--no-drivers] [--boot DEVICE,..\|default] [--add-card] [--card N] [--network M] [--bridge BRIDGE] [--nat-net NET\|default] [--forward SPEC].. [--no-forward [tcp\|udp:]PORT].. [--no-forwards] [--internal NAME] [--tunnel PORT:HOST:PORT] [--mac MAC\|auto] [--link\|--no-link] [--capture\|--no-capture] [--remove-card N] [--add-folder PATH].. [--folder N] [--folder-name NAME] [--folder-read-only\|--folder-writable] [--remove-folder N]` | `UpdateMachine`; options in any order, only the named ones are sent; ISO paths, disk image paths and folder paths are made absolute before the call, links in them stay. The disk options (`DriveEdits`) edit the list that `MachineStorage` returns at the moment of the call and are sent as a whole `disks`: first `--add-disk` (a new disk, GiB) and then `--attach-disk` (an image handed to the machine) append disks to the end, on the machine bus (`disk_bus` from `MachineDetails`); then `--disk` (the new size, GiB), `--disk-bus` and `--read-only` or `--writable` change the disk `--disk-number` (a number from 1, default 1); then `--remove-disk` removes the disk by number, its image stays. `--disk-bus` without other disk options and `--boot` is the machine bus (`disk_bus`), with them it is the bus of the disk `--disk-number` (the daemon takes the first disk's for the machine's). `--boot` (`BootOrder`) is the boot order after all other edits: the names `diskN`, `cdN`, `netN` separated by commas, or `default`; a device that does not exist is a refusal; with it all three lists are sent - `disks`, `cds` and `networks` - with the `boot` places. The drive options edit the drives the same way and are sent as a whole `cds`: first `--add-cd` appends an empty drive to the end, then `--iso` or `--eject` change the image of the drive `--cd` (a number from 1, default 1; the drivers drive is a refusal), then `--drivers` appends the drivers drive to the end if there is none, and `--no-drivers` removes it, then `--remove-cd` removes the drive by number. A disk or drive number that the machine does not have is a refusal. The network options (`CardEdits`) edit the list of cards that `MachineNetworks` returns at the moment of the call and are sent as a whole `networks`: first `--add-card` appends a NAT card to the end with the MAC address `network::free_mac`, then the network options change the card `--card` (a number from 1, default 1; `--network none` removes it), then `--remove-card` removes the card by number; a number that does not exist is a refusal. The forward edits (`ForwardEdits`) are applied to the forwards of the card: `--no-forwards` clears them, `--no-forward` removes a rule by protocol and host port, a new rule on a busy port replaces the old one. `--forward` is `[tcp\|udp:][ADDR:]HOST:GUEST`, by default TCP on `127.0.0.1` (`Forward::parse`). `default` and `auto` are an empty `nat_net` and `mac`. The folder options (`FolderEdits`) edit the list that `MachineFolders` returns and are sent as a whole `folders`: first `--add-folder` appends directories to the end, their paths made absolute, each named after its directory (`folder::free_tag`), then `--folder-name` and `--folder-read-only` or `--folder-writable` change the folder `--folder` (a number from 1, by default the last one, which is the one just added), then `--remove-folder` removes the folder by number. Parsing refuses (exit code 2) when nothing is named, when `--iso` is given together with `--eject`, on a number not from 1 in `--disk-number`, `--remove-disk`, `--cd`, `--remove-cd`, `--folder`, `--remove-folder`, on an unknown mode, and on an unparsable forward or tunnel (`parse_set`). Prints nothing |
 | `qvirt templates` | columns `ID`, `NAME`, `ARCH`, `HARDWARE` from `TEMPLATES`: the name (with `(32-bit)` for 32-bit templates; `Other Linux` and `Other system` for templates without a name), the architecture (`x86_64`, `aarch64`) and the firmware, disk bus, card, video, USB, the word `tpm` with TPM, the word `drivers` with a drivers drive |
 | `qvirt icons` | the icons `icons::ICONS`: the theme name, the group (`system`, `service`, `software`, `other`) and, for logos, the system name |
 | `qvirt move NAME GROUP` | `SetGroup`; `""` takes the machine out of its group |
@@ -533,6 +577,7 @@ from the menu hands the variable down to what runs in it.
 | `qvirt guest NAME` | `MachineDetails` and, for a machine with QEMU, `GuestInfo`: `agent answers`, `hostname`, `addresses` separated by a space; for an agent that did not answer, the single line `agent no answer`; for a machine without QEMU `agent the machine does not run`. Then `sync-time on` or `off` and `shutdown agent, then ACPI` or `ACPI` |
 | `qvirt storage NAME` | `MachineStorage`: one block per disk, then one block per CD drive, an empty line between blocks. A disk is `disk` with a number from 1, `file`, `format`, `bus`, `size` - the size and, after a comma, `<used> on the host` (`size`: binary units, one digit after the point below 10, `20 GiB`, `1.5 GiB`), `read-only on\|off`, `boot` - the boot place from 1 or `off` (`boot_line`). A drive is `cd` with a number from 1, `image`: a path, `none` or `virtio-win, the drivers drive`, and `boot`. For a machine without disks the first line is `no disk` |
 | `qvirt network NAME` | `MachineNetworks`: one block per card, an empty line between blocks: `card` with a number from 1, `mode`, `nic`; for NAT - `nat-net`, `guest` (the guest address `network::guest_address`) and one `forward` per rule, for an internal network - `internal`, for a tunnel - `tunnel <port> -> <other end>`; then `mac`, `boot` - the boot place from 1 or `off`, `link on\|off`, `capture` with a path or `off`. Without cards - `no network` |
+| `qvirt folders NAME` | `MachineFolders` and the template from `MachineDetails`: one block per folder, an empty line between blocks: `folder` with a number from 1, `path`, `name` (the tag), `read-only on\|off`, `state` with what to do about `missing` and `lost`; then, unless the template is of Windows, `mount` - the command that mounts it in a Linux guest - and `fstab` - the line that mounts it at every start. Without folders - `no shared folder` |
 | `qvirt bridges` | `HostBridges`: the helper's path or what is wrong with it, the ACL file when it cannot be read, each bridge with what keeps a card from it - not allowed (with the line to add), no port, a Wi-Fi port; `none` when the host has no bridge |
 | `qvirt drivers [--download]` | `DriversStatus`: `ready` with the image label, `downloading` with the downloaded and total size in bytes, `failed` with the error, or `absent`; with `--download`, `DownloadDrivers` first |
 | `qvirt screenshot NAME FILE` | `CaptureScreen` of a running or paused machine, `MachineScreenshot` of a saved one; writes the PNG to `FILE`; a saved machine without a picture - refusal |
@@ -661,14 +706,23 @@ section once more: a machine deleted meanwhile, by `qvirt delete` or another win
 error, the list selects another. Closing the dialog checks the screen again (`App::sync_screen`):
 a screen that did not open tries to open once more.
 
+On `FoldersChanged` the window reads `MachineFolders` of that machine (`App::read_folders`,
+`Message::Folders`), the selected one or not. While one of its folders is `lost`, the alert
+`folder-lost-title` "Спільну папку втрачено" names the machine and the folders
+(`qvirt_ui::text::folders_lost`, `folder-lost-body`) and what to do: turn the machine off and start
+it again, with "Вимкнути живлення" for a guest that does not go. It takes the keyboard from the
+embedded screen, stands under an error alert and goes by itself once the machine has no QEMU
+(`App::folders_lost`).
+
 Escape and the closing of a dialog's own window answer the dialog as its Cancel does
-(`App::on_escape`): the error alert is closed as by its button, the `delete-title` dialog as by
+(`App::on_escape`): the error alert and the lost folder's are closed as by their button, the `delete-title` dialog as by
 `cancel`, the `outdated-title` dialog as by `close`, with the program. In a screen window Escape is
 the guest's key.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into
-`Message::DriversChanged` and `ImportProgress` into `Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
+`Message::DriversChanged`, `FoldersChanged` into `Message::FoldersChanged` and `ImportProgress` into
+`Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
 against the machine (`App::sync_screen`), and the screen windows of machines that are no longer
 running are closed.
 
@@ -679,7 +733,9 @@ top with a `space_m` gap and a `space_m` padding on top and on the sides: on the
 (`header`) and under it, after `space_m`, the details in a scroll; on the right a column of at
 most `SCREEN_WIDTH` = 480 - the screen (`App::view_screen_small`) and under it, after `space_s`, the
 load (`App::view_load`). The details keep their natural width (`Length::Shrink`): no value is cut
-or broken across lines. The right column takes what is left, up to 480, at the right end, so in a
+or broken across lines, but for a shared folder's name and path, which take `FOLDER_WIDTH` = 340 at
+most and then break, inside a word too: a path may be of any length and would push the screen out.
+The right column takes what is left, up to 480, at the right end, so in a
 narrow window it narrows first, the screen with it. In a low window the load keeps its height and
 the screen takes what is left above it, smaller and in the middle of the column; `space_m` stays
 free under the load. The only buttons on "Огляд" are the two in the row of each CD drive with an
@@ -727,6 +783,7 @@ the daemon is an error dialog, like for the strip actions. "Огляд" shows th
 | | `TPM 2.0` | | `on` "Увімкнено" or `off` "Вимкнено" |
 | `group-storage` "Сховище" | `field-disk-size` | "Диск" | a row per disk (`disk_line`), with several disks the label `device-disk-n` "Диск 2": `disk-usage` (the size and the used amount through `qvirt_ui::units::size`; with `size` = 0 - `unknown`), after a comma `names::disk_bus`, for an image handed to the machine the file name, for a read-only disk `read-only-mark` "лише читання". For a machine without disks, a single row `no-disk` "Немає" |
 | | `field-iso` | "Образ ISO" | a row per CD drive, with several drives the label `device-cd-n` "CD/DVD 2": the ISO file name or `no-iso`, followed after `space_xxs` by two `line_tool` buttons: `iso-choose` "Вибрати образ" (`media-optical-symbolic`) and `iso-eject` "Вийняти диск" (`media-eject-symbolic`). The drivers drive has no buttons, the value is `drivers_text`: the image label; `drivers-downloading` "Завантажується: 312 МБ з 700 МБ" (without the size - `drivers-downloading-unknown`); `drivers-failed` "Не вдалося завантажити"; `drivers-absent` "Не завантажено" |
+| | `device-folder` | "Спільна папка" | a row per shared folder of `MachineFolders` (`folder_lines`), with several the label `device-folder-n` "Спільна папка 2": the name in the guest, the directory, for a read-only one `read-only-mark`; after `space_xs`, in the theme's `warning_text_color`, `folder-missing` "недоступна" or `folder-lost` "втрачена" |
 | `group-devices` "Пристрої" | `field-nic` | "Мережева карта" | `names::nic` |
 | | `field-network` | "Мережа" | `network_lines` from `MachineNetworks`, one per card; with several cards the label `field-network-n` "Мережа 2". The value is the card model and, after a comma, the mode: for NAT `network-summary-nat` "NAT, 10.0.2.0/24", for an internal network `network-summary-internal` "Внутрішня мережа lab", for a tunnel `network-summary-tunnel` "UDP-тунель, порт 5000 -> host:5001"; with the cable unplugged, after a comma `network-unplugged` "кабель відʼєднано". For a machine without cards a single row `network-none` "Не підключено" |
 | | `field-forwards` | "Переспрямування портів" | only for NAT with forwards: the rules separated by commas, `TCP 127.0.0.1:2222 -> 22` |
@@ -817,8 +874,8 @@ log again. The lines are in the format of `journalctl -o short-iso`.
 ### "Налаштування" and "Обладнання"
 
 Both pages show the fields of one form of the selected machine and change it through
-`UpdateMachine`. The data are `MachineDetails`, `MachineNetworks` and `MachineStorage`: the window
-requests them in one task (`App::load_details`, `Message::Details`), "Огляд" takes the same ones;
+`UpdateMachine`. The data are `MachineDetails`, `MachineNetworks`, `MachineStorage` and
+`MachineFolders`: the window requests them in one task (`App::load_details`, `Message::Details` with `Loaded`), "Огляд" takes the same ones;
 until the answer, `loading`. The form is `SettingsForm` (`qvirt-ui/src/settings.rs`), one per
 selected machine; a change of machine resets it. An edit on one page is visible on the other, they
 share the changes bar (`with_changes_bar`).
@@ -863,6 +920,7 @@ before "Застосувати".
 | `Disk(N)` | `device-disk` "Диск", with several `device-disk-n` "Диск 2" | `drive-harddisk-symbolic` | the size, the bus, for an image handed to the machine the file name, for a read-only disk `read-only-mark` | `disk_sections`, below |
 | `Cd(N)` | `device-cd` "Привід CD/DVD", with several `device-cd-n` "CD/DVD 2" | `media-optical-symbolic` | the ISO file name or `no-iso`; for the drivers drive `drivers_text` | `cd_sections`, below |
 | `Network(N)` | `device-network` "Мережева карта", with several `device-network-n` "Мережева карта 2" | `network-wired-symbolic` | the card model and the mode (for an internal network `network-summary-internal`) | `network_sections`, below |
+| `Folder(N)` | `device-folder` "Спільна папка", with several `device-folder-n` "Спільна папка 2" | `folder-publicshare-symbolic` | the name in the guest, for a read-only one `read-only-mark`, `folder-missing` or `folder-lost` | `folder_sections`, below |
 | `Video` | `device-video` "Відеокарта" | `video-display-symbolic` | `names::video` | the same: `field-video` |
 | `Usb` | `device-usb` "USB" | `drive-removable-media-usb-symbolic` | `names::usb` | the same: `field-usb` |
 | `Tpm` | `TPM 2.0` | `security-high-symbolic` | `swtpm` | the same: `field-tpm-kind` "Емуляція" - `device-tpm-detail` |
@@ -935,7 +993,25 @@ card in `SettingsForm::networks`, an edit is a `NetworkEdit` with the card numbe
 (`Message::SettingsNetwork`). The form sends all cards (`networks`) when at least one differs,
 having checked them as the daemon does.
 
-Optional devices (`Device::optional`) are disks, CD drives, network cards and TPM. `device-add`
+A shared folder (`folder_sections`, by folder number) is one or two panels. `group-folder` "Папка":
+`field-folder-path` "Шлях" - the directory and under it the button `choose-iso` (dialog
+`choose_folder`, `Message::SettingsChooseFolder`); `field-folder-name` "Назва в гості" - the tag;
+the switch `field-read-only`; `field-folder-state` "Стан" - `text::folder_state` as a caption, in
+`warning_text_color` for `missing` and `lost`, `folder-new` for a folder or a directory not applied
+yet. `group-folder-guest` "Підключення в гості Linux": `folder-command` and `folder-fstab`, each the
+text in monospace and the `line_tool` `edit-copy-symbolic` that copies it (`Message::Copy`), and the
+caption `text::folder_access`: root and the user with uid 1000 write to the folder, for a read-only
+one read it, the others only read what is open to everyone. A guest of a Windows template
+(`text::folder_commands`) and a name that is not a tag have no second panel.
+The fields are `FolderFields`, one set per folder in `SettingsForm::folders`, an edit is a
+`FolderEdit` with the folder number (`Message::SettingsFolder`, `SettingsForm::edit_folder`):
+another directory renames a folder that is not the machine's yet and still has the name of its
+directory, a folder of the machine keeps the name its guest mounts. The form sends all folders
+(`folders`) when at least one differs, checked by `folder::check` as in the daemon. How the folders
+stand is not a field: a re-read that leaves edited fields alone still renews it
+(`SettingsForm::follow_folders`).
+
+Optional devices (`Device::optional`) are disks, CD drives, network cards, shared folders and TPM. `device-add`
 opens above itself, from its left edge to the right so that the list of machines stays clear
 (`popover`, `Position::Point` of the button's corner), a menu of width `ADD_MENU_WIDTH` (300) in a
 `Container::Dropdown` from `SettingsForm::addable` (`NewDevice`), one `Button::MenuItem` per row
@@ -947,6 +1023,7 @@ with a 16 px icon and the name with a caption:
 | `NewDevice::Image` | `device-image` "Наявний образ диска" | `device-image-hint` "qcow2, raw, VDI, VMDK або VHDX" | fewer than `MAX_DISKS` disks |
 | `NewDevice::Cd` | `device-cd` "Привід CD/DVD" | `device-cd-hint` "порожній або з образом ISO" | fewer than `MAX_CDS` drives |
 | `NewDevice::Network` | `device-network` "Мережева карта" | `device-network-hint` "NAT, міст, внутрішня мережа, тунель" | fewer than `MAX_CARDS` cards |
+| `NewDevice::Folder` | `device-folder` "Спільна папка" | `device-folder-hint` "папка цього компʼютера в гості" | fewer than `MAX_FOLDERS` folders; not for a board |
 | `NewDevice::Tpm` | `TPM 2.0` | `device-tpm-hint` "потрібен Windows 11" | there is no TPM |
 
 An item (`Message::AddDevice`, `SettingsForm::add`) places the device after the others of its kind
@@ -956,9 +1033,12 @@ an empty drive; a card - NAT, the `[hardware]` model, its own MAC address `free_
 the cards before it are removed; TPM. "Наявний образ диска" opens the modal file chooser dialog
 `choose_image` with the title `choose-image-title` "Виберіть образ диска"; the chosen file
 (`Message::ImageChosen`, `SettingsForm::add_image`) becomes a disk on the machine bus, the format is
-found by the daemon on "Застосувати". `device-remove` (`Message::RemoveDevice`,
-`SettingsForm::remove`) is available for an optional device: a disk, drive or card is removed from
-the list, the ones after it move up, the disk image stays on the host, TPM is turned off; the memory
+found by the daemon on "Застосувати". "Спільна папка" opens the same dialog for a directory
+(`choose_folder`, `choose-folder-title`); the chosen one (`Message::FolderChosen`,
+`SettingsForm::add_folder`) is shared for writing under its own name, with `-` for what a tag cannot
+have and a number when the name is taken (`folder::free_tag`). `device-remove` (`Message::RemoveDevice`,
+`SettingsForm::remove`) is available for an optional device: a disk, drive, card or folder is removed from
+the list, the ones after it move up, the disk image and the directory stay on the host, TPM is turned off; the memory
 becomes the selected device. Both buttons are only for a stopped machine without a call in progress;
 whether the menu is open is `SettingsForm::device_menu`.
 
@@ -984,7 +1064,7 @@ padding on top and bottom and `space_m` on the sides: on the left the text, on t
 (`SettingsForm::reset`); `apply` is available when the fields pass `SettingsForm::changes` and
 something differs. The answer of `UpdateMachine` carries the machine (`Message::SettingsApplied`)
 and goes to its form alone: a form of another machine selected meanwhile keeps its fields. A file
-chosen for a drive or a disk of the form (`Message::SettingsIso`, `Message::ImageChosen`) likewise
+chosen for a drive, a disk or a folder of the form (`Message::SettingsIso`, `Message::ImageChosen`, `Message::FolderChosen`) likewise
 goes to the form of the machine it was chosen for, while that form is open. The text is the refusal of `changes` from the table below, otherwise
 `settings-unsaved` "Є незбережені зміни.". `changes` sends only what differs from the machine and
 refuses (`Invalid`):
@@ -997,6 +1077,7 @@ refuses (`Invalid`):
 | `Group` | the group name does not pass `group::normalize` | `settings-group-bad`: "Назва групи містить керівний символ або довша за 64 символи." |
 | `Conflict` | `Hardware::conflict`: UEFI with an IDE disk | `conflict-uefi-ide` |
 | `Network` | a network field gives no value (the port is not a number, the MAC is not an address) or `Network::check` rejects the network | `settings-network-bad`: "Перевірте мережу: адресу NAT, порти, назву мережі, тунель або MAC-адресу." |
+| `Folder` | `folder::check` rejects the shared folders | `settings-folder-bad`: "Назва спільної папки: літери, цифри, "-", "_" і ".", перша - літера або цифра, до 36 байтів (18 літер кирилицею), у кожної папки своя." |
 
 The success of `UpdateMachine` resets the form and re-reads the details: the fields are taken from
 the machine again. A refusal of the daemon leaves the fields as they were and shows the dialog
@@ -1016,7 +1097,7 @@ one's place. The fields are `qvirt_ui::import::ImportForm`; the window draws, in
 |---|---|
 | choices | a `settings::section` titled with the file's name: `field-name` "Назва" and `field-group` "Група" (VirtualBox's to begin with), `import-link` "Підключити диски як є" (a toggler, off; none for an appliance, `ImportForm::can_link`) |
 | under it | `import-copy-total` "Копії дисків займуть близько { size }" (what the images take now; for an appliance what `qemu-img measure` reckons the copies take) and `import-link-hint`; with the toggler on the hint alone; for an appliance the size alone |
-| summary | a `settings::section` of `ImportForm::lines`: the system, processors, memory, `import-hardware` "Обладнання" (`names::hardware`), each disk with its file, format, bus, size and what its copy takes (`import-disk-copy`) or `import-disk-link`, each CD drive, each card as the Overview words it |
+| summary | a `settings::section` of `ImportForm::lines`: the system, processors, memory, `import-hardware` "Обладнання" (`names::hardware`), each disk with its file, format, bus, size and what its copy takes (`import-disk-copy`) or `import-disk-link`, each CD drive, each card and each shared folder as the Overview words them |
 | notes | when there are any: `import-notes` "Що не переноситься" and each note (`qvirt_ui::import::note`) a line |
 
 Under the scroll: "Скасувати" closes the window, `import-confirm` "Імпортувати" sends

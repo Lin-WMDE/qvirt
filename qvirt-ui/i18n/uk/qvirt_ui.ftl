@@ -222,6 +222,37 @@ device-video = Відеокарта
 device-usb = USB
 device-network-hint = NAT, міст, внутрішня мережа, тунель
 device-tpm-hint = потрібен Windows 11
+device-folder = Спільна папка
+device-folder-n = Спільна папка { $number }
+device-folder-hint = папка цього компʼютера в гості
+choose-folder-title = Виберіть папку, спільну з гостем
+settings-folder-bad = Назва спільної папки: літери, цифри, "-", "_" і ".", перша - літера або цифра, до 36 байтів (18 літер кирилицею), у кожної папки своя.
+group-folder = Папка
+field-folder-path = Шлях
+field-folder-name = Назва в гості
+field-folder-state = Стан
+# The states as words on the folder's page; the short ones stand after its name in the lists.
+folder-new = Зʼявиться в гості після застосування і запуску
+folder-ready = Готова до запуску машини
+folder-shared = Доступна гостю
+folder-missing = недоступна
+folder-missing-why = Папки немає на цьому компʼютері або її не можна прочитати: машина не запуститься. Поверніть папку або видаліть її з машини.
+folder-lost = втрачена
+folder-lost-why = Програма, що обслуговувала папку, завершилася: програми гостя, які звертаються до папки, зависають. Вимкніть машину і запустіть її знову.
+folder-lost-title = Спільну папку втрачено
+folder-lost-body = Машина { $name } втратила { $count ->
+    [one] спільну папку { $folders }
+   *[other] спільні папки: { $folders }
+}. Програми гостя, які звертаються { $count ->
+    [one] до неї
+   *[other] до них
+}, зависають. Вимкніть машину і запустіть її знову; якщо вона не вимикається, натисніть "Вимкнути живлення".
+group-folder-guest = Підключення в гості Linux
+folder-command = Команда
+folder-fstab = Рядок для /etc/fstab
+folder-writers = Писати в папку можуть root і користувач із uid 1000, зазвичай перший у системі. Решта користувачів гостя лише читає те, що відкрито для всіх.
+folder-readers = Папку читають root і користувач із uid 1000, зазвичай перший у системі. Решта користувачів гостя читає лише те, що відкрито для всіх.
+copy = Копіювати
 group-medium = Носій
 group-connection = Підключення
 group-adapter = Адаптер
@@ -313,7 +344,9 @@ import-note-not-attached = Мережева карта { $card } ні до чо�
 import-note-nic-model = Мережева карта { $card } - { $model }, якої в QVirt немає: вона приїде як Intel e1000.
 import-note-cd-empty = Образу { $image } немає: привід приїде порожнім.
 import-note-floppy = Дисководи не переносяться.
-import-note-shared-folders = Спільні теки ({ $count }) не переносяться.
+import-note-shared-folders = Спільні папки ({ $count }) не переносяться.
+import-note-folder-missing = Спільної папки { $path } немає на цьому компʼютері або її не можна прочитати: вона не переноситься.
+import-note-folders-mount = Спільні папки в гості треба підключити заново: як саме, сказано на сторінці папки в "Обладнанні".
 import-note-3d = 3D-прискорення не переноситься: екран буде VGA.
 import-note-too-many = Більше, ніж має машина QVirt ({ $what }): решта лишиться.
 import-note-nested-group = Група { $group } вкладена: машина потрапить до першої групи шляху.

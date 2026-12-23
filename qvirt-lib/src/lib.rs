@@ -13,6 +13,7 @@
 pub mod agent;
 pub mod boot;
 pub mod bridge;
+pub mod folder;
 pub mod framebuffer;
 pub mod group;
 pub mod hardware;
@@ -24,6 +25,7 @@ pub mod ova;
 pub mod ovf;
 pub mod stats;
 pub mod storage;
+pub mod swap;
 pub mod template;
 pub mod vbox;
 
@@ -141,9 +143,9 @@ pub struct ImportOptions {
     /// The machine runs on VirtualBox's own disks, with no copy: QVirt and VirtualBox share them
     /// and must not run the machine both. Without it every disk is copied into qcow2.
     pub link: Option<bool>,
-    /// The files of the host the caller allows the import to read, absolute: the import is
-    /// refused when it would read another (`ImportPlan::sources`), as when the settings file
-    /// changed since it was inspected.
+    /// The files of the host the caller allows the import to read and the directories it may share
+    /// with the guest, absolute: the import is refused when it would take another
+    /// (`ImportPlan::sources`), as when the settings file changed since it was inspected.
     pub sources: Option<Vec<String>>,
     /// The host address every port forward of the machine listens on, in place of
     /// VirtualBox's (an empty one there is every address); checked as a forward's address is.
@@ -151,6 +153,9 @@ pub struct ImportOptions {
     /// False: every card VirtualBox bridges comes on NAT, its cable as it was, instead of joining
     /// a bridge of the host (`vbox::NOTE_BRIDGE_OFF`). Missing is true.
     pub bridges: Option<bool>,
+    /// False: VirtualBox's shared folders stay behind (`vbox::NOTE_SHARED_FOLDERS`). Missing is
+    /// true; an appliance's always stay.
+    pub folders: Option<bool>,
 }
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
@@ -203,11 +208,14 @@ pub struct MachineChanges {
     /// Every network card as it is to be, in order, replacing the ones there are; an empty list
     /// leaves the machine without a network. See [`network::NetworkInfo::to_card`].
     pub networks: Option<Vec<network::NetworkInfo>>,
+    /// Every shared folder as it is to be, in order, replacing the ones there are, see
+    /// [`folder::FolderInfo`]; what is in a directory left out stays as it is.
+    pub folders: Option<Vec<folder::FolderInfo>>,
 }
 
 impl MachineChanges {
-    /// Something a QEMU that runs cannot take: the memory, the processors, the disks or the
-    /// hardware. The CD drives and the network cards say it by what changes in them.
+    /// Something a QEMU that runs cannot take: the memory, the processors, the disks, the
+    /// hardware or the shared folders. The CD drives and the network cards say it by what changes in them.
     #[must_use]
     pub fn needs_stopped(&self) -> bool {
         self.memory_mib.is_some()
@@ -221,6 +229,7 @@ impl MachineChanges {
             || self.tpm.is_some()
             || self.clock.is_some()
             || self.hyperv.is_some()
+            || self.folders.is_some()
     }
 }
 
@@ -413,6 +422,9 @@ pub trait Manager {
     /// The machine's disks and CD drives in order, see [`storage::Storage`].
     fn machine_storage(&self, uuid: &str) -> zbus::Result<storage::Storage>;
 
+    /// The machine's shared folders in order, and how each stands, see [`folder::FolderInfo`].
+    fn machine_folders(&self, uuid: &str) -> zbus::Result<Vec<folder::FolderInfo>>;
+
     /// The requests the drives of a running or paused machine served, see
     /// [`stats::DriveActivity`]: its disks together, its CD drives together and its drivers
     /// drive if it has one.
@@ -519,6 +531,11 @@ pub trait Manager {
     /// A machine was created, deleted or moved to another group.
     #[zbus(signal)]
     fn machines_changed(&self) -> zbus::Result<()>;
+
+    /// A shared folder of a running machine was lost, see [`folder::FolderState::Lost`]; the
+    /// folders' other states follow from the machine's.
+    #[zbus(signal)]
+    fn folders_changed(&self, uuid: &str) -> zbus::Result<()>;
 
     /// The virtio-win image's state or download progress changed; at most once a second.
     #[zbus(signal)]

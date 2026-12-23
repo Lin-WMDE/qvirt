@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use qvirt_lib::boot::{self, BootDevice, Places};
+use qvirt_lib::folder::{self, FolderInfo, FolderState};
 use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
@@ -45,6 +46,8 @@ Commands:
            [--forward [tcp|udp:][ADDR:]HOST:GUEST].. [--no-forward [tcp|udp:]HOST]..
            [--no-forwards] [--internal NETWORK] [--tunnel PORT:HOST:PORT] [--mac MAC|auto]
            [--link|--no-link] [--capture|--no-capture]
+           [--add-folder PATH].. [--remove-folder N] [--folder N] [--folder-name NAME]
+           [--folder-read-only|--folder-writable]
                   change a machine; a running one takes --name, --group, --icon, the images,
                   the forwards, the cable, the capture and the agent options only; a saved one
                   the same but the images. --sync-time has the guest agent set the guest's
@@ -61,7 +64,10 @@ Commands:
                   drive. The network options change card N of --card, the first without it;
                   --add-card puts a NAT card after the others first, --remove-card takes one
                   away last, --network none takes the card away. A forward listens on
-                  127.0.0.1 unless ADDR says otherwise
+                  127.0.0.1 unless ADDR says otherwise. --add-folder shares a directory of
+                  the host with the guest, named after it; --folder-name and
+                  --folder-read-only change folder N of --folder, the last without it;
+                  --remove-folder takes one away last and leaves the directory as it is
   icons           the icons a machine may wear (see set --icon)
   move NAME GROUP put a machine in a group; \"\" takes it out of any
   import FILE [--name NAME] [--group GROUP] [--link] [--dry-run]
@@ -86,6 +92,8 @@ Commands:
   storage NAME    a machine's disks and CD drives: each disk's image, format, bus and size,
                   each drive's image
   network NAME    a machine's network cards: each one's mode, model, addresses, forwards and MAC
+  folders NAME    a machine's shared folders: each one's directory, name, state and how a
+                  Linux guest mounts it
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
                   --download fetches it if it is not there
@@ -142,6 +150,9 @@ enum Command {
         drives: Box<DriveEdits>,
         /// `--boot`: the boot order after the other changes. Boxed for the size.
         boot: Option<Box<BootOrder>>,
+        /// Changes to the shared folders, made to the ones the machine has then. Boxed for the
+        /// size.
+        folders: Box<FolderEdits>,
     },
     Move(String, String),
     Delete(String),
@@ -157,6 +168,7 @@ enum Command {
     Guest(String),
     Storage(String),
     Network(String),
+    Folders(String),
     Drivers {
         download: bool,
     },
@@ -233,6 +245,9 @@ fn print_import(plan: &qvirt_lib::vbox::ImportPlan, link: bool) {
         for forward in &card.forwards {
             println!("           forward {}:{}:{} -> {}", forward.protocol, forward.host_addr, forward.host_port, forward.guest_port);
         }
+    }
+    for (index, folder) in plan.folders.iter().enumerate() {
+        println!("folder {:<3} {} as {}{}", index + 1, folder.path, folder.tag, if folder.read_only { ", read-only" } else { "" });
     }
     for note in &plan.notes {
         println!("note       {}", qvirt_lib::vbox::note_text(note));
@@ -340,8 +355,7 @@ impl DriveEdits {
 
     /// The paths as the daemon takes them: absolute, as it has a working directory of its own.
     fn absolute(mut self) -> Result<Self, String> {
-        let absolute = |path: &PathBuf| std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()));
-        self.attach = self.attach.iter().map(absolute).collect::<Result<_, _>>()?;
+        self.attach = self.attach.iter().map(|path| absolute(path)).collect::<Result<_, _>>()?;
         if let Some(Medium::Image(iso)) = &self.iso {
             self.iso = Some(Medium::Image(absolute(iso)?));
         }
@@ -415,6 +429,66 @@ impl DriveEdits {
         }
         Ok(cds)
     }
+}
+
+/// What `set` does to a machine's shared folders: `UpdateMachine` takes all of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FolderEdits {
+    /// `--add-folder`: directories shared after the other folders, first.
+    add: Vec<PathBuf>,
+    /// `--folder`: the folder, from 1, the folder options change; the last without it, which is
+    /// the one just added.
+    folder: Option<usize>,
+    /// `--folder-name`
+    name: Option<String>,
+    /// `--folder-read-only`, `--folder-writable`.
+    read_only: Option<bool>,
+    /// `--remove-folder`: this folder, from 1, goes after the options applied.
+    remove: Option<usize>,
+}
+
+impl FolderEdits {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The machine's folders after the edits: folders added, the options on folder `--folder`, a
+    /// folder removed, in that order. An added folder is named after its directory.
+    fn apply(&self, mut folders: Vec<FolderInfo>) -> Result<Vec<FolderInfo>, String> {
+        for path in &self.add {
+            let taken: Vec<String> = folders.iter().map(|folder| folder.tag.clone()).collect();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            folders.push(FolderInfo {
+                path: path.to_string_lossy().into_owned(),
+                tag: folder::free_tag(&name, &taken),
+                ..FolderInfo::default()
+            });
+        }
+        if self.name.is_some() || self.read_only.is_some() {
+            let number = self.folder.unwrap_or(folders.len());
+            let folder = number
+                .checked_sub(1)
+                .and_then(|index| folders.get_mut(index))
+                .ok_or_else(|| no_folder(number))?;
+            if let Some(name) = &self.name {
+                name.clone_into(&mut folder.tag);
+            }
+            if let Some(read_only) = self.read_only {
+                folder.read_only = read_only;
+            }
+        }
+        if let Some(number) = self.remove {
+            if number == 0 || number > folders.len() {
+                return Err(no_folder(number));
+            }
+            folders.remove(number - 1);
+        }
+        Ok(folders)
+    }
+}
+
+fn no_folder(number: usize) -> String {
+    if number == 0 { "the machine has no shared folder".to_owned() } else { format!("the machine has no shared folder {number}") }
 }
 
 /// What `set` does to a machine's network cards: `UpdateMachine` takes all of them.
@@ -716,7 +790,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             Command::Move(name, group)
         }
         "delete" | "start" | "stop" | "kill" | "pause" | "reset" | "resume" | "save" | "discard" | "stats" | "guest"
-        | "storage" | "network" => {
+        | "storage" | "network" | "folders" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
             match word.as_str() {
                 "delete" => Command::Delete(name),
@@ -731,6 +805,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 "guest" => Command::Guest(name),
                 "storage" => Command::Storage(name),
                 "network" => Command::Network(name),
+                "folders" => Command::Folders(name),
                 _ => Command::Kill(name),
             }
         }
@@ -747,8 +822,13 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
 fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Command, String> {
     let (mut changes, mut network, mut drives) = (MachineChanges::default(), CardEdits::default(), DriveEdits::default());
     let mut boot = None;
+    let mut folders = FolderEdits::default();
     while let Some(option) = args.next() {
         match option.as_str() {
+            "--folder-read-only" | "--folder-writable" => {
+                folders.read_only = Some(option == "--folder-read-only");
+                continue;
+            }
             "--link" | "--no-link" => {
                 network.link = Some(option == "--link");
                 continue;
@@ -834,6 +914,20 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
                     _ => drives.remove_cd = Some(number),
                 }
             }
+            "--add-folder" => folders.add.push(PathBuf::from(value)),
+            "--folder-name" => folders.name = Some(value),
+            "--folder" | "--remove-folder" => {
+                let number = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|number| *number > 0)
+                    .ok_or_else(|| format!("{option} takes a folder's number from 1, not '{value}'"))?;
+                if option == "--folder" {
+                    folders.folder = Some(number);
+                } else {
+                    folders.remove = Some(number);
+                }
+            }
             "--memory" => changes.memory_mib = Some(number(&option, &value)?),
             "--cpus" => changes.cpus = Some(number(&option, &value)?),
             "--firmware" => changes.firmware = Some(value),
@@ -893,10 +987,10 @@ fn parse_set(name: String, mut args: std::vec::IntoIter<String>) -> Result<Comma
             changes.disk_bus = Some(bus);
         }
     }
-    if changes == MachineChanges::default() && network.is_empty() && drives == DriveEdits::default() && boot.is_none() {
+    if changes == MachineChanges::default() && network.is_empty() && drives == DriveEdits::default() && boot.is_none() && folders.is_empty() {
         return Err("set needs something to change".into());
     }
-    Ok(Command::Set { name, changes: Box::new(changes), network, drives: Box::new(drives), boot })
+    Ok(Command::Set { name, changes: Box::new(changes), network, drives: Box::new(drives), boot, folders: Box::new(folders) })
 }
 
 /// A template's name in English: its own, or what the generic ones stand for.
@@ -909,6 +1003,17 @@ fn template_name(template: &template::Template) -> String {
         format!("{name} (32-bit)")
     } else {
         name.to_owned()
+    }
+}
+
+/// A shared folder's state and what to do about it.
+fn folder_state(info: &FolderInfo) -> &str {
+    match info.state() {
+        Some(FolderState::Ready) => "ready for the next start",
+        Some(FolderState::Missing) => "missing: the machine does not start until the directory is back or the folder is removed",
+        Some(FolderState::Shared) => "shared",
+        Some(FolderState::Lost) => "lost: turn the machine off (kill, if stop does not) and start it again",
+        None => &info.state,
     }
 }
 
@@ -997,11 +1102,8 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
         }
         Command::Create { name, os, iso, image, mut options } => {
             // The daemon has a working directory of its own: it gets absolute paths.
-            let absolute = |path: Option<PathBuf>| {
-                path.map(|path| std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display())))
-                    .transpose()
-            };
-            let (iso, image) = (absolute(iso)?, absolute(image)?);
+            let iso = iso.as_deref().map(absolute).transpose()?;
+            let image = image.as_deref().map(absolute).transpose()?;
             let os = os
                 .or_else(|| {
                     let label = qvirt_lib::iso::volume_label(iso.as_deref()?)?;
@@ -1017,8 +1119,11 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             let uuid = manager.create_machine(&name, &os, *options).await.map_err(call)?;
             println!("created {name} ({uuid}) from template {os}");
         }
-        Command::Set { name, mut changes, network, drives, boot } => {
+        Command::Set { name, mut changes, network, drives, boot, mut folders } => {
             let drives = drives.absolute()?;
+            for path in &mut folders.add {
+                *path = absolute(path)?;
+            }
             let uuid = uuid(&manager, &name).await?;
             if !network.is_empty() || boot.is_some() {
                 let now = manager.machine_networks(&uuid).await.map_err(call)?;
@@ -1041,6 +1146,9 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 (&boot, changes.disks.as_mut(), changes.cds.as_mut(), changes.networks.as_mut())
             {
                 boot.apply(disks, cds, cards)?;
+            }
+            if !folders.is_empty() {
+                changes.folders = Some(folders.apply(manager.machine_folders(&uuid).await.map_err(call)?)?);
             }
             manager.update_machine(&uuid, *changes).await.map_err(call)?;
         }
@@ -1160,6 +1268,29 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 }
             }
         }
+        Command::Folders(name) => {
+            let machine = machine(&manager, &name).await?;
+            let folders = manager.machine_folders(&machine.uuid).await.map_err(call)?;
+            let os = manager.machine_details(&machine.uuid).await.map_err(call)?.os;
+            let windows = template::find(&os).is_some_and(|template| template.family == Family::Windows);
+            if folders.is_empty() {
+                println!("no shared folder");
+            }
+            for (index, info) in folders.iter().enumerate() {
+                if index > 0 {
+                    println!();
+                }
+                println!("folder     {}", index + 1);
+                println!("path       {}", info.path);
+                println!("name       {}", info.tag);
+                println!("read-only  {}", if info.read_only { "on" } else { "off" });
+                println!("state      {}", folder_state(info));
+                if !windows {
+                    println!("mount      {}", folder::mount_command(&info.tag));
+                    println!("fstab      {}", folder::fstab_line(&info.tag));
+                }
+            }
+        }
         Command::Bridges => {
             let bridges = manager.host_bridges().await.map_err(call)?;
             match bridges.helper.as_str() {
@@ -1206,7 +1337,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
         }
         Command::Import { path, options, dry_run } => {
             // The daemon has a working directory of its own: it gets an absolute path.
-            let path = std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let path = absolute(&path)?;
             let path = path.to_string_lossy().into_owned();
             let plan = manager.inspect_import(&path).await.map_err(call)?;
             print_import(&plan, options.link == Some(true));
@@ -1339,6 +1470,12 @@ fn exit_code(code: i64, signal: i64) -> u8 {
     if code == 0 { 0 } else { u8::try_from(code).ok().filter(|code| *code != 0).unwrap_or(1) }
 }
 
+/// `path` as the daemon takes it: it has a working directory of its own. Links stay in it: the
+/// daemon says which of them a guest can replace, see [`qvirt_lib::swap`].
+fn absolute(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> {
     Ok(machine(manager, name).await?.uuid)
 }
@@ -1357,6 +1494,7 @@ async fn machine(manager: &ManagerProxy<'_>, name: &str) -> Result<qvirt_lib::Ma
 mod tests {
     use super::{BootOrder, CardEdits, Command, DriveEdits, ForwardEdits, Medium, parse, size};
     use qvirt_lib::boot::BootDevice;
+    use qvirt_lib::folder::FolderInfo;
     use qvirt_lib::network::NetworkInfo;
     use qvirt_lib::storage::{CdInfo, DiskInfo, GIB};
     use qvirt_lib::network::Forward;
@@ -1399,7 +1537,8 @@ mod tests {
                 link: Some(true),
                 sources: None,
                 forward_addr: None,
-                bridges: None
+                bridges: None,
+                folders: None
             }
         );
         assert!(parse(words("import")).is_err());
@@ -1422,6 +1561,7 @@ mod tests {
                 network: CardEdits::default(),
                 drives: Box::new(DriveEdits { drivers: Some(true), ..DriveEdits::default() }),
                 boot: None,
+                folders: Box::default(),
             })
         );
         let Ok(Command::Create { image, .. }) = parse(words("create pi --image /srv/raspios.img.xz")) else {
@@ -1470,6 +1610,7 @@ mod tests {
                 network: CardEdits::default(),
                 drives: Box::new(DriveEdits { iso: Some(Medium::Eject), ..DriveEdits::default() }),
                 boot: None,
+                folders: Box::default(),
             })
         );
         assert!(parse(words("set alpine")).is_err());
@@ -1499,6 +1640,27 @@ mod tests {
         };
         assert_eq!((changes.disk_bus, drives.bus.as_deref()), (None, Some("ide")));
         assert!(parse(words("set alpine --remove-cd 0")).is_err());
+    }
+
+    #[test]
+    fn folder_edits_go_onto_the_folders_the_machine_has() {
+        let edits = |line: &str| match parse(words(line)) {
+            Ok(Command::Set { folders, .. }) => *folders,
+            other => panic!("{line}: {other:?}"),
+        };
+        let folder = |path: &str, tag: &str, read_only| FolderInfo { path: path.into(), tag: tag.into(), read_only, ..FolderInfo::default() };
+        let now = vec![folder("/home/u/Docs", "Docs", false)];
+        // The options go to the folder just added, or to the one named by number.
+        let added = edits("set alpine --add-folder /srv/Docs --folder-read-only").apply(now.clone()).unwrap();
+        assert_eq!(added, [now[0].clone(), folder("/srv/Docs", "Docs-2", true)]);
+        let named = edits("set alpine --folder 1 --folder-name papers --folder-writable").apply(added.clone()).unwrap();
+        assert_eq!(named, [folder("/home/u/Docs", "papers", false), added[1].clone()]);
+        assert_eq!(edits("set alpine --remove-folder 1").apply(added.clone()).unwrap(), added[1..]);
+        assert!(edits("set alpine --remove-folder 2").apply(now.clone()).is_err());
+        assert!(edits("set alpine --folder 2 --folder-name a").apply(now).is_err());
+        assert!(edits("set alpine --folder-name a").apply(Vec::new()).is_err());
+        assert!(parse(words("set alpine --folder 0 --folder-name a")).is_err());
+        assert_eq!(parse(words("folders alpine")), Ok(Command::Folders("alpine".into())));
     }
 
     #[test]

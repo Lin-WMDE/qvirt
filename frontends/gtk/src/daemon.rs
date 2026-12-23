@@ -63,13 +63,15 @@ pub enum Change {
     Machines,
     /// `DriversChanged`: the virtio-win image's download moved on.
     Drivers,
+    /// `FoldersChanged`: this machine lost a shared folder.
+    Folders(String),
     /// `ImportProgress`: the bytes an import of the settings file `path` has copied of `total`.
     Import { path: String, done: u64, total: u64 },
 }
 
-/// One message per `StateChanged`, `MachinesChanged`, `DriversChanged` and `ImportProgress` of
-/// the daemon, on a connection of its own. Nothing comes when the subscription failed; the failure goes to the
-/// log.
+/// One message per `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged` and
+/// `ImportProgress` of the daemon, on a connection of its own. Nothing comes when the subscription
+/// failed; the failure goes to the log.
 pub fn changes() -> mpsc::UnboundedReceiver<Change> {
     let (sender, receiver) = mpsc::unbounded_channel();
     RUNTIME.spawn(async move {
@@ -79,12 +81,16 @@ pub fn changes() -> mpsc::UnboundedReceiver<Change> {
             let states = manager.receive_state_changed().await?;
             let sets = manager.receive_machines_changed().await?;
             let drivers = manager.receive_drivers_changed().await?;
+            let folders = manager.receive_folders_changed().await?.filter_map(|signal| {
+                let change = signal.args().ok().map(|args| Change::Folders((*args.uuid()).to_owned()));
+                future::ready(change)
+            });
             let imports = manager.receive_import_progress().await?.filter_map(|signal| {
                 let change = signal.args().ok().map(|args| Change::Import { path: (*args.path()).to_owned(), done: *args.done(), total: *args.total() });
                 future::ready(change)
             });
             let machines = stream::select(states.map(|_| Change::Machines), sets.map(|_| Change::Machines));
-            let others = stream::select(drivers.map(|_| Change::Drivers), imports);
+            let others = stream::select(drivers.map(|_| Change::Drivers), stream::select(folders, imports));
             Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };
         let (_connection, mut changes) = match subscribed.await {

@@ -48,7 +48,7 @@ file has one package.
 
 | Package | Dependencies |
 |---|---|
-| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl`, `xz`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
+| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `virtiofsd`, `curl`, `xz`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
 | `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `wayland`; optional `wmde-icons-base` |
 | `qvirt-gtk` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `glib2`, `gtk4` |
 
@@ -111,12 +111,13 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_virtualbox_7_1_windows_machine` | `qvirt-lib/src/vbox.rs` | a Windows 10 machine of VirtualBox 7.1 (`Platform`): name, first group, template, 8192 MiB and 4 processors, UEFI, TPM, local time, Hyper-V by default, USB 3; the NVMe disk first and on SATA, the VDI after it relative to the settings file; an ISO not there an empty drive; four cards: NAT with a TCP forward on every address and a UDP one on 127.0.0.1 and the address `08:00:27:a1:b2:c3`, an internal network `my-lab` on virtio, a bridged one on NAT, one attached to nothing with its cable out; the notes; `sources`; `info` |
 | `a_virtualbox_6_1_ubuntu_machine` | `qvirt-lib/src/vbox.rs` | an Ubuntu machine of 6.1 (everything in `Hardware`): BIOS, IDE, UTC, `pcnet`, no Hyper-V, an empty drive and no notes |
 | `what_cannot_come_is_refused_or_noted` | `qvirt-lib/src/vbox.rs` | UEFI with IDE goes on SATA, noted; a difference image (snapshots), an iSCSI disk, an ARM machine, no machine and no XML are refused; a saved state is noted; four more SATA disks of a BIOS machine move onto IDE's four places, one disk and the drive stay behind, noted `disks 5` and `cd 1`, and the rest passes `storage::check` |
+| `shared_folders_come_where_their_directories_are` | `qvirt-lib/src/vbox.rs` | a `.vbox`'s folders with their names made tags, a taken one numbered, read-only without `writable`; a directory not there stays behind, noted; the directories are among `sources`; `leave_folders` leaves all with one note; ten are cut to `MAX_FOLDERS` |
 | `guest_types_name_templates` | `qvirt-lib/src/vbox.rs` | `template_of` for Windows 11, 10 32-bit, 7, XP, Server 2019, Debian 12, Ubuntu 22 LTS, Fedora, openSUSE Leap, Arch, a generic Linux and FreeBSD |
 | `import_takes_a_settings_file_and_its_options` | `qvirt-cli/src/main.rs` | `qvirt import FILE --link --name --group --dry-run`; without a file and with an unknown option a usage error; `--link` with an `.ova` refused, an `.OVF` taken |
 | `an_archive_s_files_are_found_where_they_are` | `qvirt-lib/src/ova.rs` | a tar of ustar, a GNU long name, a pax path and a directory: three files at their offsets and sizes; a base-256 size; no tar, a file past the end and a damaged header refused |
 | `an_appliance_is_named_by_its_extension` | `qvirt-lib/src/ova.rs` | `.OVA` and `.ovf` are appliances, `.vbox` and a name without an extension not |
 | `a_manifest_gives_the_sums` | `qvirt-lib/src/ova.rs` | SHA1 and SHA256 lines, with and without spaces, the sum lowercased; MD5, a short sum and a line of no sum refused by the line's number, quoting nothing of it |
-| `virtualbox_s_export_reads_as_its_machine` | `qvirt-lib/src/ovf.rs` | Windows XP as VirtualBox exports it: its `vbox:Machine` read, the disk in the archive by its UUID in other case and braces, BIOS, IDE, `pcnet`, the bridged card waiting for the host's bridge, `sources` the archive alone, no notes; a disk of another UUID refused |
+| `virtualbox_s_export_reads_as_its_machine` | `qvirt-lib/src/ovf.rs` | Windows XP as VirtualBox exports it: its `vbox:Machine` read, the disk in the archive by its UUID in other case and braces, BIOS, IDE, `pcnet`, the bridged card waiting for the host's bridge, `sources` the archive alone, no notes; a disk of another UUID refused; a shared folder of it stays behind, noted, and is no source |
 | `another_program_s_export_reads_from_the_standard_sections` | `qvirt-lib/src/ovf.rs` | Photon OS as `VMware` exports it: the default configuration's processors, memory, UEFI, the two disks of a `VirtualSCSI` controller in their order on SATA, a CD drive, a `VmxNet3` card on "VM Network" as e1000 on NAT and with no MAC in the plan, xHCI, the notes; a card on `None` not noted; the large configuration, `windows9_64Guest` and the CIM number 94 |
 | `what_an_appliance_cannot_bring_is_refused` | `qvirt-lib/src/ovf.rs` | a compressed disk, one in chunks, one not there, a qcow2, no disk, several machines, no OVF and no XML refused |
 | `a_disk_in_an_archive_is_read_where_it_is` | `qvirtd/src/appliance.rs` | a file is its own name; a disk in an archive is a `json:` name of `raw` at its offset and size, a path with quotes escaped |
@@ -172,7 +173,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
 | `a_dollar_reaches_the_program_as_it_is` | `qvirtd/src/unit.rs` | `exec_argv` doubles every `$` of the argv given to systemd, in a name, a path and before `{` |
 | `a_board_s_card_needs_the_room_it_grows_into` | `qvirtd/src/manager.rs` | `sd_room`: a card of 8 GiB passes with 8 GiB free, or 2 free and 6 taken; with 1 taken and 3 free it is refused with how much more it takes and what is free; `free_space` of a directory not made yet measures the file system it would be on |
-| `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine` |
+| `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine`; a disk of that machine by a link, and an image in the folder its guest writes in |
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
 | `the_acl_reads_as_the_helper_reads_it` | `qvirt-lib/src/bridge.rs` | comment lines, blanks and tabs; a `#` after a rule is part of its argument; an include's rules after the file's; a deny wins over an allow in any order, no rule is no, `allow all` and `deny all`; an include loop, an unknown line and an unreadable file are errors; bridge names |
 | `a_card_is_offered_the_bridges_qemu_may_join` | `qvirt-ui/src/bridges.rs` | the allowed bridges, the card's own when not among them with why; a Wi-Fi bridge, a bridge gone, no bridge and no helper give a problem, the last two the help; an ACL file that cannot be read offers every bridge with no problem, and a card made bridged takes the first; before the daemon answers the card's own alone |
@@ -183,11 +184,32 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `an_arm_machine_keeps_its_disks_on_virtio` | `qvirt-ui/src/settings.rs` | the form of an `aarch64` machine offers only VirtIO for the first disk and makes no changes untouched; VGA gives `Invalid::Conflict(NotOnArm)`, the Add menu has no TPM; an x86 machine's first disk takes every bus |
 | `only_what_differs_is_sent` | `qvirt-ui/src/settings.rs` | a form without edits gives an empty `MachineChanges`; edits of the name (trimmed), group, icon, memory and image go alone, the image as `cds` with all CD drives; `reset` returns the form |
 | `a_disk_does_not_shrink_and_uefi_needs_no_ide` | `qvirt-ui/src/settings.rs` | a disk smaller than the current one gives `Invalid::Shrink`, a larger one gives `disks` with the new size in bytes; IDE on the first disk with UEFI gives `Invalid::Conflict`; a non-number gives `Invalid::Number`, and so do GiB that overflow bytes, which the Hardware list shows as typed |
-| `disks_and_drives_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | `addable` - disk, image, CD drive, card, TPM; a new disk goes without a file, with 16 GiB on the machine's bus, a given image with a path, without a size, read-only; a CD drive becomes a drivers drive; `bus_choices` of a second disk - virtio and SATA; a first disk on SATA does not take "read-only"; BIOS and IDE on the first disk move a SATA disk to IDE; two IDE disks and three CD drives give `Invalid::Storage`; without disks and CD drives empty `disks` and `cds` go, the machine's bus stays |
+| `disks_and_drives_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | `addable` - disk, image, CD drive, card, shared folder, TPM; a new disk goes without a file, with 16 GiB on the machine's bus, a given image with a path, without a size, read-only; a CD drive becomes a drivers drive; `bus_choices` of a second disk - virtio and SATA; a first disk on SATA does not take "read-only"; BIOS and IDE on the first disk move a SATA disk to IDE; two IDE disks and three CD drives give `Invalid::Storage`; without disks and CD drives empty `disks` and `cds` go, the machine's bus stays |
 | `the_boot_order_goes_with_the_devices` | `qvirt-ui/src/settings.rs` | default rows: the disk and the CD drive boot, the card does not; the card up, the disk cleared - `cds` and `networks` go with places 2 and 1, no `disks`; the default order - nothing changes; no devices at all - `Invalid::Boot` and rows without checkboxes; the first disk removed - the order shifts and is the default again |
 | `a_machine_with_an_iso_under_kvm` | `qvirtd/src/qemu.rs` | the whole QEMU command line for default hardware: KVM, firmware, disk, ISO, CD drive `id=cdrom`, devices, guest agent channel, display, QMP, `-pidfile`, no `-incoming` |
 | `qvirt_no_kvm_keeps_the_machines_under_tcg` | `qvirtd/src/qemu.rs` | `QVIRT_NO_KVM` unset, empty or `0` lets the daemon use KVM, `1` or any other value does not |
 | `a_board_starts_its_card_s_kernel_with_its_own_devices` | `qvirtd/src/qemu.rs` | a `rpi4` machine on a host with KVM: `-machine raspi4b`, `-accel tcg` and no `-cpu`, `-smp 4 -m 2048M`, `-kernel`, `-initrd`, `-dtb` and `-append` from `raspi::Boot`, the card as `-drive if=sd,...,node-name=disk`, and `usb-kbd`, `usb-tablet` and `usb-net` alone: no `-blockdev`, no `-chardev` |
+| `a_shared_folder_adds_itself_and_shared_memory_alone` | `qvirtd/src/qemu.rs` | for `linux`, `windows11` and `alpine-arm64`: the command line of a machine without folders has neither `memory-backend` nor `vhost`; with two folders, one with a comma in its path, it gains the memory object, `memory-backend=mem` and a chardev and a device per folder, and nothing else differs; the folders' devices are the last ones |
+| `a_folder_is_served_as_the_user_s_own` | `qvirtd/src/folders.rs` | the whole command line of virtiofsd, a comma in the path as it is; `--readonly` for a read-only folder; the `.pid` beside the socket |
+| `a_missing_folder_is_named` | `qvirtd/src/folders.rs` | `present`: a directory passes, a missing one is named with the way out, another one for a saved machine; a file is no folder |
+| `shared_folders_are_tables_of_their_own` | `qvirtd/src/machine.rs` | a machine without folders writes no `folder`; two folders give two `[[folder]]`, `read_only` only where it is on, and are read back |
+| `a_folder_crosses_the_bus_as_documented` | `qvirt-lib/src/folder.rs` | the signature `(ssbs)`; `FolderState::parse` and `as_str` are mutually inverse; `of`, `to_folder`, `state` |
+| `a_tag_goes_into_a_command_as_it_is` | `qvirt-lib/src/folder.rs` | `valid_tag`: Cyrillic, digits and 36 bytes pass; a space, a comma, `;`, `$`, `/`, a leading dash or dot, a line break and 37 bytes do not |
+| `a_folder_s_name_makes_a_free_tag` | `qvirt-lib/src/folder.rs` | `free_tag`: dashes for what a tag has not, `share` for a name that gives none, a number for a taken one, a long name cut between letters; what it gives passes `valid_tag` |
+| `a_machine_s_folders_are_checked` | `qvirt-lib/src/folder.rs` | `check`: one directory under two tags passes; two equal tags, a relative path, a bad tag, nine folders and a folder of a board are rejected |
+| `a_linux_guest_mounts_it_by_its_tag` | `qvirt-lib/src/folder.rs` | `mount_command` and `fstab_line` |
+| `folder_edits_go_onto_the_folders_the_machine_has` | `qvirt-cli/src/main.rs` | the options go to the folder just added or to `--folder`; a taken name gets a number; `--remove-folder`; a number that is not there is refused; `qvirt folders` |
+| `a_name_looked_up_in_the_folder_is_the_guests` | `qvirt-lib/src/swap.rs` | `through`: a file, a subdirectory and a name not there yet are in the folder, the folder's own directory and what is beside it are not; a folder that is not there holds nothing; a relative path is none |
+| `dots_leave_the_folder_only_by_names_that_are_not_in_it` | `qvirt-lib/src/swap.rs` | `share/../safe` is outside, `share/sub/../../safe` is not: `sub` is the guest's |
+| `a_link_does_not_hide_the_folder` | `qvirt-lib/src/swap.rs` | absolute, relative and chained links into the folder, a link inside it that leads out, the folder shared by a link's path; a link to itself ends the walk |
+| `the_outer_folder_is_found_first` | `qvirt-lib/src/swap.rs` | of a folder inside another one the outer is the answer; `/` holds every path |
+| `one_directory_by_two_paths_is_the_same` | `qvirt-lib/src/swap.rs` | `same`; what is not there is not the same as itself |
+| `a_disk_comes_from_no_folder_a_guest_writes_in` | `qvirtd/src/guard.rs` | `file` and `machine`: a disk in the folder is refused by the name of the other machine, for a machine that had it before too; with the folder read-only it passes |
+| `a_folder_a_guest_can_replace_is_not_shared` | `qvirtd/src/guard.rs` | `folder`: a folder inside one a guest writes in, read-only or not; the outer one for writing while the inner is shared; one folder for two machines passes |
+| `what_a_machine_uses_and_qvirts_own_are_not_opened_for_writing` | `qvirtd/src/guard.rs` | `folder`: the directory of a machine's disk, the home, `.qvirt` and what is in it, the runtime directory, also with `.qvirt` a link to another place; read-only all of them pass |
+| `an_image_of_a_written_folder_is_opened_without_following_the_guest` | `qvirtd/src/guard.rs` | `image`: a file outside is left to QEMU, one in the folder is opened, by the user's link to the folder too; a link to a file, a link to a directory, a `..`, a directory and a FIFO are refused |
+| `a_drive_whose_image_is_handed_over_starts_empty_and_the_guest_waits` | `qvirtd/src/qemu.rs` | with `Host::handed` the drive's device is the same without `drive=`, its image is not in the command line, `-S` is; none with `-incoming`; the other drive keeps its image |
+| `a_drives_descriptors_are_told_from_another_drives` | `qvirtd/src/qmp.rs` | `fdsets`: the sets by `opaque`, `cdrom` apart from `cdrom1`, one without a name is nobody's |
 | `an_arm_machine_is_virt_with_its_own_devices` | `qvirtd/src/qemu.rs` | an `alpine-arm64` machine with TPM: `-machine virt-11.1` with the firmware, `-accel tcg -cpu max`, and the whole device list: `virtio-blk-pci`, `virtio-scsi-pci`, `scsi-cd` on `scsi-id=0`, `virtio-net-pci`, `virtio-gpu-pci`, `qemu-xhci`, `usb-tablet`, `usb-kbd`, `tpm-tis-device`, the agent's channel; without CD drives no `virtio-scsi-pci` |
 | `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
 | `the_drivers_drive_takes_the_place_after_the_cd_drive` | `qvirtd/src/qemu.rs` | the `drivers` CD drive with an image on `ide.2` on SATA, on `ide.1,unit=1` on IDE, without a place on virtio; without a drivers drive there is no image on the command line, even when the file exists |
@@ -225,6 +247,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `set_takes_the_network` | `qvirt-cli/src/main.rs` | the network keys of `set`: `--network`, `default` and `auto`, `--forward`, `--no-forward` with and without a protocol, `--tunnel`; refusal on an unknown mode and on an unparsable forward and tunnel; the `network` command; `--no-sync-time` with `--agent-shutdown`, `--clock localtime` with `--no-hyperv` |
 | `forward_edits_go_onto_the_list_the_machine_has` | `qvirt-cli/src/main.rs` | `ForwardEdits::apply`: a new rule on a taken port replaces the old one, `--no-forward` removes its own, a rule of another protocol stays, `--no-forwards` clears |
 | `optional_devices_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | `devices`: memory, processors, `Disk(0)`, `Cd(0)`, card, video, USB; `add` of TPM and a second card (NAT, machine model, its own MAC address) gives `tpm` and two cards in `networks`, TPM disappears from `addable`; the first card goes - the second moves up with its old address; without cards `networks` is empty; the video card is not removable |
+| `shared_folders_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | a new folder is named after its directory, free of the other names, and renamed with another directory until its name is typed; the machine's own keeps its name; equal and impossible names give `Invalid::Folder`; the state is known only for the machine's directory and follows it under edited fields; no more than `MAX_FOLDERS` |
+| `a_shared_folder_tells_what_is_wrong_and_what_to_do` | `qvirt-ui/src/text.rs` | the Overview's lines: numbered when there are several, read-only, `missing` and `lost` as a problem; the commands of a Linux guest, none for a Windows one or an impossible name; the dialog's text only with a `lost` folder |
 | `the_network_sends_what_differs_and_checks_it` | `qvirt-ui/src/settings.rs` | the card form: a new rule without ports gives `Invalid::Network`; a rule and the cable go into `networks` as a whole list; a second rule on a port is rejected; an internal network without a name is rejected, with a name the mode, name, model and MAC address go as typed |
 | `without_kvm_and_without_an_iso` | `qvirtd/src/qemu.rs` | without KVM - `tcg` and `-cpu max`; without an ISO the CD drive `ide-cd,id=cdrom,bootindex=2` exists and is empty, the nodes `cd-file` and `drive=cd` are absent |
 | `commas_in_values_are_doubled` | `qvirtd/src/qemu.rs` | `escape` doubles a comma |
@@ -661,14 +685,49 @@ needed; the path to it below is `$ISO`.
     In the window the chooser offers `import-filter`, the dialog has no toggle, the copy's size
     under the fields and no MAC line for a card that brings none, and the bar under it
     `import-checking`.
-38. Window and daemon of different builds. Install the new packages without restarting the daemon
+38. Shared folders, with a systemd guest of a kernel since 5.4 and two directories of the host, one
+    of them with a comma and a space in its name. `qvirt set NAME --add-folder A --add-folder B
+    --folder-read-only`: `qvirt folders` prints both `ready`; a directory that is not there, a file
+    and a taken name are refused, and `machine.toml` stays as it was. A machine without folders has
+    the command line of the package before.
+    After `start` both are `shared`, there is a unit `qvirt-<uuid>-folder-<n>.service` for each, and
+    the guest mounts them with the printed command. Root and the user with uid 1000 write to the
+    first, and on the host the files are the user's; uid 1001 and a write to the second are
+    refused. The same for a user without a line in `/etc/subuid` and `/etc/subgid`.
+    `save` and `start` keep the mounts and the files the guest had open; with one directory renamed
+    away the folder is `missing`, `start` refuses by its name and the state stays. After the guest's
+    own power-off no unit of the machine and no `fs<n>.sock` are left.
+    `systemctl --user kill -s KILL` of the first folder's unit: within seconds it is `lost`,
+    `FoldersChanged` comes, the second folder and the guest work, `save` is refused; it stays `lost`
+    over a restart of the daemon. With a program of the guest hung in that folder "Вимкнути" may not
+    end the guest, `qvirt kill` does; the next `start` brings the folder back.
+    A saved state whose part of virtiofsd is damaged (in `state.sav` the bytes after the first
+    `vhost-user-fs-backend`): `start` says that the state did not load and that virtiofsd may have
+    been updated, the state stays, no unit is left.
+    `qvirt import` of a `.vbox` with three folders, one of them not on the host: two come, the third
+    is noted, and so says the import window.
+    The window: "Огляд" has a line for each folder, and one with a path of 130 characters breaks and
+    leaves the screen its width; the folder's page copies the command and the line of `/etc/fstab`,
+    a Windows guest has neither; a wrong name closes "Застосувати" and the bar says why; a lost
+    folder opens the dialog "Спільну папку втрачено".
+    What a guest can replace, with a folder shared for writing. Refused by the texts of
+    [01-overview.md](01-overview.md): a disk, a disk behind a link outside the folder, `--image`, a
+    `.vbox` and a folder from inside it; the directory of a machine's disk and `~/.qvirt` for
+    writing. A machine that had a disk there before does not start, and the window shows the whole
+    text. An ISO in the folder boots, changes live and stays through `save` and `start`;
+    `query-fdsets` has one set per such drive. With a link to a file of the host in its place the
+    start and the live change are refused, no unit is left. A state saved with the ISO read by its
+    path loads after its folder is opened for writing, and the other way round.
+    The daemon killed between the start of QEMU and `cont`: the next one stops that QEMU, the
+    machine is `stopped`, a saved one `saved`; a machine the user paused stays `paused`.
+39. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-39. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+40. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

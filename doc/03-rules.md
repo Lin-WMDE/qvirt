@@ -108,6 +108,30 @@
   suits, none of whose requirements lies outside `SECURE_BOOT`.
 - **The TPM is a separate swtpm unit per machine** (`qvirt-<uuid>-tpm.service`), started before QEMU
   and going away together with it (`--terminate`). The `tpm/` directory is created with mode 0700.
+- **Each shared folder is a separate virtiofsd unit** (`qvirt-<uuid>-folder-<n>.service`), started
+  before QEMU and going away together with it. It runs as the user, never as root, and what the
+  guest makes in the folder is the user's own.
+- **A machine without shared folders keeps its command line.** Shared memory and the folders'
+  devices are there only with folders, and after every other device: a saved state of a machine
+  that has none loads as before.
+- **A shared folder open for writing trusts the guest with all of it.** What runs in the guest can
+  change and delete every file there; a home directory shared so gives it the user's account
+  (`.bashrc`, `.ssh`). QVirt shares only what the user names, and nothing by itself.
+- **A machine takes nothing that a guest can replace.** No disk, no imported file and no shared
+  folder is looked up in a folder a guest writes in, and no such folder holds a disk, a shared
+  folder or QVirt's own directories; `swap::through` is the one check, at the change and at every
+  start. A new way to give a machine a file of the host asks it first, about the path as the user
+  gave it, before any link in it is resolved.
+- **An image of a folder a guest writes in is opened by the daemon**, without following a link in
+  the folder, and goes to QEMU as a descriptor, never as a path.
+- **What the rule does not cover:**
+  - a link the guest left in a folder that was taken off the machine or made read-only since: the
+    folder is the user's again, and the link in it is followed as any other;
+  - a directory from inside the folder mounted elsewhere (`mount --bind`): a path through that
+    mount does not show that a guest writes there;
+  - the content of an ISO. A guest can rewrite an image that lies in its folder, and a machine
+    installed from it gets the system the guest made. An image for another machine belongs in a
+    folder no guest writes in, or in a read-only one.
 - **A uuid from a call becomes a path only after it is parsed as a UUID** (`Manager::load`).
 - **`machine.toml` is written only by `Dirs::save`:** whole, as a new file next to the old one and
   renamed over it. A failed write leaves the previous file. The write happens under the lock
@@ -217,6 +241,7 @@
 - **`wmde-qvirt` depends on `qvirt` of the same version** (`qvirt=$pkgver-$pkgrel`).
 - **`qvirt` depends on `swtpm`:** a machine with a TPM, and the Windows 11 template is one, does not
   start without it. `tools/verify-packages.sh` checks the dependency.
+- **`qvirt` depends on `virtiofsd`:** a machine with a shared folder does not start without it.
 - **Only the WMDE frontend carries the prefix `wmde-`.** The daemon and the command are the package
   `qvirt`, a frontend for another environment is the package `qvirt-<toolkit>`.
 - **The application name `QVirt` is not translated:** `Name` and `Name[uk]` are the same, `GenericName`

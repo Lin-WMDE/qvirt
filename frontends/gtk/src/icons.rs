@@ -37,7 +37,7 @@ mod tests {
 
     #[test]
     fn every_icon_the_window_draws_is_its_own() {
-        let devices = [Device::Memory, Device::Cpus, Device::Disk(0), Device::Cd(0), Device::Network(0), Device::Video, Device::Usb, Device::Tpm];
+        let devices = [Device::Memory, Device::Cpus, Device::Disk(0), Device::Cd(0), Device::Network(0), Device::Folder(0), Device::Video, Device::Usb, Device::Tpm];
         let machines = qvirt_lib::icons::ICONS.iter().map(|icon| icon.name);
         // The names the window's code gives by hand: the strip, the line tools, the drive lights.
         let by_hand = [
@@ -49,6 +49,7 @@ mod tests {
             "system-shutdown-symbolic",
             "process-stop-symbolic",
             "edit-clear-symbolic",
+            "edit-copy-symbolic",
             "edit-delete-symbolic",
             "media-optical-symbolic",
             "media-eject-symbolic",

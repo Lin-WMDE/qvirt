@@ -26,7 +26,7 @@ use crate::create::Form;
 use crate::fl;
 use crate::fields;
 use crate::monitor;
-use crate::settings::{BootEdit, CdEdit, Device, DiskEdit, Invalid, NetworkEdit, SettingsForm};
+use crate::settings::{BootEdit, CdEdit, Device, DiskEdit, FolderEdit, Invalid, NetworkEdit, SettingsForm};
 use crate::names;
 use qvirt_ui::text::{
     self, device_icon, device_name, disk_line, drivers_text, file_name, network_lines, new_device_hint, new_device_icon,
@@ -52,6 +52,8 @@ const ICON_POPUP_WIDTH: f32 = 300.0;
 /// The guest's screen in the Overview's right column at its widest, 16:9; the column narrows
 /// with the window and the screen with it.
 const SCREEN_WIDTH: f32 = 480.0;
+/// The most a shared folder takes of a line of the Overview before it breaks.
+const FOLDER_WIDTH: f32 = 340.0;
 const SCREEN_HEIGHT: f32 = 270.0;
 /// The size of a symbolic icon in an icon button, libcosmic's for them.
 const LINE_ICON: u16 = 16;
@@ -317,6 +319,17 @@ impl App {
                 .align_y(Alignment::Center);
                 storage_lines.push((label, iso_line.into()));
             }
+        }
+        for line in text::folder_lines(self.folders.as_deref().unwrap_or_default()) {
+            // A path may be of any length: it breaks rather than push the screen out.
+            let path = widget::text::body(line.value).wrapping(Wrapping::WordOrGlyph);
+            let mut value = widget::row::with_children(vec![widget::container(path).max_width(FOLDER_WIDTH).into()])
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center);
+            if let Some(problem) = line.problem {
+                value = value.push(widget::text::body(problem).class(warning_text()));
+            }
+            storage_lines.push((line.label, value.into()));
         }
         let groups = widget::column::with_children(vec![
             facts(fl!("group-system"), texts(system_lines)),
@@ -889,6 +902,10 @@ impl App {
             Device::Disk(index) => disk_sections(settings, index, stopped),
             Device::Cd(index) => cd_sections(settings, index, stopped, iso_free, self.drivers.as_ref()),
             Device::Network(card) => network_sections(settings, card, stopped, idle, self.bridges.as_ref()),
+            Device::Folder(index) => {
+                let os = self.details.as_ref().map_or("", |(_, details)| details.os.as_str());
+                folder_sections(settings, index, stopped, os)
+            }
             Device::Video => vec![card(device_name(device, settings)).add(hardware(fields::Part::Video))],
             Device::Usb => vec![card(device_name(device, settings)).add(hardware(fields::Part::Usb))],
             Device::Tpm => vec![card(device_name(device, settings)).add(widget::settings::item(
@@ -1003,6 +1020,9 @@ impl App {
         }
         if let Some(error) = &self.error {
             return Some(widget::alert(fl!("error-title"), Message::DismissError).body(error.as_str()).into());
+        }
+        if let Some((_, text)) = &self.folders_lost {
+            return Some(widget::alert(fl!("folder-lost-title"), Message::DismissLost).body(text.as_str()).into());
         }
         let machine = self.confirm_delete.as_ref()?;
         Some(
@@ -1649,6 +1669,7 @@ fn with_changes_bar<'a>(settings: &'a SettingsForm, body: Element<'a, Message>) 
             Err(Invalid::Conflict(conflict)) => names::conflict(conflict),
             Err(Invalid::Network) => fl!("settings-network-bad"),
             Err(Invalid::Storage) => fl!("settings-storage-bad"),
+            Err(Invalid::Folder) => fl!("settings-folder-bad"),
             Err(Invalid::Boot) => fl!("settings-boot-bad"),
             Err(Invalid::Number) | Ok(_) => fl!("settings-unsaved"),
         };
@@ -1787,6 +1808,79 @@ fn cd_sections<'a>(
     vec![medium, connection]
 }
 
+
+/// A shared folder's cards in the Hardware section: the directory, its name in the guest,
+/// read-only and how it stands; for a guest of the template `os` that mounts it by a command, the
+/// command, the line of `/etc/fstab` and who in the guest may write it.
+fn folder_sections<'a>(settings: &'a SettingsForm, index: usize, stopped: bool, os: &str) -> Vec<widget::settings::Section<'a, Message>> {
+    let spacing = cosmic::theme::spacing();
+    let Some(folder) = settings.folders.get(index) else {
+        return Vec::new();
+    };
+    // The path above its button, as the image of a CD drive.
+    let mut path = widget::column::with_children(vec![widget::text::body(folder.path.as_str()).into()])
+        .spacing(spacing.space_xxs)
+        .align_x(Alignment::End);
+    if stopped {
+        path = path.push(widget::button::standard(fl!("choose-iso")).on_press(Message::SettingsChooseFolder(index)));
+    }
+    let name: Element<'a, Message> = if stopped {
+        widget::text_input("", folder.tag.as_str())
+            .on_input(move |text| Message::SettingsFolder(index, FolderEdit::Tag(text)))
+            .width(Length::Fixed(160.0))
+            .into()
+    } else {
+        widget::text::body(folder.tag.as_str()).into()
+    };
+    let read_only: Element<'a, Message> = if stopped {
+        widget::toggler(folder.read_only).on_toggle(move |on| Message::SettingsFolder(index, FolderEdit::ReadOnly(on))).into()
+    } else {
+        widget::text::body(if folder.read_only { fl!("on") } else { fl!("off") }).into()
+    };
+    let state = settings.folder_state(index);
+    let mut standing = widget::text::caption(text::folder_state(state)).width(Length::Fill);
+    if text::folder_problem(state).is_some() {
+        standing = standing.class(warning_text());
+    }
+    let shared = widget::settings::section()
+        .title(fl!("group-folder"))
+        .add(widget::settings::item(fl!("field-folder-path"), path))
+        .add(widget::settings::item(fl!("field-folder-name"), name))
+        .add(widget::settings::item(fl!("field-read-only"), read_only))
+        .add(widget::settings::item_row(vec![
+            widget::column::with_children(vec![widget::text::body(fl!("field-folder-state")).into(), standing.into()])
+                .spacing(spacing.space_xxxs)
+                .width(Length::Fill)
+                .into(),
+        ]));
+    let commands = text::folder_commands(os, &folder.tag);
+    if commands.is_empty() {
+        return vec![shared];
+    }
+    let guest = commands.into_iter().fold(widget::settings::section().title(fl!("group-folder-guest")), |section, (label, command)| {
+        section.add(widget::settings::item_row(vec![
+            widget::column::with_children(vec![
+                widget::text::body(label).into(),
+                widget::text::monotext(command.clone()).width(Length::Fill).into(),
+            ])
+            .spacing(spacing.space_xxxs)
+            .width(Length::Fill)
+            .into(),
+            line_tool("edit-copy-symbolic", fl!("copy"), Some(Message::Copy(command))),
+        ]))
+    });
+    // Root and uid 1000 are a Linux guest's too.
+    let access = widget::text::caption(text::folder_access(folder.read_only)).width(Length::Fill);
+    vec![shared, guest.add(widget::settings::item_row(vec![access.into()]))]
+}
+
+/// The colour of words about something wrong that the user can put right.
+fn warning_text() -> cosmic::theme::Text {
+    cosmic::theme::Text::Custom(|theme| cosmic::iced::widget::text::Style {
+        color: Some(theme.cosmic().warning_text_color().into()),
+        ..Default::default()
+    })
+}
 
 /// A small icon button at the end of a line of `facts`, its name in a tooltip; `None` greys it
 /// out. It is as tall as the line. An icon the theme has not gives it its name instead.
