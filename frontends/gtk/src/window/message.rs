@@ -45,7 +45,8 @@ impl App {
         // A wrapped label asks for its whole line's width, and the window would grow to it: one
         // character asked, it wraps at the message's width.
         let heading = gtk::Label::builder().xalign(0.0).wrap(true).max_width_chars(1).build();
-        heading.set_markup(&format!("<span size=\"200%\" weight=\"bold\">{}</span>", glib::markup_escape_text(title)));
+        // WMDE's title4, as libcosmic's dialog has its title: 167% of the body's size, bold.
+        heading.set_markup(&format!("<span size=\"167%\" weight=\"bold\">{}</span>", glib::markup_escape_text(title)));
         let text = gtk::Label::builder().label(body).xalign(0.0).wrap(true).max_width_chars(1).selectable(true).build();
         // Selectable for copying an error, yet not where the focus starts: it would select it all.
         text.set_focusable(false);
