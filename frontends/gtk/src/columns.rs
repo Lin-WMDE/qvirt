@@ -3,7 +3,8 @@
 //! The Overview's layout, as in the WMDE window: the details and the right column side by side,
 //! the details at their natural width and the right column - the screen and the load - in what
 //! is left, so that it is the one to narrow first; and the sizes inside the right column, which
-//! narrows down from its natural width rather than holding it as a minimum.
+//! narrows down from its natural width rather than holding it as a minimum. In a low window the
+//! screen gives way too: it takes the height the load leaves it.
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -101,7 +102,8 @@ mod imp {
         pub child: OnceCell<gtk::Widget>,
         /// The natural width, which the child narrows from down to its minimum.
         pub width: Cell<i32>,
-        /// The height at `width`, which the height follows at any width; 0 for the child's own.
+        /// The height at `width`, whose proportion the child keeps at any width and in a lower
+        /// room; 0 for the child's own height.
         pub height: Cell<i32>,
     }
 
@@ -133,15 +135,25 @@ mod imp {
                 (child_minimum, width.max(child_minimum), -1, -1)
             } else if height > 0 {
                 let at = if for_size < 0 { width } else { for_size.min(width) };
-                let wanted = (at * height / width).max(child_minimum);
-                (wanted, wanted, -1, -1)
+                (child_minimum, (at * height / width).max(child_minimum), -1, -1)
             } else {
                 (child_minimum, child_natural, -1, -1)
             }
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
-            self.child().allocate(width, height, baseline, None);
+            let child = self.child();
+            if self.height.get() == 0 {
+                child.allocate(width, height, baseline, None);
+                return;
+            }
+            // In the middle, where the room is lower than its width asks.
+            let (child_minimum, _, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+            let child_width = super::kept_width((width, height), (self.width.get(), self.height.get())).max(child_minimum).min(width);
+            // reason: widget sizes in logical pixels.
+            #[allow(clippy::cast_precision_loss)]
+            let at = graphene::Point::new(((width - child_width) / 2) as f32, 0.0);
+            child.allocate(child_width, height, -1, Some(gsk::Transform::new().translate(&at)));
         }
     }
 
@@ -177,10 +189,20 @@ impl Columns {
 
 glib::wrapper! {
     /// `child` `width` wide by nature and down to its own minimum, and with a `height`, as high
-    /// as `height` is to `width` at any width.
+    /// as `height` is to `width` at any width, and as wide in a lower room, in its middle.
     pub struct Room(ObjectSubclass<imp::Room>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+/// The width of what keeps the proportion of `size` in a room of `room`: the room's own, or
+/// less where the room is lower than that width asks.
+fn kept_width(room: (i32, i32), size: (i32, i32)) -> i32 {
+    if room.1 >= room.0 * size.1 / size.0 {
+        room.0
+    } else {
+        room.1 * size.0 / size.1
+    }
 }
 
 impl Room {
@@ -193,5 +215,19 @@ impl Room {
         imp.width.set(width);
         imp.height.set(height);
         room
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept_width;
+
+    #[test]
+    fn a_screen_narrows_only_in_a_room_too_low_for_its_width() {
+        let size = (480, 270);
+        assert_eq!(kept_width((480, 270), size), 480);
+        // 325 wide asks for 182.8, given in whole pixels.
+        assert_eq!(kept_width((325, 182), size), 325);
+        assert_eq!(kept_width((480, 180), size), 320);
     }
 }
