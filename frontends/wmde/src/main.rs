@@ -63,8 +63,9 @@ const IMPORT_WINDOW: WindowType = WindowType::fixed(Size::new(620.0, 680.0)).wit
 /// How many load ticks pass between two questions to the guest agent: its addresses change
 /// seldom, and a guest without an agent costs the daemon a second's wait each time.
 const GUEST_TICKS: u32 = 5;
-/// The main window.
-const MAIN_WINDOW: WindowType = WindowType::normal(Size::new(1280.0, 800.0), Size::new(900.0, 560.0));
+/// The main window. Its least height is under the work area of the lowest desktop: 1920x1080 at
+/// 200 % is 540 high, 40 of them the panel's.
+const MAIN_WINDOW: WindowType = WindowType::normal(Size::new(1280.0, 800.0), Size::new(900.0, 480.0));
 /// A machine's screen in a window of its own.
 const CONSOLE_WINDOW: WindowType = WindowType::normal(Size::new(1024.0, 800.0), Size::new(320.0, 240.0));
 

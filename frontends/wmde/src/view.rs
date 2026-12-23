@@ -347,8 +347,11 @@ impl App {
         .spacing(spacing.space_m);
         // The details keep their natural width, so that no value is cut or broken; the screen and
         // the load take what is left, up to their own width, at the right end, and give way first.
+        // In a low window the load keeps its height and the screen takes the rest, in the middle.
         let right = widget::column::with_children(vec![self.view_screen_small(machine), self.view_load(details)])
             .spacing(spacing.space_s)
+            .padding([0, 0, spacing.space_m, 0])
+            .align_x(Alignment::Center)
             .width(Length::Fill)
             .max_width(SCREEN_WIDTH);
         let left = widget::column::with_children(vec![
@@ -415,7 +418,8 @@ impl App {
                 .class(cosmic::theme::Container::List)
                 .into()
         };
-        // As wide as the column, which narrows with the window, and always 16:9.
+        // As wide as the column, which narrows with the window, or as high as the load leaves it, and
+        // always 16:9.
         let button = widget::button::custom(screen)
             .padding(0)
             .width(Length::Fill)
