@@ -96,7 +96,7 @@ pub fn device_icon(device: Device) -> &'static str {
         Device::Cd(_) => "media-optical-symbolic",
         Device::Network(_) => "network-wired-symbolic",
         Device::Video => "video-display-symbolic",
-        Device::Usb => "media-removable-symbolic",
+        Device::Usb => "drive-removable-media-usb-symbolic",
         Device::Tpm => "security-high-symbolic",
     }
 }
