@@ -140,9 +140,8 @@ What comes from inside a guest - output, file contents, what its agent reports -
   until the next start. The rule is the daemon's, `swap::through`
   ([02-architecture.md](02-architecture.md), "What a guest can replace"), asked of the path as it
   was given: where a link the guest left leads does not show that the guest chose it. The folders of
-  every machine of the host count, those outside the `--group` too. The server's refusal does not
-  name the machine; the daemon's own does: `start` when a folder was opened later, and
-  `InspectImport` for a disk the settings file names.
+  every machine of the host count, those outside the `--group` too; the server's refusal does not
+  name the machine.
 - **An ISO may lie in such a folder** (`Policy::host_iso`), as the daemon opens it there without
   following links. A path that goes through a link or a `..` inside the folder is refused here
   already. What is left lies in the folder by its canonical path too, so the daemon, which gets that
@@ -162,7 +161,9 @@ What comes from inside a guest - output, file contents, what its agent reports -
   VirtualBox bridges comes on NAT, its cable as it was, whatever bridges the host has.
 - **`--group`** (`Policy::sees`, `group_for`). `list_machines` and every lookup see only the group;
   `create_machine` and `import_machine` put the machine into it, a `group` that is another one is
-  refused; `update_machine` refuses a `group` that is another one.
+  refused; `update_machine` refuses a `group` that is another one. A refusal of the daemon goes to
+  the assistant as it is and may name a machine outside the group, as the one whose guest writes in
+  the folder a disk to import lies in: a name is no secret, and the machine stays out of reach.
 - **Internal networks within the group** (`check_internal`, `Server::group_networks`). With
   `--group` a card of mode `internal` passes only on a network a machine of the group is on: the
   machines on one network see each other, and a machine of another group, which the assistant
