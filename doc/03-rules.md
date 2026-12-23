@@ -228,7 +228,7 @@
 - **The load graphs are drawn by the stack's shared module `cosmic::wmde_graph`**
   (`src/wmde_graph.rs` of libcosmic WMDE), the same one as in the system monitor applet and the task
   manager. QVirt has no graph widget of its own; what is missing is added to the shared module.
-- **Every window opens with `APP_ID`** (`WindowPreset::settings(APP_ID)`): without it the window is
+- **Every window opens with `APP_ID`** (`WindowType::settings(APP_ID)`): without it the window is
   not grouped with the main one and does not find the desktop entry and the icon. The one exception
   is the screen window, a program of its machine's own on the panel: it opens with
   `qvirt_ui::desktop::machine_app_id` and the desktop entry written for it.

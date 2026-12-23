@@ -79,7 +79,6 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
 | `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
-| `frontends/wmde/src/ratio.rs` | `Ratio`: a box of a fixed aspect ratio, the Overview's screen 16:9 as its column narrows |
 | `frontends/wmde/src/fit.rs` | `Fit`: the action strip with the names while they fit, as icons when not |
 | `frontends/wmde/src/fields.rs` | the hardware rows of the expert form and "Налаштування" drawn: `item` - one row, `rows` - all in one card, `board_rows` - a board's |
 | `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `machine_icon_name`; the names are `qvirt_ui::names`' |
@@ -559,8 +558,10 @@ compares the answer with its own `BUILD`; besides, `describe` turns an answer of
 (`zbus::Error::SignatureMismatch`) and an unknown method (`fdo::Error::UnknownMethod`) into the
 string `qvirt_lib::OUTDATED`, and the window (`App::show_error`, the refusal of the new machine
 form) recognizes the same case in it. Then, instead of the error dialog, a modal dialog
-`outdated-title` "QVirt оновлено" is shown with a single button `restart` "Перезапустити"
-(suggested, `Message::Restart`): without a restart the window has nowhere to go.
+`outdated-title` "QVirt оновлено" is shown with two buttons: `restart` "Перезапустити" (suggested,
+`Message::Restart`) and to the left of it `close` "Закрити" (`Message::Quit`), which ends the
+program with all its windows, as Escape and the close button of the dialog do; the machines keep
+running. The dialog leads nowhere else: without a restart the window has nowhere to go.
 
 Which side is outdated is decided by `Outdated::side`: the window, if its own file is replaced on
 disk (`/proc/self/exe` ends in ` (deleted)`), otherwise the daemon. Window: text `outdated-window`,
@@ -571,7 +572,7 @@ the window. The window is restarted through `exec` of its own program with the s
 closed, the machines are not touched. If it fails, the error dialog `restart-failed` with the OS
 reason.
 
-The main window is 1280x800, minimum 900x560, title bar `TitleBar::Normal`. The window title text
+The main window is `MAIN_WINDOW` = `WindowType::normal`, 1280x800, minimum 900x560. The window title text
 (`App::sync_title`) is the selected machine and its state, `window-title`: `test [Працює] - QVirt`;
 without a selected machine, `app-title`. The state is `state_name`: `state-running` "Працює",
 `state-paused` "На паузі", `state-saved` "Стан збережено", `state-stopped` "Вимкнена"; a state the
@@ -645,16 +646,17 @@ than a number of pixels.
 
 While a call on a machine is in progress (`App::busy`), the actions on the machine and `start` in
 the "Екран" page are unavailable. An error of connecting to the daemon, of reading the list, the
-details or the log, of an action or of opening the screen is shown by the dialog `error-title` with
-the error text and the button `ok`. An error of the details or the log first reads the list again
+details or the log, of an action or of opening the screen is shown by the alert `error-title`
+(`widget::alert`) with the error text; its button "Гаразд" is libcosmic's. An error of the details or the log first reads the list again
 (`App::error_after_list`) and is shown only if the machine is still in it, without reading its
 section once more: a machine deleted meanwhile, by `qvirt delete` or another window, gives no
 error, the list selects another. Closing the dialog checks the screen again (`App::sync_screen`):
 a screen that did not open tries to open once more.
 
 Escape and the closing of a dialog's own window answer the dialog as its Cancel does
-(`App::on_escape`): the error dialog is closed as by `ok`, the `delete-title` dialog as by
-`cancel`. The `outdated-title` dialog stays, and in a screen window Escape is the guest's key.
+(`App::on_escape`): the error alert is closed as by its button, the `delete-title` dialog as by
+`cancel`, the `outdated-title` dialog as by `close`, with the program. In a screen window Escape is
+the guest's key.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into
@@ -680,7 +682,7 @@ column, not along the text.
 | Part | What |
 |---|---|
 | header | the machine icon 48 px and, after `space_s`, the name `text::title3`, under it `machine-summary` |
-| screen | a button as wide as the right column, at most `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, always 16:9 (`ratio::Ratio`, `ratio.rs`), `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. A click opens "Екран" while the machine has QEMU, the `waiting-screen` tile too; the snapshot and the other labels are not clickable |
+| screen | a button as wide as the right column, at most `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, always 16:9 (`aspect_ratio_container`), `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. A click opens "Екран" while the machine has QEMU, the `waiting-screen` tile too; the snapshot and the other labels are not clickable |
 | details | three `facts` lists separated by `space_m`: a header `text::heading` with a `space_xxxs` padding at the bottom, under it the rows - the name in a column of `KEY_WIDTH` = 150 and the value after `space_s`, vertically centered. A row is no lower than the `line_tool` button: `LINE_ICON` (16) plus `space_xxxs` on top and bottom, 24 px - so a row with buttons stands level with the others. The value is `text::body` (`texts`) or a row with buttons. There are no panels and no frames |
 
 A hardware value that the window does not know is read as the default value
@@ -841,7 +843,7 @@ before "Застосувати".
 | `Cd(N)` | `device-cd` "Привід CD/DVD", with several `device-cd-n` "CD/DVD 2" | `media-optical-symbolic` | the ISO file name or `no-iso`; for the drivers drive `drivers_text` | `cd_sections`, below |
 | `Network(N)` | `device-network` "Мережева карта", with several `device-network-n` "Мережева карта 2" | `network-wired-symbolic` | the card model and the mode (for an internal network `network-summary-internal`) | `network_sections`, below |
 | `Video` | `device-video` "Відеокарта" | `video-display-symbolic` | `names::video` | the same: `field-video` |
-| `Usb` | `device-usb` "USB" | `media-removable-symbolic` | `names::usb` | the same: `field-usb` |
+| `Usb` | `device-usb` "USB" | `drive-removable-media-usb-symbolic` | `names::usb` | the same: `field-usb` |
 | `Tpm` | `TPM 2.0` | `security-high-symbolic` | `swtpm` | the same: `field-tpm-kind` "Емуляція" - `device-tpm-detail` |
 
 On the right, in a scroll with a `space_m` padding: a row with the reason, the header - a 32 px icon
@@ -985,7 +987,7 @@ form while it is `busy` or `dirty`.
 or an appliance, its filter `import-filter` of `qvirt_ui::import::PATTERNS` (`*.vbox`, `*.ova`,
 `*.ovf`); the chosen file goes to `InspectImport`, and a refusal is the error dialog of the main
 window. The plan opens the dialog "Імпорт машини" (`import-title`) in a window of its own,
-`IMPORT_WINDOW` (`WindowPreset::dialog`, 620x680), one at a time: a second file takes the open
+`IMPORT_WINDOW` (`WindowType::fixed` 620x680 without the minimize button), one at a time: a second file takes the open
 one's place. The fields are `qvirt_ui::import::ImportForm`; the window draws, in a scroll:
 
 | Part | What |
@@ -1010,8 +1012,8 @@ closes and the list selects the new machine.
 
 ### The form and the screen window
 
-The form "Нова віртуальна машина" (`create-title`) is a window with `WindowPreset::dialog` and
-`Chrome::dialog`, one per application, in two modes: basic (`CREATE_WINDOW`, `CREATE_SIZE` 520x500)
+The form "Нова віртуальна машина" (`create-title`) is a `WindowType::fixed` window without the
+minimize button, one per application, in two modes: basic (`CREATE_WINDOW`, `CREATE_SIZE` 520x500)
 and expert (`CREATE_EXPERT_WINDOW`, `CREATE_EXPERT_SIZE` 560x760). The content is in a scroll, at
 the bottom a row of buttons.
 
@@ -1079,8 +1081,8 @@ answer carries the form's window (`Message::Created`): a refusal is shown as tex
 success closes it and the list selects the new machine; a form closed since takes nothing of it -
 a success reads the list again, a refusal is the error dialog.
 
-The screen window is `CONSOLE_WINDOW` = `WindowPreset::utility` 1024x800, minimum 320x240, with
-`Chrome::normal`; the title is the machine name, and a machine renamed while the window is open
+The screen window is `CONSOLE_WINDOW` = `WindowType::normal` 1024x800, minimum 320x240, with all
+three buttons; the title is the machine name, and a machine renamed while the window is open
 gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line: the drive
 indicators (`drive_lights`) with a `space_xxs` padding on top and bottom and `space_xs` on the
 sides.

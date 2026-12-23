@@ -662,7 +662,9 @@ needed; the path to it below is `$ISO`.
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
-    before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`.
+    before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
+    Escape and the close button of the dialog each end the program with its screen windows;
+    `qvirt list` shows the machines still `running`.
 39. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще

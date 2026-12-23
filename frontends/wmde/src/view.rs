@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use cosmic::app::Chrome;
+use cosmic::app::WindowAction;
 use cosmic::iced::{Alignment, Color, ContentFit, Length, Point, mouse, window};
 use cosmic::prelude::*;
 use cosmic::widget;
@@ -422,7 +422,10 @@ impl App {
             .height(Length::Fill)
             .on_press_maybe(alive.then_some(Message::Section(Section::Screen)))
             .class(cosmic::theme::Button::Image);
-        crate::ratio::Ratio::new(button, SCREEN_WIDTH / SCREEN_HEIGHT).into()
+        widget::aspect_ratio::aspect_ratio_container(button, SCREEN_WIDTH / SCREEN_HEIGHT)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     /// How busy the machine is: a line each for the processor, memory and disk - the name, the
@@ -940,8 +943,8 @@ impl App {
     }
 
     pub(crate) fn view_dialog(&self) -> Option<Element<'_, Message>> {
-        // A daemon of another build answers nothing this window understands: restarting is the
-        // only way on, so the dialog has no other button.
+        // A daemon of another build answers nothing this window understands: the program starts
+        // anew or ends.
         if let Some(outdated) = self.outdated {
             let body = match outdated {
                 crate::Outdated::Window => fl!("outdated-window"),
@@ -952,17 +955,12 @@ impl App {
                     .title(fl!("outdated-title"))
                     .body(body)
                     .primary_action(widget::button::suggested(fl!("restart")).on_press(Message::Restart))
+                    .secondary_action(widget::button::standard(fl!("close")).on_press(Message::Quit))
                     .into(),
             );
         }
         if let Some(error) = &self.error {
-            return Some(
-                widget::dialog()
-                    .title(fl!("error-title"))
-                    .body(error.as_str())
-                    .primary_action(widget::button::standard(fl!("ok")).on_press(Message::DismissError))
-                    .into(),
-            );
+            return Some(widget::alert(fl!("error-title"), Message::DismissError).body(error.as_str()).into());
         }
         let machine = self.confirm_delete.as_ref()?;
         Some(
@@ -1078,7 +1076,7 @@ impl App {
                 .into(),
             widget::space::horizontal().into(),
             widget::button::standard(fl!("cancel"))
-                .on_press(Message::WindowClose(id))
+                .on_press(Message::Window(id, WindowAction::Close))
                 .into(),
             widget::button::suggested(fl!("create"))
                 .on_press_maybe((!form.busy && form.request().is_some()).then_some(Message::FormSubmit))
@@ -1095,13 +1093,8 @@ impl App {
         .spacing(spacing.space_s)
         .padding(spacing.space_m)
         .height(Length::Fill);
-        let preset = if form.expert { CREATE_EXPERT_WINDOW } else { CREATE_WINDOW };
-        preset.view(
-            &self.core,
-            id,
-            Chrome::dialog(fl!("create-title"), Message::WindowClose(id), Message::WindowDrag(id)),
-            body,
-        )
+        let window = if form.expert { CREATE_EXPERT_WINDOW } else { CREATE_WINDOW };
+        window.view(&self.core, id, fl!("create-title"), move |action| Message::Window(id, action), body)
     }
 
     /// The "Import from VirtualBox" dialog: the name, the group and whether the disks are
@@ -1149,7 +1142,7 @@ impl App {
         }
         let buttons = widget::row::with_children(vec![
             widget::space::horizontal().into(),
-            widget::button::standard(fl!("cancel")).on_press(Message::WindowClose(id)).into(),
+            widget::button::standard(fl!("cancel")).on_press(Message::Window(id, WindowAction::Close)).into(),
             widget::button::suggested(fl!("import-confirm"))
                 .on_press_maybe((free && form.options().is_some()).then_some(Message::ImportSubmit))
                 .into(),
@@ -1181,12 +1174,7 @@ impl App {
         .spacing(spacing.space_s)
         .padding(spacing.space_m)
         .height(Length::Fill);
-        IMPORT_WINDOW.view(
-            &self.core,
-            id,
-            Chrome::dialog(fl!("import-title"), Message::WindowClose(id), Message::WindowDrag(id)),
-            body,
-        )
+        IMPORT_WINDOW.view(&self.core, id, fl!("import-title"), move |action| Message::Window(id, action), body)
     }
 
     pub(crate) fn view_console_window<'a>(
@@ -1197,13 +1185,8 @@ impl App {
         CONSOLE_WINDOW.view(
             &self.core,
             id,
-            Chrome::normal(
-                console.name.as_str(),
-                Message::WindowClose(id),
-                Message::WindowDrag(id),
-                Message::WindowMinimize(id),
-                Message::WindowMaximize(id),
-            ),
+            console.name.as_str(),
+            move |action| Message::Window(id, action),
             widget::column::with_children(vec![
                 self.screen_menu_bar(id, console),
                 frame(console, Target::Window(id)),

@@ -12,7 +12,6 @@ mod fields;
 mod fit;
 mod monitor;
 mod names;
-mod ratio;
 mod view;
 
 // The interface text and the settings form are the frontends' shared ones.
@@ -26,10 +25,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cosmic::ApplicationExt;
-use cosmic::app::{Core, Settings, Task, WindowPreset};
+use cosmic::app::{Core, Settings, Task, WindowAction, WindowType};
 use cosmic::iced::futures::{SinkExt, StreamExt, stream};
 use cosmic::iced::keyboard::{self, key};
-use cosmic::iced::{Limits, Point, Size, Subscription, event, mouse, window};
+use cosmic::iced::{Point, Size, Subscription, event, mouse, window};
 use cosmic::prelude::*;
 use cosmic::widget;
 use cosmic::dialog::file_chooser::FileFilter;
@@ -58,15 +57,16 @@ const APP_BINARY: &str = "wmde-qvirt";
 /// The New dialog in the basic mode and in the expert mode, which has nine fields more.
 const CREATE_SIZE: Size = Size::new(520.0, 500.0);
 const CREATE_EXPERT_SIZE: Size = Size::new(560.0, 760.0);
-const CREATE_WINDOW: WindowPreset = WindowPreset::dialog(CREATE_SIZE);
-const IMPORT_SIZE: Size = Size::new(620.0, 680.0);
-const IMPORT_WINDOW: WindowPreset = WindowPreset::dialog(IMPORT_SIZE);
-const CREATE_EXPERT_WINDOW: WindowPreset = WindowPreset::dialog(CREATE_EXPERT_SIZE);
+const CREATE_WINDOW: WindowType = WindowType::fixed(CREATE_SIZE).without_minimize();
+const CREATE_EXPERT_WINDOW: WindowType = WindowType::fixed(CREATE_EXPERT_SIZE).without_minimize();
+const IMPORT_WINDOW: WindowType = WindowType::fixed(Size::new(620.0, 680.0)).without_minimize();
 /// How many load ticks pass between two questions to the guest agent: its addresses change
 /// seldom, and a guest without an agent costs the daemon a second's wait each time.
 const GUEST_TICKS: u32 = 5;
-const CONSOLE_WINDOW: WindowPreset =
-    WindowPreset::utility(Size::new(1024.0, 800.0), Size::new(320.0, 240.0));
+/// The main window.
+const MAIN_WINDOW: WindowType = WindowType::normal(Size::new(1280.0, 800.0), Size::new(900.0, 560.0));
+/// A machine's screen in a window of its own.
+const CONSOLE_WINDOW: WindowType = WindowType::normal(Size::new(1024.0, 800.0), Size::new(320.0, 240.0));
 
 /// How often a screen takes a new frame: at most about 30 times a second.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
@@ -121,6 +121,8 @@ pub enum Message {
     DaemonBuild(Result<String, String>),
     /// Restarts this window, and the daemon first when it is the one behind.
     Restart,
+    /// Ends the program.
+    Quit,
     /// Time for open screens to ask what their machines' drives did.
     ActivityTick,
     Activity(String, Result<Vec<DriveActivity>, String>),
@@ -255,10 +257,8 @@ pub enum Message {
     PointerOutside(window::Id),
     Scroll(window::Id, mouse::ScrollDelta),
 
-    WindowClose(window::Id),
-    WindowDrag(window::Id),
-    WindowMinimize(window::Id),
-    WindowMaximize(window::Id),
+    /// The title bar of a window of the program's own, or its Cancel.
+    Window(window::Id, WindowAction),
     WindowClosed(window::Id),
 }
 
@@ -853,8 +853,8 @@ impl App {
             .selected_machine()
             .map(|machine| machine.group.clone())
             .unwrap_or_default();
-        let preset = if self.expert_mode { CREATE_EXPERT_WINDOW } else { CREATE_WINDOW };
-        let (id, open) = window::open(preset.settings(APP_ID));
+        let dialog = if self.expert_mode { CREATE_EXPERT_WINDOW } else { CREATE_WINDOW };
+        let (id, open) = window::open(dialog.settings(APP_ID));
         self.form = Some(Form::new(id, group, self.expert_mode));
         // The title the compositor shows is read once, when the window opens.
         let _ = self.set_window_title(fl!("create-title"), id);
@@ -960,6 +960,8 @@ impl App {
                 self.outdated = None;
                 self.error = Some(fl!("restart-failed", error = error.to_string()));
             }
+            // Every window of the program; the machines run on in the daemon.
+            Message::Quit => return cosmic::iced::exit(),
             Message::Connected(Err(error)) | Message::Done(Err(error)) => {
                 self.busy = false;
                 self.show_error(error);
@@ -1681,10 +1683,7 @@ impl App {
                 }
             }
 
-            Message::WindowClose(id) => return window::close(id),
-            Message::WindowDrag(id) => return self.core.drag(Some(id)),
-            Message::WindowMinimize(id) => return self.core.minimize(Some(id)),
-            Message::WindowMaximize(id) => return self.core.toggle_maximize(Some(id)),
+            Message::Window(id, action) => return self.core.window_action(id, action),
             Message::WindowClosed(id) => {
                 if self.form.as_ref().is_some_and(|form| form.window == id) {
                     self.form = None;
@@ -1729,8 +1728,7 @@ impl cosmic::Application for App {
         &mut self.core
     }
 
-    fn init(mut core: Core, (): Self::Flags) -> (Self, Task<Self::Message>) {
-        core.window.title_bar = cosmic::app::TitleBar::Normal;
+    fn init(core: Core, (): Self::Flags) -> (Self, Task<Self::Message>) {
         let mut app = App {
             core,
             machines: Vec::new(),
@@ -1791,12 +1789,15 @@ impl cosmic::Application for App {
         self.view_dialog()
     }
 
-    /// Escape, and closing a dialog's window, answer the dialog as its Cancel does. In a
-    /// console window Escape is the guest's key, and the dialog of an outdated build has no
-    /// answer but restarting.
+    /// Escape, and closing a dialog's window, answer the dialog as its Cancel does, the error as
+    /// its OK and the notice of an update as its Close, which ends the program. In a console
+    /// window Escape is the guest's key.
     fn on_escape(&mut self) -> Task<Self::Message> {
-        if self.console_focused() || self.outdated.is_some() {
+        if self.console_focused() {
             return Task::none();
+        }
+        if self.outdated.is_some() {
+            return self.handle(Message::Quit);
         }
         if self.error.is_some() {
             return self.handle(Message::DismissError);
@@ -1978,8 +1979,5 @@ fn main() -> cosmic::iced::Result {
         .init();
     qvirt_ui::localize::localize();
 
-    let settings = Settings::default()
-        .size(Size::new(1280.0, 800.0))
-        .size_limits(Limits::NONE.min_width(900.0).min_height(560.0));
-    cosmic::app::run::<App>(settings, ())
+    cosmic::app::run::<App>(Settings::default().window_type(MAIN_WINDOW), ())
 }
