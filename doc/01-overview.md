@@ -978,10 +978,10 @@ A shared folder (`folder_sections`, by folder number) is one or two panels. `gro
 `choose_folder`, `Message::SettingsChooseFolder`); `field-folder-name` "Назва в гості" - the tag;
 the switch `field-read-only`; `field-folder-state` "Стан" - `text::folder_state` as a caption, in
 `warning_text_color` for `missing` and `lost`, `folder-new` for a folder or a directory not applied
-yet; the caption `text::folder_access`: root and the user with uid 1000 write to the folder, for a
-read-only one read it, the others only read what is open to everyone. `group-folder-guest`
-"Підключення в гості Linux": `folder-command` and `folder-fstab`, each the text in monospace and the
-`line_tool` `edit-copy-symbolic` that copies it (`Message::Copy`). A guest of a Windows template
+yet. `group-folder-guest` "Підключення в гості Linux": `folder-command` and `folder-fstab`, each the
+text in monospace and the `line_tool` `edit-copy-symbolic` that copies it (`Message::Copy`), and the
+caption `text::folder_access`: root and the user with uid 1000 write to the folder, for a read-only
+one read it, the others only read what is open to everyone. A guest of a Windows template
 (`text::folder_commands`) and a name that is not a tag have no second panel.
 The fields are `FolderFields`, one set per folder in `SettingsForm::folders`, an edit is a
 `FolderEdit` with the folder number (`Message::SettingsFolder`, `SettingsForm::edit_folder`):

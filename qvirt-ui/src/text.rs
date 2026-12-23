@@ -175,7 +175,8 @@ pub fn folder_state(state: Option<FolderState>) -> String {
     }
 }
 
-/// Who in the guest writes the folder, or reads a read-only one.
+/// Who in a guest with [`folder_commands`] writes the folder, or reads a read-only one: the users
+/// are a Linux guest's.
 #[must_use]
 pub fn folder_access(read_only: bool) -> String {
     if read_only { fl!("folder-readers") } else { fl!("folder-writers") }
