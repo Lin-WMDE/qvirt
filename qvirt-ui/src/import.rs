@@ -69,6 +69,7 @@ impl ImportForm {
             sources: Some(self.plan.sources.clone()),
             forward_addr: None,
             bridges: None,
+            folders: None,
         })
     }
 
@@ -143,7 +144,7 @@ impl ImportForm {
     }
 
     /// What comes along, a name and its value a line: the system, the numbers, the hardware, each
-    /// disk with what its copy takes, each CD drive and each card.
+    /// disk with what its copy takes, each CD drive, each card and each shared folder.
     #[must_use]
     pub fn lines(&self) -> Vec<(String, String)> {
         let plan = &self.plan;
@@ -177,6 +178,7 @@ impl ImportForm {
             let mac = fl!("field-mac");
             lines.extend(text::network_lines(card, label, false).into_iter().filter(|(name, value)| *name != mac || !value.is_empty()));
         }
+        lines.extend(text::folder_lines(&plan.folders).into_iter().map(|line| (line.label, line.value)));
         lines
     }
 
@@ -225,6 +227,8 @@ pub fn note(note: &ImportNote) -> String {
         vbox::NOTE_CD_EMPTY => fl!("import-note-cd-empty", image = Path::new(&detail).file_name().map_or(detail.clone(), |name| name.to_string_lossy().into_owned())),
         vbox::NOTE_FLOPPY => fl!("import-note-floppy"),
         vbox::NOTE_SHARED_FOLDERS => fl!("import-note-shared-folders", count = detail),
+        vbox::NOTE_FOLDER_MISSING => fl!("import-note-folder-missing", path = detail),
+        vbox::NOTE_FOLDERS_MOUNT => fl!("import-note-folders-mount"),
         vbox::NOTE_3D => fl!("import-note-3d"),
         vbox::NOTE_TOO_MANY => fl!("import-note-too-many", what = detail),
         vbox::NOTE_NESTED_GROUP => fl!("import-note-nested-group", group = detail),
@@ -284,6 +288,9 @@ mod tests {
         let lines = form.lines();
         assert_eq!(lines.len(), 6, "{lines:?}");
         assert!(lines[4].1.contains("Win 10.vdi") && lines[4].1.contains("VDI"), "{lines:?}");
+        // What the guest would write to is among them.
+        form.plan.folders = vec![qvirt_lib::folder::FolderInfo { path: "/home/u/Docs".into(), tag: "docs".into(), read_only: false, state: "ready".into() }];
+        assert_eq!(form.lines()[6].1, "docs, /home/u/Docs");
         form.link = true;
         assert_ne!(form.lines()[4].1, lines[4].1);
         // The copy's progress is this dialog's alone, and only while it imports.

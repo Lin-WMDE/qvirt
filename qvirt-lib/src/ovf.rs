@@ -229,9 +229,13 @@ pub fn plan(xml: &str, locate: impl Fn(&str) -> Option<(PathBuf, Option<Member>)
                 hard_disks.insert(vbox::uuid_key(uuid), medium(*disk)?);
             }
         }
-        return vbox::machine_plan(machine, &hard_disks, &HashMap::new(), Path::new("/"), |uuid| {
+        let mut plan = vbox::machine_plan(machine, &hard_disks, &HashMap::new(), Path::new("/"), |uuid| {
             format!("disk {uuid} of the VirtualBox machine is not among the appliance's disks")
-        });
+        })?;
+        // Their paths are of the computer the machine was exported on: here they would give the
+        // guest whatever has the same path.
+        vbox::leave_folders(&mut plan);
+        return Ok(plan);
     }
 
     let mut notes = Vec::new();
@@ -372,6 +376,7 @@ pub fn plan(xml: &str, locate: impl Fn(&str) -> Option<(PathBuf, Option<Member>)
         disks,
         cds,
         networks,
+        folders: Vec::new(),
         notes,
     }))
 }
@@ -498,6 +503,12 @@ mod tests {
         assert_eq!((plan.networks[0].mode, plan.networks[0].bridge.as_str(), plan.networks[0].mac.as_str()), (Mode::Bridge, "enp3s0", "08:00:27:1a:2b:3c"));
         assert_eq!(plan.cds, [None]);
         assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+        // A shared folder is another computer's: a directory of the same path here is not given.
+        let shared = r#"<SharedFolders><SharedFolder name="root" hostPath="/" writable="true"/></SharedFolders><StorageControllers>"#;
+        let with_folder = super::plan(&VIRTUALBOX.replacen("<StorageControllers>", shared, 1), in_archive).unwrap();
+        assert_eq!(with_folder.folders, []);
+        assert_eq!((with_folder.notes[0].code.as_str(), with_folder.notes[0].detail.as_str()), (crate::vbox::NOTE_SHARED_FOLDERS, "1"));
+        assert_eq!(with_folder.sources(), [Path::new("/vms/a.ova")]);
 
         let lost = VIRTUALBOX.replace("vbox:uuid=\"5b3c1e2a-0000-4000-8000-000000000001\"", "vbox:uuid=\"{other}\"");
         assert!(super::plan(&lost, in_archive).unwrap_err().contains("not among the appliance's disks"));

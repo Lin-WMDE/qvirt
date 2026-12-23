@@ -1104,7 +1104,10 @@ impl Manager {
     #[allow(clippy::too_many_lines)] // one sequence: the plan, the checks, the disks, the machine
     async fn import_machine(&self, path: String, options: ImportOptions) -> fdo::Result<String> {
         let creating = self.shared.creating.lock().await;
-        let import = read_import(Path::new(&path), options.bridges != Some(false))?;
+        let mut import = read_import(Path::new(&path), options.bridges != Some(false))?;
+        if options.folders == Some(false) {
+            vbox::leave_folders(&mut import.plan);
+        }
         if import.appliance && options.link == Some(true) {
             return Err(failed("an appliance's disks are copied: it is not imported with link"));
         }
@@ -1113,7 +1116,7 @@ impl Manager {
             let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
             let allowed: Vec<PathBuf> = allowed.iter().map(|path| canonical(Path::new(path))).collect();
             if let Some(other) = plan.sources().iter().find(|source| !allowed.contains(&canonical(source))) {
-                return Err(failed(format!("the import would read {}, which is not among the sources given", other.display())));
+                return Err(failed(format!("the import would take {}, which is not among the sources given", other.display())));
             }
         }
         for disk in &plan.disks {
@@ -1157,6 +1160,10 @@ impl Manager {
         }
         if hardware.tpm {
             which("swtpm")?;
+        }
+        folder::check(&hardware, &plan.folders).map_err(failed)?;
+        if !plan.folders.is_empty() {
+            folders::virtiofsd().map_err(failed)?;
         }
         let uuid = uuid::Uuid::new_v4().to_string();
         let dir = self.shared.dirs.machine(&uuid);
@@ -1223,7 +1230,7 @@ impl Manager {
             agent: qvirt_lib::agent::AgentUse::default(),
             screen: crate::machine::ScreenUse::default(),
             networks,
-            folders: Vec::new(),
+            folders: plan.folders.clone(),
             firmware: uefi.as_ref().map(|uefi| Firmware { code: uefi.code.clone(), code_format: uefi.code_format.clone() }),
         };
         std::fs::create_dir_all(&dir).map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
