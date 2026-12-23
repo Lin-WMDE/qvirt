@@ -218,7 +218,7 @@ Hardware and machine type on update:
 | between `uefi` and `uefi-secure-boot` | `efivars.qcow2` stays, the firmware code changes |
 | TPM on | `swtpm` must be in `PATH`; no directory `tpm/` - `create_tpm_state` |
 | TPM off | `tpm/` stays: the keys in it belong to the machine |
-| `folders` | `folder::check`; a directory the machine did not share before must be there; with at least one folder virtiofsd must be installed |
+| `folders` | `folder::check`; a directory the machine did not share before must open; with at least one folder virtiofsd must be installed |
 
 `plan_disks` parses `disks` one by one and touches nothing on disk:
 
@@ -828,7 +828,7 @@ for its QMP) is taken over by `Start`. `UpdateMachine` of a machine without QMP,
 | `SetGroup` (`Manager::set_group`) | the lock `Shared::creating`, as in `UpdateMachine`: a later write does not overwrite an earlier one; `Manager::load`, the name through `group::normalize`. The same group - a reply without a write and without a signal; otherwise `Dirs::save`, the `info` line `machine <name> moved to group '<group>'`, `MachinesChanged`. The state of the machine is not checked |
 | `MachineDetails` (`Manager::machine_details`) | fields from `machine.toml`; the volume and the used space of the first disk are `virtual-size` and `actual-size` from `qemu-img info -U -f <format> --output=json <image>` (`disk_sizes`). `-U` reads a disk held by a running QEMU; `-f` is the format from `machine.toml`: a raw disk is written by the guest, and a header it wrote there is not read as an image header. No `qemu-img`, it ended with an error or gave non-JSON - both numbers are 0, no refusal; for a machine without disks also 0. `iso` is the image of the first drive |
 | `MachineStorage` (`Manager::machine_storage`) | `Manager::load`; one `DiskInfo::of` per disk with `disk_sizes` of its image and one `CdInfo::of` per drive |
-| `MachineFolders` (`Manager::machine_folders`) | `Manager::load`; one `FolderInfo::of` per folder: with QEMU `lost` by `Live::lost_folders`, else `shared`; without it `ready` or `missing` by whether the directory is there now |
+| `MachineFolders` (`Manager::machine_folders`) | `Manager::load`; one `FolderInfo::of` per folder: with QEMU `lost` by `Live::lost_folders`, else `shared`; without it `ready` or `missing` by `folders::there`, which `Start` asks too |
 | `Log` (`Manager::log`) | `journalctl --user --unit qvirt-<uuid>.service --lines <N> --output short-iso --no-pager --quiet`, `journalctl` from `PATH`; stdout is cut into lines. `--quiet` removes the line `-- No entries --`: an empty journal is an empty list |
 
 ## Screen handover

@@ -671,7 +671,7 @@ needed; the path to it below is `$ISO`.
     In the window the chooser offers `import-filter`, the dialog has no toggle, the copy's size
     under the fields and no MAC line for a card that brings none, and the bar under it
     `import-checking`.
-@@FOLDERS@@38. Window and daemon of different builds. Install the new packages without restarting the daemon
+38. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened

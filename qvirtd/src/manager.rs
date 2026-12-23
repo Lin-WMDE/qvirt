@@ -838,7 +838,7 @@ impl Manager {
             let state = match &lost {
                 Some(lost) if lost.contains(&index) => FolderState::Lost,
                 Some(_) => FolderState::Shared,
-                None if tokio::fs::metadata(&folder.path).await.is_ok_and(|meta| meta.is_dir()) => FolderState::Ready,
+                None if folders::there(folder).await.is_ok() => FolderState::Ready,
                 None => FolderState::Missing,
             };
             infos.push(FolderInfo::of(folder, state));
@@ -961,8 +961,8 @@ impl Manager {
             folder::check(&hardware, &now).map_err(failed)?;
             // A folder the machine has may be away for now, on a disk that is not plugged in.
             for folder in now.iter().filter(|folder| machine.folders.iter().all(|was| was.path != folder.path)) {
-                if !tokio::fs::metadata(&folder.path).await.is_ok_and(|meta| meta.is_dir()) {
-                    return Err(failed(format!("{} is not a directory", folder.path.display())));
+                if let Err(error) = folders::there(folder).await {
+                    return Err(failed(format!("{} cannot be shared: {error}", folder.path.display())));
                 }
             }
             if !now.is_empty() {

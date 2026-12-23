@@ -36,7 +36,8 @@ pub struct Folder {
 pub enum FolderState {
     /// The machine has no QEMU, and the directory is there for the next start.
     Ready,
-    /// The machine has no QEMU, and the directory is not on the host: the machine does not start.
+    /// The machine has no QEMU, and the directory is not on the host or closed to the user: the
+    /// machine does not start.
     Missing,
     /// The guest has the folder, once it mounts it.
     Shared,

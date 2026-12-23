@@ -37,15 +37,25 @@ pub fn ids() -> Result<(u32, u32), String> {
     Ok((own.uid(), own.gid()))
 }
 
-/// Refuses folders whose directory is not on the host or cannot be read, naming the first one;
-/// virtiofsd would end at once without saying which.
+/// Whether the folder's directory is on the host and the user can read it: what a start asks for,
+/// and what a machine without QEMU says of its folders.
+///
+/// # Errors
+///
+/// It is missing, no directory, or closed to the user.
+pub async fn there(folder: &Folder) -> std::io::Result<()> {
+    tokio::fs::read_dir(&folder.path).await.map(|_| ())
+}
+
+/// Refuses folders that are not [`there`], naming the first one; virtiofsd would end at once
+/// without saying which.
 ///
 /// # Errors
 ///
 /// A directory is missing or closed to the user.
 pub async fn present(folders: &[Folder], saved: bool) -> Result<(), String> {
     for folder in folders {
-        if let Err(error) = tokio::fs::read_dir(&folder.path).await {
+        if let Err(error) = there(folder).await {
             // A saved machine keeps the hardware it was saved with, its folders included.
             let way_out = if saved { "or discard the saved state and take the folder off the machine" } else { "or take it off the machine" };
             return Err(format!(
