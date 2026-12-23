@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::group;
 use qvirt_lib::network::{Mode, NetworkInfo};
 
@@ -22,8 +23,8 @@ Options:
   --manage         also create, change and delete machines and change the images in their CD
                    drives
   --allow-dir DIR  with --manage: a directory whose files a machine may get - ISO and system
-                   images, a VirtualBox machine or an appliance to import; none without it.
-                   May be given more than once
+                   images, a VirtualBox machine or an appliance to import, folders shared
+                   for reading; none without it. May be given more than once
   --group GROUP    see and touch only the machines of this group, create machines in it, and
                    join only the internal networks its machines are on; \"\" holds the
                    assistant to the machines of no group
@@ -135,15 +136,21 @@ impl Policy {
     /// is not there is refused in the same words as one outside: the answer does not tell which
     /// files of the host exist.
     pub fn host_file(&self, path: &str) -> Result<PathBuf, String> {
+        self.of_the_host(path, "file", Path::is_file)
+    }
+
+    /// What `path` names, checked as [`Self::host_file`] says, when it `fits`; `what` it is in
+    /// the refusal.
+    fn of_the_host(&self, path: &str, what: &str, fits: fn(&Path) -> bool) -> Result<PathBuf, String> {
         if self.allow_dirs.is_empty() {
             return Err("this server gives machines no file of the host: it was started without --allow-dir".into());
         }
         if !Path::new(path).is_absolute() {
             return Err(format!("give an absolute path, not {path}"));
         }
-        let refused = || format!("{path} is no file in the directories this server takes files from (--allow-dir)");
+        let refused = || format!("{path} is no {what} in the directories this server takes files from (--allow-dir)");
         let file = std::fs::canonicalize(path).map_err(|_| refused())?;
-        if !self.allow_dirs.iter().any(|dir| file.starts_with(dir)) || !file.is_file() {
+        if !self.allow_dirs.iter().any(|dir| file.starts_with(dir)) || !fits(&file) {
             return Err(refused());
         }
         Ok(file)
@@ -182,6 +189,54 @@ impl Policy {
             })
             .collect()
     }
+
+    /// The shared folders an assistant asks a machine to have, for the daemon, against the ones
+    /// it has. A new one is for the guest to read only and is a directory in one of the
+    /// `--allow-dir` directories, checked as [`Self::host_file`]: the assistant can give the guest
+    /// the files there anyway. The folders the user shared pass as they are, one the guest writes
+    /// in also closed for writing. `written` is what [`check_unwritten`] takes.
+    ///
+    /// # Errors
+    ///
+    /// A folder newly open for writing, or a new one this server does not give.
+    pub fn folders(&self, before: &[FolderInfo], after: Vec<FolderInfo>, written: &[PathBuf]) -> Result<Vec<FolderInfo>, String> {
+        after
+            .into_iter()
+            .enumerate()
+            .map(|(index, folder)| {
+                let number = index + 1;
+                if before.iter().any(|known| known.path == folder.path && (folder.read_only || !known.read_only)) {
+                    return Ok(folder);
+                }
+                if !folder.read_only {
+                    return Err(format!(
+                        "shared folder {number}: a guest that writes in a folder can change and delete everything there; share it with read_only true, or open it for writing in QVirt itself"
+                    ));
+                }
+                let numbered = |error| format!("shared folder {number}: {error}");
+                let path = self.of_the_host(&folder.path, "folder", Path::is_dir).map_err(numbered)?;
+                check_unwritten(&path, written).map_err(numbered)?;
+                Ok(FolderInfo { path: path.to_string_lossy().into_owned(), ..folder })
+            })
+            .collect()
+    }
+}
+
+/// Refuses a file or a folder of the host below one of `written`, the shared folders guests write
+/// in, canonical. A machine opens what it was given by its path at every start, and such a guest
+/// could have put a link there, to anything the user can read.
+///
+/// # Errors
+///
+/// `path` is below one of them.
+pub fn check_unwritten(path: &Path, written: &[PathBuf]) -> Result<(), String> {
+    if written.iter().any(|folder| path != folder && path.starts_with(folder)) {
+        return Err(format!(
+            "{} is in a shared folder a guest writes in, and the guest could put a link to another file in its place; give one outside that folder",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Checks the network cards an assistant asks a machine to have against the ones it has. A
@@ -252,9 +307,10 @@ pub fn check_internal(cards: &[NetworkInfo], group_networks: Option<&[String]>) 
 mod tests {
     use std::path::PathBuf;
 
+    use qvirt_lib::folder::FolderInfo;
     use qvirt_lib::network::{Forward, NetworkInfo};
 
-    use super::{Command, FORWARD_ADDR, Policy, check_cards, check_internal, parse};
+    use super::{Command, FORWARD_ADDR, Policy, check_cards, check_internal, check_unwritten, parse};
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -393,6 +449,53 @@ mod tests {
             )
         );
         assert!(policy.import_file(&text("E.OVF")).is_err());
+    }
+
+    #[test]
+    fn new_shared_folders_are_for_reading_and_from_the_allowed_directories() {
+        let root = Scratch::new("folders");
+        let allowed = root.0.join("share");
+        let home = root.0.join("home");
+        for dir in [allowed.join("docs"), allowed.join("open/sub"), home.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(allowed.join("a.iso"), b"image").unwrap();
+        std::os::unix::fs::symlink(&home, allowed.join("link")).unwrap();
+        std::os::unix::fs::symlink(allowed.join("docs"), root.0.join("in")).unwrap();
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        let folder = |path: PathBuf, read_only| FolderInfo { path: text(path), tag: "t".into(), read_only, ..FolderInfo::default() };
+        let policy = Policy { manage: true, allow_dirs: vec![allowed.clone()], ..Policy::default() };
+        let docs = folder(allowed.join("docs"), true);
+
+        // Inside, the directory itself, and a link from outside, which gives the one inside.
+        assert_eq!(policy.folders(&[], vec![docs.clone()], &[]), Ok(vec![docs.clone()]));
+        assert!(policy.folders(&[], vec![folder(allowed.clone(), true)], &[]).is_ok());
+        assert_eq!(policy.folders(&[], vec![folder(root.0.join("in"), true)], &[]), Ok(vec![docs.clone()]));
+        // For writing, outside, a link out, a file, a directory that is not there, no --allow-dir.
+        assert!(policy.folders(&[], vec![folder(allowed.join("docs"), false)], &[]).unwrap_err().contains("read_only true"));
+        assert!(policy.folders(&[], vec![folder(home.clone(), true)], &[]).is_err());
+        assert_eq!(
+            policy.folders(&[], vec![docs.clone(), folder(allowed.join("link"), true)], &[]).unwrap_err(),
+            format!(
+                "shared folder 2: {} is no folder in the directories this server takes files from (--allow-dir)",
+                text(allowed.join("link"))
+            )
+        );
+        assert!(policy.folders(&[], vec![folder(allowed.join("a.iso"), true)], &[]).is_err());
+        assert!(policy.folders(&[], vec![folder(allowed.join("none"), true)], &[]).is_err());
+        assert!(Policy { manage: true, ..Policy::default() }.folders(&[], vec![docs.clone()], &[]).is_err());
+
+        // What the user shared stays, wherever it is, and may be closed for writing, not opened.
+        let users = [folder(home.clone(), false), folder(root.0.join("gone"), true)];
+        assert_eq!(policy.folders(&users, users.to_vec(), &[]), Ok(users.to_vec()));
+        assert!(policy.folders(&users, vec![folder(home.clone(), true)], &[]).is_ok());
+        assert!(policy.folders(&users, vec![folder(root.0.join("gone"), false)], &[]).is_err());
+
+        // Below a folder a guest writes in, where it could put a link; that folder itself is not.
+        let written = [allowed.join("open")];
+        assert!(policy.folders(&[], vec![folder(allowed.join("open/sub"), true)], &written).unwrap_err().contains("put a link"));
+        assert!(policy.folders(&[], vec![folder(allowed.join("open"), true), docs], &written).is_ok());
+        assert!(check_unwritten(&allowed.join("open2"), &written).is_ok());
     }
 
     fn card(mode: &str, forwards: &[(&str, u16)]) -> NetworkInfo {

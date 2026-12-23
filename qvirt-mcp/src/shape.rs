@@ -4,11 +4,14 @@
 //! from 1 and network cards as `update_machine` takes them back.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use qvirt_lib::boot::{BootDevice, Places};
+use qvirt_lib::folder::{self, FolderInfo};
 use qvirt_lib::network::{Forward, Mode, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
-use qvirt_lib::vbox::{self, ImportPlan};
+use qvirt_lib::template::{self, Family};
+use qvirt_lib::vbox::{self, ImportNote, ImportPlan, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
 use qvirt_lib::{GuestInfo, MachineDetails, MachineInfo};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -137,6 +140,64 @@ impl Card {
     }
 }
 
+/// A shared folder as `machine_info` gives it and `update_machine` takes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SharedFolder {
+    /// The directory of the host, an absolute path; a new one in a directory this server takes
+    /// files from.
+    pub path: String,
+    /// The name the guest mounts it by: letters, digits, '-', '_' and '.', unique within the
+    /// machine; the directory's own if left out.
+    #[serde(default)]
+    pub tag: String,
+    /// The guest only reads it; true if left out. A new folder is read-only: one the guest
+    /// writes in is shared in QVirt itself.
+    #[serde(default = "for_reading")]
+    pub read_only: bool,
+    /// Only told, not taken: ready, missing, shared or lost.
+    #[serde(default)]
+    pub state: String,
+    /// Only told, not taken: the command that mounts it in a Linux guest.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub linux_mount: String,
+}
+
+fn for_reading() -> bool {
+    true
+}
+
+impl SharedFolder {
+    /// `windows`: the guest is a Windows, which mounts it another way.
+    fn of(info: &FolderInfo, windows: bool) -> Self {
+        Self {
+            path: info.path.clone(),
+            tag: info.tag.clone(),
+            read_only: info.read_only,
+            state: info.state.clone(),
+            linux_mount: if windows { String::new() } else { folder::mount_command(&info.tag) },
+        }
+    }
+}
+
+/// The folders for `UpdateMachine`; one without a tag gets a free one, made of its directory's
+/// name.
+pub fn folders(folders: &[SharedFolder]) -> Vec<FolderInfo> {
+    let mut taken: Vec<String> = folders.iter().map(|folder| folder.tag.clone()).filter(|tag| !tag.is_empty()).collect();
+    folders
+        .iter()
+        .map(|folder| {
+            let mut tag = folder.tag.clone();
+            if tag.is_empty() {
+                let name = Path::new(&folder.path).file_name().unwrap_or_default().to_string_lossy();
+                tag = folder::free_tag(&name, &taken);
+                taken.push(tag.clone());
+            }
+            FolderInfo { path: folder.path.clone(), tag, read_only: folder.read_only, state: String::new() }
+        })
+        .collect()
+}
+
 /// One machine in full, as `machine_info` gives it.
 #[derive(Debug, Serialize)]
 #[allow(clippy::struct_excessive_bools)] // the switches of MachineDetails, as the bus carries them
@@ -167,6 +228,7 @@ pub struct Details {
     pub disks: Vec<Disk>,
     pub cd_drives: Vec<Drive>,
     pub networks: Vec<Card>,
+    pub folders: Vec<SharedFolder>,
     /// The devices it boots from, in order: `disk1`, `cd1`, `net1`.
     pub boot_order: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,8 +270,10 @@ impl Details {
         details: MachineDetails,
         storage: &Storage,
         cards: &[NetworkInfo],
+        folders: &[FolderInfo],
         guest: Option<GuestInfo>,
     ) -> Self {
+        let windows = template::find(&info.os).is_some_and(|template| template.family == Family::Windows);
         Self {
             name: info.name,
             uuid: info.uuid,
@@ -245,6 +309,7 @@ impl Details {
                 .collect(),
             cd_drives: storage.cds.iter().map(|cd| Drive { iso: cd.iso.clone(), drivers: cd.drivers }).collect(),
             networks: cards.iter().map(Card::of).collect(),
+            folders: folders.iter().map(|folder| SharedFolder::of(folder, windows)).collect(),
             boot_order: places(&storage.disks, &storage.cds, cards).order().into_iter().map(BootDevice::name).collect(),
             guest: guest.map(|guest| Guest {
                 note: FROM_THE_GUEST,
@@ -258,7 +323,7 @@ impl Details {
 
 /// What importing a VirtualBox machine makes, as `import_machine` tells it before it imports:
 /// the parts named as `machine_info` names them, the forwards on the address this server gives
-/// them, a bridged card on NAT, and the notes in words.
+/// them, a bridged card on NAT, no shared folders, and the notes in words.
 #[derive(Debug, Serialize)]
 pub struct Import {
     pub name: String,
@@ -340,12 +405,21 @@ impl Import {
             notes: plan
                 .notes
                 .iter()
+                // How the guest mounts folders that stay behind.
+                .filter(|note| note.code != NOTE_FOLDERS_MOUNT)
                 .map(vbox::note_text)
+                .chain(left_folders(&plan.folders))
                 .chain(local_forwards(&plan.networks))
                 .chain(off_bridges(&plan.networks))
                 .collect(),
         }
     }
+}
+
+/// The line on `folders`, which the import leaves behind.
+fn left_folders(folders: &[FolderInfo]) -> Option<String> {
+    let note = ImportNote { code: NOTE_SHARED_FOLDERS.into(), detail: folders.len().to_string() };
+    (!folders.is_empty()).then(|| vbox::note_text(&note))
 }
 
 /// A line for each forward of `cards` that the import moves onto [`FORWARD_ADDR`].
@@ -442,9 +516,10 @@ pub fn clip(bytes: &[u8], max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use qvirt_lib::boot::{BootDevice, Places};
+    use qvirt_lib::folder::{Folder, FolderInfo, FolderState};
     use qvirt_lib::network::{Forward, NetworkInfo};
 
-    use super::{Card, Import, boot_order, clip, png_size};
+    use super::{Card, Import, SharedFolder, boot_order, clip, folders, png_size};
 
     #[test]
     fn a_card_goes_back_as_it_came() {
@@ -485,6 +560,33 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_folder_goes_back_as_it_came() {
+        let docs = Folder { path: "/home/u/Docs".into(), tag: "papers".into(), read_only: false };
+        let told = SharedFolder::of(&FolderInfo::of(&docs, FolderState::Shared), false);
+        assert_eq!((told.state.as_str(), told.linux_mount.as_str()), ("shared", "sudo mkdir -p /mnt/papers && sudo mount -t virtiofs papers /mnt/papers"));
+        // What machine_info told is taken as it is, the state and the command not read.
+        let back: SharedFolder = serde_json::from_str(&serde_json::to_string(&told).unwrap()).unwrap();
+        assert_eq!(folders(&[back])[0].to_folder(), docs);
+        let windows = SharedFolder::of(&FolderInfo::of(&docs, FolderState::Ready), true);
+        assert!(!serde_json::to_string(&windows).unwrap().contains("mount"));
+    }
+
+    #[test]
+    fn a_shared_folder_without_a_word_is_for_reading_and_named_after_its_directory() {
+        let folder = |json: &str| serde_json::from_str::<SharedFolder>(json);
+        let asked = [
+            folder(r#"{"path": "/srv/My Docs"}"#).unwrap(),
+            folder(r#"{"path": "/home/u/My Docs"}"#).unwrap(),
+            folder(r#"{"path": "/x", "tag": "My-Docs-2"}"#).unwrap(),
+        ];
+        let sent = folders(&asked);
+        assert!(sent.iter().all(|folder| folder.read_only));
+        let tags: Vec<&str> = sent.iter().map(|folder| folder.tag.as_str()).collect();
+        assert_eq!(tags, ["My-Docs", "My-Docs-3", "My-Docs-2"]);
+        assert!(folder(r#"{"path": "/x", "writable": true}"#).is_err());
+    }
+
+    #[test]
     fn boot_orders_name_devices() {
         assert_eq!(
             boot_order(&["net1".into(), "disk1".into()]),
@@ -517,6 +619,20 @@ mod tests {
         assert_eq!(clip(b"0123456789abc", 10), "0123456789\n[3 more bytes not shown]");
         // A character split by the cut goes as a whole.
         assert_eq!(clip("aé".as_bytes(), 2), "a\n[1 more bytes not shown]");
+    }
+
+    #[test]
+    fn an_import_shares_no_folder() {
+        use qvirt_lib::vbox::{ImportNote, ImportPlan, NOTE_FLOPPY, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS, note_text};
+
+        let note = |code: &str, detail: &str| ImportNote { code: code.into(), detail: detail.into() };
+        let plan = ImportPlan {
+            folders: vec![FolderInfo { path: "/home/u".into(), tag: "home".into(), ..FolderInfo::default() }; 2],
+            notes: vec![note(NOTE_FOLDERS_MOUNT, ""), note(NOTE_FLOPPY, "")],
+            ..ImportPlan::default()
+        };
+        assert_eq!(Import::of(&plan).notes, [note_text(&note(NOTE_FLOPPY, "")), note_text(&note(NOTE_SHARED_FOLDERS, "2"))]);
+        assert_eq!(Import::of(&ImportPlan::default()).notes, Vec::<String>::new());
     }
 
     #[test]

@@ -15,9 +15,9 @@ windows are. Crate and directory `qvirt-mcp/`, binary `qvirt-mcp`, package `qvir
 | Module | What is in it |
 |---|---|
 | `qvirt-mcp/src/main.rs` | options, the log to stderr, the session bus, one MCP session on `rmcp::transport::stdio` |
-| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `import_file`, `host_files`), `normalize`, `check_cards`, `check_internal`, `FORWARD_ADDR` |
+| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `import_file`, `host_files`, `folders`), `normalize`, `check_unwritten`, `check_cards`, `check_internal`, `FORWARD_ADDR` |
 | `qvirt-mcp/src/server.rs` | `Server`, the routers `always_tools`, `guest_tools`, `manage_tools`, `tools`, the parameters of each tool, `get_info` with the instructions |
-| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `Details`, `Import`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
+| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `SharedFolder` and `folders`, `Details`, `Import`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
 
 The SDK is `rmcp` with `default-features = false` and the features `server`, `macros` and
 `transport-io`: no HTTP, no TLS. `cargo tree -p qvirt-mcp -e normal` lists none of `ring`,
@@ -31,7 +31,7 @@ major version `rmcp` takes; screenshots and files that are not text go out in ba
 | none | the tools of the first level only |
 | `--guest` | adds the tools that work inside the guests |
 | `--manage` | adds the tools that create, change and delete machines |
-| `--allow-dir DIR` | with `--manage` only: a directory whose files a machine may get - ISO images, system images, a VirtualBox machine or an appliance to import with its disks; may be given more than once. Without it no tool takes a file of the host |
+| `--allow-dir DIR` | with `--manage` only: a directory whose files a machine may get - ISO images, system images, a VirtualBox machine or an appliance to import with its disks, folders shared for reading; may be given more than once. Without it no tool takes a file of the host |
 | `--group GROUP` | the assistant sees and touches only the machines of this group and creates machines in it; `""` is the machines of no group |
 | `-h`, `--help` | the help, `USAGE` |
 | `-V`, `--version` | `qvirt-mcp <version>` |
@@ -54,7 +54,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | Tool | Level | Daemon calls | `readOnlyHint` / `destructiveHint` |
 |---|---|---|---|
 | `list_machines` | always | `ListMachines`, the machines `Policy::sees` | true / - |
-| `machine_info` | always | `MachineDetails`, `MachineStorage`, `MachineNetworks`; for a machine with QEMU `GuestInfo` | true / - |
+| `machine_info` | always | `MachineDetails`, `MachineStorage`, `MachineNetworks`, `MachineFolders`; for a machine with QEMU `GuestInfo` | true / - |
 | `machine_log` | always | `Log`, `lines` 100 when left out | true / - |
 | `start` | always | `Start` | false / false |
 | `pause`, `resume`, `save_state` | always | `Pause`, `Resume`, `SaveState` | false / false |
@@ -68,7 +68,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `guest_write_file` | `--guest` | `GuestWriteFile` | false / true |
 | `create_machine` | `--manage` | `CreateMachine` | false / false |
 | `import_machine` | `--manage` | `InspectImport`, with `--group` `MachineNetworks` of each machine of the group, then, unless `dry_run`, `ImportMachine` | false / false |
-| `update_machine` | `--manage` | `MachineNetworks`, with `--group` and `networks` of each machine of the group, for `boot_order` `MachineStorage`, then `UpdateMachine` | false / true |
+| `update_machine` | `--manage` | `MachineNetworks`, with `--group` and `networks` of each machine of the group, for `boot_order` `MachineStorage`, for `folders` `MachineFolders` of it and of every machine of the host, then `UpdateMachine` | false / true |
 | `insert_iso`, `eject_iso` | `--manage` | `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
 | `discard_state`, `delete_machine` | `--manage` | `DiscardState`, `DeleteMachine` | false / true |
 
@@ -90,7 +90,10 @@ the name first, then the uuid, among the machines the assistant sees.
 - `machine_info` gives `Details`: the hardware of `MachineDetails` with `arch` and the guest
   agent's switches `sync_time` and `agent_shutdown`, `disks`, `cd_drives` and
   `networks` in the order of the daemon (numbered from 1 in the tools), `boot_order` - the names
-  `disk1`, `cd1`, `net1` of `Places::order` - and, for a machine with QEMU, `guest`.
+  `disk1`, `cd1`, `net1` of `Places::order` - and, for a machine with QEMU, `guest`. `folders` has
+  each shared folder's `path`, `tag`, `read_only`, `state` (`FolderState::as_str`) and, unless the
+  template is of Windows, `linux_mount` - `folder::mount_command`. The tool's description says
+  what each state means: nothing tells an assistant of `FoldersChanged`.
 - `guest_exec` asks `GuestExecStatus` after 50 ms, doubling the pause up to 1 s, until
   `timeout_seconds` (30 when left out, held to 1-600). An ended program gives `exit_code`, or
   `signal` when a signal ended it, and `stdout` and `stderr`, each cut at `MAX_OUTPUT` (64 KiB) with
@@ -101,8 +104,8 @@ the name first, then the uuid, among the machines the assistant sees.
 - `guest_write_file` takes `content` as text, or as base64 with `encoding` `base64`, and `append`.
 - `import_machine` with `dry_run` gives `Import`: the machine `InspectImport` plans, with the
   `name` and `group` given, the forwards on `127.0.0.1`, a bridged card on NAT and the notes in
-  words (`vbox::note_text`, then a line for each forward that moves to `127.0.0.1` and one for
-  each card taken off a bridge). Without `dry_run`
+  words (`vbox::note_text`, then a line on the shared folders left behind, one for each forward
+  that moves to `127.0.0.1` and one for each card taken off a bridge). Without `dry_run`
   it gives a line with the name and uuid of the new machine, whether its disks are copies or
   VirtualBox's own (`link`), and the same notes.
 
@@ -120,6 +123,21 @@ What comes from inside a guest - output, file contents, what its agent reports -
   (`Path::starts_with`: `/a/bc` is not in `/a/b`). The daemon gets the canonical path. A file that is
   not there is refused in the same words as one outside: the answer does not tell which files of the
   host exist. Without `--allow-dir` every path is refused.
+- **New shared folders for reading only, from `--allow-dir`** (`Policy::folders`). A new folder must
+  be a directory inside one of the `--allow-dir` directories, or one of them, checked as a file is,
+  and `read_only`, which is what a folder without the key is: the guest gets nothing the assistant
+  could not give it as an image. One open for writing is refused: the guest could change and delete
+  everything in it, and the assistant's `--allow-dir` is leave to read. A folder the machine has
+  passes as it is, wherever it is and whether the guest writes in it or not; it may be made
+  read-only, not opened for writing. `import_machine` sends `ImportOptions::folders` false:
+  VirtualBox's shared folders stay behind, with a note, and their directories, which the plan has
+  among its `sources`, are not asked of `--allow-dir`.
+- **No shared folder below one a guest writes in** (`check_unwritten`, `Server::written_folders`).
+  virtiofsd opens the directory by its path at every start, and a guest that writes in the folder
+  above could have put a link there, to the user's home as well: the check of `--allow-dir` would
+  hold only until the next start. The folders of every machine of the host count, those outside
+  the `--group` too; the refusal does not name the machine. The folder the guest writes in is
+  itself no such place: the guest cannot replace it.
 - **Forwards on `127.0.0.1` only** (`check_cards`, `FORWARD_ADDR`). A forward without `host_addr`
   gets `127.0.0.1`. A forward on another address passes only when the machine has the same forward -
   protocol, address and both ports - on any of its cards: the assistant keeps what the user set up.
@@ -145,7 +163,9 @@ What comes from inside a guest - output, file contents, what its agent reports -
   own is made in QVirt itself. Without `--group` any name goes.
 
 `update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib`, `sync_time`,
-`agent_shutdown` as they are;
+`agent_shutdown` as they are; `folders` replaces every shared folder (`shape::folders`): one
+without `tag` gets a free one made of its directory's name (`folder::free_tag`), and `state` and
+`linux_mount`, which `machine_info` gives, are taken and not read, so its list goes back as it is;
 `networks` replaces every card (`Card::to_info`), and what `Card` lacks - the recording and the
 boot place - is that of the card in the same place before; a bridged card's `bridge` comes in
 `Card`, as `machine_info` gives it. `boot_order` is device names or
@@ -195,9 +215,10 @@ Over ssh the program runs in the remote user's session: it finds the session bus
 
 ## Tests
 
-The tests need neither the bus nor the daemon; `host_files_come_only_from_the_allowed_directories`
-and `an_ovf_s_manifest_comes_from_the_allowed_directories` make files and links in a temporary
-directory.
+The tests need neither the bus nor the daemon; `host_files_come_only_from_the_allowed_directories`,
+`an_ovf_s_manifest_comes_from_the_allowed_directories` and
+`new_shared_folders_are_for_reading_and_from_the_allowed_directories` make files and links in a
+temporary directory.
 
 | Test | Where | What it holds |
 |---|---|---|
@@ -206,14 +227,18 @@ directory.
 | `a_group_holds_the_assistant` | `qvirt-mcp/src/policy.rs` | `sees` and `group_for` without a group, with one, with `""` |
 | `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir`; `host_files` gives the canonical paths, or names the one file outside |
 | `an_ovf_s_manifest_comes_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | `import_file` takes an `.ovf` with its manifest inside, an `.ovf` without one, and an `.ova` beside a manifest that is a link out (the daemon does not read it); refused: an `.ovf`, also `.OVF`, whose manifest is a link out, named as the link |
+| `new_shared_folders_are_for_reading_and_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | a new folder inside, the `--allow-dir` directory itself, a link from outside to inside; refused: for writing, outside, a link out, with the folder's number, a file, a missing directory, no `--allow-dir`; the machine's own folders stay wherever they are and may be closed for writing, not opened; a new one below a folder a guest writes in is refused, that folder itself is not |
 | `forwards_listen_on_the_host_alone` | `qvirt-mcp/src/policy.rs` | a new forward on `127.0.0.1`; the user's forward on another address stays on any card; a new one there is refused |
 | `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
 | `a_bridge_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a bridged card the machine has stays on any place, with its cable and model changed; a new one and one on another bridge are refused |
 | `a_group_joins_only_its_own_internal_networks` | `qvirt-mcp/src/policy.rs` | without a group any network; with one, a network of the group's machines; a NAT card's leftover name joins nothing; another network refused, naming the card; a group on no network joins none |
 | `a_card_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | `Card::of` and `to_info` give the card back, the recording and the boot place from the card before; a new card has neither; a bridged card's bridge is its own |
 | `a_forward_without_an_address_listens_on_the_host_alone` | `qvirt-mcp/src/shape.rs` | the defaults `tcp`, `127.0.0.1` and a plugged cable; an unknown key is refused |
+| `a_shared_folder_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | what `machine_info` gives of a folder is taken back as the same folder; no `linux_mount` for a Windows guest |
+| `a_shared_folder_without_a_word_is_for_reading_and_named_after_its_directory` | `qvirt-mcp/src/shape.rs` | `read_only` true and a free tag when left out, one not among the tags given; an unknown key is refused |
 | `boot_orders_name_devices` | `qvirt-mcp/src/shape.rs` | names in order, `["default"]` alone is `None`, an unknown name and `default` among others are refused |
 | `the_boot_order_reads_from_the_places` | `qvirt-mcp/src/shape.rs` | `Places::order` sorts by place |
+| `an_import_shares_no_folder` | `qvirt-mcp/src/shape.rs` | the note says how many folders stay behind, the one on mounting them is left out; no folders, no note |
 | `an_import_keeps_the_machine_off_the_network` | `qvirt-mcp/src/shape.rs` | `Import::of` puts every forward on `127.0.0.1` and a bridged card on NAT with its cable, and adds a note for each, after the daemon's notes |
 | `png_headers_give_the_size` | `qvirt-mcp/src/shape.rs` | width and height from IHDR; no PNG or a short one - none |
 | `long_output_is_clipped_with_a_note` | `qvirt-mcp/src/shape.rs` | the cut, the note with the bytes left out, a character split by the cut goes whole |
@@ -279,4 +304,14 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     link to a file outside the directories is refused with and without `dry_run`, in words that
     name the link; `qvirt import` of it is refused by the daemon, which reads no manifest out of
     the appliance's directory.
-11. `power_off` and `delete_machine` take the machines of the steps away.
+11. Shared folders: `--manage --guest --allow-dir ~/qvirt-test`, a stopped machine with Linux and
+    the agent, `~/qvirt-test/docs` with a file and `~/qvirt-test/open/sub`. `update_machine` with
+    `folders` `[{"path": ".../docs"}]` shares it: `machine_info` gives the tag `docs`, `read_only`
+    true, `ready` and `linux_mount`. Refused: the same with `read_only` false, `/etc`, and a link in
+    `~/qvirt-test` to a directory outside. After `start` the state is `shared`; `guest_exec` of the
+    mount command as root shows the file, and writing there fails with "Read-only file system".
+    After `qvirt set NAME --add-folder ~/qvirt-test/open`, `update_machine` takes back the list of
+    `machine_info`, refuses `open/sub` as a folder a guest could replace, and makes `open`
+    read-only. `import_machine` of a settings file with a shared folder leaves it behind, with the
+    note, also with `dry_run`.
+12. `power_off` and `delete_machine` take the machines of the steps away.
