@@ -24,8 +24,8 @@ use crate::daemon;
 use crate::graph::{Graph, Kind};
 use crate::screen::ScreenView;
 
-/// The screen in small at the top of the right column, which is as wide at most; narrower, the
-/// screen keeps its proportions.
+/// The screen in small at the top of the right column, which is as wide at most; narrower, or
+/// lower in a low window, the screen keeps its proportions.
 const SCREEN_SIZE: (i32, i32) = (480, 270);
 /// The column of the names in the lists.
 const KEY_WIDTH: i32 = 150;
@@ -144,9 +144,11 @@ impl OverviewPage {
         let right = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         right.append(&Room::new(&screen, SCREEN_SIZE.0, SCREEN_SIZE.1));
         right.append(&load);
+        // In a window too low for both the screen gives way, down to this room under the load.
+        right.set_margin_bottom(SPACE_M);
 
-        // 24 above and at the sides, none below: the lists scroll to the window's edge. The
-        // details keep their natural width, the right column narrows first (`Columns`).
+        // 24 above and at the sides; below, the lists scroll to the window's edge. The details
+        // keep their natural width, the right column narrows first (`Columns`).
         let page = Columns::new(&left, &right, SPACE_M, SCREEN_SIZE.0);
         page.set_margin_top(SPACE_M);
         page.set_margin_start(SPACE_M);

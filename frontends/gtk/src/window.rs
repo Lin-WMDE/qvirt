@@ -55,6 +55,10 @@ const LOG_LINES: u32 = 200;
 /// The machine list's width, the WMDE window's sidebar width.
 const LIST_WIDTH: i32 = 208;
 const MACHINE_ICON_SIZE: i32 = 24;
+/// The window's size and its least, the WMDE window's. The least height, the title bar in it,
+/// fits a desktop of 1920x1080 at 200%: 540 logical pixels less the panel's 40.
+const WINDOW_SIZE: (i32, i32) = (1280, 800);
+const WINDOW_MIN: (i32, i32) = (900, 480);
 /// The steps of WMDE's spacing scale: every margin and gap the window sets is one of them. The
 /// shape of the widgets themselves is the GTK theme's.
 const SPACE_XXXS: i32 = 4;
@@ -237,11 +241,11 @@ impl App {
             .application(application)
             .title(fl!("app-title"))
             .icon_name(ICON)
-            .default_width(1280)
-            .default_height(800)
+            .default_width(WINDOW_SIZE.0)
+            .default_height(WINDOW_SIZE.1)
             .child(&content)
             .build();
-        window.set_size_request(900, 560);
+        window.set_size_request(WINDOW_MIN.0, WINDOW_MIN.1);
         // On WMDE's theme the strip and the bars of changes stand on its layer one step up, as
         // in the WMDE window, without a line; elsewhere the line parts them from the page.
         if load_layer(&window) {
