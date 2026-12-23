@@ -624,7 +624,6 @@ impl App {
             &fl!("delete-body"),
             (&fl!("delete"), message::Kind::Destructive),
             Some(&fl!("cancel")),
-            true,
             move |delete| {
                 if delete {
                     app.act_on(uuid, |manager, uuid| async move { manager.delete_machine(&uuid).await });
@@ -647,7 +646,7 @@ impl App {
             return;
         }
         let app = Rc::clone(self);
-        let text = self.message(&fl!("error-title"), &error, (&fl!("ok"), message::Kind::Standard), None, true, move |_| {
+        let text = self.message(&fl!("error-title"), &error, (&fl!("ok"), message::Kind::Standard), None, move |_| {
             app.model.borrow_mut().dialogs.error = None;
             // A screen that failed to open gets another try once the error is read.
             app.sync_screen();
@@ -655,8 +654,9 @@ impl App {
         self.model.borrow_mut().dialogs.error = Some(text);
     }
 
-    /// The window and the daemon are of different builds: restarting is the only way on, so
-    /// the dialog has no other button.
+    /// The window and the daemon are of different builds: restarting is the only way on. Close,
+    /// Escape and the message's own close end the program, its screen windows with it; the
+    /// machines run on.
     fn show_outdated(self: &Rc<Self>, side: Outdated) {
         if std::mem::replace(&mut self.model.borrow_mut().dialogs.outdated, true) {
             return;
@@ -666,10 +666,19 @@ impl App {
             Outdated::Daemon => fl!("outdated-daemon"),
         };
         let app = Rc::clone(self);
-        // Restarting is the only way on: Escape and the window's close leave the message.
-        self.message(&fl!("outdated-title"), &detail, (&fl!("restart"), message::Kind::Suggested), None, false, move |_| {
-            app.restart(side);
-        });
+        self.message(
+            &fl!("outdated-title"),
+            &detail,
+            (&fl!("restart"), message::Kind::Suggested),
+            Some(&fl!("close")),
+            move |restart| {
+                if restart {
+                    app.restart(side);
+                } else {
+                    app.window.close();
+                }
+            },
+        );
     }
 
     fn restart(self: &Rc<Self>, side: Outdated) {
