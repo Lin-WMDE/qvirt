@@ -15,7 +15,7 @@ windows are. Crate and directory `qvirt-mcp/`, binary `qvirt-mcp`, package `qvir
 | Module | What is in it |
 |---|---|
 | `qvirt-mcp/src/main.rs` | options, the log to stderr, the session bus, one MCP session on `rmcp::transport::stdio` |
-| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `import_file`, `host_files`, `folders`), `normalize`, `check_unwritten`, `check_cards`, `check_internal`, `FORWARD_ADDR` |
+| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `host_iso`, `import_file`, `import_sources`, `folders`), `normalize`, `check_unwritten`, `check_cards`, `check_internal`, `FORWARD_ADDR` |
 | `qvirt-mcp/src/server.rs` | `Server`, the routers `always_tools`, `guest_tools`, `manage_tools`, `tools`, the parameters of each tool, `get_info` with the instructions |
 | `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `SharedFolder` and `folders`, `Details`, `Import`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
 
@@ -115,10 +115,10 @@ What comes from inside a guest - output, file contents, what its agent reports -
 
 ## What the server checks
 
-- **Files of the host only from `--allow-dir`** (`Policy::host_file`: `iso` and `image` of
-  `create_machine`, `iso` of `insert_iso`, `path` of `import_machine` and the manifest beside an
-  `.ovf` through `Policy::import_file`, every file of the plan's `sources` through
-  `Policy::host_files`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
+- **Files of the host only from `--allow-dir`** (`Policy::host_file`: `image` of `create_machine`,
+  `path` of `import_machine` and the manifest beside an `.ovf` through `Policy::import_file`, every
+  file of the plan's `sources` through `Policy::import_sources`; `Policy::host_iso`: `iso` of
+  `create_machine` and `insert_iso`, the CD images among the `sources`). The path must be absolute. It is made canonical - symbolic links and `..` resolved -
   and must be a regular file inside one of the directories, compared by whole components
   (`Path::starts_with`: `/a/bc` is not in `/a/b`). The daemon gets the canonical path. A file that is
   not there is refused in the same words as one outside: the answer does not tell which files of the
@@ -132,14 +132,21 @@ What comes from inside a guest - output, file contents, what its agent reports -
   read-only, not opened for writing. `import_machine` sends `ImportOptions::folders` false:
   VirtualBox's shared folders stay behind, with a note, and their directories, which the plan has
   among its `sources`, are not asked of `--allow-dir`.
-- **Nothing from where a guest writes** (`check_unwritten`, `Server::written_folders`): no file and
-  no new shared folder below a shared folder open for writing. QEMU and virtiofsd open what a
-  machine was given by its path at every start, and a guest that writes in the folder above could
+- **Nothing a guest can replace** (`check_unwritten`, `Server::written_folders`): `image`, `path` of
+  `import_machine` with its manifest, the disks among the `sources` and a new shared folder are
+  refused when their path goes through a shared folder open for writing. QEMU and virtiofsd open
+  what a machine was given by its path at every start, and a guest that writes in the folder could
   have put a link there, to a key or to the user's home: the check of `--allow-dir` would hold only
-  until the next start. `iso` and `image`, `path` of `import_machine` and its plan's `sources`, and
-  `folders` are checked. The folders of every machine of the host count, those outside
-  the `--group` too; the refusal does not name the machine. The folder the guest writes in is
-  itself no such place: the guest cannot replace it.
+  until the next start. The rule is the daemon's, `swap::through`
+  ([02-architecture.md](02-architecture.md), "What a guest can replace"), asked of the path as it
+  was given: where a link the guest left leads does not show that the guest chose it. The folders of
+  every machine of the host count, those outside the `--group` too. The server's refusal does not
+  name the machine; the daemon's own does: `start` when a folder was opened later, and
+  `InspectImport` for a disk the settings file names.
+- **An ISO may lie in such a folder** (`Policy::host_iso`), as the daemon opens it there without
+  following links. A path that goes through a link or a `..` inside the folder is refused here
+  already. What is left lies in the folder by its canonical path too, so the daemon, which gets that
+  path, sees the folder and opens the image itself.
 - **Forwards on `127.0.0.1` only** (`check_cards`, `FORWARD_ADDR`). A forward without `host_addr`
   gets `127.0.0.1`. A forward on another address passes only when the machine has the same forward -
   protocol, address and both ports - on any of its cards: the assistant keeps what the user set up.
@@ -218,7 +225,7 @@ Over ssh the program runs in the remote user's session: it finds the session bus
 ## Tests
 
 The tests need neither the bus nor the daemon; `host_files_come_only_from_the_allowed_directories`,
-`an_ovf_s_manifest_comes_from_the_allowed_directories` and
+`a_guest_s_link_gives_no_file`, `an_ovf_s_manifest_comes_from_the_allowed_directories` and
 `new_shared_folders_are_for_reading_and_from_the_allowed_directories` make files and links in a
 temporary directory.
 
@@ -227,9 +234,10 @@ temporary directory.
 | `options_turn_on_the_levels` | `qvirt-mcp/src/policy.rs` | `--guest`, `--manage`, `--group` with the name trimmed; `--help` and `-V` |
 | `bad_options_are_refused` | `qvirt-mcp/src/policy.rs` | an unknown option, no value, `--group` twice, a control character, a missing `--allow-dir`, `--allow-dir` without `--manage` |
 | `a_group_holds_the_assistant` | `qvirt-mcp/src/policy.rs` | `sees` and `group_for` without a group, with one, with `""` |
-| `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir`; `host_files` gives the canonical paths, or names the one file outside |
+| `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir`; `import_sources` gives the canonical paths without the shared folders, or names the one file outside |
+| `a_guest_s_link_gives_no_file` | `qvirt-mcp/src/policy.rs` | `host_file` refuses a file in a folder a guest writes in, by its path, by the user's link and by the guest's link to an allowed file outside, without the machine's name; a manifest that is a link into it too. `host_iso` takes an image there and gives a path that shows the folder, and refuses a link and a `..` inside it; `import_sources` tells a CD image from a disk |
 | `an_ovf_s_manifest_comes_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | `import_file` takes an `.ovf` with its manifest inside, an `.ovf` without one, and an `.ova` beside a manifest that is a link out (the daemon does not read it); refused: an `.ovf`, also `.OVF`, whose manifest is a link out, named as the link |
-| `new_shared_folders_are_for_reading_and_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | a new folder inside, the `--allow-dir` directory itself, a link from outside to inside; refused: for writing, outside, a link out, with the folder's number, a file, a missing directory, no `--allow-dir`; the machine's own folders stay wherever they are and may be closed for writing, not opened; a new one below a folder a guest writes in is refused, that folder itself is not; so is a file below it |
+| `new_shared_folders_are_for_reading_and_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | a new folder inside, the `--allow-dir` directory itself, a link from outside to inside; refused: for writing, outside, a link out, with the folder's number, a file, a missing directory, no `--allow-dir`; the machine's own folders stay wherever they are and may be closed for writing, not opened; a new one below a folder a guest writes in is refused, a link there too, that folder itself is not |
 | `forwards_listen_on_the_host_alone` | `qvirt-mcp/src/policy.rs` | a new forward on `127.0.0.1`; the user's forward on another address stays on any card; a new one there is refused |
 | `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
 | `a_bridge_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a bridged card the machine has stays on any place, with its cable and model changed; a new one and one on another bridge are refused |
@@ -313,7 +321,10 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     `~/qvirt-test` to a directory outside. After `start` the state is `shared`; `guest_exec` of the
     mount command as root shows the file, and writing there fails with "Read-only file system".
     After `qvirt set NAME --add-folder ~/qvirt-test/open`, `update_machine` takes back the list of
-    `machine_info` and refuses `open/sub` as a folder a guest could replace, `insert_iso` refuses
-    an image in `open`, and `update_machine` makes `open` read-only. `import_machine` of a settings file with a shared folder leaves it behind, with the
-    note, also with `dry_run`.
+    `machine_info` and refuses `open/sub` as a folder a guest could replace. With the ISO copied
+    into `open` and a link `open/chosen.iso` to the one outside it, `insert_iso` puts in the copy,
+    also while the machine runs, and refuses the link; `create_machine` refuses the copy as `image`.
+    `update_machine` makes `open` read-only. `import_machine` of a settings file with a shared
+    folder leaves it behind, with the note, also with `dry_run`; one whose disk lies in a folder open
+    for writing is refused, one whose CD image does is not.
 12. `power_off` and `delete_machine` take the machines of the steps away.

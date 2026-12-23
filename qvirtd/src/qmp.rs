@@ -225,6 +225,17 @@ pub fn paused(status: &Value) -> bool {
     !status.get("running").and_then(Value::as_bool).unwrap_or(true)
 }
 
+/// The descriptor sets given to QEMU for CD drive `drive`, from the answer to `query-fdsets`:
+/// `add-fd` names the drive with each.
+pub fn fdsets(answer: &Value, drive: &str) -> Vec<u64> {
+    let of_drive = |set: &&Value| {
+        let mut fds = set.get("fds").and_then(Value::as_array).into_iter().flatten();
+        fds.any(|fd| fd.get("opaque").and_then(Value::as_str) == Some(drive))
+    };
+    let sets = answer.as_array().into_iter().flatten();
+    sets.filter(of_drive).filter_map(|set| set.get("fdset-id").and_then(Value::as_u64)).collect()
+}
+
 /// How a migration stands, from the answer to `query-migrate`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Migration {
@@ -287,7 +298,7 @@ async fn send_with_fd(stream: &UnixStream, bytes: &[u8], fd: BorrowedFd<'_>) -> 
 mod tests {
     use serde_json::json;
 
-    use super::{Migration, migration, paused};
+    use super::{Migration, fdsets, migration, paused};
 
     #[test]
     fn the_status_says_whether_the_guest_runs() {
@@ -296,6 +307,19 @@ mod tests {
         assert!(paused(&json!({"running": false, "status": "inmigrate"})));
         // An answer without the flag is no reason to call the guest paused.
         assert!(!paused(&json!({})));
+    }
+
+    #[test]
+    fn a_drives_descriptors_are_told_from_another_drives() {
+        let answer = json!([
+            {"fdset-id": 0, "fds": [{"fd": 21, "opaque": "cdrom"}]},
+            {"fdset-id": 1, "fds": [{"fd": 22, "opaque": "cdrom1"}]},
+            {"fdset-id": 2, "fds": [{"fd": 23}]},
+            {"fdset-id": 4, "fds": [{"fd": 24, "opaque": "cdrom"}]},
+        ]);
+        assert_eq!(fdsets(&answer, "cdrom"), [0, 4]);
+        assert_eq!(fdsets(&answer, "cdrom2"), Vec::<u64>::new());
+        assert_eq!(fdsets(&json!([]), "cdrom"), Vec::<u64>::new());
     }
 
     #[test]

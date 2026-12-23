@@ -355,8 +355,7 @@ impl DriveEdits {
 
     /// The paths as the daemon takes them: absolute, as it has a working directory of its own.
     fn absolute(mut self) -> Result<Self, String> {
-        let absolute = |path: &PathBuf| std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()));
-        self.attach = self.attach.iter().map(absolute).collect::<Result<_, _>>()?;
+        self.attach = self.attach.iter().map(|path| absolute(path)).collect::<Result<_, _>>()?;
         if let Some(Medium::Image(iso)) = &self.iso {
             self.iso = Some(Medium::Image(absolute(iso)?));
         }
@@ -1103,11 +1102,8 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
         }
         Command::Create { name, os, iso, image, mut options } => {
             // The daemon has a working directory of its own: it gets absolute paths.
-            let absolute = |path: Option<PathBuf>| {
-                path.map(|path| std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display())))
-                    .transpose()
-            };
-            let (iso, image) = (absolute(iso)?, absolute(image)?);
+            let iso = iso.as_deref().map(absolute).transpose()?;
+            let image = image.as_deref().map(absolute).transpose()?;
             let os = os
                 .or_else(|| {
                     let label = qvirt_lib::iso::volume_label(iso.as_deref()?)?;
@@ -1126,7 +1122,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
         Command::Set { name, mut changes, network, drives, boot, mut folders } => {
             let drives = drives.absolute()?;
             for path in &mut folders.add {
-                *path = std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                *path = absolute(path)?;
             }
             let uuid = uuid(&manager, &name).await?;
             if !network.is_empty() || boot.is_some() {
@@ -1341,7 +1337,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
         }
         Command::Import { path, options, dry_run } => {
             // The daemon has a working directory of its own: it gets an absolute path.
-            let path = std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let path = absolute(&path)?;
             let path = path.to_string_lossy().into_owned();
             let plan = manager.inspect_import(&path).await.map_err(call)?;
             print_import(&plan, options.link == Some(true));
@@ -1472,6 +1468,12 @@ async fn exec(manager: &ManagerProxy<'_>, uuid: &str, program: &str, args: &[Str
 fn exit_code(code: i64, signal: i64) -> u8 {
     let code = if signal == 0 { code } else { 128 + signal };
     if code == 0 { 0 } else { u8::try_from(code).ok().filter(|code| *code != 0).unwrap_or(1) }
+}
+
+/// `path` as the daemon takes it: it has a working directory of its own. Links stay in it: the
+/// daemon says which of them a guest can replace, see [`qvirt_lib::swap`].
+fn absolute(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 async fn uuid(manager: &ManagerProxy<'_>, name: &str) -> Result<String, String> {

@@ -25,6 +25,7 @@ pub mod ova;
 pub mod ovf;
 pub mod stats;
 pub mod storage;
+pub mod swap;
 pub mod template;
 pub mod vbox;
 
