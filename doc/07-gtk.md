@@ -37,6 +37,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/fit.rs` | `Fit`: the strip with the names while they fit, as icons when not |
 | `frontends/gtk/src/columns.rs` | `Columns`: the Overview's details at their natural width and the right column in what is left; `Room`: a child with a natural width it narrows from, and a height in proportion to its width |
 | `frontends/gtk/src/window/overview.rs` | the Overview: details, lists, the ISO buttons, the screen in small, the load (`Monitor`), the guest agent (`Guest`), the drivers image, the file chooser |
+| `frontends/gtk/src/sheet.rs` | `Sheet`: the body of New and Import, of a set size, lower on a low desktop |
 | `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab, a screen window's icon, app id and desktop entry |
 | `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine (Reset among them), its drives, hardware and cards read for them, a card's cable switched by sending every card with that one's `link` the other way; the guest's screen following the window (`fit_windows`), the machine's choice `fit_screen`, on unless the machine says otherwise, which the switch sends to the daemon |
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
@@ -67,7 +68,7 @@ types, the group order, the display client and the key tables.
 | a popover (the icons, the Add menu) | a `gtk::Popover` of a `gtk::MenuButton`; the Add menu, wider than its button, opens over it from the button's left edge, so that it stays off the list of machines |
 | the dialogs (`widget::dialog`) | a modal `gtk::Window` of 570 over the main one (`message.rs`), laid out as libcosmic's dialog: 24 around, the title at 167% bold (`title4`, as libcosmic's dialog title), the text 8 under it, the buttons at the right 32 under the text, the chosen action last and destructive (Delete) or suggested (Restart); Escape and the window's close answer as the other button. In the outdated build's message that button is Close: it ends the program, the screen windows with it, and the machines run on. The focus, and so Enter, starts on the chosen action, before Delete on Cancel. One error at a time: a newer one takes the open message's text. Its lines, and the refusal over the import dialog's buttons, wrap at the window's width: they ask for one character (`max_width_chars`), as a wrapped label asks for its whole line and the window would grow to it. In place of `gtk::AlertDialog`, which lays its buttons across the bottom and takes no class for them |
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
-| a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws: the body requests that size less its margins of 24 |
+| a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws. `sheet::Sheet`, the window's child, asks for that height by nature and not as a minimum, so that GTK keeps the window within the desktop's bounds: on a low one the fields scroll over the buttons, which stay at the bottom |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240 |
 | the screen window's `menu::bar` | a `gtk::PopoverMenuBar` over a `gio::Menu`: an item is an action `screen.a<n>` of the window's action group, stateful for a check; a divider ends a section; an underscore of a label is doubled, as a menu model takes one for a mnemonic. The bar is built anew only when its menus change: with the list, a call under way, full screen, the fit switch, the drives read. The bar and its menus are drawn by the GTK theme, as every other widget. "На весь екран" is checked after the window's own state (`fullscreened`), so it is right after the window manager leaves full screen too; the WMDE window keeps a flag of its own, as iced tells no such change |
 | the guest's screen following the window | the screen view's logical size, as the WMDE window gives it (a guest at its own 100% would be small on the host's physical pixels), through `qvirt_ui::screen_menu::guest_size` at scale 1, sent with the frames' tick once it has held still for half a second, never the same size twice |
@@ -159,7 +160,8 @@ than 1 MiB/s. Heights are whole pixels, kept inside the graph.
 ## Build and verification
 
 `just build-gtk`, `just check-gtk` (clippy, `-W clippy::pedantic`), `just test-gtk` (the frame's
-fit, the key code, the graph's scale and points, that every icon it draws is its own) and `just install-gtk`;
+fit, the key code, the graph's scale and points, the width of the Overview's screen in a low room,
+that every icon it draws is its own) and `just install-gtk`;
 [04-build-and-verify.md](04-build-and-verify.md) has the recipes and the package. The window builds
 with GTK 4's development files, which Arch's `gtk4` carries (its Wayland part too, for the
 crate `gdk4-wayland` of the same gtk4-rs), and `glib-compile-resources` of `glib2` for its icons;
@@ -191,7 +193,9 @@ to a corner and back, and the window takes it for a leave and loses the click.
    icons and names stand where they did before.
 6. Low desktop: at 1920x1080 and 200% the window, maximized and not, stands over the panel whole.
    "Огляд" shows the load's three lines under a smaller screen, "Екран" its bottom line with
-   "Ctrl+Alt+Del" and "Відкріпити"; "Журнал", "Налаштування" and "Обладнання" scroll.
+   "Ctrl+Alt+Del" and "Відкріпити"; "Журнал", "Налаштування" and "Обладнання" scroll. "Нова машина"
+   in both its modes and "Імпорт" stand over the panel with their buttons, and scroll to the last
+   field; at 100% they are of their own size.
 7. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
    Escape and the message's own close each end the program, with a screen in a window of its own
    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the

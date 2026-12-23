@@ -21,8 +21,9 @@ use qvirt_ui::{fl, units};
 use super::rows::{self, Card};
 use super::{App, ICON, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, margins};
 use crate::daemon;
+use crate::sheet::Sheet;
 
-/// The dialog's size.
+/// The dialog's size; lower where the desktop is.
 const IMPORT_SIZE: (i32, i32) = (620, 680);
 /// The width of the name and group fields.
 const TEXT_WIDTH: i32 = 260;
@@ -123,8 +124,6 @@ impl App {
         buttons.append(&confirm);
         let body = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         margins(&body, SPACE_M, SPACE_M);
-        // The WMDE window's size is the dialog's own: the body inside its margins takes the rest.
-        body.set_size_request(IMPORT_SIZE.0 - 2 * SPACE_M, IMPORT_SIZE.1 - 2 * SPACE_M);
         // A wrapped label asks for its whole line's width, and the window would grow to it: one
         // character asked, it wraps at the dialog's width.
         let error = gtk::Label::builder().xalign(0.0).wrap(true).max_width_chars(1).selectable(true).visible(false).build();
@@ -144,7 +143,8 @@ impl App {
             .transient_for(&self.window)
             .destroy_with_parent(true)
             .resizable(false)
-            .child(&body)
+            // The WMDE window's size is the dialog's own: the body inside its margins takes the rest.
+            .child(&Sheet::new(&body, IMPORT_SIZE))
             .build();
         if let Some(application) = self.window.application() {
             window.set_application(Some(&application));

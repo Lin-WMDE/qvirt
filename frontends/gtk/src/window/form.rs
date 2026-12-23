@@ -19,8 +19,10 @@ use super::rows::{self, Card};
 use super::settings::IntoFn;
 use super::{App, ICON, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, machine_image, margins};
 use crate::daemon;
+use crate::sheet::Sheet;
 
-/// The dialog's size in the basic mode and in the expert one, which has ten fields more.
+/// The dialog's size in the basic mode and in the expert one, which has ten fields more; lower
+/// where the desktop is.
 const BASIC_SIZE: (i32, i32) = (520, 500);
 const EXPERT_SIZE: (i32, i32) = (560, 760);
 /// The widths of the name and group fields and of the number fields.
@@ -29,9 +31,15 @@ const NUMBER_WIDTH: i32 = 120;
 const GIB: u64 = 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
 
+fn form_size(expert: bool) -> (i32, i32) {
+    if expert { EXPERT_SIZE } else { BASIC_SIZE }
+}
+
 /// The open dialog: its window, its fields, and the widgets that follow them.
 pub(super) struct FormWindow {
     window: gtk::Window,
+    /// The window's body, of its mode's size.
+    sheet: Sheet,
     form: Form,
     /// What the scroll holds, built anew when the system, the image or the mode changes.
     content: gtk::Box,
@@ -71,14 +79,16 @@ impl App {
         margins(&body, SPACE_M, SPACE_M);
         body.append(&scroll);
         body.append(&buttons);
-        // The dialog keeps the size of its mode: it is not resizable, and takes its content's.
+        // The dialog keeps the size of its mode: it is not resizable, and takes its content's. The
+        // WMDE window's size is the dialog's own: the body inside its margins takes the rest.
+        let sheet = Sheet::new(&body, form_size(form.expert));
         let window = gtk::Window::builder()
             .title(fl!("create-title"))
             .icon_name(ICON)
             .transient_for(&self.window)
             .destroy_with_parent(true)
             .resizable(false)
-            .child(&body)
+            .child(&sheet)
             .build();
         if let Some(application) = self.window.application() {
             window.set_application(Some(&application));
@@ -97,6 +107,7 @@ impl App {
 
         *self.form.borrow_mut() = Some(FormWindow {
             window: window.clone(),
+            sheet,
             form,
             content,
             mode,
@@ -147,11 +158,7 @@ impl App {
         while let Some(child) = content.first_child() {
             content.remove(&child);
         }
-        // The WMDE window's size is the dialog's own: the body inside its margins takes the rest.
-        let size = if form.expert { EXPERT_SIZE } else { BASIC_SIZE };
-        if let Some(body) = open.window.child() {
-            body.set_size_request(size.0 - 2 * SPACE_M, size.1 - 2 * SPACE_M);
-        }
+        open.sheet.set_size(form_size(form.expert));
         open.mode.set_label(&if form.expert { fl!("basic-mode") } else { fl!("expert-mode") });
         open.mode.set_sensitive(!form.busy);
         open.create.set_sensitive(!form.busy && form.request().is_some());

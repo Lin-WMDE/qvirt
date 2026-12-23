@@ -10,6 +10,7 @@ mod fit;
 mod graph;
 mod icons;
 mod screen;
+mod sheet;
 mod window;
 
 use gtk::glib;
