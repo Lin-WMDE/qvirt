@@ -671,14 +671,30 @@ needed; the path to it below is `$ISO`.
     In the window the chooser offers `import-filter`, the dialog has no toggle, the copy's size
     under the fields and no MAC line for a card that brings none, and the bar under it
     `import-checking`.
-38. Window and daemon of different builds. Install the new packages without restarting the daemon
+38. Shared folders, with a systemd guest of a kernel since 5.4 and two directories of the host, one
+    of them with a comma and a space in its name. `qvirt set NAME --add-folder A --add-folder B
+    --folder-read-only`: `qvirt folders` prints both `ready`; a directory that is not there, a file
+    and a taken name are refused, and `machine.toml` stays as it was. A machine without folders has
+    the command line of the package before.
+    After `start` both are `shared`, there is a unit `qvirt-<uuid>-folder-<n>.service` for each, and
+    the guest mounts them with the printed command. Root and the user with uid 1000 write to the
+    first, and on the host the files are the user's; uid 1001 and a write to the second are
+    refused. The same for a user without a line in `/etc/subuid` and `/etc/subgid`.
+    `save` and `start` keep the mounts and the files the guest had open; with one directory renamed
+    away the folder is `missing`, `start` refuses by its name and the state stays. After the guest's
+    own power-off no unit of the machine and no `fs<n>.sock` are left.
+    `systemctl --user kill -s KILL` of the first folder's unit: within seconds it is `lost`,
+    `FoldersChanged` comes, the second folder and the guest work, `save` is refused; it stays `lost`
+    over a restart of the daemon. With a program of the guest hung in that folder "Вимкнути" may not
+    end the guest, `qvirt kill` does; the next `start` brings the folder back.
+39. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-39. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+40. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".
