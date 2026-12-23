@@ -6,8 +6,8 @@
 
 use std::rc::Rc;
 
+use gtk::glib;
 use gtk::prelude::*;
-use gtk::{glib, pango};
 
 use qvirt_lib::State;
 use qvirt_lib::folder::FolderInfo;
@@ -42,7 +42,7 @@ impl App {
         };
         let card = Card::new(Some(&fl!("group-folder")));
         let path = rows::text(&folder.path);
-        path.set_wrap_mode(pango::WrapMode::WordChar);
+        rows::break_anywhere(&path);
         if free {
             // The path above its button, as a drive's image: in one row they do not fit a column.
             let column = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXS);
@@ -64,7 +64,7 @@ impl App {
                 .into_fn(),
             );
             column.append(&choose);
-            card.add(&fl!("field-folder-path"), &column);
+            card.add_path(&fl!("field-folder-path"), &column);
             card.add(
                 &fl!("field-folder-name"),
                 &rows::entry(
@@ -82,7 +82,7 @@ impl App {
                 ),
             );
         } else {
-            card.add(&fl!("field-folder-path"), &path);
+            card.add_path(&fl!("field-folder-path"), &path);
             card.add(&fl!("field-folder-name"), &rows::text(&folder.tag));
             card.add(&fl!("field-read-only"), &rows::text(&rows::on_off(folder.read_only)));
         }
@@ -129,16 +129,15 @@ impl App {
             let lines = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXXS);
             lines.set_hexpand(true);
             lines.append(&gtk::Label::builder().label(name).xalign(0.0).build());
-            lines.append(
-                &gtk::Label::builder()
-                    .label(&command)
-                    .xalign(0.0)
-                    .wrap(true)
-                    .wrap_mode(pango::WrapMode::WordChar)
-                    .selectable(true)
-                    .css_classes(["monospace"])
-                    .build(),
-            );
+            let words = gtk::Label::builder()
+                .label(&command)
+                .xalign(0.0)
+                .wrap(true)
+                .selectable(true)
+                .css_classes(["monospace"])
+                .build();
+            rows::break_anywhere(&words);
+            lines.append(&words);
             let copy = line_tool("edit-copy-symbolic", &fl!("copy"));
             copy.set_valign(gtk::Align::Center);
             copy.connect_clicked(move |button| button.clipboard().set_text(&command));

@@ -71,7 +71,7 @@ types, the group order, the display client and the key tables.
 | the dialogs (`widget::dialog`) | a modal `gtk::Window` of 570 over the main one (`message.rs`), laid out as libcosmic's dialog: 24 around, the title at 167% bold (`title4`, as libcosmic's dialog title), the text 8 under it, the buttons at the right 32 under the text, the chosen action last and destructive (Delete) or suggested (Restart); Escape and the window's close answer as the other button. In the outdated build's message that button is Close: it ends the program, the screen windows with it, and the machines run on. The focus, and so Enter, starts on the chosen action, before Delete on Cancel. One error at a time: a newer one takes the open message's text. Its lines, and the refusal over the import dialog's buttons, wrap at the window's width: they ask for one character (`max_width_chars`), as a wrapped label asks for its whole line and the window would grow to it. In place of `gtk::AlertDialog`, which lays its buttons across the bottom and takes no class for them |
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
 | a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws. `sheet::Sheet`, the window's child, asks for that height by nature and not as a minimum, so that GTK keeps the window within the desktop's bounds: on a low one the fields scroll over the buttons, which stay at the bottom |
-| a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240 |
+| a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240, in a `gtk::WindowGroup` of its own: a modal message or dialog holds the main window alone, as one of the WMDE window does, and the guest goes on |
 | the screen window's `menu::bar` | a `gtk::PopoverMenuBar` over a `gio::Menu`: an item is an action `screen.a<n>` of the window's action group, stateful for a check; a divider ends a section; an underscore of a label is doubled, as a menu model takes one for a mnemonic. The bar is built anew only when its menus change: with the list, a call under way, full screen, the fit switch, the drives read. The bar and its menus are drawn by the GTK theme, as every other widget. "На весь екран" is checked after the window's own state (`fullscreened`), so it is right after the window manager leaves full screen too; the WMDE window keeps a flag of its own, as iced tells no such change |
 | the guest's screen following the window | the screen view's logical size, as the WMDE window gives it (a guest at its own 100% would be small on the host's physical pixels), through `qvirt_ui::screen_menu::guest_size` at scale 1, sent with the frames' tick once it has held still for half a second, never the same size twice |
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
@@ -216,9 +216,10 @@ to a corner and back, and the window takes it for a leave and loses the click.
    for a name that is none the card "Підключення в гості Linux" goes. "Копіювати" gives the
    command to another window. A running and a saved machine have the fields as words. With the
    folder's unit killed the message comes, for a machine that is not selected and over a screen
-   window too; "Огляд" and the folder's page say "втрачена" also while another field of the form is
-   edited, and what is typed stays; the machine powered off, the message goes. A folder with a path
-   of 130 characters breaks in "Огляд" and leaves the screen its width.
+   window too, whose menus and guest work on with the message open; "Огляд" and the folder's page
+   say "втрачена" also while another field of the form is edited, and what is typed stays; the
+   machine powered off, the message goes. A folder with a path of 130 characters breaks in "Огляд"
+   and leaves the screen its width, and on its page the name of the row stays in one line.
 9. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
    Escape and the message's own close each end the program, with a screen in a window of its own
    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the

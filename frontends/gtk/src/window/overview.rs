@@ -19,7 +19,7 @@ use qvirt_lib::storage::Storage;
 use qvirt_lib::{GuestInfo, MachineChanges, MachineDetails, MachineInfo, State};
 use qvirt_ui::{fl, names, text, units};
 
-use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, WARNING_CLASS, line_tool, machine_image, margins, section_id};
+use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, WARNING_CLASS, line_tool, machine_image, margins, rows, section_id};
 use crate::columns::{Columns, Room};
 use crate::daemon;
 use crate::graph::{Graph, Kind};
@@ -658,10 +658,10 @@ impl App {
                 .label(folder.value)
                 .xalign(0.0)
                 .wrap(true)
-                .wrap_mode(pango::WrapMode::WordChar)
                 .max_width_chars(FOLDER_CHARS)
                 .selectable(true)
                 .build();
+            rows::break_anywhere(&value);
             let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
             line.append(&value);
             if let Some(problem) = folder.problem {

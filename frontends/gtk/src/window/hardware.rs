@@ -438,8 +438,8 @@ impl App {
         let medium = Card::new(Some(&fl!("group-medium")));
         let file = if disk.file.is_empty() { fl!("disk-file-new") } else { disk.file.clone() };
         let file = rows::text(&file);
-        file.set_wrap_mode(pango::WrapMode::WordChar);
-        medium.add(&fl!("field-disk-file"), &file);
+        rows::break_anywhere(&file);
+        medium.add_path(&fl!("field-disk-file"), &file);
         let format = disk.format.map_or_else(|| fl!("format-unknown"), |format| names::disk_format(format).to_owned());
         medium.add(&fl!("field-disk-format"), &rows::text(&format));
         if free && disk.sized() {
@@ -630,8 +630,8 @@ impl App {
         switch(fl!("field-capture"), fields.capture, NetworkEdit::Capture, true, &adapter);
         if fields.capture {
             let file = rows::text(&settings.capture_files.get(card).cloned().unwrap_or_default());
-            file.set_wrap_mode(pango::WrapMode::WordChar);
-            adapter.add(&fl!("field-capture-file"), &file);
+            rows::break_anywhere(&file);
+            adapter.add_path(&fl!("field-capture-file"), &file);
         }
 
         // The modes with a card, the bridge after NAT as VirtualBox lists them; an edit names the
