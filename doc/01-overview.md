@@ -688,14 +688,23 @@ section once more: a machine deleted meanwhile, by `qvirt delete` or another win
 error, the list selects another. Closing the dialog checks the screen again (`App::sync_screen`):
 a screen that did not open tries to open once more.
 
+On `FoldersChanged` the window reads `MachineFolders` of that machine (`App::read_folders`,
+`Message::Folders`), the selected one or not. While one of its folders is `lost`, the alert
+`folder-lost-title` "Спільну папку втрачено" names the machine and the folders
+(`qvirt_ui::text::folders_lost`, `folder-lost-body`) and what to do: turn the machine off and start
+it again, with "Вимкнути живлення" for a guest that does not go. It takes the keyboard from the
+embedded screen, stands under an error alert and goes by itself once the machine has no QEMU
+(`App::folders_lost`).
+
 Escape and the closing of a dialog's own window answer the dialog as its Cancel does
-(`App::on_escape`): the error alert is closed as by its button, the `delete-title` dialog as by
+(`App::on_escape`): the error alert and the lost folder's are closed as by their button, the `delete-title` dialog as by
 `cancel`, the `outdated-title` dialog as by `close`, with the program. In a screen window Escape is
 the guest's key.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into
-`Message::DriversChanged` and `ImportProgress` into `Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
+`Message::DriversChanged`, `FoldersChanged` into `Message::FoldersChanged` and `ImportProgress` into
+`Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
 against the machine (`App::sync_screen`), and the screen windows of machines that are no longer
 running are closed.
 
@@ -754,6 +763,7 @@ the daemon is an error dialog, like for the strip actions. "Огляд" shows th
 | | `TPM 2.0` | | `on` "Увімкнено" or `off` "Вимкнено" |
 | `group-storage` "Сховище" | `field-disk-size` | "Диск" | a row per disk (`disk_line`), with several disks the label `device-disk-n` "Диск 2": `disk-usage` (the size and the used amount through `qvirt_ui::units::size`; with `size` = 0 - `unknown`), after a comma `names::disk_bus`, for an image handed to the machine the file name, for a read-only disk `read-only-mark` "лише читання". For a machine without disks, a single row `no-disk` "Немає" |
 | | `field-iso` | "Образ ISO" | a row per CD drive, with several drives the label `device-cd-n` "CD/DVD 2": the ISO file name or `no-iso`, followed after `space_xxs` by two `line_tool` buttons: `iso-choose` "Вибрати образ" (`media-optical-symbolic`) and `iso-eject` "Вийняти диск" (`media-eject-symbolic`). The drivers drive has no buttons, the value is `drivers_text`: the image label; `drivers-downloading` "Завантажується: 312 МБ з 700 МБ" (without the size - `drivers-downloading-unknown`); `drivers-failed` "Не вдалося завантажити"; `drivers-absent` "Не завантажено" |
+| | `device-folder` | "Спільна папка" | a row per shared folder of `MachineFolders` (`folder_lines`), with several the label `device-folder-n` "Спільна папка 2": the name in the guest, the directory, for a read-only one `read-only-mark`; after `space_xs`, in the theme's `warning_text_color`, `folder-missing` "недоступна" or `folder-lost` "втрачена" |
 | `group-devices` "Пристрої" | `field-nic` | "Мережева карта" | `names::nic` |
 | | `field-network` | "Мережа" | `network_lines` from `MachineNetworks`, one per card; with several cards the label `field-network-n` "Мережа 2". The value is the card model and, after a comma, the mode: for NAT `network-summary-nat` "NAT, 10.0.2.0/24", for an internal network `network-summary-internal` "Внутрішня мережа lab", for a tunnel `network-summary-tunnel` "UDP-тунель, порт 5000 -> host:5001"; with the cable unplugged, after a comma `network-unplugged` "кабель відʼєднано". For a machine without cards a single row `network-none` "Не підключено" |
 | | `field-forwards` | "Переспрямування портів" | only for NAT with forwards: the rules separated by commas, `TCP 127.0.0.1:2222 -> 22` |
@@ -844,8 +854,8 @@ log again. The lines are in the format of `journalctl -o short-iso`.
 ### "Налаштування" and "Обладнання"
 
 Both pages show the fields of one form of the selected machine and change it through
-`UpdateMachine`. The data are `MachineDetails`, `MachineNetworks` and `MachineStorage`: the window
-requests them in one task (`App::load_details`, `Message::Details`), "Огляд" takes the same ones;
+`UpdateMachine`. The data are `MachineDetails`, `MachineNetworks`, `MachineStorage` and
+`MachineFolders`: the window requests them in one task (`App::load_details`, `Message::Details` with `Loaded`), "Огляд" takes the same ones;
 until the answer, `loading`. The form is `SettingsForm` (`qvirt-ui/src/settings.rs`), one per
 selected machine; a change of machine resets it. An edit on one page is visible on the other, they
 share the changes bar (`with_changes_bar`).
@@ -890,6 +900,7 @@ before "Застосувати".
 | `Disk(N)` | `device-disk` "Диск", with several `device-disk-n` "Диск 2" | `drive-harddisk-symbolic` | the size, the bus, for an image handed to the machine the file name, for a read-only disk `read-only-mark` | `disk_sections`, below |
 | `Cd(N)` | `device-cd` "Привід CD/DVD", with several `device-cd-n` "CD/DVD 2" | `media-optical-symbolic` | the ISO file name or `no-iso`; for the drivers drive `drivers_text` | `cd_sections`, below |
 | `Network(N)` | `device-network` "Мережева карта", with several `device-network-n` "Мережева карта 2" | `network-wired-symbolic` | the card model and the mode (for an internal network `network-summary-internal`) | `network_sections`, below |
+| `Folder(N)` | `device-folder` "Спільна папка", with several `device-folder-n` "Спільна папка 2" | `folder-publicshare-symbolic` | the name in the guest, for a read-only one `read-only-mark`, `folder-missing` or `folder-lost` | `folder_sections`, below |
 | `Video` | `device-video` "Відеокарта" | `video-display-symbolic` | `names::video` | the same: `field-video` |
 | `Usb` | `device-usb` "USB" | `drive-removable-media-usb-symbolic` | `names::usb` | the same: `field-usb` |
 | `Tpm` | `TPM 2.0` | `security-high-symbolic` | `swtpm` | the same: `field-tpm-kind` "Емуляція" - `device-tpm-detail` |
@@ -962,7 +973,25 @@ card in `SettingsForm::networks`, an edit is a `NetworkEdit` with the card numbe
 (`Message::SettingsNetwork`). The form sends all cards (`networks`) when at least one differs,
 having checked them as the daemon does.
 
-Optional devices (`Device::optional`) are disks, CD drives, network cards and TPM. `device-add`
+A shared folder (`folder_sections`, by folder number) is one or two panels. `group-folder` "Папка":
+`field-folder-path` "Шлях" - the directory and under it the button `choose-iso` (dialog
+`choose_folder`, `Message::SettingsChooseFolder`); `field-folder-name` "Назва в гості" - the tag;
+the switch `field-read-only`; `field-folder-state` "Стан" - `text::folder_state` as a caption, in
+`warning_text_color` for `missing` and `lost`, `folder-new` for a folder or a directory not applied
+yet; the caption `text::folder_access`: root and the user with uid 1000 write to the folder, for a
+read-only one read it, the others only read what is open to everyone. `group-folder-guest`
+"Підключення в гості Linux": `folder-command` and `folder-fstab`, each the text in monospace and the
+`line_tool` `edit-copy-symbolic` that copies it (`Message::Copy`). A guest of a Windows template
+(`text::folder_commands`) and a name that is not a tag have no second panel.
+The fields are `FolderFields`, one set per folder in `SettingsForm::folders`, an edit is a
+`FolderEdit` with the folder number (`Message::SettingsFolder`, `SettingsForm::edit_folder`):
+another directory renames a folder that is not the machine's yet and still has the name of its
+directory, a folder of the machine keeps the name its guest mounts. The form sends all folders
+(`folders`) when at least one differs, checked by `folder::check` as in the daemon. How the folders
+stand is not a field: a re-read that leaves edited fields alone still renews it
+(`SettingsForm::follow_folders`).
+
+Optional devices (`Device::optional`) are disks, CD drives, network cards, shared folders and TPM. `device-add`
 opens above itself, from its left edge to the right so that the list of machines stays clear
 (`popover`, `Position::Point` of the button's corner), a menu of width `ADD_MENU_WIDTH` (300) in a
 `Container::Dropdown` from `SettingsForm::addable` (`NewDevice`), one `Button::MenuItem` per row
@@ -974,6 +1003,7 @@ with a 16 px icon and the name with a caption:
 | `NewDevice::Image` | `device-image` "Наявний образ диска" | `device-image-hint` "qcow2, raw, VDI, VMDK або VHDX" | fewer than `MAX_DISKS` disks |
 | `NewDevice::Cd` | `device-cd` "Привід CD/DVD" | `device-cd-hint` "порожній або з образом ISO" | fewer than `MAX_CDS` drives |
 | `NewDevice::Network` | `device-network` "Мережева карта" | `device-network-hint` "NAT, міст, внутрішня мережа, тунель" | fewer than `MAX_CARDS` cards |
+| `NewDevice::Folder` | `device-folder` "Спільна папка" | `device-folder-hint` "папка цього компʼютера в гості" | fewer than `MAX_FOLDERS` folders; not for a board |
 | `NewDevice::Tpm` | `TPM 2.0` | `device-tpm-hint` "потрібен Windows 11" | there is no TPM |
 
 An item (`Message::AddDevice`, `SettingsForm::add`) places the device after the others of its kind
@@ -983,9 +1013,12 @@ an empty drive; a card - NAT, the `[hardware]` model, its own MAC address `free_
 the cards before it are removed; TPM. "Наявний образ диска" opens the modal file chooser dialog
 `choose_image` with the title `choose-image-title` "Виберіть образ диска"; the chosen file
 (`Message::ImageChosen`, `SettingsForm::add_image`) becomes a disk on the machine bus, the format is
-found by the daemon on "Застосувати". `device-remove` (`Message::RemoveDevice`,
-`SettingsForm::remove`) is available for an optional device: a disk, drive or card is removed from
-the list, the ones after it move up, the disk image stays on the host, TPM is turned off; the memory
+found by the daemon on "Застосувати". "Спільна папка" opens the same dialog for a directory
+(`choose_folder`, `choose-folder-title`); the chosen one (`Message::FolderChosen`,
+`SettingsForm::add_folder`) is shared for writing under its own name, with `-` for what a tag cannot
+have and a number when the name is taken (`folder::free_tag`). `device-remove` (`Message::RemoveDevice`,
+`SettingsForm::remove`) is available for an optional device: a disk, drive, card or folder is removed from
+the list, the ones after it move up, the disk image and the directory stay on the host, TPM is turned off; the memory
 becomes the selected device. Both buttons are only for a stopped machine without a call in progress;
 whether the menu is open is `SettingsForm::device_menu`.
 
@@ -1011,7 +1044,7 @@ padding on top and bottom and `space_m` on the sides: on the left the text, on t
 (`SettingsForm::reset`); `apply` is available when the fields pass `SettingsForm::changes` and
 something differs. The answer of `UpdateMachine` carries the machine (`Message::SettingsApplied`)
 and goes to its form alone: a form of another machine selected meanwhile keeps its fields. A file
-chosen for a drive or a disk of the form (`Message::SettingsIso`, `Message::ImageChosen`) likewise
+chosen for a drive, a disk or a folder of the form (`Message::SettingsIso`, `Message::ImageChosen`, `Message::FolderChosen`) likewise
 goes to the form of the machine it was chosen for, while that form is open. The text is the refusal of `changes` from the table below, otherwise
 `settings-unsaved` "Є незбережені зміни.". `changes` sends only what differs from the machine and
 refuses (`Invalid`):
@@ -1024,6 +1057,7 @@ refuses (`Invalid`):
 | `Group` | the group name does not pass `group::normalize` | `settings-group-bad`: "Назва групи містить керівний символ або довша за 64 символи." |
 | `Conflict` | `Hardware::conflict`: UEFI with an IDE disk | `conflict-uefi-ide` |
 | `Network` | a network field gives no value (the port is not a number, the MAC is not an address) or `Network::check` rejects the network | `settings-network-bad`: "Перевірте мережу: адресу NAT, порти, назву мережі, тунель або MAC-адресу." |
+| `Folder` | `folder::check` rejects the shared folders | `settings-folder-bad`: "Назва спільної папки: літери, цифри, "-", "_" і ".", перша - літера або цифра, до 36 байтів (18 літер кирилицею), у кожної папки своя." |
 
 The success of `UpdateMachine` resets the form and re-reads the details: the fields are taken from
 the machine again. A refusal of the daemon leaves the fields as they were and shows the dialog
