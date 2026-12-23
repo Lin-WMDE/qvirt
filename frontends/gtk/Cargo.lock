@@ -955,7 +955,6 @@ dependencies = [
  "qvirt-ui",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "zbus",
 ]
 
