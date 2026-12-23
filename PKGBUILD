@@ -30,8 +30,10 @@ pkgver() {
   # QVirt's own version, begun at 1.12.1, the WMDE version it left the stack with, so pacman
   # takes no package for older: <major.minor>.<release>.<commits since the tag
   # pre-<major.minor.release>>.g<short>. The prefix moves with the root Cargo.toml's version.
+  # --match: a release is tagged with its version alone, and counted from that tag the next
+  # build would be older than the release.
   local desc
-  desc=$(git describe --long --tags --abbrev=7 2>/dev/null || true)
+  desc=$(git describe --long --tags --match 'pre-*' --abbrev=7 2>/dev/null || true)
   if [ -n "$desc" ]; then
     printf '1.12.1.%s.g%s' "$(printf '%s' "$desc" | sed -E 's/.*-([0-9]+)-g[0-9a-f]+$/\1/')" "$(git rev-parse --short=7 HEAD)"
   else
