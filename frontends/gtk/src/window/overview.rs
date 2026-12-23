@@ -33,6 +33,9 @@ const SCREEN_SIZE: (i32, i32) = (480, 270);
 const KEY_WIDTH: i32 = 150;
 /// A line is no lower than a line's button: a 16 px icon and its padding.
 const LINE_HEIGHT: i32 = 24;
+/// The most characters of a shared folder in a line before it breaks: some 340 px, the WMDE
+/// window's width for it.
+const FOLDER_CHARS: i32 = 40;
 /// How often the load is read.
 const LOAD_INTERVAL: Duration = Duration::from_secs(1);
 /// How many load ticks pass between two questions to the guest agent: its addresses change
@@ -649,12 +652,14 @@ impl App {
         }
 
         for folder in model.folders.as_deref().map(text::folder_lines).unwrap_or_default() {
-            // A directory's name may be longer than the line, with nowhere to break it.
+            // A path may be of any length, with nowhere to break it: it breaks rather than
+            // squeeze the screen.
             let value = gtk::Label::builder()
                 .label(folder.value)
                 .xalign(0.0)
                 .wrap(true)
                 .wrap_mode(pango::WrapMode::WordChar)
+                .max_width_chars(FOLDER_CHARS)
                 .selectable(true)
                 .build();
             let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);

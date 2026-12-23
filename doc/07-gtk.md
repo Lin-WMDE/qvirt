@@ -217,7 +217,8 @@ to a corner and back, and the window takes it for a leave and loses the click.
    command to another window. A running and a saved machine have the fields as words. With the
    folder's unit killed the message comes, for a machine that is not selected and over a screen
    window too; "Огляд" and the folder's page say "втрачена" also while another field of the form is
-   edited, and what is typed stays; the machine powered off, the message goes.
+   edited, and what is typed stays; the machine powered off, the message goes. A folder with a path
+   of 130 characters breaks in "Огляд" and leaves the screen its width.
 9. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
    Escape and the message's own close each end the program, with a screen in a window of its own
    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the
