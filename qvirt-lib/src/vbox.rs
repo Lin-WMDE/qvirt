@@ -7,9 +7,9 @@
 //!
 //! What a machine is: its name and first group, the template its `OSType` names, memory,
 //! processors, the firmware, the disks and CD drives by their controllers, the network cards
-//! with their model, address, cable and mode (NAT with its forwards, an internal network), USB,
-//! a TPM, the clock and Hyper-V. What is not, and is noted: a saved state, the UEFI variables
-//! and the TPM's contents, shared folders, 3D, modes QVirt has not (bridged, host-only, NAT
+//! with their model, address, cable and mode (NAT with its forwards, an internal network), the
+//! shared folders, USB, a TPM, the clock and Hyper-V. What is not, and is noted: a saved state,
+//! the UEFI variables and the TPM's contents, an appliance's shared folders, 3D, modes QVirt has not (bridged, host-only, NAT
 //! networks), a controller QVirt has not. A machine with snapshots is refused: its disks are
 //! difference images, which QEMU does not read.
 
@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use zbus::Type;
 
+use crate::folder::{self, Folder, FolderInfo, FolderState, MAX_FOLDERS};
 use crate::hardware::{Arch, Board, Clock, DiskBus, Firmware, Hardware, Nic, Usb, Video};
 use crate::network::{self, Forward, MAX_CARDS, Mode, Network, NetworkInfo};
 use crate::ova::Member;
@@ -83,8 +84,14 @@ pub const NOTE_BRIDGE_OFF: &str = "bridge-off";
 pub const NOTE_CD_EMPTY: &str = "cd-empty";
 /// Floppy drives do not come along.
 pub const NOTE_FLOPPY: &str = "floppy";
-/// Shared folders do not come along. Detail: how many.
+/// Shared folders do not come along: an appliance's, whose paths are another computer's, or as
+/// the importer asked (`ImportOptions::folders`). Detail: how many.
 pub const NOTE_SHARED_FOLDERS: &str = "shared-folders";
+/// A shared folder's directory is not on the host or is closed to the user: the folder stays
+/// behind, for the machine would not start with it. Detail: its path.
+pub const NOTE_FOLDER_MISSING: &str = "folder-missing";
+/// The shared folders come, and the guest mounts them another way than VirtualBox's.
+pub const NOTE_FOLDERS_MOUNT: &str = "folders-mount";
 /// 3D acceleration does not come along: the screen is VGA.
 pub const NOTE_3D: &str = "3d";
 /// More disks, drives or cards than a QVirt machine has: the rest stay behind. Detail: what.
@@ -123,6 +130,8 @@ pub fn note_text(note: &ImportNote) -> String {
         NOTE_CD_EMPTY => format!("the CD drive's image {detail} is not there: the drive comes empty"),
         NOTE_FLOPPY => "floppy drives do not come along".into(),
         NOTE_SHARED_FOLDERS => format!("{detail} shared folders do not come along"),
+        NOTE_FOLDER_MISSING => format!("the shared folder {detail} is not there or cannot be read: it stays behind"),
+        NOTE_FOLDERS_MOUNT => "the guest mounts the shared folders anew: qvirt folders NAME prints how".into(),
         NOTE_3D => "3D acceleration does not come along: the screen is VGA".into(),
         NOTE_TOO_MANY => format!("more than a QVirt machine has ({detail}): the rest stay behind"),
         NOTE_NESTED_GROUP => format!("the group {detail} has groups in it: the machine comes into the first"),
@@ -137,8 +146,9 @@ pub fn note_text(note: &ImportNote) -> String {
 
 /// What an import makes, as the daemon's `InspectImport` returns it: the machine's name, group
 /// and template, its numbers and hardware as `CreateOptions` and `MachineDetails` carry them,
-/// its disks with their sizes, its CD drives' images, its cards, every file of the host the
-/// import reads (`sources`, absolute) and the notes.
+/// its disks with their sizes, its CD drives' images, its cards, its shared folders, every file
+/// of the host the import reads and every directory it shares (`sources`, absolute) and the
+/// notes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ImportPlan {
     pub name: String,
@@ -159,6 +169,8 @@ pub struct ImportPlan {
     /// The image of each CD drive; empty for an empty drive.
     pub cds: Vec<String>,
     pub networks: Vec<NetworkInfo>,
+    /// The state of each says nothing here: `ready`.
+    pub folders: Vec<FolderInfo>,
     pub sources: Vec<String>,
     pub notes: Vec<ImportNote>,
 }
@@ -194,16 +206,18 @@ pub struct Plan {
     /// The image of each CD drive; `None` for an empty drive.
     pub cds: Vec<Option<PathBuf>>,
     pub networks: Vec<Network>,
+    pub folders: Vec<Folder>,
     pub notes: Vec<ImportNote>,
 }
 
 impl Plan {
     /// Every file of the host the import reads or attaches, absolute: the disks, or the archive
-    /// they are in, and the images.
+    /// they are in, and the images; and every directory it shares with the guest.
     #[must_use]
     pub fn sources(&self) -> Vec<PathBuf> {
         let mut sources: Vec<PathBuf> = Vec::new();
-        for path in self.disks.iter().map(|disk| &disk.path).chain(self.cds.iter().flatten()) {
+        let folders = self.folders.iter().map(|folder| &folder.path);
+        for path in self.disks.iter().map(|disk| &disk.path).chain(self.cds.iter().flatten()).chain(folders) {
             if !sources.contains(path) {
                 sources.push(path.clone());
             }
@@ -254,6 +268,7 @@ impl Plan {
                     info
                 })
                 .collect(),
+            folders: self.folders.iter().map(|folder| FolderInfo::of(folder, FolderState::Ready)).collect(),
             sources: self.sources().iter().map(|path| path.to_string_lossy().into_owned()).collect(),
             notes: self.notes.clone(),
         }
@@ -423,6 +438,36 @@ pub fn drop_bridges(plan: &mut Plan) {
     }
 }
 
+/// Leaves the shared folders of `plan` behind, with a note.
+pub fn leave_folders(plan: &mut Plan) {
+    if plan.folders.is_empty() {
+        return;
+    }
+    plan.notes.retain(|note| note.code != NOTE_FOLDERS_MOUNT);
+    plan.notes.push(ImportNote { code: NOTE_SHARED_FOLDERS.into(), detail: plan.folders.len().to_string() });
+    plan.folders.clear();
+}
+
+/// Leaves behind the shared folders the machine would not start with, each with a note, and notes
+/// that the guest mounts the others anew.
+fn settle_folders(plan: &mut Plan) {
+    let notes = &mut plan.notes;
+    plan.folders.retain(|folder| {
+        let there = folder.path.is_absolute() && std::fs::read_dir(&folder.path).is_ok();
+        if !there {
+            notes.push(ImportNote { code: NOTE_FOLDER_MISSING.into(), detail: folder.path.to_string_lossy().into_owned() });
+        }
+        there
+    });
+    if plan.folders.len() > MAX_FOLDERS {
+        notes.push(ImportNote { code: NOTE_TOO_MANY.into(), detail: format!("folders {}", plan.folders.len()) });
+        plan.folders.truncate(MAX_FOLDERS);
+    }
+    if !plan.folders.is_empty() {
+        notes.push(ImportNote { code: NOTE_FOLDERS_MOUNT.into(), detail: String::new() });
+    }
+}
+
 /// Gives each bridged card of `plan` the bridge `bridge_for` finds for the host device VirtualBox
 /// bridged it to; a card it finds none for comes on NAT, with a note.
 pub fn resolve_bridges(plan: &mut Plan, bridge_for: impl Fn(&str) -> Option<String>) {
@@ -454,14 +499,17 @@ pub fn plan(xml: &str, dir: &Path) -> Result<Plan, String> {
         return Err("the file is no VirtualBox machine: it has no Machine element".into());
     };
     let (hard_disks, images) = media(child(machine, "MediaRegistry"), dir);
-    machine_plan(machine, &hard_disks, &images, dir, |uuid| {
+    let mut plan = machine_plan(machine, &hard_disks, &images, dir, |uuid| {
         format!("disk {uuid} is not in the machine's own media registry: VirtualBox keeps it in its global one; move the machine to VirtualBox 4 or later settings")
-    })
+    })?;
+    settle_folders(&mut plan);
+    Ok(plan)
 }
 
 /// Reads the `Machine` element of a VirtualBox machine: of its settings file, or the one an
 /// appliance VirtualBox exported carries. Its drives' disks are among `hard_disks` and their
 /// images among `images` (locations under `dir`), by UUID; `missing` words a disk that is not.
+/// The shared folders are as VirtualBox has them, whether or not the host has their directories.
 ///
 /// # Errors
 ///
@@ -534,9 +582,14 @@ pub(crate) fn machine_plan(
     if child(hardware_node, "Display").and_then(|display| display.attribute("accelerate3D")) == Some("true") {
         note(NOTE_3D, String::new());
     }
-    let folders = at(hardware_node, &["SharedFolders"]).map_or(0, |list| children(list, "SharedFolder").count());
-    if folders > 0 {
-        note(NOTE_SHARED_FOLDERS, folders.to_string());
+    let mut folders: Vec<Folder> = Vec::new();
+    for shared in at(hardware_node, &["SharedFolders"]).into_iter().flat_map(|list| children(list, "SharedFolder")) {
+        let taken: Vec<String> = folders.iter().map(|folder| folder.tag.clone()).collect();
+        folders.push(Folder {
+            path: PathBuf::from(shared.attribute("hostPath").unwrap_or_default()),
+            tag: folder::free_tag(shared.attribute("name").unwrap_or_default(), &taken),
+            read_only: shared.attribute("writable") != Some("true"),
+        });
     }
 
     // The drives, by controller, port and device.
@@ -663,6 +716,7 @@ pub(crate) fn machine_plan(
         disks,
         cds,
         networks,
+        folders,
         notes,
     }))
 }
@@ -685,13 +739,14 @@ pub(crate) struct Parts {
     pub cds: Vec<Option<PathBuf>>,
     /// Each with its own model; [`assemble`] takes the first's for the machine's.
     pub networks: Vec<Network>,
+    pub folders: Vec<Folder>,
     pub notes: Vec<ImportNote>,
 }
 
 /// Fits `parts` to a QVirt machine: what is more than it has stays behind, the machine's bus is
 /// its first disk's (UEFI boots no IDE disk here) and its card model its first card's.
 pub(crate) fn assemble(parts: Parts) -> Plan {
-    let Parts { name, group, template, memory_mib, cpus, firmware, video, usb, tpm, clock, hyperv, mut disks, mut cds, mut networks, mut notes } = parts;
+    let Parts { name, group, template, memory_mib, cpus, firmware, video, usb, tpm, clock, hyperv, mut disks, mut cds, mut networks, folders, mut notes } = parts;
     let mut note = |code: &str, detail: String| notes.push(ImportNote { code: code.to_owned(), detail });
     let (all_disks, all_cds) = (disks.len(), cds.len());
     disks.truncate(MAX_DISKS);
@@ -749,7 +804,7 @@ pub(crate) fn assemble(parts: Parts) -> Plan {
     if cds.len() < all_cds {
         note(NOTE_TOO_MANY, format!("cd {all_cds}"));
     }
-    Plan { name, group, template, memory_mib, cpus: cpus.max(1), hardware, disks, cds, networks, notes }
+    Plan { name, group, template, memory_mib, cpus: cpus.max(1), hardware, disks, cds, networks, folders, notes }
 }
 
 #[cfg(test)]
@@ -831,6 +886,39 @@ mod tests {
     </Hardware>
   </Machine>
 </VirtualBox>"#;
+
+    #[test]
+    fn shared_folders_come_where_their_directories_are() {
+        let dir = std::env::temp_dir().join(format!("qvirt-vbox-folders-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let here = dir.to_string_lossy();
+        let folders = format!(
+            r#"<SharedFolders>
+        <SharedFolder name="My docs" hostPath="{here}" writable="true" autoMount="true"/>
+        <SharedFolder name="My-docs" hostPath="{here}" writable="false"/>
+        <SharedFolder name="gone" hostPath="{here}/gone" writable="true"/>
+      </SharedFolders>
+      <StorageControllers>"#
+        );
+        let xml = UBUNTU_61.replacen("<StorageControllers>", &folders, 1);
+        let mut plan = plan(&xml, Path::new("/vms")).unwrap();
+        let tags: Vec<(&str, bool)> = plan.folders.iter().map(|folder| (folder.tag.as_str(), folder.read_only)).collect();
+        assert_eq!(tags, [("My-docs", false), ("My-docs-2", true)]);
+        assert_eq!(codes(&plan), [super::NOTE_FOLDER_MISSING, super::NOTE_FOLDERS_MOUNT]);
+        crate::folder::check(&plan.hardware, &plan.folders).unwrap();
+        // The caller allows what the guest gets, not only what the import reads.
+        assert_eq!(plan.sources().iter().filter(|path| **path == dir).count(), 1);
+        assert_eq!(plan.info().folders.len(), 2);
+        super::leave_folders(&mut plan);
+        assert_eq!(codes(&plan), [super::NOTE_FOLDER_MISSING, super::NOTE_SHARED_FOLDERS]);
+        assert_eq!((plan.notes[1].detail.as_str(), plan.folders.len(), plan.sources().contains(&dir)), ("2", 0, false));
+        // No more than a machine has.
+        let many = format!(r#"<SharedFolder name="docs" hostPath="{here}" writable="true"/>"#).repeat(10);
+        let xml = UBUNTU_61.replacen("<StorageControllers>", &format!("<SharedFolders>{many}</SharedFolders><StorageControllers>"), 1);
+        let plan = super::plan(&xml, Path::new("/vms")).unwrap();
+        assert_eq!((plan.folders.len(), plan.notes[0].detail.as_str()), (crate::folder::MAX_FOLDERS, "folders 10"));
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     fn codes(plan: &super::Plan) -> Vec<&str> {
         plan.notes.iter().map(|note| note.code.as_str()).collect()

@@ -1804,8 +1804,8 @@ fn cd_sections<'a>(
 
 
 /// A shared folder's cards in the Hardware section: the directory, its name in the guest,
-/// read-only and how it stands, with who in the guest may write it; for a guest of the template
-/// `os` that mounts it by a command, the command and the line of `/etc/fstab`.
+/// read-only and how it stands; for a guest of the template `os` that mounts it by a command, the
+/// command, the line of `/etc/fstab` and who in the guest may write it.
 fn folder_sections<'a>(settings: &'a SettingsForm, index: usize, stopped: bool, os: &str) -> Vec<widget::settings::Section<'a, Message>> {
     let spacing = cosmic::theme::spacing();
     let Some(folder) = settings.folders.get(index) else {
@@ -1846,8 +1846,7 @@ fn folder_sections<'a>(settings: &'a SettingsForm, index: usize, stopped: bool, 
                 .spacing(spacing.space_xxxs)
                 .width(Length::Fill)
                 .into(),
-        ]))
-        .add(widget::settings::item_row(vec![widget::text::caption(text::folder_access(folder.read_only)).width(Length::Fill).into()]));
+        ]));
     let commands = text::folder_commands(os, &folder.tag);
     if commands.is_empty() {
         return vec![shared];
@@ -1864,7 +1863,9 @@ fn folder_sections<'a>(settings: &'a SettingsForm, index: usize, stopped: bool, 
             line_tool("edit-copy-symbolic", fl!("copy"), Some(Message::Copy(command))),
         ]))
     });
-    vec![shared, guest]
+    // Root and uid 1000 are a Linux guest's too.
+    let access = widget::text::caption(text::folder_access(folder.read_only)).width(Length::Fill);
+    vec![shared, guest.add(widget::settings::item_row(vec![access.into()]))]
 }
 
 /// The colour of words about something wrong that the user can put right.

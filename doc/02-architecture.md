@@ -61,7 +61,7 @@ one of 7.1 (settings 1.20), which moved them into `Machine/Platform`; a `Platfor
 | any other attachment (`HostOnlyInterface`, `NATNetwork`, ...) | NAT, noted (`network-mode`); no attachment: NAT with the cable out, noted (`not-attached`) |
 | `Machine@stateFile` | nothing: the machine comes powered off, noted (`saved-state`) |
 | `Snapshot`, `currentSnapshot` | noted (`snapshots`) |
-| `Hardware/SharedFolders` | none, noted (`shared-folders`) |
+| `Hardware/SharedFolders/SharedFolder`, up to `MAX_FOLDERS` | the shared folders: `hostPath`, `name` as a tag (`folder::free_tag`: `My docs` is `My-docs`), read-only without `writable="true"`; noted that the guest mounts them anew (`folders-mount`). A directory that is not there or closed to the user stays behind, noted (`folder-missing`): the machine would not start with it. An appliance's folders all stay, noted (`shared-folders`): their paths are the computer's it was exported on, and here would give the guest whatever has the same path |
 
 What is refused: a file that is not a VirtualBox machine, a machine without a disk, a disk not in
 the machine's own media registry (VirtualBox's global one, of settings older than VirtualBox 4,
@@ -78,7 +78,8 @@ virtio and the drives the controller has no place for (`storage::controller_plac
 
 `InspectImport` reads the file (16 MiB at most, an absolute path) and returns the plan
 (`ImportPlan`) with each disk's size and what it takes (`qemu-img info`) and `sources`, every
-file of the host the import reads: the disks and the images. `ImportMachine` reads the file
+file of the host the import reads - the disks and the images - and every directory it shares
+with the guest. `ImportMachine` reads the file
 again under the creation lock and refuses, before anything is written:
 
 - a source not among `sources` when the caller gave them, both canonicalized: the settings file

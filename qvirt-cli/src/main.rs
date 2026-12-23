@@ -246,6 +246,9 @@ fn print_import(plan: &qvirt_lib::vbox::ImportPlan, link: bool) {
             println!("           forward {}:{}:{} -> {}", forward.protocol, forward.host_addr, forward.host_port, forward.guest_port);
         }
     }
+    for (index, folder) in plan.folders.iter().enumerate() {
+        println!("folder {:<3} {} as {}{}", index + 1, folder.path, folder.tag, if folder.read_only { ", read-only" } else { "" });
+    }
     for note in &plan.notes {
         println!("note       {}", qvirt_lib::vbox::note_text(note));
     }
@@ -1532,7 +1535,8 @@ mod tests {
                 link: Some(true),
                 sources: None,
                 forward_addr: None,
-                bridges: None
+                bridges: None,
+                folders: None
             }
         );
         assert!(parse(words("import")).is_err());

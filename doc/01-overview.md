@@ -221,8 +221,8 @@ for a person.
 | `MachineStorage` | `uuid s` | `(a(sssbttby)a(sby))` | machine disks and CD drives in any state in order, the `storage::Storage` structure: one `DiskInfo` per disk (`DiskInfo::of`) and one `CdInfo` per drive, see below; sizes - `disk_sizes` of each image |
 | `MachineFolders` | `uuid s` | `a(ssbs)` | machine shared folders in any state in order, one `folder::FolderInfo` per folder, see below |
 | `CreateMachine` | `name s`, `os s`, `options a{sv}` | `s` | creates a machine from the template `os`, returns its uuid; `options` is the `CreateOptions` structure, see below |
-| `InspectImport` | `path s` | `ImportPlan` | what importing the VirtualBox machine of the settings file `path` (`.vbox`, absolute), or the appliance `path` (`.ova`, `.ovf`; its descriptor's sum checked when its manifest has one), makes: name, group, template, numbers, hardware, disks with their sizes, CD drives, cards, `sources` (every file of the host the import reads) and `notes` (`code`, `detail`) on what does not come along ([02-architecture.md](02-architecture.md)) |
-| `ImportMachine` | `path s`, `options a{sv}` | `s` | imports that machine and returns the new uuid; `options` is `ImportOptions`: `name s`, `group s`, `link b` (VirtualBox's disks used where they are, no copy; refused for an appliance), `sources as` (the files the caller allows), `forward_addr s` (the address every forward listens on), `bridges b` (false: VirtualBox's bridged cards come on NAT, noted `bridge-off`) |
+| `InspectImport` | `path s` | `ImportPlan` | what importing the VirtualBox machine of the settings file `path` (`.vbox`, absolute), or the appliance `path` (`.ova`, `.ovf`; its descriptor's sum checked when its manifest has one), makes: name, group, template, numbers, hardware, disks with their sizes, CD drives, cards, shared folders, `sources` (every file of the host the import reads and every directory it shares) and `notes` (`code`, `detail`) on what does not come along ([02-architecture.md](02-architecture.md)) |
+| `ImportMachine` | `path s`, `options a{sv}` | `s` | imports that machine and returns the new uuid; `options` is `ImportOptions`: `name s`, `group s`, `link b` (VirtualBox's disks used where they are, no copy; refused for an appliance), `sources as` (the files and the shared directories the caller allows), `forward_addr s` (the address every forward listens on), `bridges b` (false: VirtualBox's bridged cards come on NAT, noted `bridge-off`), `folders b` (false: its shared folders stay behind, noted `shared-folders`) |
 | `UpdateMachine` | `uuid s`, `changes a{sv}` | - | changes a machine; what the machine accepts depends on its state; the `MachineChanges` structure, see below |
 | `SetGroup` | `uuid s`, `group s` | - | moves a machine to a group, an empty name - out of the group; a running one too. The same group - nothing is written, no signal |
 | `Log` | `uuid s`, `lines u` | `as` | the last `lines` lines of the machine unit log, one line per element, an empty log - an empty list; `lines` is clamped to 1-10000 |
@@ -281,8 +281,8 @@ drive.
 `ImportOptions` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys optional, an unknown
 one refused: `name` (VirtualBox's when missing, numbered while taken), `group` (VirtualBox's first
 group when missing), `link` (no copy: QVirt and VirtualBox share the disks; an appliance's disks
-are always copied), `sources` (the import is refused when it would read another file; an `.ova`'s
-source is the archive itself), `forward_addr` (the host address every port forward
+are always copied), `sources` (the import is refused when it would read another file or share
+another directory with the guest; an `.ova`'s source is the archive itself), `forward_addr` (the host address every port forward
 listens on, in place of VirtualBox's; a bad one refused as `UpdateMachine` refuses it).
 
 `MachineChanges` (`qvirt-lib/src/lib.rs`) is an `a{sv}` dictionary, all keys are optional: a key
@@ -978,10 +978,10 @@ A shared folder (`folder_sections`, by folder number) is one or two panels. `gro
 `choose_folder`, `Message::SettingsChooseFolder`); `field-folder-name` "Назва в гості" - the tag;
 the switch `field-read-only`; `field-folder-state` "Стан" - `text::folder_state` as a caption, in
 `warning_text_color` for `missing` and `lost`, `folder-new` for a folder or a directory not applied
-yet; the caption `text::folder_access`: root and the user with uid 1000 write to the folder, for a
-read-only one read it, the others only read what is open to everyone. `group-folder-guest`
-"Підключення в гості Linux": `folder-command` and `folder-fstab`, each the text in monospace and the
-`line_tool` `edit-copy-symbolic` that copies it (`Message::Copy`). A guest of a Windows template
+yet. `group-folder-guest` "Підключення в гості Linux": `folder-command` and `folder-fstab`, each the
+text in monospace and the `line_tool` `edit-copy-symbolic` that copies it (`Message::Copy`), and the
+caption `text::folder_access`: root and the user with uid 1000 write to the folder, for a read-only
+one read it, the others only read what is open to everyone. A guest of a Windows template
 (`text::folder_commands`) and a name that is not a tag have no second panel.
 The fields are `FolderFields`, one set per folder in `SettingsForm::folders`, an edit is a
 `FolderEdit` with the folder number (`Message::SettingsFolder`, `SettingsForm::edit_folder`):
@@ -1077,7 +1077,7 @@ one's place. The fields are `qvirt_ui::import::ImportForm`; the window draws, in
 |---|---|
 | choices | a `settings::section` titled with the file's name: `field-name` "Назва" and `field-group` "Група" (VirtualBox's to begin with), `import-link` "Підключити диски як є" (a toggler, off; none for an appliance, `ImportForm::can_link`) |
 | under it | `import-copy-total` "Копії дисків займуть близько { size }" (what the images take now; for an appliance what `qemu-img measure` reckons the copies take) and `import-link-hint`; with the toggler on the hint alone; for an appliance the size alone |
-| summary | a `settings::section` of `ImportForm::lines`: the system, processors, memory, `import-hardware` "Обладнання" (`names::hardware`), each disk with its file, format, bus, size and what its copy takes (`import-disk-copy`) or `import-disk-link`, each CD drive, each card as the Overview words it |
+| summary | a `settings::section` of `ImportForm::lines`: the system, processors, memory, `import-hardware` "Обладнання" (`names::hardware`), each disk with its file, format, bus, size and what its copy takes (`import-disk-copy`) or `import-disk-link`, each CD drive, each card and each shared folder as the Overview words them |
 | notes | when there are any: `import-notes` "Що не переноситься" and each note (`qvirt_ui::import::note`) a line |
 
 Under the scroll: "Скасувати" closes the window, `import-confirm` "Імпортувати" sends

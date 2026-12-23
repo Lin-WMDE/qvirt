@@ -142,9 +142,9 @@ pub struct ImportOptions {
     /// The machine runs on VirtualBox's own disks, with no copy: QVirt and VirtualBox share them
     /// and must not run the machine both. Without it every disk is copied into qcow2.
     pub link: Option<bool>,
-    /// The files of the host the caller allows the import to read, absolute: the import is
-    /// refused when it would read another (`ImportPlan::sources`), as when the settings file
-    /// changed since it was inspected.
+    /// The files of the host the caller allows the import to read and the directories it may share
+    /// with the guest, absolute: the import is refused when it would take another
+    /// (`ImportPlan::sources`), as when the settings file changed since it was inspected.
     pub sources: Option<Vec<String>>,
     /// The host address every port forward of the machine listens on, in place of
     /// VirtualBox's (an empty one there is every address); checked as a forward's address is.
@@ -152,6 +152,9 @@ pub struct ImportOptions {
     /// False: every card VirtualBox bridges comes on NAT, its cable as it was, instead of joining
     /// a bridge of the host (`vbox::NOTE_BRIDGE_OFF`). Missing is true.
     pub bridges: Option<bool>,
+    /// False: VirtualBox's shared folders stay behind (`vbox::NOTE_SHARED_FOLDERS`). Missing is
+    /// true; an appliance's always stay.
+    pub folders: Option<bool>,
 }
 
 /// What `UpdateMachine` changes: `a{sv}`. A missing key leaves its value as it is; a key the
