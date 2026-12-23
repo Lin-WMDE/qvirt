@@ -422,7 +422,10 @@ impl App {
             .height(Length::Fill)
             .on_press_maybe(alive.then_some(Message::Section(Section::Screen)))
             .class(cosmic::theme::Button::Image);
-        crate::ratio::Ratio::new(button, SCREEN_WIDTH / SCREEN_HEIGHT).into()
+        widget::aspect_ratio::aspect_ratio_container(button, SCREEN_WIDTH / SCREEN_HEIGHT)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     /// How busy the machine is: a line each for the processor, memory and disk - the name, the
