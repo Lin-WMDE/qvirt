@@ -57,7 +57,9 @@ and licenses (public domain for the Alpine and Armbian logos, CC0 1.0 for Tux) a
 | `drive-harddisk-symbolic` | `symbolic/devices/drive-harddisk-system-symbolic.svg` |
 | `drive-removable-media-usb-symbolic` | `symbolic/devices/drive-removable-media-usb-symbolic.svg` |
 | `edit-clear-symbolic` | `symbolic/actions/edit-clear-symbolic.svg` |
+| `edit-copy-symbolic` | `symbolic/actions/edit-copy-symbolic.svg` |
 | `edit-delete-symbolic` | `symbolic/actions/edit-delete-symbolic.svg` |
+| `folder-publicshare-symbolic` | `symbolic/places/folder-publicshare-symbolic.svg` |
 | `folder-remote` | `scalable/places/default-network.svg` |
 | `go-down-symbolic` | `symbolic/actions/go-down-symbolic.svg` |
 | `go-up-symbolic` | `symbolic/actions/go-up-symbolic.svg` |

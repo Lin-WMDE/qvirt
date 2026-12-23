@@ -238,7 +238,10 @@ impl App {
 
         let summary = Card::new(None);
         for (label, value) in form.lines() {
-            summary.add(&label, &rows::text(&value));
+            let value = rows::text(&value);
+            // A file's or a shared directory's name may be longer than the line.
+            rows::break_anywhere(&value);
+            summary.add_path(&label, &value);
         }
         content.append(&summary.root);
 
@@ -249,7 +252,9 @@ impl App {
             heading.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&fl!("import-notes"))));
             list.append(&heading);
             for note in notes {
-                list.append(&gtk::Label::builder().label(format!("- {note}")).xalign(0.0).wrap(true).build());
+                let note = gtk::Label::builder().label(format!("- {note}")).xalign(0.0).wrap(true).build();
+                rows::break_anywhere(&note);
+                list.append(&note);
             }
             content.append(&list);
         }

@@ -75,10 +75,24 @@ impl Card {
         self.add_widget(&row);
     }
 
+    /// A row of `name` and a `value` that may break anywhere (`break_anywhere`), as a path. The
+    /// name stays in one line and the value has the rest of the row: were both to wrap, GTK would
+    /// let the name make do with the value's height, down to a column of letters.
+    pub(super) fn add_path(&self, name: &str, value: &impl IsA<gtk::Widget>) {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
+        row.append(&gtk::Label::builder().label(name).xalign(0.0).build());
+        value.set_valign(gtk::Align::Center);
+        value.set_hexpand(true);
+        row.append(value);
+        self.add_widget(&row);
+    }
+
     /// A row of a widget of its own. The theme pads the row, as it pads every `rich-list` row.
     pub(super) fn add_widget(&self, widget: &impl IsA<gtk::Widget>) {
         // A column, so that the widget takes the row's width and its own alignment holds.
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // The theme's row is higher than a line of words, which stands in its middle.
+        content.set_valign(gtk::Align::Center);
         content.append(widget);
         let row = gtk::ListBoxRow::builder().activatable(false).child(&content).build();
         self.list.append(&row);
@@ -88,6 +102,15 @@ impl Card {
 /// A value as words, where it cannot change now.
 pub(super) fn text(value: &str) -> gtk::Label {
     gtk::Label::builder().label(value).xalign(1.0).wrap(true).selectable(true).build()
+}
+
+/// Lets a path or a command in `label` break inside a word too, as its parts may be longer than
+/// the line. No hyphen stands at the break: it would read as a part of the path.
+pub(super) fn break_anywhere(label: &gtk::Label) {
+    label.set_wrap_mode(pango::WrapMode::WordChar);
+    let attributes = pango::AttrList::new();
+    attributes.insert(pango::AttrInt::new_insert_hyphens(false));
+    label.set_attributes(Some(&attributes));
 }
 
 /// `on` or `off` in words.
