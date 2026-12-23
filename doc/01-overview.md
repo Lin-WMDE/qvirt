@@ -84,6 +84,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `machine_icon_name`; the names are `qvirt_ui::names`' |
 | `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input, keys held down at the guest |
 | `qvirt-ui/src/localize.rs` | the interface text of every frontend, `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, `fl!` and `localize` |
+| `qvirt-ui/src/log.rs` | the log of a window: `init` |
 | `qvirt-ui/src/units.rs` | sizes and rates as the WMDE stack prints them: `size`, `rate` |
 | `qvirt-ui/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line, `board`, `BOARD_NIC` |
 | `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `drivers_text`, `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
@@ -500,7 +501,13 @@ The WMDE window writes its log to its standard error: level `warn` by default, s
 is there, and `error` for `usvg`, whose warnings about theme icons come by the dozen a minute; a
 valid `RUST_LOG` decides alone (`RUST_LOG=wmde_qvirt=debug`). Started from the menu, the window
 runs as a unit of the session and its standard error is the session journal
-(`journalctl --user`); colour codes go only to a terminal.
+(`journalctl --user`), which gives every line of a unit the priority 6 unless the line names its
+own. So in the journal each line starts with `<3>` for an error, `<4>` for a warning, `<6>` or
+`<7>` (sd-daemon(3)), which the journal takes off, and `journalctl --user -p warning` finds the
+warnings. On a terminal the lines have no prefix and have colours. The log is
+`qvirt_ui::log::init`, for every window of QVirt; whether the standard error is the journal it
+tells by the device and inode in `JOURNAL_STREAM`, not by the variable alone: a terminal started
+from the menu hands the variable down to what runs in it.
 
 ## The `qvirt` command
 
@@ -572,7 +579,8 @@ the window. The window is restarted through `exec` of its own program with the s
 closed, the machines are not touched. If it fails, the error dialog `restart-failed` with the OS
 reason.
 
-The main window is `MAIN_WINDOW` = `WindowType::normal`, 1280x800, minimum 900x560. The window title text
+The main window is `MAIN_WINDOW` = `WindowType::normal`, 1280x800, minimum 900x480, title bar
+included: a desktop of 1920x1080 at 200 % is 960x540, 40 of them the panel's. The window title text
 (`App::sync_title`) is the selected machine and its state, `window-title`: `test [Працює] - QVirt`;
 without a selected machine, `app-title`. The state is `state_name`: `state-running` "Працює",
 `state-paused` "На паузі", `state-saved` "Стан збережено", `state-stopped` "Вимкнена"; a state the
@@ -672,7 +680,9 @@ top with a `space_m` gap and a `space_m` padding on top and on the sides: on the
 most `SCREEN_WIDTH` = 480 - the screen (`App::view_screen_small`) and under it, after `space_s`, the
 load (`App::view_load`). The details keep their natural width (`Length::Shrink`): no value is cut
 or broken across lines. The right column takes what is left, up to 480, at the right end, so in a
-narrow window it narrows first, the screen with it. The only buttons on "Огляд" are the two in the row of each CD drive with an
+narrow window it narrows first, the screen with it. In a low window the load keeps its height and
+the screen takes what is left above it, smaller and in the middle of the column; `space_m` stays
+free under the load. The only buttons on "Огляд" are the two in the row of each CD drive with an
 ISO: the actions on the machine are in the strip under the title bar, the actions on its screen
 are on the "Екран" page. The right column is not scrolled: `responsive` gives the graphs their width, and
 `responsive` inside `scrollable` mutes clicks in the whole window. The details in the scroll keep
@@ -682,7 +692,7 @@ column, not along the text.
 | Part | What |
 |---|---|
 | header | the machine icon 48 px and, after `space_s`, the name `text::title3`, under it `machine-summary` |
-| screen | a button as wide as the right column, at most `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, always 16:9 (`aspect_ratio_container`), `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. A click opens "Екран" while the machine has QEMU, the `waiting-screen` tile too; the snapshot and the other labels are not clickable |
+| screen | a button as wide as the right column or as high as the load leaves it, at most `SCREEN_WIDTH` x `SCREEN_HEIGHT` = 480x270, always 16:9 (`aspect_ratio_container`), `Button::Image`. For a machine with QEMU and a frame - the screen frame (`App::selected_console`: embedded or detached) on black, fitted with the aspect ratio kept; a click opens "Екран". For `saved` with a snapshot - the snapshot `MachineScreenshot`, likewise on black; the window requests it when "Огляд" of a saved machine is opened (`App::load_screenshot`) and decodes the PNG with the `image` crate outside the window thread. Without a frame and a snapshot - a `Container::List` tile with the label `waiting-screen`, for `saved` `machine-saved`, without QEMU `machine-stopped`. A click opens "Екран" while the machine has QEMU, the `waiting-screen` tile too; the snapshot and the other labels are not clickable |
 | details | three `facts` lists separated by `space_m`: a header `text::heading` with a `space_xxxs` padding at the bottom, under it the rows - the name in a column of `KEY_WIDTH` = 150 and the value after `space_s`, vertically centered. A row is no lower than the `line_tool` button: `LINE_ICON` (16) plus `space_xxxs` on top and bottom, 24 px - so a row with buttons stands level with the others. The value is `text::body` (`texts`) or a row with buttons. There are no panels and no frames |
 
 A hardware value that the window does not know is read as the default value
@@ -915,7 +925,8 @@ card in `SettingsForm::networks`, an edit is a `NetworkEdit` with the card numbe
 having checked them as the daemon does.
 
 Optional devices (`Device::optional`) are disks, CD drives, network cards and TPM. `device-add`
-opens above itself (`popover`, `Position::Top`) a menu of width `ADD_MENU_WIDTH` (300) in a
+opens above itself, from its left edge to the right so that the list of machines stays clear
+(`popover`, `Position::Point` of the button's corner), a menu of width `ADD_MENU_WIDTH` (300) in a
 `Container::Dropdown` from `SettingsForm::addable` (`NewDevice`), one `Button::MenuItem` per row
 with a 16 px icon and the name with a caption:
 

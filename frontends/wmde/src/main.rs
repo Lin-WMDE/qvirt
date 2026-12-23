@@ -63,8 +63,9 @@ const IMPORT_WINDOW: WindowType = WindowType::fixed(Size::new(620.0, 680.0)).wit
 /// How many load ticks pass between two questions to the guest agent: its addresses change
 /// seldom, and a guest without an agent costs the daemon a second's wait each time.
 const GUEST_TICKS: u32 = 5;
-/// The main window.
-const MAIN_WINDOW: WindowType = WindowType::normal(Size::new(1280.0, 800.0), Size::new(900.0, 560.0));
+/// The main window. Its least height is under the work area of the lowest desktop: 1920x1080 at
+/// 200 % is 540 high, 40 of them the panel's.
+const MAIN_WINDOW: WindowType = WindowType::normal(Size::new(1280.0, 800.0), Size::new(900.0, 480.0));
 /// A machine's screen in a window of its own.
 const CONSOLE_WINDOW: WindowType = WindowType::normal(Size::new(1024.0, 800.0), Size::new(320.0, 240.0));
 
@@ -1967,16 +1968,8 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
 
 fn main() -> cosmic::iced::Result {
     // Warnings by default, so that what goes "to the journal alone" gets there, but not usvg's
-    // about the attributes of theme icons it skips, dozens a minute; a valid RUST_LOG decides
-    // alone. Colours only on a terminal: launched from the menu, stderr is the journal.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,usvg=error")),
-        )
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .with_writer(std::io::stderr)
-        .init();
+    // about the attributes of theme icons it skips, dozens a minute.
+    qvirt_ui::log::init("warn,usvg=error");
     qvirt_ui::localize::localize();
 
     cosmic::app::run::<App>(Settings::default().window_type(MAIN_WINDOW), ())
