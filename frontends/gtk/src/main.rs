@@ -9,6 +9,7 @@ mod daemon;
 mod fit;
 mod graph;
 mod icons;
+mod load;
 mod screen;
 mod sheet;
 mod window;

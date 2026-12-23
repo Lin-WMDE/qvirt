@@ -22,6 +22,7 @@ use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, lin
 use crate::columns::{Columns, Room};
 use crate::daemon;
 use crate::graph::{Graph, Kind};
+use crate::load::LoadLine;
 use crate::screen::ScreenView;
 
 /// The screen in small at the top of the right column, which is as wide at most; narrower, or
@@ -31,10 +32,6 @@ const SCREEN_SIZE: (i32, i32) = (480, 270);
 const KEY_WIDTH: i32 = 150;
 /// A line is no lower than a line's button: a 16 px icon and its padding.
 const LINE_HEIGHT: i32 = 24;
-/// The load lines' names and values; a value narrows below its width, and wraps, only once its
-/// graph is gone.
-const LOAD_NAME_WIDTH: i32 = 72;
-const LOAD_VALUE_WIDTH: i32 = 180;
 /// How often the load is read.
 const LOAD_INTERVAL: Duration = Duration::from_secs(1);
 /// How many load ticks pass between two questions to the guest agent: its addresses change
@@ -80,7 +77,7 @@ pub(super) struct OverviewPage {
     pub(super) thumbnail: ScreenView,
     words: gtk::Label,
     graphs: [Graph; 3],
-    values: [gtk::Label; 3],
+    load: [LoadLine; 3],
 }
 
 impl OverviewPage {
@@ -121,29 +118,19 @@ impl OverviewPage {
         screen.add_named(&tile, Some("words"));
 
         let graphs = [Graph::new(Kind::Cpu), Graph::new(Kind::Memory), Graph::new(Kind::Disk)];
-        let values: [gtk::Label; 3] = std::array::from_fn(|_| {
-            gtk::Label::builder()
-                .xalign(1.0)
-                .justify(gtk::Justification::Right)
-                .wrap(true)
-                .build()
-        });
-        let load = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XS);
-        for ((name, graph), value) in [fl!("load-cpu"), fl!("load-memory"), fl!("load-disk")]
-            .into_iter()
-            .zip(&graphs)
-            .zip(&values)
-        {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_S);
-            let name = gtk::Label::builder().label(name).xalign(0.0).width_request(LOAD_NAME_WIDTH).build();
-            line.append(&name);
-            line.append(&graph.area);
-            line.append(&Room::new(value, LOAD_VALUE_WIDTH, 0));
-            load.append(&line);
+        let [cpu, memory, disk] = &graphs;
+        let load = [
+            LoadLine::new(&fl!("load-cpu"), cpu),
+            LoadLine::new(&fl!("load-memory"), memory),
+            LoadLine::new(&fl!("load-disk"), disk),
+        ];
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XS);
+        for line in &load {
+            lines.append(line);
         }
         let right = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         right.append(&Room::new(&screen, SCREEN_SIZE.0, SCREEN_SIZE.1));
-        right.append(&load);
+        right.append(&lines);
         // In a window too low for both the screen gives way, down to this room under the load.
         right.set_margin_bottom(SPACE_M);
 
@@ -169,7 +156,7 @@ impl OverviewPage {
             thumbnail,
             words,
             graphs,
-            values,
+            load,
         }
     }
 }
@@ -398,27 +385,29 @@ impl App {
         self.sync_load_values();
     }
 
-    /// The last second's load in words beside the graphs; empty while there is none.
+    /// The last second's load in words, beside the graphs and for a narrow column over them;
+    /// empty while there is none, the disk's two lines too, so that nothing moves at a start.
     // reason: a share of 0..=1 as a whole percent.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn sync_load_values(&self) {
         let model = self.model.borrow();
         let given = model.details.as_ref().map_or(0, |(_, details)| u64::from(details.memory_mib) * MIB);
-        let texts = match &model.monitor.current {
-            Some(load) => [
-                fl!("percent", value = ((load.cpu * 100.0).round() as u32)),
-                fl!("memory-of", used = units::size(load.memory_bytes), total = units::size(given)),
-                fl!(
-                    "disk-rates",
-                    read = units::rate(load.disk_read_per_second),
-                    write = units::rate(load.disk_write_per_second)
-                ),
-            ],
-            None => Default::default(),
+        let [cpu, memory, disk] = &self.overview.load;
+        let Some(load) = &model.monitor.current else {
+            cpu.set_value("", "");
+            memory.set_value("", "");
+            disk.set_value("", "\n");
+            return;
         };
-        for (label, value) in self.overview.values.iter().zip(texts) {
-            label.set_text(&value);
-        }
+        let percent = fl!("percent", value = ((load.cpu * 100.0).round() as u32));
+        cpu.set_value(&percent, &percent);
+        let used = fl!("memory-of", used = units::size(load.memory_bytes), total = units::size(given));
+        memory.set_value(&used, &used);
+        let (read, write) = (units::rate(load.disk_read_per_second), units::rate(load.disk_write_per_second));
+        disk.set_value(
+            &fl!("disk-rates", read = read.as_str(), write = write.as_str()),
+            &format!("{}\n{}", fl!("disk-read", read = read.as_str()), fl!("disk-write", write = write.as_str())),
+        );
     }
 
     /// Asks the guest agent of the machine whose load is read; one question at a time.
