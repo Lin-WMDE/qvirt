@@ -309,8 +309,7 @@ impl App {
                     .into(),
                 ])
                 .spacing(spacing.space_xxs)
-                .align_y(Alignment::Center)
-                .width(Length::Fill);
+                .align_y(Alignment::Center);
                 storage_lines.push((label, iso_line.into()));
             }
         }
@@ -357,7 +356,8 @@ impl App {
         let left = widget::column::with_children(vec![
             header(machine),
             // The scrollbar runs in the room before the right column, not over the lists. Shrink:
-            // a Fill one in a shrinking column would be held to the header's width.
+            // a Fill one in a shrinking column would be held to the header's width. Nothing in it
+            // may fill either: a scrollable gives such a child all the room there is.
             widget::scrollable(widget::container(groups).padding([0, spacing.space_s, spacing.space_m, 0]))
                 .width(Length::Shrink)
                 .height(Length::Fill)
@@ -1824,7 +1824,7 @@ fn facts(title: String, lines: Vec<(String, Element<'static, Message>)>) -> Elem
 fn texts(lines: Vec<(String, String)>) -> Vec<(String, Element<'static, Message>)> {
     lines
         .into_iter()
-        .map(|(name, value)| (name, widget::text::body(value).width(Length::Fill).into()))
+        .map(|(name, value)| (name, widget::text::body(value).into()))
         .collect()
 }
 
