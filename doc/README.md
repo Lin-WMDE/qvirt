@@ -28,7 +28,7 @@ machine stay where they were; its QEMU runs in a transient systemd user unit, sw
 The window for WMDE looks like the rest of the WMDE desktop: its colours, fonts, sizes and
 spacing come from WMDE's libcosmic (`Lin-WMDE/libcosmic`, branch `wmde`) and are not set here.
 The new machine form and the detached screen are secondary windows opened with libcosmic's
-window presets (`WindowPreset::dialog`, `WindowPreset::utility`).
+window types (`WindowType::fixed`, `WindowType::normal`).
 
 ## Core rules
 

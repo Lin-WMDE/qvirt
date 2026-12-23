@@ -570,7 +570,7 @@ the window. The window is restarted through `exec` of its own program with the s
 closed, the machines are not touched. If it fails, the error dialog `restart-failed` with the OS
 reason.
 
-The main window is 1280x800, minimum 900x560, title bar `TitleBar::Normal`. The window title text
+The main window is `MAIN_WINDOW` = `WindowType::normal`, 1280x800, minimum 900x560. The window title text
 (`App::sync_title`) is the selected machine and its state, `window-title`: `test [Працює] - QVirt`;
 without a selected machine, `app-title`. The state is `state_name`: `state-running` "Працює",
 `state-paused` "На паузі", `state-saved` "Стан збережено", `state-stopped` "Вимкнена"; a state the
@@ -644,8 +644,8 @@ than a number of pixels.
 
 While a call on a machine is in progress (`App::busy`), the actions on the machine and `start` in
 the "Екран" page are unavailable. An error of connecting to the daemon, of reading the list, the
-details or the log, of an action or of opening the screen is shown by the dialog `error-title` with
-the error text and the button `ok`. An error of the details or the log first reads the list again
+details or the log, of an action or of opening the screen is shown by the alert `error-title`
+(`widget::alert`) with the error text; its button "Гаразд" is libcosmic's. An error of the details or the log first reads the list again
 (`App::error_after_list`) and is shown only if the machine is still in it, without reading its
 section once more: a machine deleted meanwhile, by `qvirt delete` or another window, gives no
 error, the list selects another. Closing the dialog checks the screen again (`App::sync_screen`):
@@ -984,7 +984,7 @@ form while it is `busy` or `dirty`.
 or an appliance, its filter `import-filter` of `qvirt_ui::import::PATTERNS` (`*.vbox`, `*.ova`,
 `*.ovf`); the chosen file goes to `InspectImport`, and a refusal is the error dialog of the main
 window. The plan opens the dialog "Імпорт машини" (`import-title`) in a window of its own,
-`IMPORT_WINDOW` (`WindowPreset::dialog`, 620x680), one at a time: a second file takes the open
+`IMPORT_WINDOW` (`WindowType::fixed` 620x680 without the minimize button), one at a time: a second file takes the open
 one's place. The fields are `qvirt_ui::import::ImportForm`; the window draws, in a scroll:
 
 | Part | What |
@@ -1009,8 +1009,8 @@ closes and the list selects the new machine.
 
 ### The form and the screen window
 
-The form "Нова віртуальна машина" (`create-title`) is a window with `WindowPreset::dialog` and
-`Chrome::dialog`, one per application, in two modes: basic (`CREATE_WINDOW`, `CREATE_SIZE` 520x500)
+The form "Нова віртуальна машина" (`create-title`) is a `WindowType::fixed` window without the
+minimize button, one per application, in two modes: basic (`CREATE_WINDOW`, `CREATE_SIZE` 520x500)
 and expert (`CREATE_EXPERT_WINDOW`, `CREATE_EXPERT_SIZE` 560x760). The content is in a scroll, at
 the bottom a row of buttons.
 
@@ -1078,8 +1078,8 @@ answer carries the form's window (`Message::Created`): a refusal is shown as tex
 success closes it and the list selects the new machine; a form closed since takes nothing of it -
 a success reads the list again, a refusal is the error dialog.
 
-The screen window is `CONSOLE_WINDOW` = `WindowPreset::utility` 1024x800, minimum 320x240, with
-`Chrome::normal`; the title is the machine name, and a machine renamed while the window is open
+The screen window is `CONSOLE_WINDOW` = `WindowType::normal` 1024x800, minimum 320x240, with all
+three buttons; the title is the machine name, and a machine renamed while the window is open
 gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line: the drive
 indicators (`drive_lights`) with a `space_xxs` padding on top and bottom and `space_xs` on the
 sides.
