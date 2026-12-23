@@ -548,7 +548,7 @@ impl Server {
     )]
     async fn insert_iso(&self, Parameters(args): Parameters<InsertArgs>) -> Answer {
         reply(async {
-            let iso = self.policy.host_file(&args.iso)?;
+            let iso = self.host_file(&args.iso).await?;
             self.set_medium(&args.machine, args.drive, iso.to_string_lossy().into_owned()).await
         }
         .await)
@@ -631,6 +631,14 @@ impl Server {
             }));
         }
         Ok(paths)
+    }
+
+    /// The file of the host `path` names, for a machine to get: see [`Policy::host_file`] and
+    /// [`policy::check_unwritten`].
+    async fn host_file(&self, path: &str) -> Result<PathBuf, String> {
+        let file = self.policy.host_file(path)?;
+        policy::check_unwritten(&file, &self.written_folders().await?)?;
+        Ok(file)
     }
 
     /// Runs one call of the daemon on the machine `name` names.
@@ -719,8 +727,14 @@ impl Server {
     }
 
     async fn create(&self, args: CreateArgs) -> Result<String, String> {
-        let iso = args.iso.as_deref().map(|iso| self.policy.host_file(iso)).transpose()?;
-        let image = args.image.as_deref().map(|image| self.policy.host_file(image)).transpose()?;
+        let iso = match &args.iso {
+            Some(iso) => Some(self.host_file(iso).await?),
+            None => None,
+        };
+        let image = match &args.image {
+            Some(image) => Some(self.host_file(image).await?),
+            None => None,
+        };
         let os = template_for(args.os, iso.as_deref(), image.as_deref())?;
         let options = CreateOptions {
             group: self.policy.group_for(args.group.as_deref())?,
@@ -736,7 +750,10 @@ impl Server {
     }
 
     async fn import(&self, args: ImportArgs) -> Result<String, String> {
-        let settings = self.policy.import_file(&args.path)?.to_string_lossy().into_owned();
+        let settings = self.policy.import_file(&args.path)?;
+        let written = self.written_folders().await?;
+        policy::check_unwritten(&settings, &written)?;
+        let settings = settings.to_string_lossy().into_owned();
         let appliance = qvirt_lib::ova::is_appliance(Path::new(&settings));
         if appliance && args.link {
             return Err("link runs a VirtualBox machine on its own disks; an appliance's disks are copied: import it without link".into());
@@ -746,6 +763,9 @@ impl Server {
         let files: Vec<String> =
             plan.sources.iter().filter(|source| plan.folders.iter().all(|folder| folder.path != **source)).cloned().collect();
         let sources = self.policy.host_files(&files)?;
+        for source in &sources {
+            policy::check_unwritten(Path::new(source), &written)?;
+        }
         let group = self.policy.group_for(args.group.as_deref())?;
         policy::check_internal(&plan.networks, self.group_networks().await?.as_deref())?;
         let mut import = Import::of(&plan);

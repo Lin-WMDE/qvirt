@@ -496,6 +496,9 @@ mod tests {
         assert!(policy.folders(&[], vec![folder(allowed.join("open/sub"), true)], &written).unwrap_err().contains("put a link"));
         assert!(policy.folders(&[], vec![folder(allowed.join("open"), true), docs], &written).is_ok());
         assert!(check_unwritten(&allowed.join("open2"), &written).is_ok());
+        // A file there is no better.
+        assert!(check_unwritten(&allowed.join("open/a.iso"), &written).is_err());
+        assert!(check_unwritten(&allowed.join("a.iso"), &written).is_ok());
     }
 
     fn card(mode: &str, forwards: &[(&str, u16)]) -> NetworkInfo {

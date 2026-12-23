@@ -66,10 +66,10 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `guest_exec` | `--guest` | `GuestExec`, then `GuestExecStatus` until the program ends or the time is up | false / true |
 | `guest_read_file` | `--guest` | `GuestReadFile` | true / - |
 | `guest_write_file` | `--guest` | `GuestWriteFile` | false / true |
-| `create_machine` | `--manage` | `CreateMachine` | false / false |
-| `import_machine` | `--manage` | `InspectImport`, with `--group` `MachineNetworks` of each machine of the group, then, unless `dry_run`, `ImportMachine` | false / false |
+| `create_machine` | `--manage` | with `iso` or `image` `MachineFolders` of every machine of the host, then `CreateMachine` | false / false |
+| `import_machine` | `--manage` | `MachineFolders` of every machine of the host, `InspectImport`, with `--group` `MachineNetworks` of each machine of the group, then, unless `dry_run`, `ImportMachine` | false / false |
 | `update_machine` | `--manage` | `MachineNetworks`, with `--group` and `networks` of each machine of the group, for `boot_order` `MachineStorage`, for `folders` `MachineFolders` of it and of every machine of the host, then `UpdateMachine` | false / true |
-| `insert_iso`, `eject_iso` | `--manage` | `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
+| `insert_iso`, `eject_iso` | `--manage` | for `insert_iso` `MachineFolders` of every machine of the host; `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
 | `discard_state`, `delete_machine` | `--manage` | `DiscardState`, `DeleteMachine` | false / true |
 
 Every tool has `openWorldHint` false. A tool that only reads has `readOnlyHint` true and no
@@ -132,10 +132,12 @@ What comes from inside a guest - output, file contents, what its agent reports -
   read-only, not opened for writing. `import_machine` sends `ImportOptions::folders` false:
   VirtualBox's shared folders stay behind, with a note, and their directories, which the plan has
   among its `sources`, are not asked of `--allow-dir`.
-- **No shared folder below one a guest writes in** (`check_unwritten`, `Server::written_folders`).
-  virtiofsd opens the directory by its path at every start, and a guest that writes in the folder
-  above could have put a link there, to the user's home as well: the check of `--allow-dir` would
-  hold only until the next start. The folders of every machine of the host count, those outside
+- **Nothing from where a guest writes** (`check_unwritten`, `Server::written_folders`): no file and
+  no new shared folder below a shared folder open for writing. QEMU and virtiofsd open what a
+  machine was given by its path at every start, and a guest that writes in the folder above could
+  have put a link there, to a key or to the user's home: the check of `--allow-dir` would hold only
+  until the next start. `iso` and `image`, `path` of `import_machine` and its plan's `sources`, and
+  `folders` are checked. The folders of every machine of the host count, those outside
   the `--group` too; the refusal does not name the machine. The folder the guest writes in is
   itself no such place: the guest cannot replace it.
 - **Forwards on `127.0.0.1` only** (`check_cards`, `FORWARD_ADDR`). A forward without `host_addr`
@@ -227,7 +229,7 @@ temporary directory.
 | `a_group_holds_the_assistant` | `qvirt-mcp/src/policy.rs` | `sees` and `group_for` without a group, with one, with `""` |
 | `host_files_come_only_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | inside, in a subdirectory, a link from outside to inside; refused: `..` out, a link out, a sibling whose name starts the same, a directory, a missing file in the words of one outside, a relative path, no `--allow-dir`; `host_files` gives the canonical paths, or names the one file outside |
 | `an_ovf_s_manifest_comes_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | `import_file` takes an `.ovf` with its manifest inside, an `.ovf` without one, and an `.ova` beside a manifest that is a link out (the daemon does not read it); refused: an `.ovf`, also `.OVF`, whose manifest is a link out, named as the link |
-| `new_shared_folders_are_for_reading_and_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | a new folder inside, the `--allow-dir` directory itself, a link from outside to inside; refused: for writing, outside, a link out, with the folder's number, a file, a missing directory, no `--allow-dir`; the machine's own folders stay wherever they are and may be closed for writing, not opened; a new one below a folder a guest writes in is refused, that folder itself is not |
+| `new_shared_folders_are_for_reading_and_from_the_allowed_directories` | `qvirt-mcp/src/policy.rs` | a new folder inside, the `--allow-dir` directory itself, a link from outside to inside; refused: for writing, outside, a link out, with the folder's number, a file, a missing directory, no `--allow-dir`; the machine's own folders stay wherever they are and may be closed for writing, not opened; a new one below a folder a guest writes in is refused, that folder itself is not; so is a file below it |
 | `forwards_listen_on_the_host_alone` | `qvirt-mcp/src/policy.rs` | a new forward on `127.0.0.1`; the user's forward on another address stays on any card; a new one there is refused |
 | `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
 | `a_bridge_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a bridged card the machine has stays on any place, with its cable and model changed; a new one and one on another bridge are refused |
@@ -311,7 +313,7 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     `~/qvirt-test` to a directory outside. After `start` the state is `shared`; `guest_exec` of the
     mount command as root shows the file, and writing there fails with "Read-only file system".
     After `qvirt set NAME --add-folder ~/qvirt-test/open`, `update_machine` takes back the list of
-    `machine_info`, refuses `open/sub` as a folder a guest could replace, and makes `open`
-    read-only. `import_machine` of a settings file with a shared folder leaves it behind, with the
+    `machine_info` and refuses `open/sub` as a folder a guest could replace, `insert_iso` refuses
+    an image in `open`, and `update_machine` makes `open` read-only. `import_machine` of a settings file with a shared folder leaves it behind, with the
     note, also with `dry_run`.
 12. `power_off` and `delete_machine` take the machines of the steps away.
