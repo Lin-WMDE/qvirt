@@ -737,13 +737,15 @@ impl App {
                 )
             })
             .collect();
-        // Add offers what the machine lacks, opening upwards from the bottom of the list.
+        // Add offers what the machine lacks. The menu is hung by the button's top left corner: at the
+        // bottom of the window it has no room below and opens upwards, its left edge at the button's,
+        // so that it stays off the list of machines.
         let addable = settings.addable();
         let mut add = widget::popover(
             widget::button::standard(fl!("device-add"))
                 .on_press_maybe((hardware_free && !addable.is_empty()).then_some(Message::DeviceMenu(!settings.device_menu))),
         )
-        .position(widget::popover::Position::Top);
+        .position(widget::popover::Position::Point(Point::ORIGIN));
         if settings.device_menu && hardware_free {
             let items: Vec<Element<'a, Message>> = addable
                 .iter()

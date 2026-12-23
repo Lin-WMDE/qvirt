@@ -915,7 +915,8 @@ card in `SettingsForm::networks`, an edit is a `NetworkEdit` with the card numbe
 having checked them as the daemon does.
 
 Optional devices (`Device::optional`) are disks, CD drives, network cards and TPM. `device-add`
-opens above itself (`popover`, `Position::Top`) a menu of width `ADD_MENU_WIDTH` (300) in a
+opens above itself, from its left edge to the right so that the list of machines stays clear
+(`popover`, `Position::Point` of the button's corner), a menu of width `ADD_MENU_WIDTH` (300) in a
 `Container::Dropdown` from `SettingsForm::addable` (`NewDevice`), one `Button::MenuItem` per row
 with a 16 px icon and the name with a caption:
 
