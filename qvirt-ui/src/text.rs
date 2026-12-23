@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use qvirt_lib::folder::{self, FolderInfo, FolderState};
 use qvirt_lib::hardware::{DiskBus, Nic};
 use qvirt_lib::network::Mode;
 use qvirt_lib::storage::DiskInfo;
@@ -35,19 +36,20 @@ pub fn file_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
-/// What a device is called in the Hardware list and its Add menu; network cards are numbered
-/// while there are `cards` > 1 of them.
+/// What a device is called in the Hardware list; the ones there are several of are numbered.
 pub fn device_name(device: Device, settings: &SettingsForm) -> String {
     let number = |index: usize| (index + 1).to_string();
     match device {
         Device::Disk(index) if settings.disks.len() > 1 => fl!("device-disk-n", number = number(index)),
         Device::Cd(index) if settings.cds.len() > 1 => fl!("device-cd-n", number = number(index)),
         Device::Network(card) if settings.networks.len() > 1 => fl!("device-network-n", number = number(card)),
+        Device::Folder(index) if settings.folders.len() > 1 => fl!("device-folder-n", number = number(index)),
         Device::Memory => fl!("device-memory"),
         Device::Cpus => fl!("device-cpus"),
         Device::Disk(_) => fl!("device-disk"),
         Device::Cd(_) => fl!("device-cd"),
         Device::Network(_) => fl!("device-network"),
+        Device::Folder(_) => fl!("device-folder"),
         Device::Video => fl!("device-video"),
         Device::Usb => fl!("device-usb"),
         Device::Tpm => "TPM 2.0".to_owned(),
@@ -61,6 +63,7 @@ pub fn new_device_name(device: NewDevice) -> String {
         NewDevice::Image => fl!("device-image"),
         NewDevice::Cd => fl!("device-cd"),
         NewDevice::Network => fl!("device-network"),
+        NewDevice::Folder => fl!("device-folder"),
         NewDevice::Tpm => "TPM 2.0".to_owned(),
     }
 }
@@ -72,6 +75,7 @@ pub fn new_device_hint(device: NewDevice) -> String {
         NewDevice::Image => fl!("device-image-hint"),
         NewDevice::Cd => fl!("device-cd-hint"),
         NewDevice::Network => fl!("device-network-hint"),
+        NewDevice::Folder => fl!("device-folder-hint"),
         NewDevice::Tpm => fl!("device-tpm-hint"),
     }
 }
@@ -82,6 +86,7 @@ pub fn new_device_icon(device: NewDevice) -> &'static str {
         NewDevice::Disk | NewDevice::Image => device_icon(Device::Disk(0)),
         NewDevice::Cd => device_icon(Device::Cd(0)),
         NewDevice::Network => device_icon(Device::Network(0)),
+        NewDevice::Folder => device_icon(Device::Folder(0)),
         NewDevice::Tpm => device_icon(Device::Tpm),
     }
 }
@@ -95,6 +100,7 @@ pub fn device_icon(device: Device) -> &'static str {
         Device::Disk(_) => "drive-harddisk-symbolic",
         Device::Cd(_) => "media-optical-symbolic",
         Device::Network(_) => "network-wired-symbolic",
+        Device::Folder(_) => "folder-publicshare-symbolic",
         Device::Video => "video-display-symbolic",
         Device::Usb => "drive-removable-media-usb-symbolic",
         Device::Tpm => "security-high-symbolic",
@@ -117,6 +123,83 @@ pub fn disk_line(disk: &DiskInfo) -> String {
         parts.push(fl!("read-only-mark"));
     }
     parts.join(", ")
+}
+
+/// The Overview's line of a shared folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderLine {
+    pub label: String,
+    /// The folder's name in the guest, its directory and whether it is read-only.
+    pub value: String,
+    /// What is wrong with it, in the colour of a warning after the value.
+    pub problem: Option<String>,
+}
+
+/// The Overview's lines of the shared folders, among the disks and the drives.
+#[must_use]
+pub fn folder_lines(folders: &[FolderInfo]) -> Vec<FolderLine> {
+    folders
+        .iter()
+        .enumerate()
+        .map(|(index, info)| {
+            let label = if folders.len() > 1 { fl!("device-folder-n", number = (index + 1).to_string()) } else { fl!("device-folder") };
+            let mut value = format!("{}, {}", info.tag, info.path);
+            if info.read_only {
+                value = format!("{value}, {}", fl!("read-only-mark"));
+            }
+            FolderLine { label, value, problem: folder_problem(info.state()) }
+        })
+        .collect()
+}
+
+/// The word for a folder the guest does not have or will not get; none while all is well.
+#[must_use]
+pub fn folder_problem(state: Option<FolderState>) -> Option<String> {
+    match state {
+        Some(FolderState::Missing) => Some(fl!("folder-missing")),
+        Some(FolderState::Lost) => Some(fl!("folder-lost")),
+        Some(FolderState::Ready | FolderState::Shared) | None => None,
+    }
+}
+
+/// How a folder stands and what to do about it, for its page; `None` is a folder that is not the
+/// machine's yet.
+#[must_use]
+pub fn folder_state(state: Option<FolderState>) -> String {
+    match state {
+        Some(FolderState::Ready) => fl!("folder-ready"),
+        Some(FolderState::Shared) => fl!("folder-shared"),
+        Some(FolderState::Missing) => fl!("folder-missing-why"),
+        Some(FolderState::Lost) => fl!("folder-lost-why"),
+        None => fl!("folder-new"),
+    }
+}
+
+/// Who in the guest writes the folder, or reads a read-only one.
+#[must_use]
+pub fn folder_access(read_only: bool) -> String {
+    if read_only { fl!("folder-readers") } else { fl!("folder-writers") }
+}
+
+/// What a guest of the template `os` does to get the folder `tag`: a label and the text to copy
+/// into it, the command first. Nothing for a Windows guest, which has no such command, and for a
+/// name that is not one yet.
+#[must_use]
+pub fn folder_commands(os: &str, tag: &str) -> Vec<(String, String)> {
+    let windows = template::find(os).is_some_and(|template| template.family == template::Family::Windows);
+    let tag = tag.trim();
+    if windows || !folder::valid_tag(tag) {
+        return Vec::new();
+    }
+    vec![(fl!("folder-command"), folder::mount_command(tag)), (fl!("folder-fstab"), folder::fstab_line(tag))]
+}
+
+/// The text of the dialog on `FoldersChanged`, under the title `folder-lost-title`: which folders
+/// of the machine `name` are lost and what to do. None while none is.
+#[must_use]
+pub fn folders_lost(name: &str, folders: &[FolderInfo]) -> Option<String> {
+    let lost: Vec<&str> = folders.iter().filter(|info| info.state() == Some(FolderState::Lost)).map(|info| info.tag.as_str()).collect();
+    (!lost.is_empty()).then(|| fl!("folder-lost-body", name = name.to_owned(), count = lost.len(), folders = lost.join(", ")))
 }
 
 /// The lines of the Overview's devices that tell one network card under `label`: its model and
@@ -245,8 +328,46 @@ pub fn device_detail(settings: &SettingsForm, device: Device, drivers: Option<&D
             };
             format!("{}, {mode}", names::nic(fields.nic))
         }
+        Device::Folder(index) => {
+            let Some(folder) = settings.folders.get(index) else {
+                return String::new();
+            };
+            let mut parts = vec![folder.tag.trim().to_owned()];
+            if folder.read_only {
+                parts.push(fl!("read-only-mark"));
+            }
+            parts.extend(folder_problem(settings.folder_state(index)));
+            parts.join(", ")
+        }
         Device::Video => names::video(settings.hardware.video).to_owned(),
         Device::Usb => names::usb(settings.hardware.usb).to_owned(),
         Device::Tpm => "swtpm".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use qvirt_lib::folder::{FolderInfo, FolderState};
+
+    use super::{folder_commands, folder_lines, folders_lost};
+
+    #[test]
+    fn a_shared_folder_tells_what_is_wrong_and_what_to_do() {
+        let folder = |tag: &str, read_only, state: FolderState| FolderInfo { path: format!("/srv/{tag}"), tag: tag.into(), read_only, state: state.as_str().into() };
+        let one = folder_lines(&[folder("docs", false, FolderState::Shared)]);
+        assert_eq!((one[0].value.as_str(), &one[0].problem), ("docs, /srv/docs", &None));
+        let folders = [folder("docs", true, FolderState::Missing), folder("music", false, FolderState::Lost)];
+        let two = folder_lines(&folders);
+        assert!(two[0].value.starts_with("docs, /srv/docs, ") && two[0].label != two[1].label);
+        assert!(two.iter().all(|line| line.problem.is_some()));
+        // What to type into a Linux guest; a Windows one has no such command, a bad name none yet.
+        let commands = folder_commands("linux", " docs ");
+        assert_eq!(commands[0].1, qvirt_lib::folder::mount_command("docs"));
+        assert_eq!(commands[1].1, qvirt_lib::folder::fstab_line("docs"));
+        assert!(folder_commands("windows11", "docs").is_empty() && folder_commands("linux", "my docs").is_empty());
+        // The dialog names the lost folder alone.
+        let text = folders_lost("alpine", &folders).unwrap();
+        assert!(text.contains("alpine") && text.contains("music") && !text.contains("docs"), "{text}");
+        assert_eq!(folders_lost("alpine", &folders[..1]), None);
     }
 }
