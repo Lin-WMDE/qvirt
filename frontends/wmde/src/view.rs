@@ -943,8 +943,8 @@ impl App {
     }
 
     pub(crate) fn view_dialog(&self) -> Option<Element<'_, Message>> {
-        // A daemon of another build answers nothing this window understands: restarting is the
-        // only way on, so the dialog has no other button.
+        // A daemon of another build answers nothing this window understands: the program starts
+        // anew or ends.
         if let Some(outdated) = self.outdated {
             let body = match outdated {
                 crate::Outdated::Window => fl!("outdated-window"),
@@ -955,6 +955,7 @@ impl App {
                     .title(fl!("outdated-title"))
                     .body(body)
                     .primary_action(widget::button::suggested(fl!("restart")).on_press(Message::Restart))
+                    .secondary_action(widget::button::standard(fl!("close")).on_press(Message::Quit))
                     .into(),
             );
         }

@@ -558,8 +558,10 @@ compares the answer with its own `BUILD`; besides, `describe` turns an answer of
 (`zbus::Error::SignatureMismatch`) and an unknown method (`fdo::Error::UnknownMethod`) into the
 string `qvirt_lib::OUTDATED`, and the window (`App::show_error`, the refusal of the new machine
 form) recognizes the same case in it. Then, instead of the error dialog, a modal dialog
-`outdated-title` "QVirt оновлено" is shown with a single button `restart` "Перезапустити"
-(suggested, `Message::Restart`): without a restart the window has nowhere to go.
+`outdated-title` "QVirt оновлено" is shown with two buttons: `restart` "Перезапустити" (suggested,
+`Message::Restart`) and to the left of it `close` "Закрити" (`Message::Quit`), which ends the
+program with all its windows, as Escape and the close button of the dialog do; the machines keep
+running. The dialog leads nowhere else: without a restart the window has nowhere to go.
 
 Which side is outdated is decided by `Outdated::side`: the window, if its own file is replaced on
 disk (`/proc/self/exe` ends in ` (deleted)`), otherwise the daemon. Window: text `outdated-window`,
@@ -652,8 +654,9 @@ error, the list selects another. Closing the dialog checks the screen again (`Ap
 a screen that did not open tries to open once more.
 
 Escape and the closing of a dialog's own window answer the dialog as its Cancel does
-(`App::on_escape`): the error dialog is closed as by `ok`, the `delete-title` dialog as by
-`cancel`. The `outdated-title` dialog stays, and in a screen window Escape is the guest's key.
+(`App::on_escape`): the error alert is closed as by its button, the `delete-title` dialog as by
+`cancel`, the `outdated-title` dialog as by `close`, with the program. In a screen window Escape is
+the guest's key.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into

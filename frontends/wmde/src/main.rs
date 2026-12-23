@@ -121,6 +121,8 @@ pub enum Message {
     DaemonBuild(Result<String, String>),
     /// Restarts this window, and the daemon first when it is the one behind.
     Restart,
+    /// Ends the program.
+    Quit,
     /// Time for open screens to ask what their machines' drives did.
     ActivityTick,
     Activity(String, Result<Vec<DriveActivity>, String>),
@@ -958,6 +960,8 @@ impl App {
                 self.outdated = None;
                 self.error = Some(fl!("restart-failed", error = error.to_string()));
             }
+            // Every window of the program; the machines run on in the daemon.
+            Message::Quit => return cosmic::iced::exit(),
             Message::Connected(Err(error)) | Message::Done(Err(error)) => {
                 self.busy = false;
                 self.show_error(error);
@@ -1785,12 +1789,15 @@ impl cosmic::Application for App {
         self.view_dialog()
     }
 
-    /// Escape, and closing a dialog's window, answer the dialog as its Cancel does. In a
-    /// console window Escape is the guest's key, and the dialog of an outdated build has no
-    /// answer but restarting.
+    /// Escape, and closing a dialog's window, answer the dialog as its Cancel does, the error as
+    /// its OK and the notice of an update as its Close, which ends the program. In a console
+    /// window Escape is the guest's key.
     fn on_escape(&mut self) -> Task<Self::Message> {
-        if self.console_focused() || self.outdated.is_some() {
+        if self.console_focused() {
             return Task::none();
+        }
+        if self.outdated.is_some() {
+            return self.handle(Message::Quit);
         }
         if self.error.is_some() {
             return self.handle(Message::DismissError);
