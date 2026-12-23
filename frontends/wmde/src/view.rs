@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 
 use cosmic::app::WindowAction;
+use cosmic::iced::core::text::Wrapping;
 use cosmic::iced::{Alignment, Color, ContentFit, Length, Point, mouse, window};
 use cosmic::prelude::*;
 use cosmic::widget;
@@ -33,8 +34,11 @@ use qvirt_ui::text::{
 };
 use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, IMPORT_WINDOW, Message, Screen, Section};
 
-/// The height of a load graph in the Overview: a line of its own beside the name and value.
+/// The height of a load graph in the Overview.
 const GRAPH_HEIGHT: f32 = 32.0;
+/// The narrowest the Overview's right column gets with the name, the graph and the value of a load
+/// on one line; in a narrower one the graph is under them.
+const LOAD_LINE_WIDTH: f32 = 340.0;
 /// The widths of a load line's name and value, the graph taking the rest.
 const LOAD_NAME_WIDTH: f32 = 72.0;
 const LOAD_VALUE_WIDTH: f32 = 180.0;
@@ -432,58 +436,89 @@ impl App {
             .into()
     }
 
-    /// How busy the machine is: a line each for the processor, memory and disk - the name, the
-    /// last minute as a graph and the last second in words. A stopped machine has empty graphs.
+    /// How busy the machine is: for the processor, memory and disk each the name, the last minute as
+    /// a graph and the last second in words, on one line; in a column too narrow for that the graph
+    /// takes a line of its own under the words. A stopped machine has empty graphs and no words, in
+    /// as much room, so that nothing moves when it starts.
     // reason: a share of 0..=1 as a whole percent.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn view_load(&self, details: &qvirt_lib::MachineDetails) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let load = self.monitor.current.as_ref();
         let given = u64::from(details.memory_mib) * 1024 * 1024;
-        let values = [
-            load.map(|load| {
-                let percent = (load.cpu * 100.0).round() as u32;
-                fl!("percent", value = percent)
-            }),
-            load.map(|load| {
-                fl!(
-                    "memory-of",
-                    used = qvirt_ui::units::size(load.memory_bytes),
-                    total = qvirt_ui::units::size(given)
+        let percent = load.map(|load| {
+            let percent = (load.cpu * 100.0).round() as u32;
+            fl!("percent", value = percent)
+        });
+        let memory = load.map(|load| {
+            fl!(
+                "memory-of",
+                used = qvirt_ui::units::size(load.memory_bytes),
+                total = qvirt_ui::units::size(given)
+            )
+        });
+        let rates = load.map(|load| {
+            (
+                qvirt_ui::units::rate(load.disk_read_per_second),
+                qvirt_ui::units::rate(load.disk_write_per_second),
+            )
+        });
+        widget::responsive(move |size| {
+            let one_line = size.width >= LOAD_LINE_WIDTH;
+            // On one line the value has a width of its own and breaks in it rather than run over
+            // the graph.
+            let wrapping = if one_line { Wrapping::default() } else { Wrapping::None };
+            let disk = match &rates {
+                Some((read, write)) if one_line => {
+                    vec![fl!("disk-rates", read = read.as_str(), write = write.as_str())]
+                }
+                Some((read, write)) => {
+                    vec![fl!("disk-read", read = read.as_str()), fl!("disk-write", write = write.as_str())]
+                }
+                None if one_line => vec![String::new()],
+                None => vec![String::new(), String::new()],
+            };
+            let loads = [
+                (fl!("load-cpu"), vec![percent.clone().unwrap_or_default()]),
+                (fl!("load-memory"), vec![memory.clone().unwrap_or_default()]),
+                (fl!("load-disk"), disk),
+            ];
+            let lines = monitor::GRAPHS.iter().zip(loads).enumerate().map(|(i, (kind, (name, value)))| {
+                let name = widget::text::body(name);
+                let value = widget::column::with_children(
+                    value
+                        .into_iter()
+                        .map(|line| widget::text::body(line).wrapping(wrapping).align_x(Alignment::End).into())
+                        .collect::<Vec<_>>(),
                 )
-            }),
-            load.map(|load| {
-                fl!(
-                    "disk-rates",
-                    read = qvirt_ui::units::rate(load.disk_read_per_second),
-                    write = qvirt_ui::units::rate(load.disk_write_per_second)
-                )
-            }),
-        ];
-        let names = [fl!("load-cpu"), fl!("load-memory"), fl!("load-disk")];
-        let lines = monitor::GRAPHS
-            .iter()
-            .zip(names)
-            .zip(values)
-            .enumerate()
-            .map(|(i, ((kind, name), value))| {
-                widget::row::with_children(vec![
-                    widget::text::body(name).width(Length::Fixed(LOAD_NAME_WIDTH)).into(),
-                    self.graph(*kind, i),
-                    widget::text::body(value.unwrap_or_default())
-                        .width(Length::Fixed(LOAD_VALUE_WIDTH))
-                        .align_x(Alignment::End)
-                        .into(),
-                ])
-                .spacing(spacing.space_s)
-                .align_y(Alignment::Center)
-                .into()
-            })
-            .collect::<Vec<_>>();
-        widget::column::with_children(lines).spacing(spacing.space_xs).into()
+                .align_x(Alignment::End);
+                if one_line {
+                    widget::row::with_children(vec![
+                        name.width(Length::Fixed(LOAD_NAME_WIDTH)).into(),
+                        self.graph(*kind, i),
+                        value.width(Length::Fixed(LOAD_VALUE_WIDTH)).into(),
+                    ])
+                    .spacing(spacing.space_s)
+                    .align_y(Alignment::Center)
+                    .into()
+                } else {
+                    widget::column::with_children(vec![
+                        widget::row::with_children(vec![name.width(Length::Fill).into(), value.into()])
+                            .spacing(spacing.space_xxs)
+                            .into(),
+                        self.graph(*kind, i),
+                    ])
+                    .spacing(spacing.space_xxxs)
+                    .into()
+                }
+            });
+            widget::column::with_children(lines.collect::<Vec<_>>()).spacing(spacing.space_xs).into()
+        })
+        .height(Length::Shrink)
+        .into()
     }
 
-    /// One graph of the load, as wide as its line leaves it.
+    /// One graph of the load, as wide as the room it is given.
     fn graph(&self, kind: Kind, cache: usize) -> Element<'_, Message> {
         let monitor = &self.monitor;
         widget::responsive(move |size| {

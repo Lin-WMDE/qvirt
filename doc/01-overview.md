@@ -684,8 +684,8 @@ narrow window it narrows first, the screen with it. In a low window the load kee
 the screen takes what is left above it, smaller and in the middle of the column; `space_m` stays
 free under the load. The only buttons on "Огляд" are the two in the row of each CD drive with an
 ISO: the actions on the machine are in the strip under the title bar, the actions on its screen
-are on the "Екран" page. The right column is not scrolled: `responsive` gives the graphs their width, and
-`responsive` inside `scrollable` mutes clicks in the whole window. The details in the scroll keep
+are on the "Екран" page. The right column is not scrolled: `responsive` gives the load and its graphs their
+width, and `responsive` inside `scrollable` mutes clicks in the whole window. The details in the scroll keep
 `space_s` on the right and `space_m` at the bottom: the scroll bar runs in the gap before the right
 column, not along the text.
 
@@ -735,19 +735,29 @@ the daemon is an error dialog, like for the strip actions. "Огляд" shows th
 | | `field-video` | "Відеокарта" | `names::video` |
 | | `field-usb` | "USB" | `names::usb` |
 
-The load is three rows separated by `space_xs`, one row per graph of `monitor::GRAPHS`: the name of
-width `LOAD_NAME_WIDTH` = 72, the graph, the value of the latest load of width `LOAD_VALUE_WIDTH` =
-180 at the right edge, all separated by `space_s`. The graph is a `wmde_graph::Strip` of one `Kind`
-from `cosmic::wmde_graph` (`src/wmde_graph.rs` of libcosmic WMDE) over the remaining width of the
-row (`responsive`), of height `GRAPH_HEIGHT` = 32, in one cell - without a grid, with a frame in
-the color of the graph; theme colors (`Colors::default`). Time runs from left to right, the graph
-holds `monitor::HISTORY` loads.
+The load is the processor, the memory and the disk separated by `space_xs`, one graph of
+`monitor::GRAPHS` each, laid out by the width of the right column (`responsive`):
+
+- `LOAD_LINE_WIDTH` = 340 and wider - on one line: the name of width `LOAD_NAME_WIDTH` = 72, the
+  graph, the value of the latest load of width `LOAD_VALUE_WIDTH` = 180 at the right edge, all
+  separated by `space_s`. At 340 the graph has 56 px left.
+- narrower - the name on the left and the value at the right edge, and after `space_xxxs` the graph
+  under them as wide as the column. The disk's value is two lines, `disk-read` over `disk-write`.
+  No value is broken across lines (`Wrapping::None`).
+
+A machine without a load has empty values in the same number of lines, so nothing moves when it
+starts.
+
+The graph is a `wmde_graph::Strip` of one `Kind` from `cosmic::wmde_graph` (`src/wmde_graph.rs` of
+libcosmic WMDE) over the width it is given (`responsive`), of height `GRAPH_HEIGHT` = 32, in one
+cell - without a grid, with a frame in the color of the graph; theme colors (`Colors::default`).
+Time runs from left to right, the graph holds `monitor::HISTORY` loads.
 
 | Name | uk string | `Kind`, style | Value |
 |---|---|---|---|
 | `load-cpu` | "Процесор" | `Cpu`, `Style::Curve` against 1.0 | `percent`: the share `Load::cpu` in whole percent |
 | `load-memory` | "Памʼять" | `Memory`, `Style::Curve` against 1.0 | `memory-of`: `memory_bytes` out of `memory_mib` of the machine, both through `qvirt_ui::units::size` |
-| `load-disk` | "Диск" | `Disk`, `Style::Lines`: read solid, write dashed, the scale by the larger of the speeds in the window, no less than 1 MiB/s | `disk-rates`: both speeds through `cosmic::units::rate` |
+| `load-disk` | "Диск" | `Disk`, `Style::Lines`: read solid, write dashed, the scale by the larger of the speeds in the window, no less than 1 MiB/s | `disk-rates` "читання X, запис Y" on one line; in a narrow column `disk-read` "читання X" and `disk-write` "запис Y"; the speeds through `qvirt_ui::units::rate` |
 
 The load is `stats::load` between two adjacent reads of `MachineStats`: the processor share is
 relative to `cpus` of the machine, the memory share is relative to `memory_mib`, both clamped to
