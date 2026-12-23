@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use qvirt_lib::agent::AgentUse;
+use qvirt_lib::folder::Folder;
 use qvirt_lib::hardware::{Arch, Board, Hardware};
 use qvirt_lib::network::{Mode, Network};
 use qvirt_lib::storage::{Cd, Disk};
@@ -26,6 +27,12 @@ pub fn capture_name(index: usize) -> String {
 pub fn net_socket_name(index: usize) -> String {
     if index == 0 { "net.sock".to_owned() } else { format!("net{index}.sock") }
 }
+
+/// The socket shared folder `index` is served on: `fs0.sock` and on.
+pub fn folder_socket_name(index: usize) -> String {
+    format!("fs{index}.sock")
+}
+
 pub const EFIVARS: &str = "efivars.qcow2";
 /// The guest's memory of a saved machine, written by QEMU's migration to a file.
 pub const SAVED_STATE: &str = "state.sav";
@@ -80,6 +87,9 @@ pub struct Machine {
     /// with no key has one NAT card and writes none.
     #[serde(rename = "network", skip_serializing_if = "is_one_nat_card", serialize_with = "write_cards")]
     pub networks: Vec<Network>,
+    /// The shared folders in order, `[[folder]]`. A machine without one writes none.
+    #[serde(rename = "folder", skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<Folder>,
     /// The UEFI code; none for a BIOS machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub firmware: Option<Firmware>,
@@ -118,6 +128,8 @@ struct MachineFile {
     screen: ScreenUse,
     #[serde(rename = "network", default = "one_nat_card", deserialize_with = "read_cards")]
     networks: Vec<Network>,
+    #[serde(rename = "folder", default)]
+    folders: Vec<Folder>,
     firmware: Option<Firmware>,
 }
 
@@ -156,6 +168,7 @@ impl TryFrom<MachineFile> for Machine {
             agent: file.agent,
             screen: file.screen,
             networks: file.networks,
+            folders: file.folders,
             firmware: file.firmware,
         })
     }
@@ -346,6 +359,11 @@ impl Dirs {
         self.runtime(uuid).join(net_socket_name(index))
     }
 
+    /// The socket virtiofsd serves shared folder `index` on, which QEMU connects to.
+    pub fn folder_socket(&self, uuid: &str, index: usize) -> PathBuf {
+        self.runtime(uuid).join(folder_socket_name(index))
+    }
+
     /// The directory of the internal networks' switch sockets.
     pub fn hubs(&self) -> PathBuf {
         self.runtime.join("net")
@@ -465,6 +483,7 @@ pub fn valid_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use qvirt_lib::folder::Folder;
     use qvirt_lib::hardware::{DiskBus, Firmware as Boot, Hardware, Nic};
     use qvirt_lib::storage::{Cd, Disk, Format};
 
@@ -487,11 +506,24 @@ mod tests {
             agent: qvirt_lib::agent::AgentUse::default(),
             screen: super::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
+            folders: Vec::new(),
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
             }),
         }
+    }
+
+    #[test]
+    fn shared_folders_are_tables_of_their_own() {
+        let plain = machine(None).to_toml().unwrap();
+        assert!(!plain.contains("folder"), "{plain}");
+        let folder = |path: &str, tag: &str, read_only| Folder { path: path.into(), tag: tag.into(), read_only };
+        let shared = Machine { folders: vec![folder("/home/u/Docs", "docs", false), folder("/srv/iso, old", "iso", true)], ..machine(None) };
+        let text = shared.to_toml().unwrap();
+        assert!(text.contains("[[folder]]\npath = \"/home/u/Docs\"\ntag = \"docs\"\n"), "{text}");
+        assert_eq!(text.matches("read_only").count(), 1, "{text}");
+        assert_eq!(Machine::from_toml(&text).unwrap(), shared);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! guest agent in a guest, if there is one, answers over a channel of its own; the virtio-win
 //! image is downloaded once for every machine with the drivers drive.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use qvirt_lib::folder::{self, FolderInfo, FolderState};
 use qvirt_lib::hardware::{Arch, Board, Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::boot;
@@ -35,7 +36,7 @@ use zbus::object_server::SignalEmitter;
 use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
-use crate::{appliance, drivers, firmware, hub, proc, qemu, raspi, unit};
+use crate::{appliance, drivers, firmware, folders, hub, proc, qemu, raspi, unit};
 
 /// How long a starting QEMU gets to open its monitor.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,6 +44,12 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const TAKE_OVER_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the unit of a QEMU that has quit gets to go away.
 const UNIT_END_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a program QEMU needs, swtpm or virtiofsd, gets to show that it runs: one that ended
+/// is not waited for any longer.
+const HELPER_START: Duration = Duration::from_secs(2);
+/// How long a machine that lost a shared folder's virtiofsd gets to end itself: a QEMU that quits
+/// takes its virtiofsd with it, and that is no loss.
+const FOLDER_LOST_DELAY: Duration = Duration::from_secs(3);
 /// How often a migration to or from the saved state is asked how it stands.
 const MIGRATION_POLL: Duration = Duration::from_millis(200);
 /// The most chords one `SendKeys` takes, and the most keys of one chord: a chord of N keys is 2N
@@ -73,6 +80,8 @@ struct Live {
     agent: Arc<Mutex<()>>,
     /// Held while keys or a click go to the machine, so two requests do not interleave theirs.
     input: Arc<Mutex<()>>,
+    /// The shared folders whose virtiofsd ended under the machine, by their index.
+    lost_folders: BTreeSet<usize>,
 }
 
 /// The virtio-win download, as `DriversStatus` reports it.
@@ -231,14 +240,21 @@ impl Shared {
             }
         }
         let events = qmp.events();
-        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default(), input: Arc::default() });
+        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default(), input: Arc::default(), lost_folders: BTreeSet::new() });
         if let Some(events) = events {
             tokio::spawn(self.clone().follow(uuid.clone(), qmp.clone(), events));
+        }
+        // A machine's folders do not change while it runs.
+        let folders = self.dirs.load(&uuid).map_or(0, |machine| machine.folders.len());
+        for index in 0..folders {
+            tokio::spawn(self.clone().watch_folder(uuid.clone(), qmp.clone(), index));
         }
         let shared = self.clone();
         let watched = uuid.clone();
         tokio::spawn(async move {
             qmp.closed().await;
+            // Before the machine counts as stopped: the next start makes these files anew.
+            shared.remove_folder_sockets(&watched, folders);
             let mut running = shared.running.lock().await;
             if running.get(&watched).is_some_and(|held| Arc::ptr_eq(&held.qmp, &qmp)) {
                 running.remove(&watched);
@@ -285,6 +301,97 @@ impl Shared {
         }
     }
 
+    /// Notes the loss of shared folder `index` of a machine when its virtiofsd ends before the
+    /// machine does; ends with the machine.
+    async fn watch_folder(self: Arc<Self>, uuid: String, qmp: Arc<Qmp>, index: usize) {
+        let unit = unit::folder_name(&uuid, index);
+        let gone = tokio::select! {
+            () = qmp.closed() => return,
+            gone = unit::gone(&self.conn, &unit) => gone,
+        };
+        if let Err(error) = gone {
+            tracing::warn!("{unit} is not watched: {error}");
+            return;
+        }
+        tokio::select! {
+            () = qmp.closed() => return,
+            () = tokio::time::sleep(FOLDER_LOST_DELAY) => {}
+        }
+        match self.running.lock().await.get_mut(&uuid) {
+            Some(live) if Arc::ptr_eq(&live.qmp, &qmp) => live.lost_folders.insert(index),
+            _ => return,
+        };
+        tracing::error!("shared folder {} of {uuid} is lost: {unit} ended under the machine", index + 1);
+        let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
+            Ok(emitter) => Manager::folders_changed(&emitter, &uuid).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = sent {
+            tracing::warn!("FoldersChanged not sent: {error}");
+        }
+    }
+
+    /// Removes what the virtiofsd of a machine's first `folders` shared folders leave behind:
+    /// each its socket and the file with its process id.
+    fn remove_folder_sockets(&self, uuid: &str, folders: usize) {
+        for index in 0..folders {
+            let socket = self.dirs.folder_socket(uuid, index);
+            for path in [folders::pidfile(&socket), socket] {
+                if let Err(error) = std::fs::remove_file(&path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!("cannot remove {}: {error}", path.display());
+                }
+            }
+        }
+    }
+
+    /// Starts a virtiofsd for each of the machine's shared folders and waits for their sockets.
+    /// Each leaves with QEMU, when its connection closes. On an error the ones that started are
+    /// the caller's to stop.
+    async fn start_folders(&self, machine: &Machine) -> fdo::Result<()> {
+        if machine.folders.is_empty() {
+            return Ok(());
+        }
+        let virtiofsd = folders::virtiofsd().map_err(failed)?;
+        let ids = folders::ids().map_err(failed)?;
+        // Those of a machine whose QEMU died without the daemon; there may have been more.
+        self.remove_folder_sockets(&machine.uuid, folder::MAX_FOLDERS);
+        for (index, folder) in machine.folders.iter().enumerate() {
+            let socket = self.dirs.folder_socket(&machine.uuid, index);
+            let argv = folders::command(&virtiofsd, folder, &socket, ids);
+            let unit = unit::folder_name(&machine.uuid, index);
+            self.start_helper("virtiofsd", &unit, &format!("QVirt folder {} of {}", folder.tag, machine.name), &argv, &socket)
+                .await
+                .map_err(|error| failed(format!("the shared folder {} is not served: {error}", folder.path.display())))?;
+        }
+        Ok(())
+    }
+
+    /// Starts `argv`, a program QEMU connects to, as the unit `unit` and waits until it listens
+    /// on `socket`.
+    async fn start_helper(&self, program: &str, unit: &str, description: &str, argv: &[String], socket: &Path) -> Result<(), String> {
+        if unit::start(&self.conn, unit, description, argv).await.is_err() {
+            // One whose QEMU never connected is still there: stop it and try once more.
+            let _ = unit::stop(&self.conn, unit).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            unit::start(&self.conn, unit, description, argv)
+                .await
+                .map_err(|error| format!("systemd did not start {unit}: {error}"))?;
+        }
+        let started = tokio::time::Instant::now();
+        while !socket.exists() {
+            // A unit just handed over is not active yet, one that ended is not any more.
+            let ended = started.elapsed() >= HELPER_START && !unit::active(&self.conn, unit).await;
+            if ended || started.elapsed() >= START_TIMEOUT {
+                let _ = unit::stop(&self.conn, unit).await;
+                return Err(format!("{program} did not open its socket; see journalctl --user -u {unit}"));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
     /// Starts the machine's swtpm and waits for its socket. swtpm leaves with QEMU
     /// (`--terminate`: when its control connection closes).
     async fn start_tpm(&self, machine: &Machine) -> fdo::Result<()> {
@@ -308,33 +415,24 @@ impl Shared {
             "--terminate".to_owned(),
         ];
         let unit = unit::tpm_name(&machine.uuid);
-        let description = format!("QVirt TPM of {}", machine.name);
-        if unit::start(&self.conn, &unit, &description, &argv).await.is_err() {
-            // A swtpm whose QEMU never connected is still there: stop it and try once more.
-            let _ = unit::stop(&self.conn, &unit).await;
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            unit::start(&self.conn, &unit, &description, &argv)
-                .await
-                .map_err(|error| failed(format!("systemd did not start {unit}: {error}")))?;
-        }
-        let deadline = tokio::time::Instant::now() + START_TIMEOUT;
-        while !socket.exists() {
-            if tokio::time::Instant::now() >= deadline {
-                let _ = unit::stop(&self.conn, &unit).await;
-                return Err(failed(format!(
-                    "swtpm did not open its socket; see journalctl --user -u {unit}"
-                )));
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        Ok(())
+        self.start_helper("swtpm", &unit, &format!("QVirt TPM of {}", machine.name), &argv, &socket).await.map_err(failed)
     }
 
-    /// Stops what a failed start left: QEMU's unit and the swtpm's. A unit that is not there
-    /// is what is wanted, so errors are of no interest.
-    async fn stop_units(&self, uuid: &str) {
-        let _ = unit::stop(&self.conn, &unit::name(uuid)).await;
-        let _ = unit::stop(&self.conn, &unit::tpm_name(uuid)).await;
+    /// Stops what a failed start left: QEMU's unit and those of what it needs. A unit that is
+    /// not there is what is wanted, so errors are of no interest.
+    async fn stop_units(&self, machine: &Machine) {
+        let _ = unit::stop(&self.conn, &unit::name(&machine.uuid)).await;
+        self.stop_helpers(machine).await;
+    }
+
+    /// Stops the machine's swtpm and its folders' virtiofsd: one QEMU never connected to waits
+    /// for it for ever.
+    async fn stop_helpers(&self, machine: &Machine) {
+        let _ = unit::stop(&self.conn, &unit::tpm_name(&machine.uuid)).await;
+        for index in 0..machine.folders.len() {
+            let _ = unit::stop(&self.conn, &unit::folder_name(&machine.uuid, index)).await;
+        }
+        self.remove_folder_sockets(&machine.uuid, machine.folders.len());
     }
 
     async fn qmp(&self, uuid: &str) -> fdo::Result<Arc<Qmp>> {
@@ -732,6 +830,22 @@ impl Manager {
         Ok(Storage { disks, cds: machine.cds.iter().map(CdInfo::of).collect() })
     }
 
+    async fn machine_folders(&self, uuid: String) -> fdo::Result<Vec<FolderInfo>> {
+        let machine = self.load(&uuid)?;
+        let lost = self.shared.running.lock().await.get(&uuid).map(|live| live.lost_folders.clone());
+        let mut infos = Vec::new();
+        for (index, folder) in machine.folders.iter().enumerate() {
+            let state = match &lost {
+                Some(lost) if lost.contains(&index) => FolderState::Lost,
+                Some(_) => FolderState::Shared,
+                None if tokio::fs::metadata(&folder.path).await.is_ok_and(|meta| meta.is_dir()) => FolderState::Ready,
+                None => FolderState::Missing,
+            };
+            infos.push(FolderInfo::of(folder, state));
+        }
+        Ok(infos)
+    }
+
     async fn drive_activity(&self, uuid: String) -> fdo::Result<Vec<DriveActivity>> {
         let qmp = self.shared.qmp(&uuid).await?;
         let blockstats = qmp.execute("query-blockstats", None).await.map_err(failed)?;
@@ -842,6 +956,20 @@ impl Manager {
         }
         hardware.drivers = cds.iter().any(|cd| cd.drivers);
         storage::check(&hardware, &disks, &cds).map_err(failed)?;
+        if let Some(infos) = &changes.folders {
+            let now: Vec<_> = infos.iter().map(FolderInfo::to_folder).collect();
+            folder::check(&hardware, &now).map_err(failed)?;
+            // A folder the machine has may be away for now, on a disk that is not plugged in.
+            for folder in now.iter().filter(|folder| machine.folders.iter().all(|was| was.path != folder.path)) {
+                if !tokio::fs::metadata(&folder.path).await.is_ok_and(|meta| meta.is_dir()) {
+                    return Err(failed(format!("{} is not a directory", folder.path.display())));
+                }
+            }
+            if !now.is_empty() {
+                folders::virtiofsd().map_err(failed)?;
+            }
+            machine.folders = now;
+        }
         let mut new_vars = None;
         let mut drop_vars = false;
         if hardware != machine.hardware {
@@ -1095,6 +1223,7 @@ impl Manager {
             agent: qvirt_lib::agent::AgentUse::default(),
             screen: crate::machine::ScreenUse::default(),
             networks,
+            folders: Vec::new(),
             firmware: uefi.as_ref().map(|uefi| Firmware { code: uefi.code.clone(), code_format: uefi.code_format.clone() }),
         };
         std::fs::create_dir_all(&dir).map_err(|error| failed(format!("cannot create {}: {error}", dir.display())))?;
@@ -1273,6 +1402,7 @@ impl Manager {
             agent: qvirt_lib::agent::AgentUse::default(),
             screen: crate::machine::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
+            folders: Vec::new(),
             firmware: uefi.as_ref().map(|uefi| Firmware {
                 code: uefi.code.clone(),
                 code_format: uefi.code_format.clone(),
@@ -1346,6 +1476,9 @@ impl Manager {
         storage::check(&machine.hardware, &machine.disks, &machine.cds).map_err(failed)?;
         network::check_cards(&machine.networks, &uuid).map_err(failed)?;
         board_cards(machine.hardware.board, &machine.networks)?;
+        let saved = dirs.saved_state(&uuid);
+        folder::check(&machine.hardware, &machine.folders).map_err(failed)?;
+        folders::present(&machine.folders, saved.is_file()).await.map_err(failed)?;
         let mut bridge_helper = None;
         for card in &machine.networks {
             match card.mode {
@@ -1380,7 +1513,6 @@ impl Manager {
 
         let dir = dirs.machine(&uuid);
         let pidfile = dirs.pidfile(&uuid);
-        let saved = dirs.saved_state(&uuid);
         let swtpm = dirs.swtpm_socket(&uuid);
         // A board starts what its card's boot partition names, read afresh each time.
         let board = machine.hardware.board;
@@ -1416,10 +1548,14 @@ impl Manager {
         if machine.hardware.tpm {
             self.shared.start_tpm(&machine).await?;
         }
+        if let Err(error) = self.shared.start_folders(&machine).await {
+            self.shared.stop_helpers(&machine).await;
+            return Err(error);
+        }
         if let Err(error) = unit::start(&self.shared.conn, &unit::name(&uuid), &format!("QVirt machine {}", machine.name), &argv).await {
-            // The unit was not there a moment ago, so it is not some other start's: only the
-            // swtpm started for it is left to stop.
-            let _ = unit::stop(&self.shared.conn, &unit::tpm_name(&uuid)).await;
+            // The unit was not there a moment ago, so it is not some other start's: only what was
+            // started for it is left to stop.
+            self.shared.stop_helpers(&machine).await;
             return Err(failed(format!("systemd did not start {}: {error}", unit::name(&uuid))));
         }
 
@@ -1437,7 +1573,7 @@ impl Manager {
             };
             // A QEMU that is still starting would hold the unit and refuse the next Start; a
             // dead one has left it already.
-            self.shared.stop_units(&uuid).await;
+            self.shared.stop_units(&machine).await;
             return Err(failed(format!(
                 "QEMU did not open its monitor ({error}); see journalctl --user -u {}",
                 unit::name(&uuid)
@@ -1445,16 +1581,19 @@ impl Manager {
         };
         if host.incoming {
             if let Err(error) = load_state(&qmp, &saved).await {
-                self.shared.stop_units(&uuid).await;
+                self.shared.stop_units(&machine).await;
+                // The state holds what virtiofsd keeps of each folder, in a form of its own.
+                let hint = if machine.folders.is_empty() { "" } else { ". virtiofsd may have been updated since: a state with shared folders does not load in every other version of it" };
                 return Err(failed(format!(
-                    "the saved state did not load ({error}); discard it to boot the machine afresh"
+                    "the saved state did not load ({error}) and is kept; see journalctl --user -u {}; discard it to boot the machine afresh{hint}",
+                    unit::name(&uuid)
                 )));
             }
             // The guest goes on from the state, so the state becomes history: loading it again
             // would set the guest back against a disk that has moved on. It goes before the
             // guest runs; a state that cannot go keeps the guest from running.
             if let Err(error) = std::fs::remove_file(&saved) {
-                self.shared.stop_units(&uuid).await;
+                self.shared.stop_units(&machine).await;
                 return Err(failed(format!("cannot remove {}: {error}", saved.display())));
             }
             remove_screenshot(&dirs.screenshot(&uuid));
@@ -1527,6 +1666,14 @@ impl Manager {
         let machine = self.load(&uuid)?;
         let _busy = self.shared.hold(&uuid)?;
         let (qmp, paused) = self.shared.live(&uuid).await?;
+        // QEMU asks each virtiofsd for its part of the state, and one that is gone has none.
+        let lost = self.shared.running.lock().await.get(&uuid).and_then(|live| live.lost_folders.first().copied());
+        if let Some(folder) = lost.and_then(|index| machine.folders.get(index)) {
+            return Err(failed(format!(
+                "the shared folder {} is lost, and the machine cannot be saved without it: turn the machine off and start it again",
+                folder.path.display()
+            )));
+        }
         let saved = self.shared.dirs.saved_state(&uuid);
         // Written under another name and renamed when complete: a half-written state must
         // never be taken for a saved machine.
@@ -1832,6 +1979,9 @@ impl Manager {
     async fn machines_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     #[zbus(signal)]
+    async fn folders_changed(emitter: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
     async fn drivers_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     /// How far `ImportMachine` of the settings file `path` has copied the disks: `done` bytes of
@@ -2051,7 +2201,7 @@ fn hardware_of(base: Hardware, fields: HardwareFields<'_>) -> fdo::Result<Hardwa
 fn allowed(state: State, changes: &MachineChanges) -> Result<(), &'static str> {
     match state {
         State::Running | State::Paused if changes.needs_stopped() => {
-            Err("the machine is running: stop it to change its memory, processors, disk or hardware")
+            Err("the machine is running: stop it to change its memory, processors, disks, hardware or shared folders")
         }
         State::Saved if changes.needs_stopped() => {
             Err("the machine has a saved state: start it or discard the state first")
@@ -2981,7 +3131,11 @@ mod tests {
         let memory = MachineChanges { memory_mib: Some(1024), ..MachineChanges::default() };
         let bus = MachineChanges { disk_bus: Some("sata".into()), ..MachineChanges::default() };
         let disks = MachineChanges { disks: Some(Vec::new()), ..MachineChanges::default() };
-        for changes in [&name, &cds, &memory, &bus, &disks] {
+        let folders = MachineChanges { folders: Some(Vec::new()), ..MachineChanges::default() };
+        for state in [State::Running, State::Paused, State::Saved] {
+            assert!(allowed(state, &folders).is_err());
+        }
+        for changes in [&name, &cds, &memory, &bus, &disks, &folders] {
             assert_eq!(allowed(State::Stopped, changes), Ok(()));
         }
         for state in [State::Running, State::Paused] {
@@ -3037,6 +3191,7 @@ mod tests {
             agent: qvirt_lib::agent::AgentUse::default(),
             screen: crate::machine::ScreenUse::default(),
             networks: Vec::new(),
+            folders: Vec::new(),
             firmware: None,
         };
         let (a, b) = (machine("a", "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"), machine("b", "1f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"));

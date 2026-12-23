@@ -48,7 +48,7 @@ file has one package.
 
 | Package | Dependencies |
 |---|---|
-| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `curl`, `xz`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
+| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `virtiofsd`, `curl`, `xz`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
 | `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `wayland`; optional `wmde-icons-base` |
 | `qvirt-gtk` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `glib2`, `gtk4` |
 
@@ -188,6 +188,16 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_machine_with_an_iso_under_kvm` | `qvirtd/src/qemu.rs` | the whole QEMU command line for default hardware: KVM, firmware, disk, ISO, CD drive `id=cdrom`, devices, guest agent channel, display, QMP, `-pidfile`, no `-incoming` |
 | `qvirt_no_kvm_keeps_the_machines_under_tcg` | `qvirtd/src/qemu.rs` | `QVIRT_NO_KVM` unset, empty or `0` lets the daemon use KVM, `1` or any other value does not |
 | `a_board_starts_its_card_s_kernel_with_its_own_devices` | `qvirtd/src/qemu.rs` | a `rpi4` machine on a host with KVM: `-machine raspi4b`, `-accel tcg` and no `-cpu`, `-smp 4 -m 2048M`, `-kernel`, `-initrd`, `-dtb` and `-append` from `raspi::Boot`, the card as `-drive if=sd,...,node-name=disk`, and `usb-kbd`, `usb-tablet` and `usb-net` alone: no `-blockdev`, no `-chardev` |
+| `a_shared_folder_adds_itself_and_shared_memory_alone` | `qvirtd/src/qemu.rs` | for `linux`, `windows11` and `alpine-arm64`: the command line of a machine without folders has neither `memory-backend` nor `vhost`; with two folders, one with a comma in its path, it gains the memory object, `memory-backend=mem` and a chardev and a device per folder, and nothing else differs; the folders' devices are the last ones |
+| `a_folder_is_served_as_the_user_s_own` | `qvirtd/src/folders.rs` | the whole command line of virtiofsd, a comma in the path as it is; `--readonly` for a read-only folder; the `.pid` beside the socket |
+| `a_missing_folder_is_named` | `qvirtd/src/folders.rs` | `present`: a directory passes, a missing one is named with the way out, another one for a saved machine; a file is no folder |
+| `shared_folders_are_tables_of_their_own` | `qvirtd/src/machine.rs` | a machine without folders writes no `folder`; two folders give two `[[folder]]`, `read_only` only where it is on, and are read back |
+| `a_folder_crosses_the_bus_as_documented` | `qvirt-lib/src/folder.rs` | the signature `(ssbs)`; `FolderState::parse` and `as_str` are mutually inverse; `of`, `to_folder`, `state` |
+| `a_tag_goes_into_a_command_as_it_is` | `qvirt-lib/src/folder.rs` | `valid_tag`: Cyrillic, digits and 36 bytes pass; a space, a comma, `;`, `$`, `/`, a leading dash or dot, a line break and 37 bytes do not |
+| `a_folder_s_name_makes_a_free_tag` | `qvirt-lib/src/folder.rs` | `free_tag`: dashes for what a tag has not, `share` for a name that gives none, a number for a taken one, a long name cut between letters; what it gives passes `valid_tag` |
+| `a_machine_s_folders_are_checked` | `qvirt-lib/src/folder.rs` | `check`: one directory under two tags passes; two equal tags, a relative path, a bad tag, nine folders and a folder of a board are rejected |
+| `a_linux_guest_mounts_it_by_its_tag` | `qvirt-lib/src/folder.rs` | `mount_command` and `fstab_line` |
+| `folder_edits_go_onto_the_folders_the_machine_has` | `qvirt-cli/src/main.rs` | the options go to the folder just added or to `--folder`; a taken name gets a number; `--remove-folder`; a number that is not there is refused; `qvirt folders` |
 | `an_arm_machine_is_virt_with_its_own_devices` | `qvirtd/src/qemu.rs` | an `alpine-arm64` machine with TPM: `-machine virt-11.1` with the firmware, `-accel tcg -cpu max`, and the whole device list: `virtio-blk-pci`, `virtio-scsi-pci`, `scsi-cd` on `scsi-id=0`, `virtio-net-pci`, `virtio-gpu-pci`, `qemu-xhci`, `usb-tablet`, `usb-kbd`, `tpm-tis-device`, the agent's channel; without CD drives no `virtio-scsi-pci` |
 | `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
 | `the_drivers_drive_takes_the_place_after_the_cd_drive` | `qvirtd/src/qemu.rs` | the `drivers` CD drive with an image on `ide.2` on SATA, on `ide.1,unit=1` on IDE, without a place on virtio; without a drivers drive there is no image on the command line, even when the file exists |
@@ -661,7 +671,7 @@ needed; the path to it below is `$ISO`.
     In the window the chooser offers `import-filter`, the dialog has no toggle, the copy's size
     under the fields and no MAC line for a card that brings none, and the bar under it
     `import-checking`.
-38. Window and daemon of different builds. Install the new packages without restarting the daemon
+@@FOLDERS@@38. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened

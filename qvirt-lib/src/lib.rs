@@ -13,6 +13,7 @@
 pub mod agent;
 pub mod boot;
 pub mod bridge;
+pub mod folder;
 pub mod framebuffer;
 pub mod group;
 pub mod hardware;
@@ -203,11 +204,14 @@ pub struct MachineChanges {
     /// Every network card as it is to be, in order, replacing the ones there are; an empty list
     /// leaves the machine without a network. See [`network::NetworkInfo::to_card`].
     pub networks: Option<Vec<network::NetworkInfo>>,
+    /// Every shared folder as it is to be, in order, replacing the ones there are, see
+    /// [`folder::FolderInfo`]; what is in a directory left out stays as it is.
+    pub folders: Option<Vec<folder::FolderInfo>>,
 }
 
 impl MachineChanges {
-    /// Something a QEMU that runs cannot take: the memory, the processors, the disks or the
-    /// hardware. The CD drives and the network cards say it by what changes in them.
+    /// Something a QEMU that runs cannot take: the memory, the processors, the disks, the
+    /// hardware or the shared folders. The CD drives and the network cards say it by what changes in them.
     #[must_use]
     pub fn needs_stopped(&self) -> bool {
         self.memory_mib.is_some()
@@ -221,6 +225,7 @@ impl MachineChanges {
             || self.tpm.is_some()
             || self.clock.is_some()
             || self.hyperv.is_some()
+            || self.folders.is_some()
     }
 }
 
@@ -413,6 +418,9 @@ pub trait Manager {
     /// The machine's disks and CD drives in order, see [`storage::Storage`].
     fn machine_storage(&self, uuid: &str) -> zbus::Result<storage::Storage>;
 
+    /// The machine's shared folders in order, and how each stands, see [`folder::FolderInfo`].
+    fn machine_folders(&self, uuid: &str) -> zbus::Result<Vec<folder::FolderInfo>>;
+
     /// The requests the drives of a running or paused machine served, see
     /// [`stats::DriveActivity`]: its disks together, its CD drives together and its drivers
     /// drive if it has one.
@@ -519,6 +527,11 @@ pub trait Manager {
     /// A machine was created, deleted or moved to another group.
     #[zbus(signal)]
     fn machines_changed(&self) -> zbus::Result<()>;
+
+    /// A shared folder of a running machine was lost, see [`folder::FolderState::Lost`]; the
+    /// folders' other states follow from the machine's.
+    #[zbus(signal)]
+    fn folders_changed(&self, uuid: &str) -> zbus::Result<()>;
 
     /// The virtio-win image's state or download progress changed; at most once a second.
     #[zbus(signal)]

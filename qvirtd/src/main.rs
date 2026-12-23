@@ -11,6 +11,7 @@ mod appliance;
 mod bridge;
 mod drivers;
 mod firmware;
+mod folders;
 mod hub;
 mod machine;
 mod manager;

@@ -108,6 +108,15 @@
   suits, none of whose requirements lies outside `SECURE_BOOT`.
 - **The TPM is a separate swtpm unit per machine** (`qvirt-<uuid>-tpm.service`), started before QEMU
   and going away together with it (`--terminate`). The `tpm/` directory is created with mode 0700.
+- **Each shared folder is a separate virtiofsd unit** (`qvirt-<uuid>-folder-<n>.service`), started
+  before QEMU and going away together with it. It runs as the user, never as root, and what the
+  guest makes in the folder is the user's own.
+- **A machine without shared folders keeps its command line.** Shared memory and the folders'
+  devices are there only with folders, and after every other device: a saved state of a machine
+  that has none loads as before.
+- **A shared folder open for writing trusts the guest with all of it.** What runs in the guest can
+  change and delete every file there; a home directory shared so gives it the user's account
+  (`.bashrc`, `.ssh`). QVirt shares only what the user names, and nothing by itself.
 - **A uuid from a call becomes a path only after it is parsed as a UUID** (`Manager::load`).
 - **`machine.toml` is written only by `Dirs::save`:** whole, as a new file next to the old one and
   renamed over it. A failed write leaves the previous file. The write happens under the lock
@@ -217,6 +226,7 @@
 - **`wmde-qvirt` depends on `qvirt` of the same version** (`qvirt=$pkgver-$pkgrel`).
 - **`qvirt` depends on `swtpm`:** a machine with a TPM, and the Windows 11 template is one, does not
   start without it. `tools/verify-packages.sh` checks the dependency.
+- **`qvirt` depends on `virtiofsd`:** a machine with a shared folder does not start without it.
 - **Only the WMDE frontend carries the prefix `wmde-`.** The daemon and the command are the package
   `qvirt`, a frontend for another environment is the package `qvirt-<toolkit>`.
 - **The application name `QVirt` is not translated:** `Name` and `Name[uk]` are the same, `GenericName`
