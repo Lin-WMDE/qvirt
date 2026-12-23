@@ -12,6 +12,7 @@ mod bridge;
 mod drivers;
 mod firmware;
 mod folders;
+mod guard;
 mod hub;
 mod machine;
 mod manager;

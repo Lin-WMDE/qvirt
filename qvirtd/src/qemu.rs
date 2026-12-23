@@ -36,6 +36,9 @@ pub struct Host<'a> {
     pub qga: &'a Path,
     /// The virtio-win image, for a machine with the drivers drive, once it is downloaded.
     pub drivers: Option<&'a Path>,
+    /// The CD drives, by their index, whose image the daemon puts in by its descriptor (see
+    /// `guard.rs`): they start empty, and a guest that boots waits for them.
+    pub handed: &'a [usize],
     /// The machine's runtime directory, with its cards' internal network sockets and its shared
     /// folders' sockets.
     pub runtime: &'a Path,
@@ -180,7 +183,7 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         let (file_node, medium) = cd_nodes(&machine.cds, index);
         // The drivers drive holds the image once it is downloaded, a drive its ISO; an empty
         // drive is there too, so that an image can go in while the machine runs.
-        let image = if cd.drivers { host.drivers.map(Path::to_path_buf) } else { cd.iso.clone() };
+        let image = cd_image(cd, host.drivers).filter(|_| !host.handed.contains(&index));
         let mut drive = String::new();
         if let Some(image) = image {
             let image = escape(&image.to_string_lossy());
@@ -271,6 +274,8 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     push(&["-pidfile", &host.pidfile.to_string_lossy()]);
     if host.incoming {
         push(&["-incoming", "defer"]);
+    } else if !host.handed.is_empty() {
+        push(&["-S"]);
     }
     args
 }
@@ -349,6 +354,11 @@ pub fn cd_id(cds: &[Cd], index: usize) -> String {
     } else {
         format!("{CDROM}{index}")
     }
+}
+
+/// The image drive `cd` holds: its ISO, or `drivers`, the virtio-win image once it is downloaded.
+pub fn cd_image<'a>(cd: &'a Cd, drivers: Option<&'a Path>) -> Option<&'a Path> {
+    if cd.drivers { drivers } else { cd.iso.as_deref() }
 }
 
 /// An id of a CD drive that is not the drivers drive, as [`cd_id`] gives it.
@@ -552,6 +562,7 @@ mod tests {
             swtpm: Path::new("/run/user/1000/qvirt/0f4c/swtpm.sock"),
             qga: Path::new("/run/user/1000/qvirt/0f4c/qga.sock"),
             drivers: None,
+            handed: &[],
             runtime: Path::new("/run/user/1000/qvirt/0f4c"),
             hubs: Path::new("/run/user/1000/qvirt/net"),
             boot: None,
@@ -768,6 +779,24 @@ mod tests {
         // Without the drive the image is not attached even when it is there.
         let args = super::args(&machine(None), &with_image);
         assert!(!args.iter().any(|arg| arg.contains("drivers")));
+    }
+
+    #[test]
+    fn a_drive_whose_image_is_handed_over_starts_empty_and_the_guest_waits() {
+        let mut machine = machine(Some("/home/u/share/a.iso"));
+        machine.cds.push(Cd { iso: Some("/home/u/b.iso".into()), ..Cd::default() });
+        let plain = args(&machine, &host(true));
+        assert!(!plain.contains(&"-S".to_owned()));
+        let handed = args(&machine, &Host { handed: &[0], ..host(true) });
+        assert!(handed.contains(&"-S".to_owned()) && !handed.iter().any(|arg| arg.contains("a.iso")));
+        // The drive is the one it is with the image: only the medium is missing.
+        let with = values(&plain, "-device").into_iter().find(|device| device.contains("id=cdrom,")).unwrap();
+        let without = values(&handed, "-device").into_iter().find(|device| device.contains("id=cdrom,")).unwrap();
+        assert_eq!(without, with.replace(",drive=cd", ""));
+        assert_eq!(values(&handed, "-blockdev").iter().filter(|node| node.contains("b.iso")).count(), 1);
+        // A state is loaded into a guest that waits as it is.
+        let restored = args(&machine, &Host { handed: &[0], incoming: true, ..host(true) });
+        assert!(!restored.contains(&"-S".to_owned()) && restored.contains(&"defer".to_owned()));
     }
 
     #[test]

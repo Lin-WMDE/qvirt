@@ -384,9 +384,20 @@ impl Dirs {
         self.drivers.join(crate::drivers::IMAGE)
     }
 
+    /// QVirt's own directories, which no guest gets to write in.
+    pub fn own(&self) -> Vec<&Path> {
+        self.machines.parent().into_iter().chain([self.machines.as_path(), &self.drivers, &self.runtime]).collect()
+    }
+
     /// Where QEMU writes its process id.
     pub fn pidfile(&self, uuid: &str) -> PathBuf {
         self.runtime(uuid).join("qemu.pid")
+    }
+
+    /// There from before a machine's QEMU starts until its guest is let run or its saved state is
+    /// loaded: a QEMU found waiting beside it is one whose start nobody finishes.
+    pub fn starting(&self, uuid: &str) -> PathBuf {
+        self.runtime(uuid).join("starting")
     }
 
     /// The saved state of a machine; it exists only while the machine is saved.
@@ -482,14 +493,14 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use qvirt_lib::folder::Folder;
     use qvirt_lib::hardware::{DiskBus, Firmware as Boot, Hardware, Nic};
     use qvirt_lib::storage::{Cd, Disk, Format};
 
     use super::{CONFIG, Dirs, Firmware, Machine, new_disk_file, valid_name};
 
-    fn machine(iso: Option<&str>) -> Machine {
+    pub fn machine(iso: Option<&str>) -> Machine {
         Machine {
             name: "alpine".into(),
             group: String::new(),

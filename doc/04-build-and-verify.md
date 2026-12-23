@@ -173,7 +173,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
 | `a_dollar_reaches_the_program_as_it_is` | `qvirtd/src/unit.rs` | `exec_argv` doubles every `$` of the argv given to systemd, in a name, a path and before `{` |
 | `a_board_s_card_needs_the_room_it_grows_into` | `qvirtd/src/manager.rs` | `sd_room`: a card of 8 GiB passes with 8 GiB free, or 2 free and 6 taken; with 1 taken and 3 free it is refused with how much more it takes and what is free; `free_space` of a directory not made yet measures the file system it would be on |
-| `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine` |
+| `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine`; a disk of that machine by a link, and an image in the folder its guest writes in |
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
 | `the_acl_reads_as_the_helper_reads_it` | `qvirt-lib/src/bridge.rs` | comment lines, blanks and tabs; a `#` after a rule is part of its argument; an include's rules after the file's; a deny wins over an allow in any order, no rule is no, `allow all` and `deny all`; an include loop, an unknown line and an unreadable file are errors; bridge names |
 | `a_card_is_offered_the_bridges_qemu_may_join` | `qvirt-ui/src/bridges.rs` | the allowed bridges, the card's own when not among them with why; a Wi-Fi bridge, a bridge gone, no bridge and no helper give a problem, the last two the help; an ACL file that cannot be read offers every bridge with no problem, and a card made bridged takes the first; before the daemon answers the card's own alone |
@@ -199,6 +199,17 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_machine_s_folders_are_checked` | `qvirt-lib/src/folder.rs` | `check`: one directory under two tags passes; two equal tags, a relative path, a bad tag, nine folders and a folder of a board are rejected |
 | `a_linux_guest_mounts_it_by_its_tag` | `qvirt-lib/src/folder.rs` | `mount_command` and `fstab_line` |
 | `folder_edits_go_onto_the_folders_the_machine_has` | `qvirt-cli/src/main.rs` | the options go to the folder just added or to `--folder`; a taken name gets a number; `--remove-folder`; a number that is not there is refused; `qvirt folders` |
+| `a_name_looked_up_in_the_folder_is_the_guests` | `qvirt-lib/src/swap.rs` | `through`: a file, a subdirectory and a name not there yet are in the folder, the folder's own directory and what is beside it are not; a folder that is not there holds nothing; a relative path is none |
+| `dots_leave_the_folder_only_by_names_that_are_not_in_it` | `qvirt-lib/src/swap.rs` | `share/../safe` is outside, `share/sub/../../safe` is not: `sub` is the guest's |
+| `a_link_does_not_hide_the_folder` | `qvirt-lib/src/swap.rs` | absolute, relative and chained links into the folder, a link inside it that leads out, the folder shared by a link's path; a link to itself ends the walk |
+| `the_outer_folder_is_found_first` | `qvirt-lib/src/swap.rs` | of a folder inside another one the outer is the answer; `/` holds every path |
+| `one_directory_by_two_paths_is_the_same` | `qvirt-lib/src/swap.rs` | `same`; what is not there is not the same as itself |
+| `a_disk_comes_from_no_folder_a_guest_writes_in` | `qvirtd/src/guard.rs` | `file` and `machine`: a disk in the folder is refused by the name of the other machine, for a machine that had it before too; with the folder read-only it passes |
+| `a_folder_a_guest_can_replace_is_not_shared` | `qvirtd/src/guard.rs` | `folder`: a folder inside one a guest writes in, read-only or not; the outer one for writing while the inner is shared; one folder for two machines passes |
+| `what_a_machine_uses_and_qvirts_own_are_not_opened_for_writing` | `qvirtd/src/guard.rs` | `folder`: the directory of a machine's disk, the home, `.qvirt` and what is in it, the runtime directory, also with `.qvirt` a link to another place; read-only all of them pass |
+| `an_image_of_a_written_folder_is_opened_without_following_the_guest` | `qvirtd/src/guard.rs` | `image`: a file outside is left to QEMU, one in the folder is opened, by the user's link to the folder too; a link to a file, a link to a directory, a `..`, a directory and a FIFO are refused |
+| `a_drive_whose_image_is_handed_over_starts_empty_and_the_guest_waits` | `qvirtd/src/qemu.rs` | with `Host::handed` the drive's device is the same without `drive=`, its image is not in the command line, `-S` is; none with `-incoming`; the other drive keeps its image |
+| `a_drives_descriptors_are_told_from_another_drives` | `qvirtd/src/qmp.rs` | `fdsets`: the sets by `opaque`, `cdrom` apart from `cdrom1`, one without a name is nobody's |
 | `an_arm_machine_is_virt_with_its_own_devices` | `qvirtd/src/qemu.rs` | an `alpine-arm64` machine with TPM: `-machine virt-11.1` with the firmware, `-accel tcg -cpu max`, and the whole device list: `virtio-blk-pci`, `virtio-scsi-pci`, `scsi-cd` on `scsi-id=0`, `virtio-net-pci`, `virtio-gpu-pci`, `qemu-xhci`, `usb-tablet`, `usb-kbd`, `tpm-tis-device`, the agent's channel; without CD drives no `virtio-scsi-pci` |
 | `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
 | `the_drivers_drive_takes_the_place_after_the_cd_drive` | `qvirtd/src/qemu.rs` | the `drivers` CD drive with an image on `ide.2` on SATA, on `ide.1,unit=1` on IDE, without a place on virtio; without a drivers drive there is no image on the command line, even when the file exists |
@@ -699,6 +710,16 @@ needed; the path to it below is `$ISO`.
     leaves the screen its width; the folder's page copies the command and the line of `/etc/fstab`,
     a Windows guest has neither; a wrong name closes "Застосувати" and the bar says why; a lost
     folder opens the dialog "Спільну папку втрачено".
+    What a guest can replace, with a folder shared for writing. Refused by the texts of
+    [01-overview.md](01-overview.md): a disk, a disk behind a link outside the folder, `--image`, a
+    `.vbox` and a folder from inside it; the directory of a machine's disk and `~/.qvirt` for
+    writing. A machine that had a disk there before does not start, and the window shows the whole
+    text. An ISO in the folder boots, changes live and stays through `save` and `start`;
+    `query-fdsets` has one set per such drive. With a link to a file of the host in its place the
+    start and the live change are refused, no unit is left. A state saved with the ISO read by its
+    path loads after its folder is opened for writing, and the other way round.
+    The daemon killed between the start of QEMU and `cont`: the next one stops that QEMU, the
+    machine is `stopped`, a saved one `saved`; a machine the user paused stays `paused`.
 39. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
