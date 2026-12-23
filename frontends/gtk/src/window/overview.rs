@@ -19,17 +19,20 @@ use qvirt_lib::{GuestInfo, MachineChanges, MachineDetails, MachineInfo, State};
 use qvirt_ui::{fl, names, text, units};
 
 use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, line_tool, machine_image, margins, section_id};
+use crate::columns::{Columns, Room};
 use crate::daemon;
 use crate::graph::{Graph, Kind};
 use crate::screen::ScreenView;
 
-/// The screen in small at the top of the right column, which is as wide.
+/// The screen in small at the top of the right column, which is as wide at most; narrower, the
+/// screen keeps its proportions.
 const SCREEN_SIZE: (i32, i32) = (480, 270);
 /// The column of the names in the lists.
 const KEY_WIDTH: i32 = 150;
 /// A line is no lower than a line's button: a 16 px icon and its padding.
 const LINE_HEIGHT: i32 = 24;
-/// The load lines' names and values.
+/// The load lines' names and values; a value narrows below its width, and wraps, only once its
+/// graph is gone.
 const LOAD_NAME_WIDTH: i32 = 72;
 const LOAD_VALUE_WIDTH: i32 = 180;
 /// How often the load is read.
@@ -97,8 +100,10 @@ impl OverviewPage {
         // The scrollbar runs in the room before the right column, not over the lists.
         lists.set_margin_end(SPACE_S);
         lists.set_margin_bottom(SPACE_M);
+        // The lists' natural width is the column's: a scroll would give its minimum otherwise.
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
             .vexpand(true)
             .child(&lists)
             .build();
@@ -111,11 +116,7 @@ impl OverviewPage {
         let thumbnail = ScreenView::default();
         let words = gtk::Label::builder().wrap(true).build();
         let tile = gtk::Frame::builder().child(&words).build();
-        let screen = gtk::Stack::builder()
-            .width_request(SCREEN_SIZE.0)
-            .height_request(SCREEN_SIZE.1)
-            .vexpand(false)
-            .build();
+        let screen = gtk::Stack::builder().vexpand(false).build();
         screen.add_named(&thumbnail, Some("frame"));
         screen.add_named(&tile, Some("words"));
 
@@ -123,8 +124,8 @@ impl OverviewPage {
         let values: [gtk::Label; 3] = std::array::from_fn(|_| {
             gtk::Label::builder()
                 .xalign(1.0)
-                .width_request(LOAD_VALUE_WIDTH)
-                .ellipsize(pango::EllipsizeMode::End)
+                .justify(gtk::Justification::Right)
+                .wrap(true)
                 .build()
         });
         let load = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XS);
@@ -137,22 +138,19 @@ impl OverviewPage {
             let name = gtk::Label::builder().label(name).xalign(0.0).width_request(LOAD_NAME_WIDTH).build();
             line.append(&name);
             line.append(&graph.area);
-            line.append(value);
+            line.append(&Room::new(value, LOAD_VALUE_WIDTH, 0));
             load.append(&line);
         }
         let right = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
-        right.set_width_request(SCREEN_SIZE.0);
-        right.set_hexpand(false);
-        right.append(&screen);
+        right.append(&Room::new(&screen, SCREEN_SIZE.0, SCREEN_SIZE.1));
         right.append(&load);
 
-        // 24 above and at the sides, none below: the lists scroll to the window's edge.
-        let page = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_M);
+        // 24 above and at the sides, none below: the lists scroll to the window's edge. The
+        // details keep their natural width, the right column narrows first (`Columns`).
+        let page = Columns::new(&left, &right, SPACE_M, SCREEN_SIZE.0);
         page.set_margin_top(SPACE_M);
         page.set_margin_start(SPACE_M);
         page.set_margin_end(SPACE_M);
-        page.append(&left);
-        page.append(&right);
 
         let loading = gtk::Label::builder().label(fl!("loading")).xalign(0.0).valign(gtk::Align::Start).build();
         margins(&loading, SPACE_M, SPACE_M);
