@@ -36,6 +36,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window.rs` | `App` and its `Model`: the main window, the list, the strip, the tabs, the Log section, the dialogs, the calls on a machine, the icon fallbacks (`machine_image`, `tool`, `line_tool`) |
 | `frontends/gtk/src/fit.rs` | `Fit`: the strip with the names while they fit, as icons when not |
 | `frontends/gtk/src/columns.rs` | `Columns`: the Overview's details at their natural width and the right column in what is left; `Room`: a child with a natural width it narrows from, and a height in proportion to its width |
+| `frontends/gtk/src/load.rs` | `LoadLine`: a line of the Overview's load, the name, graph and value in one line or, in a narrow column, the graph under the other two |
 | `frontends/gtk/src/window/overview.rs` | the Overview: details, lists, the ISO buttons, the screen in small, the load (`Monitor`), the guest agent (`Guest`), the drivers image, the file chooser |
 | `frontends/gtk/src/sheet.rs` | `Sheet`: the body of New and Import, of a set size, lower on a low desktop |
 | `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab, a screen window's icon, app id and desktop entry |
@@ -64,7 +65,7 @@ types, the group order, the display client and the key tables.
 | a settings card with its title | a bold title 8 over a `gtk::Frame` holding a `gtk::ListBox` of style `rich-list` with a line between the rows (`show-separators`); a row padded by the GTK theme, as every `rich-list` row, the name and its control at the right 12 apart (`rows::Card`) |
 | `text_input`, `toggler`, `dropdown` | `gtk::Entry`, `gtk::Switch`, `gtk::DropDown`; the system list of the New dialog draws each template's icon through a list item factory |
 | a `flex_row` of two columns | a `gtk::FlowBox` of at most two columns of 380 px |
-| the Overview's two columns: the details `Shrink`, the screen and the load `Fill` up to 480 at the right, the screen at 16:9 | `columns::Columns`: the details at their natural width, the right column in what they leave, 480 at most and at the right edge, so that it narrows first; below its minimum the details give way and wrap. The screen is a `columns::Room` of 480 by nature at 16:9, which keeps that proportion narrower, and in a window too low for the screen and the load under it takes the height the load leaves, 16:9 in the middle of the column, as in the WMDE window; a load value is a `Room` of 180, which narrows, and wraps, only once its graph is down to nothing. So the Overview holds neither the window's width at its 480 nor its height at the screen's 270 |
+| the Overview's two columns: the details `Shrink`, the screen and the load `Fill` up to 480 at the right, the screen at 16:9 | `columns::Columns`: the details at their natural width, the right column in what they leave, 480 at most and at the right edge, so that it narrows first; below its minimum the details give way and wrap. The screen is a `columns::Room` of 480 by nature at 16:9, which keeps that proportion narrower, and in a window too low for the screen and the load under it takes the height the load leaves, 16:9 in the middle of the column, as in the WMDE window. Each line of the load is a `load::LoadLine`: in a column of 370 and more the name (72), the graph and the value (210, which holds the longest rates in Noto Sans of 12 px; longer in a larger font, they wrap after the comma) stand side by side, which leaves the graph 56 at least; in a narrower one the name and the value, the latter at the right edge, stand over a graph as wide as the column, the disk's read and write rates one under the other and neither wrapped. A machine that is off has empty values of the same height, so nothing moves at its start. So the Overview holds neither the window's width at its 480 nor its height at the screen's 270 |
 | a popover (the icons, the Add menu) | a `gtk::Popover` of a `gtk::MenuButton`; the Add menu, wider than its button, opens over it from the button's left edge, so that it stays off the list of machines |
 | the dialogs (`widget::dialog`) | a modal `gtk::Window` of 570 over the main one (`message.rs`), laid out as libcosmic's dialog: 24 around, the title at 167% bold (`title4`, as libcosmic's dialog title), the text 8 under it, the buttons at the right 32 under the text, the chosen action last and destructive (Delete) or suggested (Restart); Escape and the window's close answer as the other button. In the outdated build's message that button is Close: it ends the program, the screen windows with it, and the machines run on. The focus, and so Enter, starts on the chosen action, before Delete on Cancel. One error at a time: a newer one takes the open message's text. Its lines, and the refusal over the import dialog's buttons, wrap at the window's width: they ask for one character (`max_width_chars`), as a wrapped label asks for its whole line and the window would grow to it. In place of `gtk::AlertDialog`, which lays its buttons across the bottom and takes no class for them |
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
@@ -192,11 +193,15 @@ to a corner and back, and the window takes it for a leave and loses the click.
    list's rule without corners, and the selected device in "Обладнання" across its column; the
    icons and names stand where they did before.
 6. Low desktop: at 1920x1080 and 200% the window, maximized and not, stands over the panel whole.
-   "Огляд" shows the load's three lines under a smaller screen, "Екран" its bottom line with
+   "Огляд" shows the load's three graphs under a smaller screen, "Екран" its bottom line with
    "Ctrl+Alt+Del" and "Відкріпити"; "Журнал", "Налаштування" and "Обладнання" scroll. "Нова машина"
    in both its modes and "Імпорт" stand over the panel with their buttons, and scroll to the last
    field; at 100% they are of their own size.
-7. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
+7. Load: with a running machine at the window's minimum width the values in "Огляд" stand over
+   graphs as wide as the column, "читання" and "запис" one under the other, none of them wrapped;
+   widened, each value stands beside its graph. The machine stopped, the graphs stay where they
+   were.
+8. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
    Escape and the message's own close each end the program, with a screen in a window of its own
    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the
    window anew.
