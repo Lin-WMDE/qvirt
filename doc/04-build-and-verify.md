@@ -209,6 +209,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_journal_s_stream_is_told_by_device_and_inode` | `qvirt-ui/src/log.rs` | `JOURNAL_STREAM` names the standard error only when both its numbers do; anything but `device:inode` names nothing |
 | `sizes_scale_as_the_stack_prints_them` | `qvirt-ui/src/units.rs` | bytes below 1000 whole, then KB in tenths; 999.5 KB is 1.0 MB, no "1000 KB"; 100 KB whole; the last unit is TB; a comma when the locale says so |
 | `the_numeric_locale_names_the_decimal_sign` | `qvirt-ui/src/units.rs` | `uk_UA.UTF-8` and `de_DE@euro` write a comma, `en_US.UTF-8`, `C` and `POSIX` a point |
+| `a_number_stays_with_its_unit` | `qvirt-ui/src/localize.rs` | in both languages a size keeps its unit and "read" and "write" their rates by no-break spaces; the only plain space of `disk-rates` is the one after the comma |
 | `a_drive_is_busy_when_its_counts_moved` | `qvirt-ui/src/drives.rs` | `drives_after`: the first reading lights nothing, a shift in `writes` lights the drive, a drive without a previous reading does not light |
 | `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
 | `forwards_read_as_the_command_line_writes_them` | `qvirt-lib/src/network.rs` | `Forward::parse`: TCP and `127.0.0.1` by default, `hostfwd` and `host_side`, refusal without a port, with a foreign protocol, a zero port or a name instead of an address; `clashes` - the same protocol and port |

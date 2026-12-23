@@ -1160,7 +1160,10 @@ The strings are qvirt-ui's, one set for every graphical frontend:
 `i18n.toml` that names the same files and domain. The Fluent isolation marks are turned off
 (`set_use_isolating(false)` in `qvirt-ui/src/localize.rs`): the machine name is output in the
 strings without them. Sizes are `qvirt_ui::units`, the WMDE stack's format without ICU: the
-numbers stay below 1000, and the decimal sign is the numeric locale's.
+numbers stay below 1000, and the decimal sign is the numeric locale's. The number and its unit are
+held together by a no-break space (`{"\u00A0"}` in `size-*`), as are the words and the rates of
+`disk-rates`, `disk-read` and `disk-write`: the only plain space of `disk-rates` is the one after
+its comma.
 
 Desktop entry: `Name=QVirt` in all languages, `GenericName[uk]=Віртуальні машини`,
 `Categories=System;Emulator;`, `Keywords` starts with `WMDE;`.

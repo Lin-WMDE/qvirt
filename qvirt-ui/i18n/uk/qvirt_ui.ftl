@@ -91,9 +91,9 @@ field-hardware = Обладнання
 load-cpu = Процесор
 load-memory = Памʼять
 load-disk = Диск
-disk-rates = читання { $read }, запис { $write }
-disk-read = читання { $read }
-disk-write = запис { $write }
+disk-rates = читання{"\u00A0"}{ $read }, запис{"\u00A0"}{ $write }
+disk-read = читання{"\u00A0"}{ $read }
+disk-write = запис{"\u00A0"}{ $write }
 percent = { $value } %
 memory-of = { $used } з { $total }
 
@@ -272,11 +272,12 @@ error-title = Щось пішло не так
 ok = Гаразд
 
 # Sizes, as the WMDE stack prints them: powers of 1024, labelled as Windows labels them.
-size-b = { $value } Б
-size-kb = { $value } КБ
-size-mb = { $value } МБ
-size-gb = { $value } ГБ
-size-tb = { $value } ТБ
+# The space is a no-break one: a line breaks before a number, never before its unit.
+size-b = { $value }{"\u00A0"}Б
+size-kb = { $value }{"\u00A0"}КБ
+size-mb = { $value }{"\u00A0"}МБ
+size-gb = { $value }{"\u00A0"}ГБ
+size-tb = { $value }{"\u00A0"}ТБ
 size-rate = { $size }/с
 
 # Import of a VirtualBox machine or an appliance.

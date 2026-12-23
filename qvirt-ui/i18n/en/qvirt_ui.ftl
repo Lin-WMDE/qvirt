@@ -91,9 +91,9 @@ field-hardware = Hardware
 load-cpu = Processor
 load-memory = Memory
 load-disk = Disk
-disk-rates = read { $read }, write { $write }
-disk-read = read { $read }
-disk-write = write { $write }
+disk-rates = read{"\u00A0"}{ $read }, write{"\u00A0"}{ $write }
+disk-read = read{"\u00A0"}{ $read }
+disk-write = write{"\u00A0"}{ $write }
 percent = { $value }%
 memory-of = { $used } of { $total }
 
@@ -271,11 +271,12 @@ error-title = Something went wrong
 ok = OK
 
 # Sizes, as the WMDE stack prints them: powers of 1024, labelled as Windows labels them.
-size-b = { $value } B
-size-kb = { $value } KB
-size-mb = { $value } MB
-size-gb = { $value } GB
-size-tb = { $value } TB
+# The space is a no-break one: a line breaks before a number, never before its unit.
+size-b = { $value }{"\u00A0"}B
+size-kb = { $value }{"\u00A0"}KB
+size-mb = { $value }{"\u00A0"}MB
+size-gb = { $value }{"\u00A0"}GB
+size-tb = { $value }{"\u00A0"}TB
 size-rate = { $size }/s
 
 # Import of a VirtualBox machine or an appliance.

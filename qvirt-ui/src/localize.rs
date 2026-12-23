@@ -48,3 +48,35 @@ pub fn localize() {
         tracing::error!("Error while loading language for QVirt {}", error);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use i18n_embed::LanguageLoader;
+    use i18n_embed::fluent::{FluentLanguageLoader, fluent_language_loader};
+
+    use super::Localizations;
+
+    #[test]
+    fn a_number_stays_with_its_unit() {
+        for language in ["en", "uk"] {
+            let loader: FluentLanguageLoader = fluent_language_loader!();
+            loader
+                .load_languages(&Localizations, &[language.parse().expect("a language")])
+                .expect("the language's strings");
+            loader.set_use_isolating(false);
+            let size = |id| loader.get_args(id, HashMap::from([("value", "99.9")]));
+            for id in ["size-b", "size-kb", "size-mb", "size-gb", "size-tb"] {
+                let size = size(id);
+                assert!(size.starts_with("99.9\u{a0}"), "{language}: {size:?}");
+            }
+            let rate = loader.get_args("size-rate", HashMap::from([("size", size("size-mb"))]));
+            let read = loader.get_args("disk-read", HashMap::from([("read", rate.clone())]));
+            let write = loader.get_args("disk-write", HashMap::from([("write", rate.clone())]));
+            assert!(!read.contains(' ') && !write.contains(' '), "{language}: {read:?}, {write:?}");
+            let rates = loader.get_args("disk-rates", HashMap::from([("read", rate.clone()), ("write", rate)]));
+            assert_eq!(rates, format!("{read}, {write}"), "{language}");
+        }
+    }
+}
