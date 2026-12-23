@@ -690,6 +690,15 @@ needed; the path to it below is `$ISO`.
     `FoldersChanged` comes, the second folder and the guest work, `save` is refused; it stays `lost`
     over a restart of the daemon. With a program of the guest hung in that folder "Вимкнути" may not
     end the guest, `qvirt kill` does; the next `start` brings the folder back.
+    A saved state whose part of virtiofsd is damaged (in `state.sav` the bytes after the second
+    `vhost-user-fs-backend`): `start` says that the state did not load and that virtiofsd may have
+    been updated, the state stays, no unit is left.
+    `qvirt import` of a `.vbox` with three folders, one of them not on the host: two come, the third
+    is noted, and so says the import window.
+    The window: "Огляд" has a line for each folder, and one with a path of 130 characters breaks and
+    leaves the screen its width; the folder's page copies the command and the line of `/etc/fstab`,
+    a Windows guest has neither; a wrong name closes "Застосувати" and the bar says why; a lost
+    folder opens the dialog "Спільну папку втрачено".
 39. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
