@@ -12,6 +12,7 @@ use gtk::prelude::*;
 use gtk::{glib, pango};
 
 use qvirt_lib::boot::BootDevice;
+use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::hardware::Board;
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::Storage;
@@ -151,8 +152,15 @@ impl App {
     }
 
     /// New details of the selected machine: the fields follow the machine unless someone is
-    /// editing them.
-    pub(super) fn follow_form(self: &Rc<Self>, uuid: &str, details: &MachineDetails, networks: &[NetworkInfo], storage: &Storage) {
+    /// editing them; how its shared folders stand follows it even then.
+    pub(super) fn follow_form(
+        self: &Rc<Self>,
+        uuid: &str,
+        details: &MachineDetails,
+        networks: &[NetworkInfo],
+        storage: &Storage,
+        folders: &[FolderInfo],
+    ) {
         let keep = self
             .model
             .borrow()
@@ -160,6 +168,7 @@ impl App {
             .as_ref()
             .is_some_and(|settings| settings.uuid == uuid && (settings.busy || settings.dirty()));
         if keep {
+            self.follow_folder_states(uuid, folders);
             return;
         }
         let (name, icon) = self
@@ -168,7 +177,7 @@ impl App {
             .selected_machine()
             .map(|machine| (machine.name.clone(), machine.icon.clone()))
             .unwrap_or_default();
-        self.model.borrow_mut().settings = Some(SettingsForm::new(uuid.to_owned(), name, icon, details, networks, storage));
+        self.model.borrow_mut().settings = Some(SettingsForm::new(uuid.to_owned(), name, icon, details, networks, storage, folders));
         self.model.borrow_mut().built = None;
         self.sync_form_pages();
     }
@@ -266,6 +275,7 @@ impl App {
             Err(Invalid::Network) => fl!("settings-network-bad"),
             Err(Invalid::Storage) => fl!("settings-storage-bad"),
             Err(Invalid::Boot) => fl!("settings-boot-bad"),
+            Err(Invalid::Folder) => fl!("settings-folder-bad"),
             Err(Invalid::Number) | Ok(_) => fl!("settings-unsaved"),
         };
         let idle = !settings.busy;

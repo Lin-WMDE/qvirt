@@ -11,6 +11,7 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
+use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::hardware::Board;
 use qvirt_lib::network::{Mode, NetworkInfo};
 use qvirt_lib::stats::{self, Load, MachineStats};
@@ -18,7 +19,7 @@ use qvirt_lib::storage::Storage;
 use qvirt_lib::{GuestInfo, MachineChanges, MachineDetails, MachineInfo, State};
 use qvirt_ui::{fl, names, text, units};
 
-use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, line_tool, machine_image, margins, section_id};
+use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, WARNING_CLASS, line_tool, machine_image, margins, section_id};
 use crate::columns::{Columns, Room};
 use crate::daemon;
 use crate::graph::{Graph, Kind};
@@ -177,8 +178,8 @@ impl App {
         self.overview.screen.add_controller(click);
     }
 
-    /// The details, cards and drives of the selected machine, in one task; the Overview, the
-    /// Settings and the Hardware show them.
+    /// The details, cards, drives and shared folders of the selected machine, in one task; the
+    /// Overview, the Settings and the Hardware show them.
     pub(super) fn load_details(self: &Rc<Self>) {
         let (Some(manager), Some(uuid)) = ({
             let model = self.model.borrow();
@@ -193,26 +194,28 @@ impl App {
                 let details = manager.machine_details(&asked).await?;
                 let networks = manager.machine_networks(&asked).await?;
                 let storage = manager.machine_storage(&asked).await?;
-                Ok((details, networks, storage))
+                let folders = manager.machine_folders(&asked).await?;
+                Ok((details, networks, storage, folders))
             })
             .await;
             match loaded {
-                Ok((details, networks, storage)) => app.details_loaded(uuid, details, networks, storage),
+                Ok((details, networks, storage, folders)) => app.details_loaded(uuid, details, networks, storage, folders),
                 Err(error) => app.error_after_list(uuid, error),
             }
         });
     }
 
-    fn details_loaded(self: &Rc<Self>, uuid: String, details: MachineDetails, networks: Vec<NetworkInfo>, storage: Storage) {
+    fn details_loaded(self: &Rc<Self>, uuid: String, details: MachineDetails, networks: Vec<NetworkInfo>, storage: Storage, folders: Vec<FolderInfo>) {
         if self.model.borrow().selected.as_ref() != Some(&uuid) {
             return;
         }
-        self.follow_form(&uuid, &details, &networks, &storage);
+        self.follow_form(&uuid, &details, &networks, &storage, &folders);
         {
             let mut model = self.model.borrow_mut();
             model.details = Some((uuid, details));
             model.networks = Some(networks);
             model.storage = Some(storage);
+            model.folders = Some(folders);
         }
         self.sync_overview();
     }
@@ -503,6 +506,16 @@ impl App {
         choose_file_for(self.window.upcast_ref(), title, done);
     }
 
+    /// As [`App::choose_file`], for a directory.
+    pub(super) fn choose_directory(&self, title: String, done: impl FnOnce(std::path::PathBuf) + 'static) {
+        let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
+        dialog.select_folder(Some(&self.window), gio::Cancellable::NONE, move |chosen| {
+            if let Some(path) = chosen.ok().and_then(|directory| directory.path()) {
+                done(path);
+            }
+        });
+    }
+
     /// The Overview anew from the model.
     pub(super) fn sync_overview(self: &Rc<Self>) {
         let page = &self.overview;
@@ -633,6 +646,23 @@ impl App {
                 line.append(&tools);
                 storage.push((label, line.upcast()));
             }
+        }
+
+        for folder in model.folders.as_deref().map(text::folder_lines).unwrap_or_default() {
+            // A directory's name may be longer than the line, with nowhere to break it.
+            let value = gtk::Label::builder()
+                .label(folder.value)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(pango::WrapMode::WordChar)
+                .selectable(true)
+                .build();
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
+            line.append(&value);
+            if let Some(problem) = folder.problem {
+                line.append(&gtk::Label::builder().label(problem).css_classes([WARNING_CLASS]).build());
+            }
+            storage.push((folder.label, line.upcast()));
         }
 
         let mut devices = Vec::new();

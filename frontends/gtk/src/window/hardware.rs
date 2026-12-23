@@ -5,6 +5,7 @@
 //! It edits the same form as Settings and shares its bar of changes.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -17,6 +18,7 @@ use qvirt_ui::fields::{HardwareField, Part};
 use qvirt_ui::settings::{CdEdit, Device, DiskEdit, NetworkEdit, NewDevice, SettingsForm};
 use qvirt_ui::{fl, names, text, units};
 
+use super::folders::FolderPage;
 use super::rows::{self, Card};
 use super::settings::{IntoFn, restore_scroll, state_hint};
 use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, entry_margins, line_tool, margins, theme_image};
@@ -45,6 +47,8 @@ pub(super) struct HardwarePage {
     details: gtk::Box,
     /// The line under the shown device's name, which follows every edit.
     head_detail: RefCell<Option<gtk::Label>>,
+    /// What of a shared folder's page follows it, while one is shown.
+    pub(super) folder: RefCell<Option<FolderPage>>,
     pub(super) bar: super::settings::ChangesBar,
 }
 
@@ -103,6 +107,7 @@ impl HardwarePage {
             scroll,
             details,
             head_detail: RefCell::default(),
+            folder: RefCell::default(),
             bar,
         }
     }
@@ -138,7 +143,7 @@ impl App {
     }
 
     /// The device shown: the chosen one while the form has it, else the memory.
-    fn shown_device(&self) -> Device {
+    pub(super) fn shown_device(&self) -> Device {
         let device = self.device.get();
         let has = self.model.borrow().settings.as_ref().is_some_and(|settings| settings.devices().contains(&device));
         if has { device } else { Device::Memory }
@@ -161,7 +166,7 @@ impl App {
 
     /// The list of devices as the form has them: an icon, the name and under it the device's
     /// line.
-    fn rebuild_device_list(&self) {
+    pub(super) fn rebuild_device_list(&self) {
         let page = &self.hardware_page;
         let shown = self.shown_device();
         self.rebuilding.set(true);
@@ -235,26 +240,34 @@ impl App {
 
     /// The Settings and Hardware form is still the machine `uuid`'s: a file chosen for it goes to
     /// no other.
-    fn form_is(&self, uuid: &str) -> bool {
+    pub(super) fn form_is(&self, uuid: &str) -> bool {
         self.model.borrow().settings.as_ref().is_some_and(|settings| settings.uuid == uuid)
     }
 
     fn add_device(self: &Rc<Self>, device: NewDevice) {
-        if device == NewDevice::Image {
+        if matches!(device, NewDevice::Image | NewDevice::Folder) {
             let Some(uuid) = self.model.borrow().settings.as_ref().map(|settings| settings.uuid.clone()) else { return };
             let app = Rc::clone(self);
-            self.choose_file(fl!("choose-image-title"), move |path| {
+            let chosen = move |path: PathBuf| {
                 if !app.form_is(&uuid) {
                     return;
                 }
-                let added = app.model.borrow_mut().settings.as_mut().and_then(|settings| settings.add_image(&path));
+                let added = app.model.borrow_mut().settings.as_mut().and_then(|settings| match device {
+                    NewDevice::Folder => settings.add_folder(&path),
+                    _ => settings.add_image(&path),
+                });
                 if let Some(added) = added {
                     app.device.set(added);
                 }
                 app.sync_bars();
                 app.rebuild_hardware();
                 app.rebuild_boot_order();
-            });
+            };
+            if device == NewDevice::Folder {
+                self.choose_directory(fl!("choose-folder-title"), chosen);
+            } else {
+                self.choose_file(fl!("choose-image-title"), chosen);
+            }
             return;
         }
         let added = self.model.borrow_mut().settings.as_mut().and_then(|settings| settings.add(device));
@@ -278,10 +291,11 @@ impl App {
     /// An edit of the chosen device's fields: the list's lines, the line under its name, the
     /// boot order of Settings and the bars follow; an edit that changes which fields there are
     /// builds them anew, once its control is done with it.
-    fn device_edit(self: &Rc<Self>, edit: impl FnOnce(&mut SettingsForm), relayout: bool) {
+    pub(super) fn device_edit(self: &Rc<Self>, edit: impl FnOnce(&mut SettingsForm), relayout: bool) {
         self.edit(edit);
         self.rebuild_device_list();
         self.sync_device_head();
+        self.sync_folder_page();
         self.rebuild_boot_order();
         if relayout {
             let weak = Rc::downgrade(self);
@@ -302,6 +316,7 @@ impl App {
         while let Some(child) = page.details.first_child() {
             page.details.remove(&child);
         }
+        page.folder.take();
         let device = self.shown_device();
         let (alive, saved) = {
             let model = self.model.borrow();
@@ -339,11 +354,15 @@ impl App {
         for card in cards {
             page.details.append(&card.root);
         }
+        if let Some(folder) = page.folder.borrow().as_ref() {
+            page.details.append(&folder.guest);
+        }
+        self.sync_folder_page();
         restore_scroll(&page.scroll, scrolled);
     }
 
     /// The line under the shown device's name, as the form and the drivers image are now.
-    fn sync_device_head(&self) {
+    pub(super) fn sync_device_head(&self) {
         let model = self.model.borrow();
         let (Some(settings), Some(detail)) = (model.settings.as_ref(), self.hardware_page.head_detail.borrow().clone()) else {
             return;
@@ -395,6 +414,7 @@ impl App {
             Device::Disk(index) => self.disk_cards(settings, index, free),
             Device::Cd(index) => self.cd_cards(settings, index, free, iso_free, drivers),
             Device::Network(card) => self.network_cards(settings, card, free, idle),
+            Device::Folder(index) => self.folder_cards(settings, index, free),
             Device::Video | Device::Usb => {
                 let card = titled(text::device_name(device, settings));
                 let part = if device == Device::Video { Part::Video } else { Part::Usb };

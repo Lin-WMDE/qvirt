@@ -43,8 +43,9 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine (Reset among them), its drives, hardware and cards read for them, a card's cable switched by sending every card with that one's `link` the other way; the guest's screen following the window (`fit_windows`), the machine's choice `fit_screen`, on unless the machine says otherwise, which the switch sends to the daemon |
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
+| `frontends/gtk/src/window/folders.rs` | shared folders: a folder's page in Hardware (`folder_cards`, `FolderPage`), how the folders stand under fields being edited (`follow_folder_states`), the message of a lost one (`folders_changed`, `close_folders_lost`) |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
-| `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, the outdated build's restart or close |
+| `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, a lost shared folder, the outdated build's restart or close |
 | `frontends/gtk/src/window/import.rs` | Import of a machine: the chooser of a `.vbox`, `.ova` or `.ovf` (`qvirt_ui::import::PATTERNS`), `InspectImport`, the dialog on `qvirt_ui::import::ImportForm` (the switch to use the disks as they are only for a `.vbox`, `can_link`; for an appliance the line under the fields is only what the copy takes), `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link; for an appliance it counts the check of the sums too) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
 | `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `DriveLights` |
@@ -76,6 +77,9 @@ types, the group order, the display client and the key tables.
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
 | the icons of the WMDE theme | the same icons, the window's own (`icons`); a name it carries none for, such as a machine's icon of another set, goes to the theme, and there no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): a button without its icon shows its name, a machine's icon falls back to `computer`, a device's icon or a drive's light stays empty (`theme_image`) |
 | the accent colour of a busy drive's light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
+| `warning_text_color` of a shared folder's trouble | `@warning_color`, which every GTK theme names, by the class `WARNING_CLASS` (`load_style`) |
+| `monotext` of a shared folder's commands | GTK's style class `monospace` |
+| a shared folder's alert, which waits under an error's | a message of its own over the main window, so with an error open there are two, the newer on top. A machine that loses another folder, or another machine that loses one, changes the open message's text; it closes by itself once the list says its machine has no QEMU (`close_folders_lost`) |
 
 A page of the WMDE window is drawn anew with every message; a GTK page is built and then follows.
 The Overview's lists are built anew with every change of the details, the agent's answer, the
@@ -84,7 +88,10 @@ machine, its state or the call under way changes (`settings::Built`), and the Ha
 cards after an edit that changes which fields there are (a bus, a CD drive's image or drivers
 switch, a card's mode, bridge, capture or forwards), once the control that made it is done. Typing
 moves the bars, the device list, the line under the device's name and the boot order of Settings
-(`follow_drivers` does the same for the drivers image, and the cards of a CD drive); the agent's
+(`follow_drivers` does the same for the drivers image, and the cards of a CD drive), and on a shared
+folder's page its state and the card for the guest, whose commands carry the name being typed
+(`sync_folder_page`). The folders' states follow the machine under edited fields too, and those
+alone (`follow_folder_states`); the agent's
 answer sets the agent's line of Settings. A page built anew keeps where its scroll was.
 
 An answer goes to what asked for it: Apply's to the form of its machine, a file chosen in Hardware
@@ -98,9 +105,10 @@ zbus and the display client need a Tokio runtime, and GTK keeps the main thread.
 is a Tokio runtime of two threads (`qvirt-bus`); `daemon::run` spawns a future on it, and the window
 awaits the result on the GTK loop (`glib::spawn_future_local`). `daemon::call` is one call to the
 daemon with its refusal through `describe`. `daemon::changes` subscribes on a connection of its own
-to `StateChanged`, `MachinesChanged`, `DriversChanged` and `ImportProgress` and gives one `Change` per signal through a
-`tokio::sync::mpsc` channel: the window lists the machines again, reads the drivers image, or
-moves the import dialog's bar.
+to `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged` and `ImportProgress` and
+gives one `Change` per signal through a `tokio::sync::mpsc` channel: the window lists the machines
+again, reads the drivers image or the shared folders of the machine that lost one, or moves the
+import dialog's bar.
 
 The window's state is `App` behind an `Rc` on the main thread. The widgets' closures hold it
 weakly; the window's `close-request` handler holds it strongly, so it lives as long as the window,
@@ -202,7 +210,15 @@ to a corner and back, and the window takes it for a leave and loses the click.
    widened, each value stands beside its graph, in one line whatever the rates. The machine
    stopped, the graphs stay where they were. The same in a larger font: Adwaita Sans 11,
    Cantarell 11.
-8. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
+8. Shared folders: the step of [04-build-and-verify.md](04-build-and-verify.md) for the guest and
+   the daemon, and in the window: "Додати пристрій", "Спільна папка" and a directory make a device
+   with its page; while its name is typed, the commands follow, the focus stays in the field, and
+   for a name that is none the card "Підключення в гості Linux" goes. "Копіювати" gives the
+   command to another window. A running and a saved machine have the fields as words. With the
+   folder's unit killed the message comes, for a machine that is not selected and over a screen
+   window too; "Огляд" and the folder's page say "втрачена" also while another field of the form is
+   edited, and what is typed stays; the machine powered off, the message goes.
+9. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
    Escape and the message's own close each end the program, with a screen in a window of its own
    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the
    window anew.

@@ -4,6 +4,7 @@
 //! strip at the top, the machines by group on the left, the sections of the chosen machine on
 //! the right.
 
+mod folders;
 mod form;
 mod hardware;
 mod import;
@@ -22,6 +23,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 
+use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, MachineDetails, MachineInfo, ManagerProxy, State};
@@ -91,10 +93,12 @@ struct Model {
     /// A call on a machine is under way: its actions wait.
     busy: bool,
     log: Option<Vec<String>>,
-    /// The selected machine's details, cards and drives, as the daemon gave them last.
+    /// The selected machine's details, cards, drives and shared folders, as the daemon gave them
+    /// last.
     details: Option<(String, MachineDetails)>,
     networks: Option<Vec<NetworkInfo>>,
     storage: Option<Storage>,
+    folders: Option<Vec<FolderInfo>>,
     /// Where the virtio-win image stands.
     drivers: Option<DriversStatus>,
     /// The host's bridges as the daemon last said, for a bridged card's editor.
@@ -113,11 +117,12 @@ struct Model {
     title: String,
 }
 
-/// The dialogs that are open: one of each at a time; the error's text, which a newer error
-/// takes.
+/// The dialogs that are open: one of each at a time; the texts of the error and of the lost
+/// shared folders, which a newer one takes, the latter with its machine.
 #[derive(Default)]
 struct Dialogs {
     error: Option<gtk::Label>,
+    folders_lost: Option<(String, gtk::Label)>,
     outdated: bool,
 }
 
@@ -371,6 +376,7 @@ impl App {
                 match change {
                     daemon::Change::Machines => app.list(),
                     daemon::Change::Drivers => app.read_drivers(),
+                    daemon::Change::Folders(uuid) => app.folders_changed(uuid),
                     daemon::Change::Import { path, done, total } => app.import_progress(&path, done, total),
                 }
             }
@@ -432,6 +438,7 @@ impl App {
         }
         self.screen_error_listed();
         self.close_stopped_windows();
+        self.close_folders_lost();
         self.follow_window_icons();
         self.follow_window_names();
         self.prune_entries();
@@ -482,6 +489,7 @@ impl App {
             model.details = None;
             model.networks = None;
             model.storage = None;
+            model.folders = None;
             model.screenshot = None;
             model.settings = None;
             model.built = None;
@@ -1088,6 +1096,8 @@ pub(super) const LAYER_CLASS: &str = "qvirt-layer";
 const TAB_LINE_COLOR: &str = "wmde_accent_text_color";
 /// The class of the tab bar's line on past its last tab.
 const TAB_LINE_CLASS: &str = "qvirt-tab-line";
+/// The class of words for what is wrong with a part of the machine.
+pub(super) const WARNING_CLASS: &str = "qvirt-warning";
 /// The class of the window's sidebar lists: the machines and the Hardware section's devices.
 pub(super) const SIDEBAR_CLASS: &str = "qvirt-sidebar";
 
@@ -1124,7 +1134,8 @@ fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
 }
 
 /// The window's own style: a busy drive's light and the load graphs in the theme's selection
-/// colour, which every GTK theme names; and the window's own icons.
+/// colour and what is wrong in its warning colour, both of which every GTK theme names; and the
+/// window's own icons.
 fn load_style() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -1132,7 +1143,7 @@ fn load_style() {
     icons::add_to_theme(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_data(&format!(
-        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }}",
+        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }} .{WARNING_CLASS} {{ color: @warning_color; }}",
         crate::screen::BUSY_CLASS,
         crate::graph::CLASS
     ));
