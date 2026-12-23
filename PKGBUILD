@@ -89,7 +89,8 @@ package_wmde-qvirt() {
   pkgdesc="QVirt window for WMDE"
   # runtime: wayland client (libcosmic winit/wayland). Vulkan is reached through dlopen,
   # so makepkg cannot see it in ldd - the loader and a driver come from wmde-desktop.
-  depends=("qvirt=$pkgver-$pkgrel" 'glibc' 'gcc-libs' 'wayland')
+  # noto-fonts: the toolkit embeds no fonts, the interface is drawn with Noto Sans.
+  depends=("qvirt=$pkgver-$pkgrel" 'glibc' 'gcc-libs' 'noto-fonts' 'wayland')
   optdepends=('wmde-icons-base: WMDE icon theme')
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/wmde-qvirt and the desktop entry; its icon comes with qvirt
