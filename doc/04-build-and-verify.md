@@ -690,7 +690,7 @@ needed; the path to it below is `$ISO`.
     `FoldersChanged` comes, the second folder and the guest work, `save` is refused; it stays `lost`
     over a restart of the daemon. With a program of the guest hung in that folder "Вимкнути" may not
     end the guest, `qvirt kill` does; the next `start` brings the folder back.
-    A saved state whose part of virtiofsd is damaged (in `state.sav` the bytes after the second
+    A saved state whose part of virtiofsd is damaged (in `state.sav` the bytes after the first
     `vhost-user-fs-backend`): `start` says that the state did not load and that virtiofsd may have
     been updated, the state stays, no unit is left.
     `qvirt import` of a `.vbox` with three folders, one of them not on the host: two come, the third
