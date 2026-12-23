@@ -23,7 +23,6 @@ qvirt-ui = { path = "../../qvirt-ui" }
 # reused; the same as the root's.
 zbus = { version = "6.2.1", default-features = false, features = ["tokio", "proxy"] }
 tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 # The interface text is qvirt-ui's; qvirt_ui::fl! expands to these crates' macros here, which
 # check the message ids against the files i18n.toml names.

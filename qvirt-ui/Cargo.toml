@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 qvirt-lib.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 # Interface text. Ukrainian and English only - the WMDE stack has no Russian locale, and its
 # build gate fails if an i18n/ru* directory appears. The versions the window resolves.
 i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }

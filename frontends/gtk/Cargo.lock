@@ -980,6 +980,7 @@ dependencies = [
  "qvirt-lib",
  "rust-embed",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -3986,6 +3986,7 @@ dependencies = [
  "qvirt-lib",
  "rust-embed",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -6364,7 +6365,6 @@ dependencies = [
  "qvirt-lib",
  "qvirt-ui",
  "tracing",
- "tracing-subscriber",
  "zbus 6.5.0",
 ]
 

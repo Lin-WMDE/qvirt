@@ -1967,16 +1967,8 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
 
 fn main() -> cosmic::iced::Result {
     // Warnings by default, so that what goes "to the journal alone" gets there, but not usvg's
-    // about the attributes of theme icons it skips, dozens a minute; a valid RUST_LOG decides
-    // alone. Colours only on a terminal: launched from the menu, stderr is the journal.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,usvg=error")),
-        )
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .with_writer(std::io::stderr)
-        .init();
+    // about the attributes of theme icons it skips, dozens a minute.
+    qvirt_ui::log::init("warn,usvg=error");
     qvirt_ui::localize::localize();
 
     cosmic::app::run::<App>(Settings::default().window_type(MAIN_WINDOW), ())

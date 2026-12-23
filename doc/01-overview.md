@@ -84,6 +84,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `machine_icon_name`; the names are `qvirt_ui::names`' |
 | `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input, keys held down at the guest |
 | `qvirt-ui/src/localize.rs` | the interface text of every frontend, `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, `fl!` and `localize` |
+| `qvirt-ui/src/log.rs` | the log of a window: `init` |
 | `qvirt-ui/src/units.rs` | sizes and rates as the WMDE stack prints them: `size`, `rate` |
 | `qvirt-ui/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line, `board`, `BOARD_NIC` |
 | `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `drivers_text`, `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
@@ -500,7 +501,13 @@ The WMDE window writes its log to its standard error: level `warn` by default, s
 is there, and `error` for `usvg`, whose warnings about theme icons come by the dozen a minute; a
 valid `RUST_LOG` decides alone (`RUST_LOG=wmde_qvirt=debug`). Started from the menu, the window
 runs as a unit of the session and its standard error is the session journal
-(`journalctl --user`); colour codes go only to a terminal.
+(`journalctl --user`), which gives every line of a unit the priority 6 unless the line names its
+own. So in the journal each line starts with `<3>` for an error, `<4>` for a warning, `<6>` or
+`<7>` (sd-daemon(3)), which the journal takes off, and `journalctl --user -p warning` finds the
+warnings. On a terminal the lines have no prefix and have colours. The log is
+`qvirt_ui::log::init`, for every window of QVirt; whether the standard error is the journal it
+tells by the device and inode in `JOURNAL_STREAM`, not by the variable alone: a terminal started
+from the menu hands the variable down to what runs in it.
 
 ## The `qvirt` command
 
