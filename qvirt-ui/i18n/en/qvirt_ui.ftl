@@ -92,6 +92,8 @@ load-cpu = Processor
 load-memory = Memory
 load-disk = Disk
 disk-rates = read { $read }, write { $write }
+disk-read = read { $read }
+disk-write = write { $write }
 percent = { $value }%
 memory-of = { $used } of { $total }
 

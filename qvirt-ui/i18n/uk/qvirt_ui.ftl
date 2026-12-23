@@ -92,6 +92,8 @@ load-cpu = Процесор
 load-memory = Памʼять
 load-disk = Диск
 disk-rates = читання { $read }, запис { $write }
+disk-read = читання { $read }
+disk-write = запис { $write }
 percent = { $value } %
 memory-of = { $used } з { $total }
 
