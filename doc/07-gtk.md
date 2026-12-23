@@ -32,7 +32,7 @@ types, the group order, the display client and the key tables.
 
 | Module | Contents |
 |---|---|
-| `frontends/gtk/src/main.rs` | log (to stderr without colours, `warn` by default, `RUST_LOG` with a valid directive decides alone, as in the WMDE window), interface language, program name, the GTK application |
+| `frontends/gtk/src/main.rs` | log (`qvirt_ui::log::init`, `warn` by default, as in the WMDE window), interface language, program name, the GTK application |
 | `frontends/gtk/src/window.rs` | `App` and its `Model`: the main window, the list, the strip, the tabs, the Log section, the dialogs, the calls on a machine, the icon fallbacks (`machine_image`, `tool`, `line_tool`) |
 | `frontends/gtk/src/fit.rs` | `Fit`: the strip with the names while they fit, as icons when not |
 | `frontends/gtk/src/columns.rs` | `Columns`: the Overview's details at their natural width and the right column in what is left; `Room`: a child with a natural width it narrows from, and a height in proportion to its width |
