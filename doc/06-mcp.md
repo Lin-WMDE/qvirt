@@ -279,7 +279,8 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
    `reset` of a machine without a system, at the firmware's "no bootable device": the next
    `screenshot` is the firmware starting again, smaller, and QEMU's process is the same; a paused
    machine stays paused after `reset`, a stopped one is refused.
-5. Input: `type_text` with `root` and Enter logs in on the live Alpine; a network, the repositories
+5. Input: `type_text` with `root` and Enter logs in on the live Alpine, and what is typed before the
+   shell's prompt loses characters; then a network, the repositories
    of a mirror (the ISO has no agent) and the agent: `setup-interfaces -a`,
    `rc-service networking start`, `setup-apkrepos -c -1`, `apk add qemu-guest-agent`,
    `qemu-ga -d`. `send_keys` with `Ctrl+L` clears the console; a character outside ASCII in
@@ -322,9 +323,14 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     mount command as root shows the file, and writing there fails with "Read-only file system".
     After `qvirt set NAME --add-folder ~/qvirt-test/open`, `update_machine` takes back the list of
     `machine_info` and refuses `open/sub` as a folder a guest could replace. With the ISO copied
-    into `open` and a link `open/chosen.iso` to the one outside it, `insert_iso` puts in the copy,
-    also while the machine runs, and refuses the link; `create_machine` refuses the copy as `image`.
-    `update_machine` makes `open` read-only. `import_machine` of a settings file with a shared
-    folder leaves it behind, with the note, also with `dry_run`; one whose disk lies in a folder open
-    for writing is refused, one whose CD image does is not.
+    into `open` under another volume label and a link `open/chosen.iso` to the one outside it,
+    `insert_iso` puts the copy into a second drive, also while the machine runs, and refuses the
+    link; `create_machine` refuses the copy as `image`. The guest moves the copy away and leaves a
+    link of its name, to a file outside `--allow-dir` and then to the allowed ISO: the drive, told
+    from the boot one by the label, still reads the copy, a new `insert_iso` refuses either link,
+    and so does `start` of the machine turned off with the copy in the drive. On the stopped machine
+    `update_machine` makes `open` read-only and does not open it again. While a machine outside
+    `--group` writes in `open`, the server's refusals do not name it. `import_machine` of a settings
+    file with a shared folder leaves it behind, with the note, also with `dry_run`; one whose disk
+    lies in a folder open for writing is refused, by the daemon, one whose CD image does is not.
 12. `power_off` and `delete_machine` take the machines of the steps away.
