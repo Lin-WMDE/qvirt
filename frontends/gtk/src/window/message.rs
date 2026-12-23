@@ -4,7 +4,7 @@
 //! title, the text under it, the buttons at the right with the chosen action last. In place of
 //! `gtk::AlertDialog`, which lays its buttons out across the bottom and takes no class for them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -30,16 +30,15 @@ pub(super) enum Kind {
 
 impl App {
     /// A modal message over the main window: `title`, `body`, the button `primary` and, at its
-    /// left, a button `secondary` that only closes. `done` gets whether `primary` was pressed,
-    /// once, however the message goes away. A message not `closable` goes only by `primary`:
-    /// Escape and the window's close leave it. Gives the label of the body, for a later text.
+    /// left, a button `secondary` that closes the message, as Escape and the window's close do.
+    /// `done` gets whether `primary` was pressed, once, however the message goes away. Gives the
+    /// label of the body, for a later text.
     pub(super) fn message(
         &self,
         title: &str,
         body: &str,
         primary: (&str, Kind),
         secondary: Option<&str>,
-        closable: bool,
         done: impl FnOnce(bool) + 'static,
     ) -> gtk::Label {
         // A wrapped label asks for its whole line's width, and the window would grow to it: one
@@ -84,7 +83,6 @@ impl App {
             .transient_for(&self.window)
             .destroy_with_parent(true)
             .resizable(false)
-            .deletable(closable)
             .child(&content)
             .build();
         if let Some(application) = self.window.application() {
@@ -97,10 +95,8 @@ impl App {
                 done(chosen);
             }
         };
-        let pressed = Rc::new(Cell::new(false));
-        let (chosen, shut, by_primary) = (answer.clone(), window.clone(), Rc::clone(&pressed));
+        let (chosen, shut) = (answer.clone(), window.clone());
         primary.connect_clicked(move |_| {
-            by_primary.set(true);
             chosen(true);
             shut.close();
         });
@@ -109,29 +105,28 @@ impl App {
             secondary.connect_clicked(move |_| shut.close());
         }
         window.connect_close_request(move |_| {
-            if !closable && !pressed.get() {
-                return glib::Propagation::Stop;
-            }
             answer(false);
             glib::Propagation::Proceed
         });
         // Escape closes it, as it did the alert.
-        if closable {
-            let keys = gtk::EventControllerKey::new();
-            let shut = window.clone();
-            keys.connect_key_pressed(move |_, key, _, _| {
-                if key == gdk::Key::Escape {
-                    shut.close();
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            });
-            window.add_controller(keys);
-        }
+        let keys = gtk::EventControllerKey::new();
+        let shut = window.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                shut.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        window.add_controller(keys);
 
-        // The focus, and Enter, on the button that only closes where there is one.
-        let first = secondary.unwrap_or(primary);
+        // The focus, and Enter, on the chosen action; before a destructive one, on the button
+        // that closes.
+        let first = match (kind, secondary) {
+            (Kind::Destructive, Some(secondary)) => secondary,
+            _ => primary,
+        };
         window.set_default_widget(Some(&first));
         window.present();
         first.grab_focus();
