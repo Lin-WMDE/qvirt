@@ -119,10 +119,11 @@ impl OverviewPage {
 
         let graphs = [Graph::new(Kind::Cpu), Graph::new(Kind::Memory), Graph::new(Kind::Disk)];
         let [cpu, memory, disk] = &graphs;
+        let names = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
         let load = [
-            LoadLine::new(&fl!("load-cpu"), cpu),
-            LoadLine::new(&fl!("load-memory"), memory),
-            LoadLine::new(&fl!("load-disk"), disk),
+            LoadLine::new(&fl!("load-cpu"), cpu, &names),
+            LoadLine::new(&fl!("load-memory"), memory, &names),
+            LoadLine::new(&fl!("load-disk"), disk, &names),
         ];
         let lines = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XS);
         for line in &load {
