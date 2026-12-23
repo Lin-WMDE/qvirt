@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::group;
 use qvirt_lib::network::{Mode, NetworkInfo};
+use qvirt_lib::swap::{Through, Written, through};
+use qvirt_lib::vbox::ImportPlan;
 
 pub const USAGE: &str = "\
 Usage: qvirt-mcp [--guest] [--manage [--allow-dir DIR]..] [--group GROUP]
@@ -128,15 +130,35 @@ impl Policy {
     /// The file of the host `path` names, for a machine to get: canonical, a regular file, in
     /// one of the `--allow-dir` directories. Symbolic links and `..` are resolved before the
     /// comparison, so the file that counts is the one the machine would read; the comparison is
-    /// by whole components, so `/a/bc` is not in `/a/b`.
+    /// by whole components, so `/a/bc` is not in `/a/b`. `written` is what [`check_unwritten`]
+    /// takes.
     ///
     /// # Errors
     ///
-    /// No `--allow-dir`, a relative path, or no regular file in those directories. A file that
-    /// is not there is refused in the same words as one outside: the answer does not tell which
-    /// files of the host exist.
-    pub fn host_file(&self, path: &str) -> Result<PathBuf, String> {
-        self.of_the_host(path, "file", Path::is_file)
+    /// No `--allow-dir`, a relative path, no regular file in those directories, or one a guest
+    /// can replace. A file that is not there is refused in the same words as one outside: the
+    /// answer does not tell which files of the host exist.
+    pub fn host_file(&self, path: &str, written: &[Written]) -> Result<PathBuf, String> {
+        let file = self.of_the_host(path, "file", Path::is_file)?;
+        check_unwritten(path, written)?;
+        Ok(file)
+    }
+
+    /// The image for a CD drive `path` names, checked as [`Self::host_file`], but it may lie in a
+    /// folder a guest writes in: the daemon opens an image there itself and follows no link. So
+    /// none may lead to it there, and the canonical path the daemon gets then shows the folder.
+    ///
+    /// # Errors
+    ///
+    /// What [`Self::host_file`] refuses of any file, or a link or a `..` in such a folder.
+    pub fn host_iso(&self, path: &str, written: &[Written]) -> Result<PathBuf, String> {
+        let file = self.of_the_host(path, "file", Path::is_file)?;
+        match through(Path::new(path), written) {
+            Some(Through { dir, rest, .. }) if dir.join(&rest) != file => Err(format!(
+                "{path} goes through a link or a .. in a shared folder a guest writes in, and the guest chooses where that leads; give the image itself"
+            )),
+            _ => Ok(file),
+        }
     }
 
     /// What `path` names, checked as [`Self::host_file`] says, when it `fits`; `what` it is in
@@ -163,28 +185,30 @@ impl Policy {
     /// # Errors
     ///
     /// The file, or the manifest beside an `.ovf`, is no file this server gives.
-    pub fn import_file(&self, path: &str) -> Result<PathBuf, String> {
-        let file = self.host_file(path)?;
+    pub fn import_file(&self, path: &str, written: &[Written]) -> Result<PathBuf, String> {
+        let file = self.host_file(path, written)?;
         let manifest = file.with_extension("mf");
         if file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("ovf")) && manifest.is_file() {
-            self.host_file(&manifest.to_string_lossy())
+            self.host_file(&manifest.to_string_lossy(), written)
                 .map_err(|error| format!("the appliance's manifest must be a file this server gives: {error}"))?;
         }
         Ok(file)
     }
 
-    /// The files of the host a VirtualBox machine's import reads, each checked as
-    /// [`Self::host_file`]: their canonical paths, for the daemon to hold the import to.
+    /// The files of the host the import `plan` reads, each checked as [`Self::host_file`], an
+    /// image for a CD drive as [`Self::host_iso`]: their canonical paths, for the daemon to hold
+    /// the import to. The shared folders are not among them: they stay behind.
     ///
     /// # Errors
     ///
     /// One of them is no file this server gives.
-    pub fn host_files(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        paths
+    pub fn import_sources(&self, plan: &ImportPlan, written: &[Written]) -> Result<Vec<String>, String> {
+        plan.sources
             .iter()
-            .map(|path| {
-                self.host_file(path)
-                    .map(|file| file.to_string_lossy().into_owned())
+            .filter(|source| plan.folders.iter().all(|folder| folder.path != **source))
+            .map(|source| {
+                let file = if plan.cds.contains(source) { self.host_iso(source, written) } else { self.host_file(source, written) };
+                file.map(|file| file.to_string_lossy().into_owned())
                     .map_err(|error| format!("the machine's disks and CD images must be files this server gives: {error}"))
             })
             .collect()
@@ -199,7 +223,7 @@ impl Policy {
     /// # Errors
     ///
     /// A folder newly open for writing, or a new one this server does not give.
-    pub fn folders(&self, before: &[FolderInfo], after: Vec<FolderInfo>, written: &[PathBuf]) -> Result<Vec<FolderInfo>, String> {
+    pub fn folders(&self, before: &[FolderInfo], after: Vec<FolderInfo>, written: &[Written]) -> Result<Vec<FolderInfo>, String> {
         after
             .into_iter()
             .enumerate()
@@ -215,28 +239,29 @@ impl Policy {
                 }
                 let numbered = |error| format!("shared folder {number}: {error}");
                 let path = self.of_the_host(&folder.path, "folder", Path::is_dir).map_err(numbered)?;
-                check_unwritten(&path, written).map_err(numbered)?;
+                check_unwritten(&folder.path, written).map_err(numbered)?;
                 Ok(FolderInfo { path: path.to_string_lossy().into_owned(), ..folder })
             })
             .collect()
     }
 }
 
-/// Refuses a file or a folder of the host below one of `written`, the shared folders guests write
-/// in, canonical. A machine opens what it was given by its path at every start, and such a guest
-/// could have put a link there, to anything the user can read.
+/// Refuses a file or a folder of the host that a guest can replace: `path` goes through one of
+/// `written`, the shared folders guests write in. A machine opens what it was given by its path
+/// at every start, and such a guest could have put a link there, to anything the user can read.
+/// `path` is as the assistant gave it: a link the guest left there does not show in the canonical
+/// one. The refusal does not name the machine, which the assistant may not see.
 ///
 /// # Errors
 ///
-/// `path` is below one of them.
-pub fn check_unwritten(path: &Path, written: &[PathBuf]) -> Result<(), String> {
-    if written.iter().any(|folder| path != folder && path.starts_with(folder)) {
-        return Err(format!(
-            "{} is in a shared folder a guest writes in, and the guest could put a link to another file in its place; give one outside that folder",
-            path.display()
-        ));
+/// `path` goes through one of them.
+fn check_unwritten(path: &str, written: &[Written]) -> Result<(), String> {
+    match through(Path::new(path), written) {
+        Some(_) => Err(format!(
+            "{path} leads through a shared folder a guest writes in, and the guest could put a link to another file in its place; give one outside that folder"
+        )),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Checks the network cards an assistant asks a machine to have against the ones it has. A
@@ -309,8 +334,10 @@ mod tests {
 
     use qvirt_lib::folder::FolderInfo;
     use qvirt_lib::network::{Forward, NetworkInfo};
+    use qvirt_lib::swap::Written;
+    use qvirt_lib::vbox::ImportPlan;
 
-    use super::{Command, FORWARD_ADDR, Policy, check_cards, check_internal, check_unwritten, parse};
+    use super::{Command, FORWARD_ADDR, Policy, check_cards, check_internal, parse, through};
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -332,6 +359,15 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn text(path: PathBuf) -> String {
+        path.into_os_string().into_string().unwrap()
+    }
+
+    /// The folder `path`, open for writing to the guest of another machine.
+    fn written(path: PathBuf) -> [Written; 1] {
+        [Written { path, machine: "secret-lab".into() }]
     }
 
     #[test]
@@ -387,38 +423,90 @@ mod tests {
         }
         std::os::unix::fs::symlink(root.0.join("secret"), allowed.join("link.iso")).unwrap();
         std::os::unix::fs::symlink(allowed.join("alpine.iso"), sibling.join("in.iso")).unwrap();
-        let text = |path: PathBuf| path.to_string_lossy().into_owned();
         let policy = Policy { manage: true, allow_dirs: vec![allowed.clone()], ..Policy::default() };
 
-        assert_eq!(policy.host_file(&text(allowed.join("alpine.iso"))), Ok(allowed.join("alpine.iso")));
-        assert_eq!(policy.host_file(&text(allowed.join("sub/deep.iso"))), Ok(allowed.join("sub/deep.iso")));
+        assert_eq!(policy.host_file(&text(allowed.join("alpine.iso")), &[]), Ok(allowed.join("alpine.iso")));
+        assert_eq!(policy.host_file(&text(allowed.join("sub/deep.iso")), &[]), Ok(allowed.join("sub/deep.iso")));
         // A link from outside to a file inside gives the file inside.
-        assert_eq!(policy.host_file(&text(sibling.join("in.iso"))), Ok(allowed.join("alpine.iso")));
+        assert_eq!(policy.host_file(&text(sibling.join("in.iso")), &[]), Ok(allowed.join("alpine.iso")));
         // `..` out, a link out, a directory whose name only starts the same, a directory, a
         // file that is not there, a relative path.
-        assert!(policy.host_file(&text(allowed.join("../secret"))).is_err());
-        assert!(policy.host_file(&text(allowed.join("link.iso"))).is_err());
-        assert!(policy.host_file(&text(sibling.join("x.iso"))).is_err());
-        assert!(policy.host_file(&text(allowed.join("sub"))).is_err());
+        assert!(policy.host_file(&text(allowed.join("../secret")), &[]).is_err());
+        assert!(policy.host_file(&text(allowed.join("link.iso")), &[]).is_err());
+        assert!(policy.host_file(&text(sibling.join("x.iso")), &[]).is_err());
+        assert!(policy.host_file(&text(allowed.join("sub")), &[]).is_err());
         assert_eq!(
-            policy.host_file(&text(allowed.join("none.iso"))).unwrap_err(),
+            policy.host_file(&text(allowed.join("none.iso")), &[]).unwrap_err(),
             format!("{} is no file in the directories this server takes files from (--allow-dir)", text(allowed.join("none.iso")))
         );
-        assert!(policy.host_file("isos/alpine.iso").is_err());
+        assert!(policy.host_file("isos/alpine.iso", &[]).is_err());
         // Without --allow-dir nothing of the host goes in.
-        assert!(Policy { manage: true, ..Policy::default() }.host_file(&text(allowed.join("alpine.iso"))).is_err());
+        assert!(Policy { manage: true, ..Policy::default() }.host_file(&text(allowed.join("alpine.iso")), &[]).is_err());
 
-        // An import goes only when every file it reads is inside, and names the one outside.
-        let inside = [text(sibling.join("in.iso")), text(allowed.join("sub/deep.iso"))];
-        assert_eq!(policy.host_files(&inside), Ok(vec![text(allowed.join("alpine.iso")), text(allowed.join("sub/deep.iso"))]));
-        let outside = [text(allowed.join("alpine.iso")), text(root.0.join("secret"))];
+        // An import goes only when every file it reads is inside, and names the one outside. The
+        // folders it shares are not asked of --allow-dir.
+        let plan = |sources: &[PathBuf]| ImportPlan {
+            sources: sources.iter().cloned().map(text).collect(),
+            folders: vec![FolderInfo { path: text(root.0.clone()), ..FolderInfo::default() }],
+            ..ImportPlan::default()
+        };
+        let inside = plan(&[sibling.join("in.iso"), allowed.join("sub/deep.iso"), root.0.clone()]);
+        assert_eq!(policy.import_sources(&inside, &[]), Ok(vec![text(allowed.join("alpine.iso")), text(allowed.join("sub/deep.iso"))]));
         assert_eq!(
-            policy.host_files(&outside).unwrap_err(),
+            policy.import_sources(&plan(&[allowed.join("alpine.iso"), root.0.join("secret")]), &[]).unwrap_err(),
             format!(
                 "the machine's disks and CD images must be files this server gives: {} is no file in the directories this server takes files from (--allow-dir)",
                 text(root.0.join("secret"))
             )
         );
+    }
+
+    #[test]
+    fn a_guest_s_link_gives_no_file() {
+        let root = Scratch::new("written");
+        let allowed = root.0.join("isos");
+        std::fs::create_dir_all(allowed.join("open/sub")).unwrap();
+        for file in ["a.iso", "a.ovf", "open/b.iso", "open/sub/c.iso"] {
+            std::fs::write(allowed.join(file), b"image").unwrap();
+        }
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(allowed.join(to), allowed.join(at)).unwrap();
+        // The guest's: to a file the assistant may give, and to a directory of them.
+        link("a.iso", "open/chosen.iso");
+        link("", "open/dir");
+        // The user's, into the folder.
+        link("open", "alias");
+        link("open/b.iso", "user.iso");
+        link("open/b.iso", "a.mf");
+        let at = |name: &str| text(allowed.join(name));
+        let policy = Policy { manage: true, allow_dirs: vec![allowed.clone()], ..Policy::default() };
+        let open = written(allowed.join("open"));
+
+        // No file a guest can replace, whatever way it is given by. The canonical path of
+        // `chosen.iso` and `dir/a.iso` is outside the folder: only the one given shows it.
+        for name in ["open/b.iso", "open/sub/c.iso", "open/chosen.iso", "open/dir/a.iso", "alias/b.iso", "user.iso"] {
+            let error = policy.host_file(&at(name), &open).unwrap_err();
+            assert!(error.starts_with(&format!("{} leads through a shared folder", at(name))) && !error.contains("secret-lab"), "{error}");
+        }
+        assert_eq!(policy.host_file(&at("a.iso"), &open), Ok(allowed.join("a.iso")));
+        assert_eq!(policy.host_file(&at("open/../a.iso"), &open), Ok(allowed.join("a.iso")));
+        assert!(policy.import_file(&at("a.ovf"), &open).unwrap_err().contains("leads through a shared folder"));
+
+        // An image for a CD drive may lie there, and its canonical path shows the folder to the
+        // daemon; no link in the folder leads to it.
+        for (name, file) in [("open/b.iso", "open/b.iso"), ("alias/sub/c.iso", "open/sub/c.iso"), ("user.iso", "open/b.iso"), ("a.iso", "a.iso")] {
+            assert_eq!(policy.host_iso(&at(name), &open), Ok(allowed.join(file)));
+            assert_eq!(through(&allowed.join(file), &open).is_some(), file.starts_with("open/"));
+        }
+        for name in ["open/chosen.iso", "open/dir/a.iso", "alias/chosen.iso", "open/sub/../b.iso"] {
+            let error = policy.host_iso(&at(name), &open).unwrap_err();
+            assert!(error.contains("goes through a link or a .. in a shared folder") && !error.contains("secret-lab"), "{error}");
+        }
+        assert!(policy.host_iso(&text(root.0.join("none.iso")), &open).is_err());
+
+        // An import's CD images are such images, its disks are not.
+        let plan = |cd: &str| ImportPlan { sources: vec![at("a.iso"), at("open/b.iso")], cds: vec![String::new(), at(cd)], ..ImportPlan::default() };
+        assert_eq!(policy.import_sources(&plan("open/b.iso"), &open), Ok(vec![at("a.iso"), at("open/b.iso")]));
+        assert!(policy.import_sources(&plan("a.iso"), &open).unwrap_err().contains("leads through a shared folder"));
     }
 
     #[test]
@@ -433,22 +521,22 @@ mod tests {
         for name in ["b.mf", "d.mf", "E.mf"] {
             std::os::unix::fs::symlink(root.0.join("secret"), allowed.join(name)).unwrap();
         }
-        let text = |name: &str| allowed.join(name).to_string_lossy().into_owned();
+        let at = |name: &str| text(allowed.join(name));
         let policy = Policy { manage: true, allow_dirs: vec![allowed.clone()], ..Policy::default() };
 
         // A manifest inside, none, and one an .ova has beside it, which the daemon does not read.
-        assert_eq!(policy.import_file(&text("a.ovf")), Ok(allowed.join("a.ovf")));
-        assert_eq!(policy.import_file(&text("c.ovf")), Ok(allowed.join("c.ovf")));
-        assert_eq!(policy.import_file(&text("d.ova")), Ok(allowed.join("d.ova")));
+        assert_eq!(policy.import_file(&at("a.ovf"), &[]), Ok(allowed.join("a.ovf")));
+        assert_eq!(policy.import_file(&at("c.ovf"), &[]), Ok(allowed.join("c.ovf")));
+        assert_eq!(policy.import_file(&at("d.ova"), &[]), Ok(allowed.join("d.ova")));
         // A manifest that is a link out, named as the link is, not as the file it leads to.
         assert_eq!(
-            policy.import_file(&text("b.ovf")).unwrap_err(),
+            policy.import_file(&at("b.ovf"), &[]).unwrap_err(),
             format!(
                 "the appliance's manifest must be a file this server gives: {} is no file in the directories this server takes files from (--allow-dir)",
-                text("b.mf")
+                at("b.mf")
             )
         );
-        assert!(policy.import_file(&text("E.OVF")).is_err());
+        assert!(policy.import_file(&at("E.OVF"), &[]).is_err());
     }
 
     #[test]
@@ -462,7 +550,6 @@ mod tests {
         std::fs::write(allowed.join("a.iso"), b"image").unwrap();
         std::os::unix::fs::symlink(&home, allowed.join("link")).unwrap();
         std::os::unix::fs::symlink(allowed.join("docs"), root.0.join("in")).unwrap();
-        let text = |path: PathBuf| path.to_string_lossy().into_owned();
         let folder = |path: PathBuf, read_only| FolderInfo { path: text(path), tag: "t".into(), read_only, ..FolderInfo::default() };
         let policy = Policy { manage: true, allow_dirs: vec![allowed.clone()], ..Policy::default() };
         let docs = folder(allowed.join("docs"), true);
@@ -491,14 +578,15 @@ mod tests {
         assert!(policy.folders(&users, vec![folder(home.clone(), true)], &[]).is_ok());
         assert!(policy.folders(&users, vec![folder(root.0.join("gone"), false)], &[]).is_err());
 
-        // Below a folder a guest writes in, where it could put a link; that folder itself is not.
-        let written = [allowed.join("open")];
-        assert!(policy.folders(&[], vec![folder(allowed.join("open/sub"), true)], &written).unwrap_err().contains("put a link"));
-        assert!(policy.folders(&[], vec![folder(allowed.join("open"), true), docs], &written).is_ok());
-        assert!(check_unwritten(&allowed.join("open2"), &written).is_ok());
-        // A file there is no better.
-        assert!(check_unwritten(&allowed.join("open/a.iso"), &written).is_err());
-        assert!(check_unwritten(&allowed.join("a.iso"), &written).is_ok());
+        // Below a folder a guest writes in, where it could put a link, one of its links too; that
+        // folder itself is not.
+        std::os::unix::fs::symlink(allowed.join("docs"), allowed.join("open/link")).unwrap();
+        let open = written(allowed.join("open"));
+        for name in ["open/sub", "open/link"] {
+            let error = policy.folders(&[], vec![folder(allowed.join(name), true)], &open).unwrap_err();
+            assert!(error.starts_with("shared folder 1: ") && error.contains("could put a link"), "{error}");
+        }
+        assert!(policy.folders(&[], vec![folder(allowed.join("open"), true), docs], &open).is_ok());
     }
 
     fn card(mode: &str, forwards: &[(&str, u16)]) -> NetworkInfo {
