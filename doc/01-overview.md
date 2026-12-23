@@ -738,9 +738,10 @@ the daemon is an error dialog, like for the strip actions. "Огляд" shows th
 The load is the processor, the memory and the disk separated by `space_xs`, one graph of
 `monitor::GRAPHS` each, laid out by the width of the right column (`responsive`):
 
-- `LOAD_LINE_WIDTH` = 340 and wider - on one line: the name of width `LOAD_NAME_WIDTH` = 72, the
-  graph, the value of the latest load of width `LOAD_VALUE_WIDTH` = 180 at the right edge, all
-  separated by `space_s`. At 340 the graph has 56 px left.
+- `LOAD_LINE_WIDTH` = 370 and wider - on one line: the name of width `LOAD_NAME_WIDTH` = 72, the
+  graph, the value of the latest load of width `LOAD_VALUE_WIDTH` = 210 at the right edge, all
+  separated by `space_s`. At 370 the graph has 56 px left. The longest rates of the disk, "читання
+  99,9 МБ/с, запис 99,9 МБ/с", are 205 px wide: the value stays on one line whatever the load.
 - narrower - the name on the left and the value at the right edge, and after `space_xxxs` the graph
   under them as wide as the column. The disk's value is two lines, `disk-read` over `disk-write`.
   No value is broken across lines (`Wrapping::None`).

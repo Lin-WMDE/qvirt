@@ -38,10 +38,11 @@ use crate::{App, CONSOLE_WINDOW, CREATE_EXPERT_WINDOW, CREATE_WINDOW, IMPORT_WIN
 const GRAPH_HEIGHT: f32 = 32.0;
 /// The narrowest the Overview's right column gets with the name, the graph and the value of a load
 /// on one line; in a narrower one the graph is under them.
-const LOAD_LINE_WIDTH: f32 = 340.0;
-/// The widths of a load line's name and value, the graph taking the rest.
+const LOAD_LINE_WIDTH: f32 = 370.0;
+/// The widths of a load line's name and value, the graph taking the rest. The value holds the
+/// longest rates of the disk, so that the line does not turn into two and back as they change.
 const LOAD_NAME_WIDTH: f32 = 72.0;
-const LOAD_VALUE_WIDTH: f32 = 180.0;
+const LOAD_VALUE_WIDTH: f32 = 210.0;
 /// The width of the names in the Overview's lists of what the machine is.
 const KEY_WIDTH: f32 = 150.0;
 /// The narrowest a Settings column gets before the two stand one under the other.
@@ -465,7 +466,7 @@ impl App {
         });
         widget::responsive(move |size| {
             let one_line = size.width >= LOAD_LINE_WIDTH;
-            // On one line the value has a width of its own and breaks in it rather than run over
+            // On one line a value wider than its room, in a wider font, breaks rather than runs over
             // the graph.
             let wrapping = if one_line { Wrapping::default() } else { Wrapping::None };
             let disk = match &rates {
