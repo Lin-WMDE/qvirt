@@ -52,6 +52,8 @@ const ICON_POPUP_WIDTH: f32 = 300.0;
 /// The guest's screen in the Overview's right column at its widest, 16:9; the column narrows
 /// with the window and the screen with it.
 const SCREEN_WIDTH: f32 = 480.0;
+/// The most a shared folder takes of a line of the Overview before it breaks.
+const FOLDER_WIDTH: f32 = 340.0;
 const SCREEN_HEIGHT: f32 = 270.0;
 /// The size of a symbolic icon in an icon button, libcosmic's for them.
 const LINE_ICON: u16 = 16;
@@ -319,7 +321,11 @@ impl App {
             }
         }
         for line in text::folder_lines(self.folders.as_deref().unwrap_or_default()) {
-            let mut value = widget::row::with_children(vec![widget::text::body(line.value).into()]).spacing(spacing.space_xs);
+            // A path may be of any length: it breaks rather than push the screen out.
+            let path = widget::text::body(line.value).wrapping(Wrapping::WordOrGlyph);
+            let mut value = widget::row::with_children(vec![widget::container(path).max_width(FOLDER_WIDTH).into()])
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center);
             if let Some(problem) = line.problem {
                 value = value.push(widget::text::body(problem).class(warning_text()));
             }
