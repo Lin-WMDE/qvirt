@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! A graph of a machine's load as the WMDE window draws it with libcosmic's `wmde_graph`, in one
-//! cell: the last minute from left to right in the theme's selection colour, a frame of the same
-//! colour round it. The processor and memory are one curve, a share of 1.0, filled underneath;
+//! cell: the last minute from left to right in the accent colour, a frame of the same colour
+//! round it. The processor and memory are one curve, a share of 1.0, filled underneath;
 //! the disk is its read speed as a filled line and its write speed as a dashed one, both against
 //! the larger of them in view and never against less than 1 MiB/s.
 

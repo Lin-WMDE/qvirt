@@ -79,7 +79,7 @@ types, the group order, the display client and the key tables.
 | the guest's screen following the window | the screen view's logical size, as the WMDE window gives it (a guest at its own 100% would be small on the host's physical pixels), through `qvirt_ui::screen_menu::guest_size` at scale 1, sent with the frames' tick once it has held still for half a second, never the same size twice |
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
 | the icons of the WMDE theme | the same icons, the window's own (`icons`); a name it carries none for, such as a machine's icon of another set, goes to the theme, and there no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): a button without its icon shows its name, a machine's icon falls back to `computer`, a device's icon or a light stays empty (`theme_image`) |
-| the accent colour of a busy light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
+| the accent colour of a busy light and of the graphs | on WMDE's theme `@wmde_accent_text_color` for a light and `@theme_selected_bg_color`, its accent, for the graphs (`load_layer`); on another one the selection colour, which every GTK theme names, taken towards the text colour and made lighter (`ACCENT`): alone it is a ground for white text, and GTK's own dark theme has it nearly as dark as the window |
 | `warning_text_color` of a shared folder's or a USB device's trouble | `@warning_color`, which every GTK theme names, by the class `WARNING_CLASS` (`load_style`) |
 | `monotext` of a shared folder's commands | GTK's style class `monospace` |
 | the link under WinFsp's notice | a link in a `gtk::Label`, which stands in line with the notice and wraps, as a `gtk::LinkButton` would not |
@@ -309,5 +309,6 @@ to a corner and back, and the window takes it for a leave and loses the click.
     chosen, it puts the crossed icon there with "Мережа: відʼєднано" in the tooltip, and the same line
     of "Пристрої" loses its check; chosen again, both are back. With two cards the menu has two
     lines, and one cable in is the plain icon. On a drive's light the right button opens nothing.
-    With the keyboard grabbed by the embedded screen the menu ends the grab; Escape closes it, and
-    Enter pressed then does not press "Ctrl+Alt+Del".
+    A light that is on stands out on GTK's own theme and on WMDE's, light and dark. With the
+    keyboard grabbed by the embedded screen the menu ends the grab; Escape closes it, and Enter
+    pressed then does not press "Ctrl+Alt+Del".

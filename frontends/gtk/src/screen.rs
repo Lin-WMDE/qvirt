@@ -274,8 +274,8 @@ impl Console {
 pub const BUSY_CLASS: &str = "qvirt-light-busy";
 
 /// The lights of a machine's devices, [`qvirt_ui::lights::lights`]: a light's icon is in the
-/// theme's selection colour while the device is busy, in the text colour when idle; its name in
-/// a tooltip. And the menu a light opens.
+/// accent colour while the device is busy, in the text colour when idle; its name in a tooltip.
+/// And the menu a light opens.
 #[derive(Clone)]
 pub struct Lights {
     pub widget: gtk::Box,
