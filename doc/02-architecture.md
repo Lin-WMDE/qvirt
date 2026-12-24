@@ -466,7 +466,8 @@ agent, whose programs run there as `SYSTEM`:
 4. Each folder has a service of its own that starts with Windows, `virtiofs.exe -t <tag> -F NTFS -m
    <letter>:`. A new one gets the first free letter from `Z` down; taken are the drives there are,
    the letters of the other folders and those the users who are logged in keep for the network. A
-   folder keeps its letter unless something else took it while the service did not run.
+   folder keeps its letter unless something else took it while the service did not run. A service
+   that runs without its drive is stopped and started again.
 5. The answer comes once every folder is a drive, `APPEAR` (40 s) at most.
 
 The service is named `QVirtFolder-` and the tag's bytes in hexadecimal: Windows takes `Docs` and

@@ -37,7 +37,8 @@ const FAILURES_RESET: &str = "86400";
 const SHORT: Duration = Duration::from_secs(60);
 /// How long the installer gets.
 const INSTALL: Duration = Duration::from_mins(15);
-/// How long the drives get to appear once their services started, and how often they are looked for.
+/// How long the drives get to appear once their services started, and a service to stop; how often
+/// they are looked at.
 const APPEAR: Duration = Duration::from_secs(40);
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
@@ -51,6 +52,10 @@ const ALREADY_RUNNING: i64 = 1056;
 const NOT_RUNNING: i64 = 1062;
 /// `sc create`, `sc delete`: the service goes away once whatever holds it lets go.
 const MARKED_FOR_DELETE: i64 = 1072;
+
+/// The states of a service, as `sc query` numbers them.
+const STOPPED: u32 = 1;
+const RUNNING: u32 = 4;
 
 /// A program that ran in the guest: how it ended and what it printed.
 pub struct Ran {
@@ -120,9 +125,9 @@ fn program_of(command: &str) -> Option<&str> {
 
 /// The drive a service of QVirt's gives, from its command line.
 fn drive_of(command: &str) -> Option<char> {
-    let mut rest = command.rsplit_once(" -m ")?.1.trim().chars();
-    let letter = rest.next()?;
-    (letter.is_ascii_alphabetic() && rest.eq(":".chars())).then(|| letter.to_ascii_uppercase())
+    let mut point = command.rsplit_once(" -m ")?.1.split_whitespace().next()?.chars();
+    let letter = point.next()?;
+    (letter.is_ascii_alphabetic() && point.eq(":".chars())).then(|| letter.to_ascii_uppercase())
 }
 
 /// The command line of the service of the folder `tag`. The guest tools name the file system NTFS
@@ -143,14 +148,10 @@ fn free_letter(taken: &[char]) -> Option<char> {
     ('D'..='Z').rev().find(|letter| !taken.contains(letter))
 }
 
-/// Whether `sc query` says the service runs or is on its way to it. The words are the guest's; the
-/// lines are not: the type, the state, the codes, each a number after a colon.
-fn runs(printed: &str) -> (bool, bool) {
-    let number = printed
-        .lines()
-        .filter_map(|line| line.split_once(':')?.1.split_whitespace().next()?.parse::<u32>().ok())
-        .nth(1);
-    (number == Some(4), matches!(number, Some(2 | 4)))
+/// The state in what `sc query` prints, [`STOPPED`] and so on. The words are the guest's; the lines
+/// are not: the type, the state, the codes, each a number after a colon.
+fn state_of(printed: &str) -> Option<u32> {
+    printed.lines().filter_map(|line| line.split_once(':')?.1.split_whitespace().next()?.parse().ok()).nth(1)
 }
 
 /// The program of the guest tools that serves a folder; `None` for a guest without it.
@@ -200,10 +201,10 @@ async fn network_letters(guest: &impl Guest) -> Result<Vec<char>, String> {
     Ok(letters)
 }
 
-/// Whether the folder's service runs, and whether it does or is about to.
-async fn state(guest: &impl Guest, service: &str) -> Result<(bool, bool), String> {
+/// The state of a service; `None` for one that is not there.
+async fn state(guest: &impl Guest, service: &str) -> Result<Option<u32>, String> {
     let ran = guest.run("sc.exe", &["query", service], SHORT).await?;
-    Ok(if ran.code == 0 { runs(&ran.output) } else { (false, false) })
+    Ok(if ran.code == 0 { state_of(&ran.output) } else { None })
 }
 
 /// How the folders stand in a Windows guest whose agent answers.
@@ -222,7 +223,7 @@ pub async fn look(guest: &impl Guest, folders: &[Folder]) -> Result<(GuestFolder
         let service = services.iter().find(|service| service.tag.as_deref() == Some(folder.tag.as_str()));
         let drive = service.and_then(|service| service.drive);
         let connected = match (service, drive) {
-            (Some(service), Some(drive)) if there.contains(&drive) => state(guest, &service.name).await?.0,
+            (Some(service), Some(drive)) if there.contains(&drive) => state(guest, &service.name).await? == Some(RUNNING),
             _ => false,
         };
         infos.push(FolderDrive { tag: folder.tag.clone(), drive: drive.map_or_else(String::new, |drive| format!("{drive}:")), connected });
@@ -263,14 +264,22 @@ where
     for folder in folders {
         let service = services.iter().find(|service| service.tag.as_deref() == Some(folder.tag.as_str()));
         let name = service.map_or_else(|| service_name(&folder.tag), |service| service.name.clone());
-        let started = service.is_some() && state(guest, &name).await?.1;
-        let drive = match service.and_then(|service| service.drive) {
-            Some(drive) if started || !there.contains(&drive) => drive,
+        let own = service.and_then(|service| service.drive);
+        let now = if service.is_some() { state(guest, &name).await? } else { None };
+        let held = own.is_some_and(|drive| there.contains(&drive));
+        // A service that gives its drive is only set right for its next start; one that runs without
+        // it, for a folder that was not there or a letter that has changed since, begins anew.
+        let serves = now == Some(RUNNING) && held;
+        let drive = match own {
+            Some(drive) if serves || !held => drive,
             _ => free_letter(&taken).ok_or("Windows has no free drive letter")?,
         };
         taken.push(drive);
+        if !serves && now.is_some_and(|now| now != STOPPED) {
+            stop(guest, &name, &folder.tag).await?;
+        }
         set(guest, &name, service.is_some(), &program, &folder.tag, drive).await?;
-        if !started {
+        if !serves {
             start(guest, &name, &folder.tag).await?;
         }
     }
@@ -356,6 +365,24 @@ async fn start(guest: &impl Guest, name: &str, tag: &str) -> Result<(), String> 
     }
 }
 
+/// Stops a service and waits for it to end. One that is only starting takes no such order yet.
+async fn stop(guest: &impl Guest, name: &str, tag: &str) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + APPEAR;
+    loop {
+        match state(guest, name).await? {
+            None | Some(STOPPED) => return Ok(()),
+            Some(RUNNING) => {
+                guest.run("sc.exe", &["stop", name], SHORT).await?;
+            }
+            Some(_) => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("the service of the folder {tag} does not stop in Windows"));
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
 /// Stops and deletes the service of a folder the machine no longer has.
 async fn remove(guest: &impl Guest, name: &str) -> Result<(), String> {
     match guest.run("sc.exe", &["stop", name], SHORT).await?.code {
@@ -379,7 +406,7 @@ mod tests {
     use qvirt_lib::folder::Folder;
     use qvirt_lib::windows::GuestFoldersState;
 
-    use super::{Guest, Ran, connect, drive_of, free_letter, is_ours, keys, letters, look, program_of, runs, service_name, tag_of, value};
+    use super::{Guest, Ran, connect, drive_of, free_letter, is_ours, keys, letters, look, program_of, service_name, state_of, tag_of, value};
 
     const PROGRAM: &str = r"C:\Program Files\Virtio-Win\VioFS\virtiofs.exe";
 
@@ -413,6 +440,7 @@ mod tests {
         assert_eq!(drive_of(&super::command_line(PROGRAM, "docs", 'Z')), Some('Z'));
         // What a folder is called does not pass for its drive.
         assert_eq!(drive_of(&super::command_line(PROGRAM, "-m", 'y')), Some('Y'));
+        assert_eq!(drive_of("\"virtiofs.exe\" -t docs -m Z: -F NTFS"), Some('Z'));
         assert_eq!(drive_of("\"virtiofs.exe\" -t docs"), None);
         assert_eq!(drive_of("\"virtiofs.exe\" -t docs -m *"), None);
     }
@@ -422,10 +450,9 @@ mod tests {
         assert_eq!(letters("\r\nDrives: C:\\ D:\\ Z:\\ \r\n"), ['C', 'D', 'Z']);
         assert_eq!(letters("\u{fffd}\u{fffd}: C:\\\0D:\\\0"), ['C', 'D']);
         let query = |state: &str| format!("\r\nSERVICE_NAME: QVirtFolder-646f6373 \r\n        TIPO               : 10  WIN32_OWN_PROCESS  \r\n        ESTADO             : {state} \r\n                                (STOPPABLE)\r\n        WIN32_EXIT_CODE    : 0  (0x0)\r\n");
-        assert_eq!(runs(&query("4  RUNNING")), (true, true));
-        assert_eq!(runs(&query("2  START_PENDING")), (false, true));
-        assert_eq!(runs(&query("1  STOPPED")), (false, false));
-        assert_eq!(runs(""), (false, false));
+        assert_eq!(state_of(&query("4  RUNNING")), Some(super::RUNNING));
+        assert_eq!(state_of(&query("1  STOPPED")), Some(super::STOPPED));
+        assert_eq!(state_of(""), None);
         assert_eq!(free_letter(&['Z', 'X']), Some('Y'));
         assert_eq!(free_letter(&('A'..='Z').collect::<Vec<_>>()), None);
     }
@@ -449,22 +476,30 @@ mod tests {
         held: Mutex<Held>,
     }
 
+    /// A service: its command line, the one it runs with if it does, and whether it is restarted
+    /// after a failure.
+    #[derive(Clone, Default)]
+    struct Kept {
+        command: String,
+        runs: Option<String>,
+        restarts: bool,
+    }
+
     #[derive(Default)]
     struct Held {
         winfsp: bool,
         files: Vec<String>,
-        /// Name, then the command line, whether it runs and whether it restarts after a failure.
-        services: BTreeMap<String, (String, bool, bool)>,
+        services: BTreeMap<String, Kept>,
         done: Vec<String>,
     }
 
     impl Windows {
         fn drives(&self) -> Vec<char> {
             let held = self.held.lock().unwrap();
-            self.others.iter().copied().chain(held.services.values().filter(|service| service.1).filter_map(|service| drive_of(&service.0))).collect()
+            self.others.iter().copied().chain(held.services.values().filter_map(|service| drive_of(service.runs.as_ref()?))).collect()
         }
 
-        fn service(&self, tag: &str) -> (String, bool, bool) {
+        fn service(&self, tag: &str) -> Kept {
             self.held.lock().unwrap().services[&service_name(tag)].clone()
         }
 
@@ -502,7 +537,7 @@ mod tests {
                 }
                 ("reg.exe", ["query", key, "/v", "ImagePath"]) => {
                     let name = key.rsplit('\\').next().unwrap();
-                    ran(0, &format!("{key}\r\n    ImagePath    REG_EXPAND_SZ    {}\r\n", held.services[name].0))
+                    ran(0, &format!("{key}\r\n    ImagePath    REG_EXPAND_SZ    {}\r\n", held.services[name].command))
                 }
                 ("reg.exe", ["query", super::WINFSP_KEY, ..]) => ran(i64::from(!held.winfsp), ""),
                 ("reg.exe", ["query", super::SERVICES]) => {
@@ -525,30 +560,31 @@ mod tests {
                     ran(0, "")
                 }
                 ("sc.exe", ["query", name]) => match held.services.get(*name) {
-                    Some(service) => ran(0, &format!("SERVICE_NAME: {name}\r\n TYPE : 10 X\r\n STATE : {} X\r\n", if service.1 { 4 } else { 1 })),
+                    Some(service) => ran(0, &format!("SERVICE_NAME: {name}\r\n TYPE : 10 X\r\n STATE : {} X\r\n", if service.runs.is_some() { 4 } else { 1 })),
                     None => ran(1060, ""),
                 },
                 ("sc.exe", ["create", name, "binPath=", command, "start=", "auto", "DisplayName=", _]) => {
                     assert!(!held.services.contains_key(*name));
-                    held.services.insert((*name).to_owned(), ((*command).to_owned(), false, false));
+                    held.services.insert((*name).to_owned(), Kept { command: (*command).to_owned(), ..Kept::default() });
                     ran(0, "")
                 }
                 ("sc.exe", ["config", name, "binPath=", command, "start=", "auto", "DisplayName=", _]) => {
-                    held.services.get_mut(*name).unwrap().0 = (*command).to_owned();
+                    held.services.get_mut(*name).unwrap().command = (*command).to_owned();
                     ran(0, "")
                 }
                 ("sc.exe", ["failure", name, ..]) => {
-                    held.services.get_mut(*name).unwrap().2 = true;
+                    held.services.get_mut(*name).unwrap().restarts = true;
                     ran(0, "")
                 }
                 ("sc.exe", ["start", name]) => {
                     assert!(held.winfsp);
-                    held.services.get_mut(*name).unwrap().1 = true;
+                    let service = held.services.get_mut(*name).unwrap();
+                    service.runs = Some(service.command.clone());
                     ran(0, "")
                 }
                 ("sc.exe", ["stop", name]) => {
-                    let ran_before = std::mem::take(&mut held.services.get_mut(*name).unwrap().1);
-                    ran(if ran_before { 0 } else { super::NOT_RUNNING }, "")
+                    let ran_before = held.services.get_mut(*name).unwrap().runs.take();
+                    ran(if ran_before.is_some() { 0 } else { super::NOT_RUNNING }, "")
                 }
                 ("sc.exe", ["delete", name]) => {
                     held.services.remove(*name).unwrap();
@@ -581,7 +617,9 @@ mod tests {
         let drives: Vec<(&str, &str, bool)> = drives.iter().map(|info| (info.tag.as_str(), info.drive.as_str(), info.connected)).collect();
         // The user's own Y: is passed over.
         assert_eq!(drives, [("docs", "Z:", true), ("Docs", "X:", true), ("Документи", "W:", true)]);
-        assert_eq!(guest.service("Документи"), (format!("\"{PROGRAM}\" -t Документи -F NTFS -m W:"), true, true));
+        let service = guest.service("Документи");
+        assert_eq!(service.command, format!("\"{PROGRAM}\" -t Документи -F NTFS -m W:"));
+        assert!(service.runs.is_some() && service.restarts);
         // The installer lay where only administrators write, and is gone.
         assert_eq!(guest.did(r"msiexec.exe /i C:\Program Files\Virtio-Win\VioFS\winfsp-"), 1);
         assert_eq!(guest.held.lock().unwrap().files, Vec::<String>::new());
@@ -613,11 +651,26 @@ mod tests {
         let docs = folders(&["docs"]);
         connect(&guest, &docs, installer()).await.unwrap();
         // Windows was off, and a stick took Z: before the service came.
-        guest.held.lock().unwrap().services.values_mut().for_each(|service| service.1 = false);
+        guest.held.lock().unwrap().services.values_mut().for_each(|service| service.runs = None);
         guest.others.push('Z');
         let (state, drives) = look(&guest, &docs).await.unwrap();
         assert_eq!((state, drives[0].connected), (GuestFoldersState::Unconnected, false));
         assert_eq!(connect(&guest, &docs, installer()).await.unwrap().1[0].drive, "Y:");
+    }
+
+    #[tokio::test]
+    async fn a_service_that_runs_without_its_drive_begins_anew() {
+        let guest = pc();
+        let docs = folders(&["docs"]);
+        connect(&guest, &docs, installer()).await.unwrap();
+        // It gives no drive that can be told, or runs with another letter than it is set to.
+        for (command, runs, drive) in [("\"virtiofs.exe\" -t docs", "\"virtiofs.exe\" -t docs", "Z:"), ("\"virtiofs.exe\" -t docs -m W:", "\"virtiofs.exe\" -t docs -m Q:", "W:")] {
+            guest.held.lock().unwrap().services.values_mut().for_each(|service| *service = Kept { command: command.into(), runs: Some(runs.into()), restarts: true });
+            assert_eq!(look(&guest, &docs).await.unwrap().0, GuestFoldersState::Unconnected);
+            let (state, drives) = connect(&guest, &docs, installer()).await.unwrap();
+            assert_eq!((state, drives[0].drive.as_str()), (GuestFoldersState::Connected, drive));
+        }
+        assert_eq!(guest.did("sc.exe stop"), 2);
     }
 
     #[tokio::test]
@@ -630,7 +683,7 @@ mod tests {
             let (state, drives) = connect(&guest, &folders, installer()).await.unwrap();
             assert_eq!(state, GuestFoldersState::Connected, "{step}");
             assert_eq!((drives[0].drive.as_str(), drives[1].drive.as_str()), ("Z:", "Y:"), "{step}");
-            assert!(guest.service("docs").2 && guest.service("music").2, "{step}");
+            assert!(guest.service("docs").restarts && guest.service("music").restarts, "{step}");
             assert_eq!(guest.held.lock().unwrap().files, Vec::<String>::new(), "{step}");
         }
     }

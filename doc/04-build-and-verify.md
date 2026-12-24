@@ -205,6 +205,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `every_folder_becomes_a_drive` | `qvirtd/src/windows.rs` | three folders in a Windows of the test: letters from `Z` down past the user's network drive, the installer in the tools' directory and gone, a second call that changes nothing |
 | `a_change_of_the_folders_leaves_the_others_their_letters` | `qvirtd/src/windows.rs` | a folder taken away loses its service, a new one gets a letter, the one that stays keeps its own |
 | `a_folder_whose_letter_was_taken_gets_another` | `qvirtd/src/windows.rs` | the letter of a service that does not run went to another drive |
+| `a_service_that_runs_without_its_drive_begins_anew` | `qvirtd/src/windows.rs` | a service with no letter in its command line, or running with another one, is stopped, set and started |
 | `broken_off_anywhere_it_goes_on_when_done_over` | `qvirtd/src/windows.rs` | the agent lost at each kind of step: the second call ends with every drive, its restart after a failure and no installer left |
 | `what_windows_refuses_is_told` | `qvirtd/src/windows.rs` | no guest tools, an installer busy, failed (it goes all the same) or wanting a restart |
 | `only_the_release_itself_goes_into_a_guest` | `qvirtd/src/winfsp.rs` | the sum of known bytes; a missing file and another one are not the release |
