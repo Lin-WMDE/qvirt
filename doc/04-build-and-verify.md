@@ -295,6 +295,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `screen_keys_clicks_and_the_guest_s_programs_and_files` | `qvirt-cli/src/main.rs` | `screenshot`, `keys` (chords parsed, an unknown key and no chord are errors), `type` (the text as chords, a character with no key is an error), `click` with `--double` and `--button`, `exec` with `--timeout` and the program's own `--help`, `exec --help` is help, `cat` and `put`, an extra argument is an error |
 | `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
 | `move_takes_a_name_and_a_group` | `qvirt-cli/src/main.rs` | `move` takes a name and a group; without a group it is a parse error |
+| `nobody_reading_is_no_error` | `qvirt-cli/tests/output.rs` | the built `qvirt` with its output in a pipe nobody reads ends with 0 and says nothing; with its errors in one, a wrong command still ends with 2 |
+| `a_full_disk_is_told` | `qvirt-cli/tests/output.rs` | with the output in `/dev/full` it says so in one line and ends with 1 |
 | `bad_input_is_a_usage_error` | `qvirt-cli/src/main.rs` | an empty call, a non-numeric value, a foreign option and command are a parse error; `--help` and `-h` after a command give help; `create` with an option in place of the name is an error |
 | `the_guest_agent_and_the_drivers_image` | `qvirt-cli/src/main.rs` | `guest NAME`, `drivers` and `drivers --download`, a foreign option of `drivers` is an error; `--drivers` of `set`, `--no-drivers` of `create` |
 

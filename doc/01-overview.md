@@ -83,6 +83,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirtd/src/hub.rs` | internal network switch: `start` |
 | `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DriveActivity`), monotonic clock |
 | `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
+| `qvirt-cli/src/out.rs` | what the command prints: `println!`, `eprintln!` and `eprint!` in place of the standard ones, which panic where they cannot write; `end` |
 | `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
 | `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
@@ -624,6 +625,11 @@ Exit codes: 0 - success; 1 - the bus or the daemon is unavailable, the daemon re
 machine with that name, there is no ISO file or disk image file; 2 - an error in the arguments,
 together with the help. Errors are plain text in stderr with the prefix `qvirt: `; a refusal of the
 daemon is its own text.
+
+A command whose output nobody reads any more (`qvirt list | head -1`) goes on without it and ends as
+it would have: what it asked of the daemon is done to the end. Only `cat` stops reading the guest's
+file. Output that cannot be written for another reason, such as a full disk, is told at the end,
+`qvirt: cannot write the output: ...`, with code 1.
 
 ## Window
 

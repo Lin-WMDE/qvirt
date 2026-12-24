@@ -4,6 +4,9 @@
 //! daemon over the session bus. Machines are named by their names here; the daemon knows them
 //! by uuid.
 
+#[macro_use]
+mod out;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -614,6 +617,10 @@ impl ForwardEdits {
 }
 
 fn main() -> ExitCode {
+    out::end(run())
+}
+
+fn run() -> ExitCode {
     let command = match parse(std::env::args().skip(1).collect()) {
         Ok(command) => command,
         Err(error) => {
@@ -1446,15 +1453,13 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             return exec(&manager, &uuid(&manager, &name).await?, &program, &args, timeout).await;
         }
         Command::Cat(name, path) => {
-            use std::io::Write;
             let uuid = uuid(&manager, &name).await?;
-            let mut out = std::io::stdout().lock();
             let mut offset = 0;
             loop {
                 let (data, eof) = manager.guest_read_file(&uuid, &path, offset, GUEST_FILE_PIECE).await.map_err(call)?;
-                out.write_all(&data).map_err(|error| format!("cannot write the output: {error}"))?;
+                out::output(&data);
                 offset += data.len() as u64;
-                if eof || data.is_empty() {
+                if eof || data.is_empty() || !out::taken() {
                     break;
                 }
             }
@@ -1480,7 +1485,6 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
 /// Runs a program in the guest, waits for it at most `timeout` seconds and passes on its output;
 /// the exit code is the program's, or 128 and the signal that ended it.
 async fn exec(manager: &ManagerProxy<'_>, uuid: &str, program: &str, args: &[String], timeout: u64) -> Result<ExitCode, String> {
-    use std::io::Write;
     let call = |error: zbus::Error| describe(&error);
     let pid = manager.guest_exec(uuid, program, args, &[]).await.map_err(call)?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout);
@@ -1496,8 +1500,8 @@ async fn exec(manager: &ManagerProxy<'_>, uuid: &str, program: &str, args: &[Str
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(std::time::Duration::from_millis(500));
     };
-    std::io::stdout().write_all(&status.stdout).map_err(|error| format!("cannot write the output: {error}"))?;
-    std::io::stderr().write_all(&status.stderr).map_err(|error| format!("cannot write the output: {error}"))?;
+    out::output(&status.stdout);
+    out::errors(&status.stderr);
     if status.stdout_truncated || status.stderr_truncated {
         eprintln!("qvirt: the guest agent kept only the beginning of the output");
     }
