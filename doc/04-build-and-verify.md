@@ -245,7 +245,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `more_disks_and_cd_drives_come_after_the_first` | `qvirtd/src/qemu.rs` | a second CD drive (`cdrom1`, nodes `cd1-file` and `cd1`), a second qcow2 disk (`disk1`) and a given read-only VDI image (`disk2`, driver `vdi`, `read-only=on` on both nodes) come after the first disk and the first CD drive; a machine on virtio writes no places, a machine on SATA writes `ide.0`...`ide.3`, a disk on virtio takes no place; without disks and CD drives there is neither `drive=` nor `ide-cd` |
 | `a_machine_boots_in_its_own_order` | `qvirtd/src/qemu.rs` | its own order (card, second disk): `-boot strict=on`, `bootindex=1` on the card without `romfile=`, `bootindex=2` on the second disk, the first disk and the CD drive have no `bootindex`; the default order has no `-boot` |
 | `windows_7_boots_bios_with_usb_1` | `qvirtd/src/qemu.rs` | without `pflash` and `fw-*`, `e1000`, `piix3-usb-uhci`, without `-tpmdev` |
-| `windows_xp_gets_an_i440fx_machine_with_ide` | `qvirtd/src/qemu.rs` | `pc-i440fx-*`, `-cpu host` without Hyper-V, disk and ISO with `unit=0`, `rtl8139`, `cirrus-vga`, `piix3-usb-uhci` |
+| `windows_xp_gets_an_i440fx_machine_with_ide` | `qvirtd/src/qemu.rs` | `pc-i440fx-*`, `-cpu host` without Hyper-V, S3 off, disk and ISO with `unit=0`, `rtl8139`, `cirrus-vga`, `piix3-usb-uhci` |
 | `hyper_v_needs_kvm` | `qvirtd/src/qemu.rs` | without KVM a Windows machine gets the `max` processor |
 | `a_saved_machine_waits_for_its_state` | `qvirtd/src/qemu.rs` | `Host::incoming` gives `-incoming defer` |
 | `the_status_says_whether_the_guest_runs` | `qvirtd/src/qmp.rs` | `paused`: the `running` flag from `query-status`; without the flag - not paused |

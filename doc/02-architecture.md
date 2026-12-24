@@ -532,7 +532,7 @@ an x86 machine's command line is the same as before there was ARM.
 | `-name guest=<name>`, `-uuid <uuid>` | the name and uuid of the machine |
 | `-machine <type>[,smm=on][,pflash0=fw-code,pflash1=fw-vars][,memory-backend=mem]` | the type with version from `machine.toml`; `smm=on` for Secure Boot; `pflash` and the firmware nodes only for a machine with `[firmware]`; `memory-backend` only with shared folders |
 | `-global driver=cfi.pflash01,property=secure,value=on` | only for `uefi-secure-boot` |
-| `-global ICH9-LPC.disable_s3=1` | only for a q35 machine: the firmware does not offer the guest S3, as a sleeping guest has no snapshots (section "Snapshots") |
+| `-global ICH9-LPC.disable_s3=1`, `-global PIIX4_PM.disable_s3=1` | the first for a q35 machine, the second for an i440FX one, none for the others: the firmware does not offer the guest S3, as a sleeping guest has no snapshots (section "Snapshots") |
 | `-accel kvm -cpu host[,<Hyper-V flags>]` | with KVM; the flags with `hyperv`, see [05-templates.md](05-templates.md) |
 | `-accel tcg -cpu max` | without KVM, no Hyper-V |
 | `-smp <cpus>`, `-m <memory_mib>M` | processors and memory |

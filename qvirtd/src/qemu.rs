@@ -95,9 +95,11 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     if secure_boot {
         push(&["-global", "driver=cfi.pflash01,property=secure,value=on"]);
     }
-    if hardware.chipset() == Chipset::Q35 {
-        // The firmware does not offer the guest S3: a sleeping guest has no snapshots.
-        push(&["-global", "ICH9-LPC.disable_s3=1"]);
+    // The firmware does not offer the guest S3: a sleeping guest has no snapshots.
+    match hardware.chipset() {
+        Chipset::Q35 => push(&["-global", "ICH9-LPC.disable_s3=1"]),
+        Chipset::I440fx => push(&["-global", "PIIX4_PM.disable_s3=1"]),
+        Chipset::Virt | Chipset::Board(_) => {}
     }
     if host.kvm {
         let cpu = if hardware.hyperv {
@@ -893,7 +895,7 @@ mod tests {
     fn windows_xp_gets_an_i440fx_machine_with_ide() {
         let args = args(&from_template("windowsxp", "pc-i440fx-11.1", None), &host(true));
         assert_eq!(values(&args, "-machine"), ["pc-i440fx-11.1"]);
-        assert_eq!(values(&args, "-global"), [""; 0]);
+        assert_eq!(values(&args, "-global"), ["PIIX4_PM.disable_s3=1"]);
         assert_eq!(values(&args, "-cpu"), ["host"]);
         assert_eq!(
             values(&args, "-device"),
