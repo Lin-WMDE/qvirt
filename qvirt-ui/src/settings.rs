@@ -1028,7 +1028,7 @@ fn directory_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use qvirt_lib::folder::{FolderInfo, FolderState};
@@ -1071,7 +1071,7 @@ mod tests {
         SettingsForm::new("u".into(), "alpine".into(), "computer".into(), &details(), &[network()], &storage(), &[])
     }
 
-    fn details() -> MachineDetails {
+    pub fn details() -> MachineDetails {
         MachineDetails {
             group: String::new(),
             cpus: 2,
