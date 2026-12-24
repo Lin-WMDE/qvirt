@@ -80,6 +80,12 @@ pub struct Interface {
 }
 
 impl Interface {
+    /// Whether the host has a driver on it: `usbfs` stands for a program.
+    #[must_use]
+    pub fn has_driver(&self) -> bool {
+        self.driver.as_deref().is_some_and(|driver| driver != "usbfs")
+    }
+
     /// Whether the host has, or is about to have, a disk of it.
     #[must_use]
     pub fn is_storage(&self) -> bool {
@@ -102,6 +108,8 @@ pub struct Device {
     pub class: u8,
     /// In Mbit/s: 1.5 is 1.
     pub speed: u32,
+    /// The configuration it is in; none before it is given one.
+    pub configuration: Option<u8>,
     pub interfaces: Vec<Interface>,
 }
 
@@ -194,6 +202,8 @@ impl Host {
             name: name.trim().chars().take(MAX_NAME).collect(),
             class: hex_byte(&dir.join("bDeviceClass"))?,
             speed: decimal(&dir.join("speed"))?,
+            // The kernel writes an empty line for none.
+            configuration: fs::read_to_string(dir.join("bConfigurationValue")).ok().and_then(|text| text.trim().parse().ok()),
             interfaces,
         })
     }

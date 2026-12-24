@@ -239,7 +239,14 @@ impl Way {
             match helper.open(&port).await {
                 // The helper knows ports only, and gave what is there now.
                 Ok(descriptor) if self.now(device).await.is_some() => return Ok(descriptor.into()),
-                Ok(_) => refusal = GONE.to_owned().into(),
+                Ok(descriptor) => {
+                    refusal = GONE.to_owned().into();
+                    // What came in its place is off the host now, too.
+                    let (host, port) = (self.host.clone(), device.port.clone());
+                    if let Ok(Ok(other)) = tokio::task::spawn_blocking(move || host.device(&port)).await {
+                        self.give_back(Who::of(&other), descriptor.into()).await;
+                    }
+                }
                 Err(error) => {
                     let reason = qvirt_lib::describe(&error);
                     refusal = if is(&error, "Denied") { Refusal::User(reason) } else { reason.into() };
@@ -507,6 +514,7 @@ mod tests {
             name: "Mobile".into(),
             class: 0,
             speed: 480,
+            configuration: Some(1),
             interfaces: Vec::new(),
         }
     }

@@ -20,7 +20,7 @@ use zbus::fdo::DBusProxy;
 use zbus::message::Header;
 use zbus::{Connection, export::futures_core::Stream};
 
-use take::Refusal;
+use take::{Given, Refusal};
 
 /// How long the service stays once the last caller is gone: a restarted qvirtd is back sooner.
 const LINGER: Duration = Duration::from_secs(10);
@@ -114,6 +114,7 @@ impl Drop for Question {
 
 struct Helper {
     host: Host,
+    given: Given,
     callers: Arc<Callers>,
 }
 
@@ -121,7 +122,7 @@ struct Helper {
 impl Helper {
     /// The device in `port`, such as `1-6.3`, as an open descriptor of its node in
     /// `/dev/bus/usb`. The user is asked for a password, once per caller for a device of this
-    /// kind in this port. A disk of the device is off the host when the descriptor is given.
+    /// kind in this port. The host has no driver on the device when the descriptor is given.
     async fn open(
         &self,
         port: &str,
@@ -139,9 +140,11 @@ impl Helper {
             });
         }
         let _question = self.callers.question(caller)?;
-        polkit::may_ask(bus, caller).await?;
-        let host = self.host.clone();
-        let opened = apart(move || take::open(host, &port)).await?;
+        let (host, at) = (self.host.clone(), port.clone());
+        let device = apart(move || host.device(&at).map_err(|error| take::lost(&at, &error))).await?;
+        polkit::may_ask(bus, caller, &device).await?;
+        let (host, given) = (self.host.clone(), self.given.clone());
+        let opened = apart(move || take::open(host, given, &port)).await?;
         let grant = Grant::of(&opened.device);
         let what = format!("{} {:04x}:{:04x}", grant.port, grant.vendor, grant.product);
         if !self.callers.is_allowed(caller, &grant) {
@@ -149,10 +152,20 @@ impl Helper {
             self.callers.allow(caller, grant.clone());
         }
         // Whoever left meanwhile was forgotten, and what it was allowed with it.
+        let gone = || Refusal::Denied("whoever asked for the device is gone".to_owned());
         if !self.callers.is_allowed(caller, &grant) {
-            return Err(Refusal::Denied("whoever asked for the device is gone".to_owned()));
+            return Err(gone());
         }
-        let descriptor = apart(move || opened.take()).await?;
+        let taken = apart(move || opened.take()).await?;
+        if !self.callers.is_allowed(caller, &grant) {
+            // Its end puts the host's drivers back, which look at the device.
+            return apart(move || {
+                drop(taken);
+                Err(gone())
+            })
+            .await;
+        }
+        let descriptor = taken.give().ok_or_else(gone)?;
         tracing::info!("{what} is given to {caller}");
         Ok(descriptor.into())
     }
@@ -193,17 +206,22 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Serves until no caller is left.
+/// Serves until no caller is left and the host has back what was given: a machine outlives the
+/// qvirtd that asked for its device.
 async fn serve() -> zbus::Result<()> {
     let callers = Arc::new(Callers::default());
     let mut count = callers.count.subscribe();
-    let helper = Helper { host: Host::default(), callers };
+    let (host, given) = (Host::default(), Given::default());
+    let helper = Helper { host: host.clone(), given: given.clone(), callers };
     let _bus = zbus::connection::Builder::system().serve_at(OBJECT_PATH, helper).name(BUS_NAME).build().await?;
     loop {
         // The sender is in the object served, so neither wait fails.
         let _ = count.wait_for(|count| *count == 0).await;
         if tokio::time::timeout(LINGER, count.wait_for(|count| *count > 0)).await.is_err() {
-            return Ok(());
+            let (host, given) = (host.clone(), given.clone());
+            if tokio::task::spawn_blocking(move || given.is_empty(&host)).await.unwrap_or(true) {
+                return Ok(());
+            }
         }
     }
 }
@@ -216,6 +234,9 @@ mod tests {
     use zbus::object_server::Interface;
 
     use super::{Callers, Grant, Helper};
+
+    /// Whose members polkit asks no password of.
+    const GROUP: &str = "qvirt-usb";
 
     fn grant(port: &str, product: u16) -> Grant {
         Grant { port: port.parse().unwrap(), vendor: 0x8564, product }
@@ -267,5 +288,14 @@ mod tests {
         assert!(bus.contains(&format!("<allow own=\"{BUS_NAME}\"/>")) && bus.contains(&format!("send_interface=\"{BUS_NAME}\"")));
         let policy = include_str!("../../res/fun.wmde.QVirt.policy");
         assert!(policy.contains(&format!("<action id=\"{}\">", crate::polkit::ACTION)));
+        // Without a password: this action only, this group only, at the computer only.
+        let rule = include_str!("../../res/fun.wmde.QVirt.rules");
+        let condition = format!(
+            "if (action.id == \"{}\" && subject.isInGroup(\"{GROUP}\") && subject.local && subject.active) {{",
+            crate::polkit::ACTION
+        );
+        assert!(rule.contains(&condition) && rule.matches("polkit.Result").count() == 1);
+        let group = include_str!("../../res/qvirt-usb.sysusers");
+        assert_eq!(group.lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>(), [format!("g {GROUP} - -")]);
     }
 }

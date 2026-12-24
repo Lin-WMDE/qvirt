@@ -116,6 +116,8 @@ install-qvirt:
     install -Dm0644 res/fun.wmde.QVirtUsb.service {{ data-dir / 'dbus-1' / 'system-services' / 'fun.wmde.QVirtUsb.service' }}
     install -Dm0644 res/fun.wmde.QVirtUsb.conf {{ data-dir / 'dbus-1' / 'system.d' / 'fun.wmde.QVirtUsb.conf' }}
     install -Dm0644 res/fun.wmde.QVirt.policy {{ data-dir / 'polkit-1' / 'actions' / 'fun.wmde.QVirt.policy' }}
+    install -Dm0644 res/fun.wmde.QVirt.rules {{ data-dir / 'polkit-1' / 'rules.d' / 'fun.wmde.QVirt.rules' }}
+    install -Dm0644 res/qvirt-usb.sysusers {{ lib-dir / 'sysusers.d' / 'qvirt-usb.conf' }}
     for icon in res/icons/hicolor/scalable/apps/*.svg; do install -Dm0644 "$icon" {{ data-dir / 'icons' / 'hicolor' / 'scalable' / 'apps' }}/"$(basename "$icon")"; done
 
 # Installs the window and its desktop entry: package wmde-qvirt
