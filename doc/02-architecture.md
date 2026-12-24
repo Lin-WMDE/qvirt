@@ -745,7 +745,7 @@ so `Traffic::look` (`qvirtd/src/traffic.rs`) tells it in one of two ways, by the
 | Card | How | Cost |
 |---|---|---|
 | virtio | `x-query-virtio` names QEMU's virtio devices once per QEMU, `x-query-virtio-queue-status` gives `used-idx` of queues 0 and 1 of each `virtio-net`: how far QEMU has used the ring, a number that moves with every packet | two commands per look |
-| any other, the USB cards of a board too | a `filter-mirror` on the card's `netdev` writes a copy of every packet into a character device `ringbuf` of one byte; `ringbuf-read` takes the byte, and a byte there is a packet since the look before | a copy of every packet, while the filter is on |
+| any other, the USB cards of a board too | a `filter-mirror` on the card's `netdev` writes a copy of every packet into a character device `ringbuf` of one byte; `ringbuf-read` takes the byte, and a byte there is a packet since the look before | a copy of every packet while the filter is on, 1.4 us for 1514 bytes on an i9-14900KF: a tenth of a processor at a gigabit |
 
 Both make one number per machine that moves with a packet and counts nothing; it is kept by the
 daemon, so two front ends that look at one machine both see it move.
@@ -758,6 +758,11 @@ daemon, so two front ends that look at one machine both see it move.
   (`WATCH`). A daemon that takes a running machine over takes away what the one before left
   (`traffic::clear`). It stands beside the recording of the traffic (`capture<N>`) and does not
   touch it; the filter lets every packet on unchanged.
+- **Under dense traffic the filter is on for a moment of each look.** A look that found a packet
+  waits for one more (`SAMPLE`, 5 ms); where one comes, the filter is turned off (`qom-set` of its
+  `status`) until the next look, which turns it on for the same moment. So the copying costs a
+  busy card a fiftieth of what the filter would take on all the time. The first look that catches
+  nothing leaves the filter on: packets that come seldom are all seen.
 - **Nothing of it is on the command line**: a QEMU without the filter still starts the machine.
 - **A failure turns the light off and nothing else.** `x-query-virtio` has no promise to stay, and a
   QEMU without it, or without the filter, leaves the mark where it is. The journal gets a `warn`

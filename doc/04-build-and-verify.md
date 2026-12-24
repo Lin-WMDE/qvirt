@@ -271,7 +271,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_device_is_busy_when_its_counts_moved` | `qvirt-ui/src/lights.rs` | `devices_after`: the first reading lights nothing, a shift in `writes` lights the drive, a device without a previous reading does not light |
 | `the_network_s_light_shows_the_cables_and_has_their_menu` | `qvirt-ui/src/lights.rs` | `lights`: one cable in is the plain icon, every cable out the disconnected one with another name; the menu only on the network and only with the cards read |
 | `a_card_is_told_by_its_model` | `qvirtd/src/traffic.rs` | `cards`: the card's own model before the machine's, a card of mode `none` left out, a board's cards never virtio; `net_paths` takes `virtio-net` alone |
-| `the_mark_moves_with_a_packet_and_the_filter_goes_when_nobody_looks` | `qvirtd/src/traffic.rs` | `Traffic::look` against a monitor the test answers: the filter's commands and ids; the mark stands without a packet and moves with one of either kind of card; the filter goes after `WATCH` and is back with the next look; a machine without a card gives `None` |
+| `the_mark_moves_with_a_packet_and_the_filter_goes_when_nobody_looks` | `qvirtd/src/traffic.rs` | `Traffic::look` against a monitor the test answers: the filter's commands and ids; the mark stands without a packet and moves with one of either kind of card; under dense traffic it moves at every look with the filter off in between, stands at the first look after it, a packet caught before the filter was off not counted again, and the filter is on again; the filter goes after `WATCH` and is back with the next look; a machine without a card gives `None` |
 | `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
 | `forwards_read_as_the_command_line_writes_them` | `qvirt-lib/src/network.rs` | `Forward::parse`: TCP and `127.0.0.1` by default, `hostfwd` and `host_side`, refusal without a port, with a foreign protocol, a zero port or a name instead of an address; `clashes` - the same protocol and port |
 | `a_nat_network_leaves_room_for_the_dhcp_addresses` | `qvirt-lib/src/network.rs` | `parse_net`: N from 8 to 27, host bits zero; `guest_address` is `.15` |
@@ -590,7 +590,7 @@ needed; the path to it below is `$ISO`.
     frame.
     The network's icon follows them, "Мережа": `ping 10.0.2.2` in the guest blinks it, once a second,
     with a virtio card (`--nic virtio`) and with an e1000e one alike, and while the traffic is
-    recorded too. With an e1000e card `qom-list /objects` on the QMP socket has `traffic0` while a
+    recorded too; `ping -f` keeps it lit, and it goes out with the end of the traffic. With an e1000e card `qom-list /objects` on the QMP socket has `traffic0` while a
     screen is open and has not two seconds after it closed, nor after `qvirtd` restarted meanwhile.
     The right button on the icon, under the frame of the main window and of the screen window: the
     menu "Кабель мережі" with a check, and nothing in the guest's

@@ -10,7 +10,8 @@
 //!   The registers of the card would tell too, but reading them is not safe: the guest may move
 //!   them, and what is at their old address then may change by being read.
 //!
-//! The filter copies every packet, so it is there only while somebody looks.
+//! The filter copies every packet, which a card at a gigabit pays with a tenth of a processor, so it
+//! is there only while somebody looks, and under dense traffic on only for a moment of each look.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +28,9 @@ use crate::qmp::Qmp;
 
 /// How long the filters stay after the last look: a front end looks several times a second.
 const WATCH: Duration = Duration::from_secs(2);
+/// How long a look waits for one more packet: where one comes, the traffic is dense, and a filter that
+/// is on for this long at each look sees it.
+const SAMPLE: Duration = Duration::from_millis(5);
 /// The queues of a virtio card: what it received and what it sent.
 const QUEUES: [u16; 2] = [0, 1];
 
@@ -38,13 +42,20 @@ struct Watch {
     has_cards: bool,
     /// QEMU's paths of the virtio cards.
     virtio: Vec<String>,
-    /// The other cards, by their index in the machine.
-    mirrored: Vec<usize>,
+    mirrored: Vec<Mirrored>,
     /// The filters of the other cards are on them, as far as QEMU took them.
     filters: bool,
     looked: Instant,
     /// The looks that found a packet of the other cards.
     passed: u64,
+}
+
+/// A card that is not virtio.
+struct Mirrored {
+    /// Its place in the machine.
+    index: usize,
+    /// Its traffic is dense: the filter is off until the next look.
+    resting: bool,
 }
 
 impl Traffic {
@@ -60,26 +71,31 @@ impl Traffic {
         if held.is_none() {
             let (virtio, mirrored) = cards(&machine()?);
             let virtio = if virtio.is_empty() { None } else { Some(virtio_paths(qmp).await) };
-            *held = Some(Watch { has_cards: virtio.is_some() || !mirrored.is_empty(), virtio: virtio.unwrap_or_default(), mirrored, filters: false, looked: Instant::now(), passed: 0 });
+            let mirrored: Vec<_> = mirrored.into_iter().map(|index| Mirrored { index, resting: false }).collect();
+            *held = Some(Watch {
+                has_cards: virtio.is_some() || !mirrored.is_empty(),
+                virtio: virtio.unwrap_or_default(),
+                mirrored,
+                filters: false,
+                looked: Instant::now(),
+                passed: 0,
+            });
         }
         let Some(watch) = held.as_mut().filter(|watch| watch.has_cards) else {
             return Ok(None);
         };
         watch.looked = Instant::now();
         if !watch.filters && !watch.mirrored.is_empty() {
-            for card in &watch.mirrored {
-                if let Err(error) = mirror(qmp, *card).await {
-                    tracing::warn!("the light of network card {} stays off: {error}", card + 1);
+            for card in &mut watch.mirrored {
+                card.resting = false;
+                if let Err(error) = mirror(qmp, card.index).await {
+                    tracing::warn!("the light of network card {} stays off: {error}", card.index + 1);
                 }
             }
             watch.filters = true;
             tokio::spawn(self.clone().unwatch(qmp.clone()));
         }
-        for card in &watch.mirrored {
-            if caught(qmp, *card).await {
-                watch.passed += 1;
-            }
-        }
+        watch.passed += passed(qmp, &mut watch.mirrored).await;
         let mut mark = watch.passed;
         for path in &watch.virtio {
             for queue in QUEUES {
@@ -103,9 +119,9 @@ impl Traffic {
                 continue;
             }
             for card in &watch.mirrored {
-                if let Err(error) = unmirror(&qmp, *card).await {
+                if let Err(error) = unmirror(&qmp, card.index).await {
                     // The usual end: the machine stopped with its screen open.
-                    tracing::debug!("the filter of network card {} stays: {error}", card + 1);
+                    tracing::debug!("the filter of network card {} stays: {error}", card.index + 1);
                 }
             }
             watch.filters = false;
@@ -187,6 +203,46 @@ async fn unmirror(qmp: &Qmp, index: usize) -> Result<(), String> {
     filter.and(device).map(drop)
 }
 
+/// How many of the cards a packet passed since the look before. A card whose packets come one upon
+/// another has its filter turned off until the next look, which turns it on for [`SAMPLE`]; the first
+/// look that catches nothing then leaves it on, for packets that come seldom.
+async fn passed(qmp: &Qmp, cards: &mut [Mirrored]) -> u64 {
+    let mut passed = 0;
+    let mut sampled = Vec::new();
+    for card in cards {
+        if card.resting {
+            if turn(qmp, card.index, true).await {
+                sampled.push(card);
+            }
+        } else if caught(qmp, card.index).await {
+            passed += 1;
+            sampled.push(card);
+        }
+    }
+    if !sampled.is_empty() {
+        tokio::time::sleep(SAMPLE).await;
+    }
+    for card in sampled {
+        let dense = caught(qmp, card.index).await;
+        if card.resting && dense {
+            passed += 1;
+        }
+        card.resting = dense && turn(qmp, card.index, false).await;
+        if card.resting {
+            // What passed before the filter was off is no packet of the next look.
+            caught(qmp, card.index).await;
+        }
+    }
+    passed
+}
+
+/// Turns the filter of card `index` on or off; false when QEMU did not.
+async fn turn(qmp: &Qmp, index: usize, on: bool) -> bool {
+    let path = format!("/objects/{}", mirror_id(index));
+    let status = if on { "on" } else { "off" };
+    qmp.execute("qom-set", Some(json!({ "path": path, "property": "status", "value": status }))).await.is_ok()
+}
+
 /// Whether the filter of card `index` caught a packet since the look before. The byte itself is
 /// read in Base64, as it need not be a character.
 async fn caught(qmp: &Qmp, index: usize) -> bool {
@@ -238,6 +294,10 @@ mod tests {
     struct Guest {
         used: u64,
         byte: bool,
+        /// Packets come one upon another.
+        dense: bool,
+        /// The filter is turned off.
+        off: bool,
         ids: Vec<&'static str>,
     }
 
@@ -265,7 +325,17 @@ mod tests {
             }
             "object-del" => take(guest, "filter"),
             "chardev-remove" => take(guest, "device"),
-            "ringbuf-read" => json!({"return": if std::mem::take(&mut guest.byte) { "AA==" } else { "" }}),
+            "ringbuf-read" => {
+                let packet = std::mem::take(&mut guest.byte) || guest.dense && !guest.off;
+                json!({"return": if packet { "AA==" } else { "" }})
+            }
+            "qom-set" => {
+                assert_eq!((&arguments["path"], &arguments["property"]), (&json!("/objects/traffic1"), &json!("status")));
+                guest.off = arguments["value"] == "off";
+                // The last packet before the filter was off.
+                guest.byte = guest.off;
+                json!({"return": {}})
+            }
             _ => json!({"return": {}}),
         }
     }
@@ -306,6 +376,22 @@ mod tests {
         let caught = look().await;
         assert_ne!(caught, sent);
         assert_eq!(look().await, caught);
+        assert!(!guest.lock().expect("the guest").off);
+
+        // Dense traffic moves it at every look, with the filter off in between; the end of it is
+        // seen at once, and the filter is on again for the next packet.
+        guest.lock().expect("the guest").dense = true;
+        let mut before = caught;
+        for _ in 0..3 {
+            let now = look().await;
+            assert_ne!(now, before);
+            assert!(guest.lock().expect("the guest").off);
+            before = now;
+        }
+        guest.lock().expect("the guest").dense = false;
+        let caught = look().await;
+        assert_eq!(caught, before);
+        assert!(!guest.lock().expect("the guest").off);
 
         tokio::time::sleep(WATCH + WATCH / 4).await;
         assert_eq!(guest.lock().expect("the guest").ids, Vec::<&str>::new());
