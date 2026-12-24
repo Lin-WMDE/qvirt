@@ -100,8 +100,9 @@ The card for a Windows guest is built once and then follows the answers of `Gues
 one every five seconds takes neither the focus nor a selected text. `Watch` is told which page is
 shown by every change of the section, the device, the machine or its state (`watch_guest_folders`)
 and says when to ask. `ConnectFolders` answers in minutes: it is no call under way, so nothing waits
-for it, on the page or elsewhere; its refusal is the error message, whatever the window shows then,
-and the daemon goes on when the window is closed.
+for it, on the page or elsewhere, and the daemon goes on when the window is closed. What it returns
+is an answer for `Watch` too, so a slow guest is not asked again first; its refusal is the error
+message, whatever the window shows then.
 
 An answer goes to what asked for it: Apply's to the form of its machine, a file chosen in Hardware
 to the form it was chosen for, Create's and Import's to their own dialog. A machine is made

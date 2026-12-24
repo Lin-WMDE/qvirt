@@ -154,11 +154,15 @@ impl App {
         glib::spawn_future_local(async move {
             let asked = uuid.clone();
             let connected = daemon::call(&manager, move |manager| async move { manager.connect_folders(&asked).await }).await;
-            // The signal of its end has the page ask how the folders stand; a call refused at once
-            // has none.
-            if let Err(error) = connected {
-                app.guest_folders_changed(&uuid);
-                app.show_error(error);
+            match connected {
+                // The same as the next question would bring, only sooner: a slow guest answers one
+                // for seconds.
+                Ok(guest) => app.guest_folders_answered(&uuid, Ok(guest)),
+                // A refusal has no signal.
+                Err(error) => {
+                    app.guest_folders_changed(&uuid);
+                    app.show_error(error);
+                }
             }
         });
     }
