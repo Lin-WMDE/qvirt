@@ -55,8 +55,8 @@ const ICON_POPUP_WIDTH: f32 = 300.0;
 /// The guest's screen in the Overview's right column at its widest, 16:9; the column narrows
 /// with the window and the screen with it.
 const SCREEN_WIDTH: f32 = 480.0;
-/// The most a shared folder takes of a line of the Overview before it breaks.
-const FOLDER_WIDTH: f32 = 340.0;
+/// The most a value with a file's name or a path takes of a line of the Overview before it breaks.
+const VALUE_WIDTH: f32 = 340.0;
 const SCREEN_HEIGHT: f32 = 270.0;
 /// The size of a symbolic icon in an icon button, libcosmic's for them.
 const LINE_ICON: u16 = 16;
@@ -265,25 +265,28 @@ impl App {
         } else {
             file_name(&details.firmware)
         };
-        let mut system_lines = vec![(fl!("field-os"), os_name(&details.os))];
+        let mut system_lines = texts(vec![(fl!("field-os"), os_name(&details.os))]);
         // The guest's addresses, from its agent; a guest without one has no line.
         if let Some((_, guest)) = self.guest.info.as_ref().filter(|(of, guest)| *of == machine.uuid && !guest.addresses.is_empty()) {
-            system_lines.push((fl!("field-addresses"), guest.addresses.join(", ")));
+            system_lines.extend(texts(vec![(fl!("field-addresses"), guest.addresses.join(", "))]));
         }
         let board = hardware.board != Board::Generic;
-        system_lines.extend([(fl!("field-cpus"), details.cpus.to_string()), (fl!("field-memory-size"), qvirt_ui::units::size(mib))]);
+        system_lines.extend(texts(vec![
+            (fl!("field-cpus"), details.cpus.to_string()),
+            (fl!("field-memory-size"), qvirt_ui::units::size(mib)),
+        ]));
         if board {
             // A board starts the kernel on its card and has no TPM.
-            system_lines.extend([
+            system_lines.extend(texts(vec![
                 (fl!("field-board"), names::board(hardware.board).to_owned()),
                 (fl!("field-firmware"), fl!("boot-from-card")),
-            ]);
+            ]));
         } else {
-            system_lines.extend([
-                (fl!("field-firmware"), format!("{}, {firmware_file}", names::firmware(hardware.firmware))),
+            system_lines.push((fl!("field-firmware"), breaking(format!("{}, {firmware_file}", names::firmware(hardware.firmware)))));
+            system_lines.extend(texts(vec![
                 (fl!("field-machine-type"), format!("{} {}", details.arch, details.machine_type)),
                 ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
-            ]);
+            ]));
         }
         // An image changes here at once, as in a real drive, a running machine's too; a saved
         // machine keeps the ones it was saved with.
@@ -299,7 +302,7 @@ impl App {
                 } else {
                     fl!("field-disk-size")
                 };
-                storage_lines.extend(texts(vec![(label, disk_line(disk))]));
+                storage_lines.push((label, breaking(disk_line(disk))));
             }
             for (index, cd) in storage.cds.iter().enumerate() {
                 let label = if storage.cds.len() > 1 {
@@ -313,7 +316,7 @@ impl App {
                 }
                 let iso = if cd.iso.is_empty() { fl!("no-iso") } else { file_name(&cd.iso) };
                 let iso_line = widget::row::with_children(vec![
-                    widget::text::body(iso).into(),
+                    breaking(iso),
                     widget::row::with_children(vec![
                         line_tool("media-optical-symbolic", fl!("iso-choose"), iso_free.then_some(Message::ChooseIso(index))),
                         line_tool(
@@ -330,9 +333,7 @@ impl App {
             }
         }
         for line in text::folder_lines(self.folders.as_deref().unwrap_or_default()) {
-            // A path may be of any length: it breaks rather than push the screen out.
-            let path = widget::text::body(line.value).wrapping(Wrapping::WordOrGlyph);
-            let mut value = widget::row::with_children(vec![widget::container(path).max_width(FOLDER_WIDTH).into()])
+            let mut value = widget::row::with_children(vec![breaking(line.value)])
                 .spacing(spacing.space_xs)
                 .align_y(Alignment::Center);
             if let Some(problem) = line.problem {
@@ -341,7 +342,7 @@ impl App {
             storage_lines.push((line.label, value.into()));
         }
         let groups = widget::column::with_children(vec![
-            facts(fl!("group-system"), texts(system_lines)),
+            facts(fl!("group-system"), system_lines),
             facts(fl!("group-storage"), storage_lines),
             facts(
                 fl!("group-devices"),
@@ -2074,6 +2075,12 @@ fn facts(title: String, lines: Vec<(String, Element<'static, Message>)>) -> Elem
         );
     }
     column.into()
+}
+
+/// A value of `facts` with a file's name or a path in it, which may be of any length: it breaks
+/// rather than push the screen out.
+fn breaking(value: String) -> Element<'static, Message> {
+    widget::container(widget::text::body(value).wrapping(Wrapping::WordOrGlyph)).max_width(VALUE_WIDTH).into()
 }
 
 /// Lines of `facts` whose values are words.

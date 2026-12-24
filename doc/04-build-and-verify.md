@@ -201,7 +201,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_folder_s_name_makes_a_free_tag` | `qvirt-lib/src/folder.rs` | `free_tag`: dashes for what a tag has not, `share` for a name that gives none, a number for a taken one, a long name cut between letters; what it gives passes `valid_tag` |
 | `a_machine_s_folders_are_checked` | `qvirt-lib/src/folder.rs` | `check`: one directory under two tags passes; two equal tags, a relative path, a bad tag, nine folders and a folder of a board are rejected |
 | `a_linux_guest_mounts_it_by_its_tag` | `qvirt-lib/src/folder.rs` | `mount_command` and `fstab_line` |
-| `snapshots_cross_the_bus_as_documented` | `qvirt-lib/src/snapshot.rs` | the signature `(ssa(sssxt))` |
+| `snapshots_cross_the_bus_as_documented` | `qvirt-lib/src/snapshot.rs` | the signatures `(ssa(sssxt))` and `(a(sssa(ssqq)sqssbbsys)a(ssbs)(a(sssbttby)a(sby)))` |
 | `a_snapshot_is_found_by_its_name_and_its_id` | `qvirt-lib/src/snapshot.rs` | `named` and `with_id`, a snapshot called like another one's id among them |
 | `a_disk_the_guest_writes_is_qcow2` | `qvirt-lib/src/snapshot.rs` | `obstacle`: a writable raw disk by its index, a read-only one is none, a board, no disks |
 | `a_guest_s_folders_cross_the_bus_as_documented` | `qvirt-lib/src/windows.rs` | the signature `(sa(ssb))`; `GuestFoldersState::parse` and `as_str` are mutually inverse; `drive` tells `docs` from `Docs`; `is_windows` believes the guest before the template |
@@ -230,6 +230,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `what_a_snapshot_has_is_not_opened_for_writing_either` | `qvirtd/src/guard.rs` | `folder`: a disk and a shared folder that only a snapshot has keep their directory from being shared for writing; read-only it passes |
 | `the_list_reads_as_documented` | `qvirtd/src/snapshots.rs` | `snapshots.toml` as the architecture chapter shows it, written and read |
 | `what_goes_on_from_a_deleted_snapshot_goes_on_from_its_parent` | `qvirtd/src/snapshots.rs` | `Index::forget`: two children and `current` move to the parent, to none from the first one |
+| `a_snapshot_tells_what_the_machine_has_again_without_its_images` | `qvirtd/src/manager.rs` | `snapshot_info` of a machine whose images are not there: its own disk and a given read-only one with their paths and no sizes, an ISO, the drivers drive, a bridged card, a folder that is `missing` |
+| `the_settings_of_a_snapshot_are_its_own_or_an_error` | `qvirtd/src/snapshots.rs` | `settings_of`: the snapshot's settings and not the machine's present ones; an unfinished snapshot, an unknown id and a path in place of one are no such snapshot; a `machine.toml` that is not there or is none is an error |
 | `a_machine_goes_back_and_on_from_there` | `qvirtd/src/snapshots.rs` | images of `qemu-img`: a stopped and a saved machine's snapshots, going back to each, a second line from the first; the disks, the UEFI variables, the TPM, the memory and the settings are what they were, the name and the group are not; a deleted one is in no image; `leave` clears the given image only |
 | `a_guest_that_runs_stands_for_its_snapshot_and_goes_on` | `qvirtd/src/snapshots.rs` | the QMP commands and their order for a running and a paused guest, each left as it was; `delete` through QEMU, also of one left in `postmigrate`; a read-only disk of it is refused; `restore` has the memory and the disks |
 | `a_guest_goes_on_when_its_snapshot_fails_and_nothing_is_left_of_it` | `qvirtd/src/snapshots.rs` | a failure before and after the memory is written: the guest runs or stands as before, no image and no directory has anything of the snapshot; a QEMU with a saved state and one still writing are refused |
@@ -318,6 +320,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `screen_keys_clicks_and_the_guest_s_programs_and_files` | `qvirt-cli/src/main.rs` | `screenshot`, `keys` (chords parsed, an unknown key and no chord are errors), `type` (the text as chords, a character with no key is an error), `click` with `--double` and `--button`, `exec` with `--timeout` and the program's own `--help`, `exec --help` is help, `cat` and `put`, an extra argument is an error |
 | `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
 | `move_takes_a_name_and_a_group` | `qvirt-cli/src/main.rs` | `move` takes a name and a group; without a group it is a parse error |
+| `nobody_reading_is_no_error` | `qvirt-cli/tests/output.rs` | the built `qvirt` with its output in a pipe nobody reads ends with 0 and says nothing; with its errors in one, a wrong command still ends with 2 |
+| `a_full_disk_is_told` | `qvirt-cli/tests/output.rs` | with the output in `/dev/full` it says so in one line and ends with 1 |
 | `snapshots_are_listed_taken_gone_back_to_and_deleted` | `qvirt-cli/src/main.rs` | `snapshots NAME` with no option and with each of the three; an option without a name, a foreign one and two names are errors |
 | `the_snapshots_print_in_the_zone_of_the_user` | `qvirt-cli/src/main.rs` | `snapshot_list`: the blocks, the time in a given zone, the parent, the one the machine goes on from, the line of a going back that did not finish |
 | `bad_input_is_a_usage_error` | `qvirt-cli/src/main.rs` | an empty call, a non-numeric value, a foreign option and command are a parse error; `--help` and `-h` after a command give help; `create` with an option in place of the name is an error |
@@ -754,7 +758,7 @@ needed; the path to it below is `$ISO`.
     is noted, and so says the import window. One with the home directory for writing: the plan and
     the window say it comes read-only and why, and the machine imported has it so, with `--link` too.
     The window: "Огляд" has a line for each folder, and one with a path of 130 characters breaks and
-    leaves the screen its width; the folder's page copies the command and the line of `/etc/fstab`,
+    leaves the screen its width, as do a disk and an ISO with a name of 90 characters without a space; the folder's page copies the command and the line of `/etc/fstab`,
     a Windows guest has neither; a wrong name closes "Застосувати" and the bar says why; a lost
     folder opens the dialog "Спільну папку втрачено".
     What a guest can replace, with a folder shared for writing. Refused by the texts of
