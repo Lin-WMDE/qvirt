@@ -107,10 +107,10 @@ the name first, then the uuid, among the machines the assistant sees.
 - `guest_write_file` takes `content` as text, or as base64 with `encoding` `base64`, and `append`.
 - `import_machine` with `dry_run` gives `Import`: the machine `InspectImport` plans, with the
   `name` and `group` given, the forwards on `127.0.0.1`, a bridged card on NAT and the notes in
-  words (`vbox::note_text`, then a line on the shared folders left behind, one for each forward
-  that moves to `127.0.0.1` and one for each card taken off a bridge). Without `dry_run`
-  it gives a line with the name and uuid of the new machine, whether its disks are copies or
-  VirtualBox's own (`link`), and the same notes.
+  words (`vbox::note_text`, without those on how shared folders come and are mounted, then a line
+  on the folders left behind, one for each forward that moves to `127.0.0.1` and one for each card
+  taken off a bridge). Without `dry_run` it gives a line with the name and uuid of the new machine,
+  whether its disks are copies or VirtualBox's own (`link`), and the same notes.
 
 What comes from inside a guest - output, file contents, what its agent reports - carries the note
 `FROM_THE_GUEST` in the answer, and the tool's description says so; the server's instructions
@@ -164,9 +164,10 @@ What comes from inside a guest - output, file contents, what its agent reports -
   VirtualBox bridges comes on NAT, its cable as it was, whatever bridges the host has.
 - **`--group`** (`Policy::sees`, `group_for`). `list_machines` and every lookup see only the group;
   `create_machine` and `import_machine` put the machine into it, a `group` that is another one is
-  refused; `update_machine` refuses a `group` that is another one. A refusal of the daemon goes to
-  the assistant as it is and may name a machine outside the group, as the one whose guest writes in
-  the folder a disk to import lies in: a name is no secret, and the machine stays out of reach.
+  refused; `update_machine` refuses a `group` that is another one. A refusal of the daemon and a
+  note on an import go to the assistant as they are and may name a machine outside the group, as the
+  one whose guest writes in the folder a disk to import lies in: a name is no secret, and the machine
+  stays out of reach.
 - **Internal networks within the group** (`check_internal`, `Server::group_networks`). With
   `--group` a card of mode `internal` passes only on a network a machine of the group is on: the
   machines on one network see each other, and a machine of another group, which the assistant
@@ -252,7 +253,7 @@ temporary directory.
 | `a_shared_folder_without_a_word_is_for_reading_and_named_after_its_directory` | `qvirt-mcp/src/shape.rs` | `read_only` true and a free tag when left out, one not among the tags given; an unknown key is refused |
 | `boot_orders_name_devices` | `qvirt-mcp/src/shape.rs` | names in order, `["default"]` alone is `None`, an unknown name and `default` among others are refused |
 | `the_boot_order_reads_from_the_places` | `qvirt-mcp/src/shape.rs` | `Places::order` sorts by place |
-| `an_import_shares_no_folder` | `qvirt-mcp/src/shape.rs` | the note says how many folders stay behind, the one on mounting them is left out; no folders, no note |
+| `an_import_shares_no_folder` | `qvirt-mcp/src/shape.rs` | the note says how many folders stay behind, those on mounting them and on one that would come read-only are left out, one on a folder in another guest's reach stays; no folders, no note |
 | `an_import_keeps_the_machine_off_the_network` | `qvirt-mcp/src/shape.rs` | `Import::of` puts every forward on `127.0.0.1` and a bridged card on NAT with its cable, and adds a note for each, after the daemon's notes |
 | `png_headers_give_the_size` | `qvirt-mcp/src/shape.rs` | width and height from IHDR; no PNG or a short one - none |
 | `long_output_is_clipped_with_a_note` | `qvirt-mcp/src/shape.rs` | the cut, the note with the bytes left out, a character split by the cut goes whole |

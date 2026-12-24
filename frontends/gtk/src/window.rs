@@ -6,6 +6,7 @@
 
 mod folders;
 mod form;
+mod guest_folders;
 mod hardware;
 mod import;
 mod message;
@@ -29,6 +30,7 @@ use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, MachineDetails, MachineInfo, ManagerProxy, State};
 
 use qvirt_ui::fl;
+use qvirt_ui::guest_folders::Watch;
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::text;
 
@@ -99,6 +101,8 @@ struct Model {
     networks: Option<Vec<NetworkInfo>>,
     storage: Option<Storage>,
     folders: Option<Vec<FolderInfo>>,
+    /// How those folders stand in a Windows guest, while the page of one is shown.
+    guest_folders: Watch,
     /// Where the virtio-win image stands.
     drivers: Option<DriversStatus>,
     /// The host's bridges as the daemon last said, for a bridged card's editor.
@@ -315,6 +319,7 @@ impl App {
                 app.load_section();
                 app.sync_screen();
                 app.sync_overview();
+                app.watch_guest_folders();
             }
         });
 
@@ -377,6 +382,7 @@ impl App {
                     daemon::Change::Machines => app.list(),
                     daemon::Change::Drivers => app.read_drivers(),
                     daemon::Change::Folders(uuid) => app.folders_changed(uuid),
+                    daemon::Change::GuestFolders(uuid) => app.guest_folders_changed(&uuid),
                     daemon::Change::Import { path, done, total } => app.import_progress(&path, done, total),
                 }
             }

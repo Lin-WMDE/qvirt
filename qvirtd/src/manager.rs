@@ -16,11 +16,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qvirt_lib::folder::{self, FolderInfo, FolderState};
+use qvirt_lib::folder::{self, Folder, FolderInfo, FolderState};
 use qvirt_lib::hardware::{Arch, Board, Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::boot;
-use qvirt_lib::snapshot::Snapshots;
+use qvirt_lib::snapshot::{SnapshotSettings, Snapshots};
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::swap::{self, Written};
@@ -1017,16 +1017,7 @@ impl Manager {
     }
 
     fn machine_networks(&self, uuid: &str) -> fdo::Result<Vec<NetworkInfo>> {
-        let machine = self.load(uuid)?;
-        Ok(machine
-            .networks
-            .iter()
-            .enumerate()
-            .map(|(index, card)| {
-                let capture_file = self.shared.dirs.capture(uuid, index).to_string_lossy().into_owned();
-                NetworkInfo::of(card, uuid, index, machine.hardware.nic, capture_file)
-            })
-            .collect())
+        Ok(network_infos(&self.shared.dirs, &self.load(uuid)?))
     }
 
     async fn machine_storage(&self, uuid: String) -> fdo::Result<Storage> {
@@ -1048,8 +1039,7 @@ impl Manager {
             let state = match &lost {
                 Some(lost) if lost.contains(&index) => FolderState::Lost,
                 Some(_) => FolderState::Shared,
-                None if folders::there(folder).await.is_ok() => FolderState::Ready,
-                None => FolderState::Missing,
+                None => folder_at_rest(folder).await,
             };
             infos.push(FolderInfo::of(folder, state));
         }
@@ -1367,7 +1357,7 @@ impl Manager {
 
     async fn inspect_import(&self, path: String) -> fdo::Result<vbox::ImportPlan> {
         let path = PathBuf::from(path);
-        let import = read_import(&path, true, &guard::written(&self.shared.dirs.load_all()))?;
+        let import = read_import(&path, true, &self.shared.dirs.load_all(), &self.shared.dirs)?;
         if let Some(check) = &import.descriptor {
             appliance::verify(&which(check.digest.program())?, check, |_| {}).await.map_err(failed)?;
         }
@@ -1392,8 +1382,7 @@ impl Manager {
     async fn import_machine(&self, path: String, options: ImportOptions) -> fdo::Result<String> {
         let creating = self.shared.creating.lock().await;
         let mut machines = self.shared.dirs.load_all();
-        let written = guard::written(&machines);
-        let mut import = read_import(Path::new(&path), options.bridges != Some(false), &written)?;
+        let mut import = read_import(Path::new(&path), options.bridges != Some(false), &machines, &self.shared.dirs)?;
         if options.folders == Some(false) {
             vbox::leave_folders(&mut import.plan);
         }
@@ -1866,6 +1855,13 @@ impl Manager {
         self.load(uuid)?;
         let dir = self.shared.dirs.machine(uuid);
         Ok(snapshots::Index::load(&dir).map_err(failed)?.info(&dir))
+    }
+
+    async fn snapshot_settings(&self, uuid: String, id: String) -> fdo::Result<SnapshotSettings> {
+        self.load(&uuid)?;
+        let dirs = &self.shared.dirs;
+        let then = snapshots::settings_of(&dirs.machine(&uuid), &uuid, &id).map_err(failed)?;
+        Ok(snapshot_info(dirs, &then).await)
     }
 
     async fn create_snapshot(&self, uuid: String, name: String) -> fdo::Result<String> {
@@ -2984,14 +2980,16 @@ fn board_cards(board: Board, cards: &[Network]) -> fdo::Result<()> {
 /// What importing `path`, an absolute path, makes: the plan of a VirtualBox machine of its
 /// settings file, or of an appliance (`.ova`, `.ovf`) with its manifest's sums. With `bridges`
 /// false its bridged cards come on NAT instead of joining the host's bridges. Neither the file
-/// nor a disk of it may lie in the `written` folders: the file says what else is read.
-fn read_import(path: &Path, bridges: bool, written: &[Written]) -> fdo::Result<appliance::Import> {
+/// nor a disk of it may lie in a folder a guest of `machines` writes in: the file says what else
+/// is read. Its shared folders are what [`guard::import`] lets come beside those machines.
+pub(crate) fn read_import(path: &Path, bridges: bool, machines: &[Machine], dirs: &Dirs) -> fdo::Result<appliance::Import> {
     // Far more than any machine's settings file.
     const MAX_SIZE: u64 = 16 << 20;
     if !path.is_absolute() || !path.is_file() {
         return Err(failed(format!("{} is not a file", path.display())));
     }
-    guard::file(path, written).map_err(failed)?;
+    let written = guard::written(machines);
+    guard::file(path, &written).map_err(failed)?;
     // The files it names are beside it, not beside a link to it.
     let real = path.canonicalize().map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
     let path = if real.extension() == path.extension() { &real } else { path };
@@ -3008,8 +3006,9 @@ fn read_import(path: &Path, bridges: bool, written: &[Written]) -> fdo::Result<a
     };
     let plan = &mut import.plan;
     for disk in &plan.disks {
-        guard::file(&disk.path, written).map_err(failed)?;
+        guard::file(&disk.path, &written).map_err(failed)?;
     }
+    guard::import(plan, machines, dirs);
     if !bridges {
         vbox::drop_bridges(plan);
         return Ok(import);
@@ -3290,6 +3289,33 @@ fn only_media_changes(was: &[Cd], now: &[Cd]) -> Result<(), &'static str> {
     }
 }
 
+/// The machine's network cards, in order.
+fn network_infos(dirs: &Dirs, machine: &Machine) -> Vec<NetworkInfo> {
+    let info = |(index, card)| {
+        let capture_file = dirs.capture(&machine.uuid, index).to_string_lossy().into_owned();
+        NetworkInfo::of(card, &machine.uuid, index, machine.hardware.nic, capture_file)
+    };
+    machine.networks.iter().enumerate().map(info).collect()
+}
+
+/// What `SnapshotSettings` tells of the machine as a snapshot has it. The disks go without their
+/// sizes: qemu-img is not run, and an image in use is no hindrance.
+async fn snapshot_info(dirs: &Dirs, then: &Machine) -> SnapshotSettings {
+    let mut folders = Vec::new();
+    for folder in &then.folders {
+        folders.push(FolderInfo::of(folder, folder_at_rest(folder).await));
+    }
+    let dir = dirs.machine(&then.uuid);
+    let disk = |(index, disk)| DiskInfo::of(disk, index, &then.hardware, &dir, (0, 0));
+    let storage = Storage { disks: then.disks.iter().enumerate().map(disk).collect(), cds: then.cds.iter().map(CdInfo::of).collect() };
+    SnapshotSettings { networks: network_infos(dirs, then), folders, storage }
+}
+
+/// How a folder stands that no QEMU has.
+async fn folder_at_rest(folder: &Folder) -> FolderState {
+    if folders::there(folder).await.is_ok() { FolderState::Ready } else { FolderState::Missing }
+}
+
 /// The disk's size for the guest and what it takes on the host, from `qemu-img info`; zeros
 /// when it cannot be read. `-U`: a running machine holds a lock on its disk. `-f`: a raw disk
 /// is the guest's to write, and a header it wrote must not be read as the image's.
@@ -3554,7 +3580,7 @@ mod tests {
     use qvirt_lib::{MachineChanges, State};
     use serde_json::json;
 
-    use super::{allowed, chord_time, follow_machine_model, icon_of, image_of, key_numbers, only_media_changes, png_size, pointer_axis};
+    use super::{allowed, chord_time, follow_machine_model, icon_of, image_of, key_numbers, only_media_changes, png_size, pointer_axis, snapshot_info};
 
     #[test]
     fn an_icon_off_the_list_gives_way_to_the_template_s() {
@@ -3670,6 +3696,32 @@ mod tests {
         );
         // A directory not made yet is measured on the file system it would be made on.
         assert!(super::free_space(std::path::Path::new("/nonexistent/qvirt/machines")) > 0);
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_tells_what_the_machine_has_again_without_its_images() {
+        use qvirt_lib::folder::Folder;
+        use qvirt_lib::network::Mode;
+        use qvirt_lib::storage::Disk;
+        use crate::machine::{Dirs, Machine};
+        let root = std::path::PathBuf::from("/nowhere");
+        let dirs = Dirs { machines: root.join("machines"), runtime: root.join("run"), drivers: root.join("drivers") };
+        let given = Disk { file: "/data/given.qcow2".into(), read_only: true, ..Disk::first() };
+        let then = Machine {
+            disks: vec![Disk::first(), given],
+            cds: vec![Cd { iso: Some("/data/tools.iso".into()), ..Cd::default() }, Cd { drivers: true, ..Cd::default() }],
+            networks: vec![Network { mode: Mode::Bridge, bridge: "br0".into(), ..Network::default() }],
+            folders: vec![Folder { path: "/data/none".into(), tag: "data".into(), read_only: false }],
+            ..crate::machine::tests::machine(None)
+        };
+        let told = snapshot_info(&dirs, &then).await;
+        let disks: Vec<_> = told.storage.disks.iter().map(|disk| (disk.file.clone(), disk.read_only, disk.own, disk.size, disk.used)).collect();
+        let own = dirs.machine(&then.uuid).join("disk.qcow2").to_string_lossy().into_owned();
+        assert_eq!(disks, [(own, false, true, 0, 0), ("/data/given.qcow2".into(), true, false, 0, 0)]);
+        let cds: Vec<_> = told.storage.cds.iter().map(|cd| (cd.iso.as_str(), cd.drivers)).collect();
+        assert_eq!(cds, [("/data/tools.iso", false), ("", true)]);
+        assert_eq!((told.networks[0].mode.as_str(), told.networks[0].bridge.as_str()), ("bridge", "br0"));
+        assert_eq!((told.folders[0].path.as_str(), told.folders[0].read_only, told.folders[0].state.as_str()), ("/data/none", false, "missing"));
     }
 
     #[tokio::test]
