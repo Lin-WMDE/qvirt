@@ -9,3 +9,5 @@ license.workspace = true
 qvirt-lib.workspace = true
 zbus.workspace = true
 tokio.workspace = true
+# When a snapshot was taken, in the user's time zone.
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }

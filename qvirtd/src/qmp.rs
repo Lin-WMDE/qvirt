@@ -26,7 +26,8 @@ type Answer = Result<Value, String>;
 /// share that does not answer) greets never.
 const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long QEMU gets to answer a command. Every command the daemon sends returns at once,
-/// migrations included (they go on in the background): a QEMU that says nothing for this long
+/// migrations included (they go on in the background), but for those with a patience of their
+/// own ([`Qmp::execute_within`]): a QEMU that says nothing for this long
 /// hangs, and the request waiting for it gives up instead of hanging with it.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -80,12 +81,22 @@ impl Qmp {
     ///
     /// QEMU answered with an error, or the connection is gone.
     pub async fn execute(&self, command: &str, arguments: Option<Value>) -> Answer {
+        self.execute_within(command, arguments, COMMAND_TIMEOUT).await
+    }
+
+    /// Runs a command QEMU answers when it is done rather than at once, `patience` being how
+    /// long it gets.
+    ///
+    /// # Errors
+    ///
+    /// As [`Qmp::execute`].
+    pub async fn execute_within(&self, command: &str, arguments: Option<Value>, patience: Duration) -> Answer {
         let (id, line, answer) = self.prepare(command, arguments);
         let exchanged = async {
             let written = self.writer.lock().await.write_all(line.as_bytes()).await;
             self.finish(id, written, answer).await
         };
-        self.within(id, command, exchanged).await
+        self.within(id, command, patience, exchanged).await
     }
 
     /// Runs a command with a file descriptor passed alongside, as `getfd` wants it.
@@ -107,15 +118,15 @@ impl Qmp {
             drop(writer);
             self.finish(id, written, answer).await
         };
-        self.within(id, command, exchanged).await
+        self.within(id, command, COMMAND_TIMEOUT, exchanged).await
     }
 
-    /// The command's exchange, given up after [`COMMAND_TIMEOUT`]. An answer that comes later
-    /// finds nobody waiting and is dropped.
-    async fn within(&self, id: u64, command: &str, exchanged: impl Future<Output = Answer>) -> Answer {
-        tokio::time::timeout(COMMAND_TIMEOUT, exchanged).await.unwrap_or_else(|_| {
+    /// The command's exchange, given up after `patience`. An answer that comes later finds nobody
+    /// waiting and is dropped.
+    async fn within(&self, id: u64, command: &str, patience: Duration, exchanged: impl Future<Output = Answer>) -> Answer {
+        tokio::time::timeout(patience, exchanged).await.unwrap_or_else(|_| {
             lock(&self.pending).remove(&id);
-            Err(format!("QEMU did not answer {command} in {} s", COMMAND_TIMEOUT.as_secs()))
+            Err(format!("QEMU did not answer {command} in {} s", patience.as_secs()))
         })
     }
 
@@ -225,6 +236,12 @@ pub fn paused(status: &Value) -> bool {
     !status.get("running").and_then(Value::as_bool).unwrap_or(true)
 }
 
+/// The answer to `query-migrate` says a migration is under way; one of a QEMU that never had one
+/// has no status.
+pub fn migrating(answer: &Value) -> bool {
+    answer.get("status").is_some_and(|status| status != "none") && migration(answer) == Migration::Active
+}
+
 /// The descriptor sets given to QEMU for CD drive `drive`, from the answer to `query-fdsets`:
 /// `add-fd` names the drive with each.
 pub fn fdsets(answer: &Value, drive: &str) -> Vec<u64> {
@@ -298,7 +315,7 @@ async fn send_with_fd(stream: &UnixStream, bytes: &[u8], fd: BorrowedFd<'_>) -> 
 mod tests {
     use serde_json::json;
 
-    use super::{Migration, fdsets, migration, paused};
+    use super::{Migration, fdsets, migrating, migration, paused};
 
     #[test]
     fn the_status_says_whether_the_guest_runs() {
@@ -327,6 +344,8 @@ mod tests {
         assert_eq!(migration(&json!({"status": "completed"})), Migration::Completed);
         assert_eq!(migration(&json!({"status": "active"})), Migration::Active);
         assert_eq!(migration(&json!({})), Migration::Active);
+        assert!(migrating(&json!({"status": "active"})));
+        assert!(!migrating(&json!({"status": "completed"})) && !migrating(&json!({"status": "none"})) && !migrating(&json!({})));
         assert_eq!(
             migration(&json!({"status": "failed", "error-desc": "No space left on device"})),
             Migration::Failed("No space left on device".to_owned())

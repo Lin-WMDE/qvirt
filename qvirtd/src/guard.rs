@@ -15,6 +15,7 @@ use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 use crate::machine::{Dirs, Machine};
+use crate::snapshots;
 
 /// The shared folders the guests of `machines` write in.
 pub fn written(machines: &[Machine]) -> Vec<Written> {
@@ -45,8 +46,8 @@ pub fn file(path: &Path, written: &[Written]) -> Result<(), String> {
 }
 
 /// Refuses a shared folder of one of `machines` that a guest can replace, and one for writing
-/// that what a machine has or QVirt's own directories lie in. An image in a CD drive keeps no
-/// folder from being shared: see [`image`].
+/// that what a machine has, now or in a snapshot, or QVirt's own directories lie in. An image in
+/// a CD drive keeps no folder from being shared: see [`image`].
 ///
 /// # Errors
 ///
@@ -65,22 +66,33 @@ pub fn folder(folder: &Folder, machines: &[Machine], dirs: &Dirs) -> Result<(), 
     }
     match used(&folder.path, machines, dirs) {
         None => Ok(()),
-        Some(Used { path: dir, machine: None }) => Err(format!(
+        Some(Used { path: dir, owner: Owner::QVirt }) => Err(format!(
             "{path} cannot be shared for writing: QVirt keeps its machines in {}: share it read-only or choose another directory",
             dir.display()
         )),
-        Some(Used { path: used, machine: Some(machine) }) => Err(format!(
+        Some(Used { path: used, owner: Owner::Machine(machine) }) => Err(format!(
             "{path} cannot be shared for writing: {}, which {machine} uses, lies in it, and the guest could put another file of yours in its place: move it or share the folder read-only",
+            used.display()
+        )),
+        Some(Used { path: used, owner: Owner::Snapshot(machine) }) => Err(format!(
+            "{path} cannot be shared for writing: {}, which a snapshot of {machine} uses, lies in it, and the guest could put another file of yours in its place: delete the snapshot or share the folder read-only",
             used.display()
         )),
     }
 }
 
-/// What a guest that writes in a folder could replace: a disk or a shared folder of a machine, by
-/// its name, or without one a directory of QVirt's own.
+/// What a guest that writes in a folder could replace.
 struct Used {
     path: PathBuf,
-    machine: Option<String>,
+    owner: Owner,
+}
+
+/// Whose it is: a directory of QVirt's own, or a disk or a shared folder a machine of this name
+/// has now or in a snapshot, which going back gives it again.
+enum Owner {
+    QVirt,
+    Machine(String),
+    Snapshot(String),
 }
 
 /// The first of what QVirt and `machines` use that a guest writing in `folder` could replace.
@@ -88,14 +100,21 @@ fn used(folder: &Path, machines: &[Machine], dirs: &Dirs) -> Option<Used> {
     let this = writes(folder);
     let own = dirs.own().into_iter().find(|dir| same(dir, folder) || through(dir, &this).is_some() || through(folder, &writes(dir)).is_some());
     if let Some(dir) = own {
-        return Some(Used { path: dir.to_path_buf(), machine: None });
+        return Some(Used { path: dir.to_path_buf(), owner: Owner::QVirt });
     }
     machines.iter().find_map(|machine| {
         let dir = dirs.machine(&machine.uuid);
-        let disks = machine.disks.iter().map(|disk| disk.path(&dir));
-        let mut uses = disks.chain(machine.folders.iter().map(|folder| folder.path.clone()));
-        let path = uses.find(|used| through(used, &this).is_some())?;
-        Some(Used { path, machine: Some(machine.name.clone()) })
+        let inside = |machine: &Machine| {
+            let disks = machine.disks.iter().map(|disk| disk.path(&dir));
+            let mut uses = disks.chain(machine.folders.iter().map(|folder| folder.path.clone()));
+            uses.find(|used| through(used, &this).is_some())
+        };
+        let now = inside(machine).map(|path| (path, Owner::Machine(machine.name.clone())));
+        let (path, owner) = now.or_else(|| {
+            let then = snapshots::settings(&dir, &machine.uuid).iter().find_map(inside)?;
+            Some((then, Owner::Snapshot(machine.name.clone())))
+        })?;
+        Some(Used { path, owner })
     })
 }
 
@@ -224,6 +243,17 @@ mod tests {
                 folders: folders.to_vec(),
                 ..crate::machine::tests::machine(None)
             }
+        }
+
+        /// A machine with a snapshot in which it had these disks and folders, and none now.
+        fn left(&self, name: &str, disks: &[&str], folders: &[Folder]) -> Machine {
+            let dir = self.dirs().machine(name);
+            let at = dir.join("snapshots/one");
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("machine.toml"), self.machine(name, disks, folders).to_toml().unwrap()).unwrap();
+            let list = "[[snapshot]]\nid = \"one\"\nname = \"one\"\ncreated = \"2026-12-24T12:31:07Z\"\nimages = []\n";
+            std::fs::write(dir.join("snapshots.toml"), list).unwrap();
+            self.machine(name, &[], &[])
         }
     }
 
@@ -364,6 +394,11 @@ mod tests {
         // Another machine's disk or folder in it.
         let other = home.machine("debian", &["share/a.qcow2"], &[]);
         assert_eq!(imported(&home, iso, &[("share", true)], &[other]).1, [ro("share\nshare/a.qcow2")]);
+        // One the other machine has only in a snapshot of its.
+        for (disks, folders, used) in [(&["share/b.qcow2"][..], vec![], "share/b.qcow2"), (&[], vec![home.folder("share/sub", true)], "share/sub")] {
+            let other = home.left("fedora", disks, &folders);
+            assert_eq!(imported(&home, iso, &[("share", true)], &[other]), (vec![folder("share", true)], vec![ro(&format!("share\n{used}"))]));
+        }
         // An image a drive reads through a link in it, which would not open.
         symlink(home.0.join("secret"), home.0.join("share/link.iso")).unwrap();
         assert_eq!(imported(&home, "share/link.iso", &[("share", true)], &[]).1, [ro("share\nshare/link.iso")]);
@@ -380,6 +415,18 @@ mod tests {
         }
         // The one the other guest writes in itself comes, for writing too.
         assert_eq!(imported(&home, "secret", &[("share", true)], &[debian]), (vec![("share".to_owned(), false)], vec![]));
+    }
+
+    #[test]
+    fn what_a_snapshot_has_is_not_opened_for_writing_either() {
+        let home = Home::new("snapshot");
+        let dirs = home.dirs();
+        let machines = [home.left("fedora", &["disks/b.qcow2"], &[home.folder("share/sub", true)])];
+        for (path, used) in [("disks", "b.qcow2"), ("share", "share/sub")] {
+            let error = folder(&home.folder(path, false), &machines, &dirs).unwrap_err();
+            assert!(error.contains(&format!("{used}, which a snapshot of fedora uses")), "{error}");
+            assert_eq!(folder(&home.folder(path, true), &machines, &dirs), Ok(()));
+        }
     }
 
     #[test]

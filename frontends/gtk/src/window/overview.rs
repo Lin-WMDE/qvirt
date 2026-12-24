@@ -33,9 +33,9 @@ const SCREEN_SIZE: (i32, i32) = (480, 270);
 const KEY_WIDTH: i32 = 150;
 /// A line is no lower than a line's button: a 16 px icon and its padding.
 const LINE_HEIGHT: i32 = 24;
-/// The most characters of a shared folder in a line before it breaks: some 340 px, the WMDE
-/// window's width for it.
-const FOLDER_CHARS: i32 = 40;
+/// The most characters of a value with a file's or a directory's name before it breaks: some
+/// 340 px, the WMDE window's width for a shared folder.
+const NAME_CHARS: i32 = 40;
 /// How often the load is read.
 const LOAD_INTERVAL: Duration = Duration::from_secs(1);
 /// How many load ticks pass between two questions to the guest agent: its addresses change
@@ -221,6 +221,7 @@ impl App {
             model.folders = Some(folders);
         }
         self.sync_overview();
+        self.sync_snapshots();
     }
 
     /// The screenshot of the selected machine, when it is saved.
@@ -580,18 +581,24 @@ impl App {
             (fl!("field-cpus"), details.cpus.to_string()),
             (fl!("field-memory-size"), units::size(u64::from(details.memory_mib) * MIB)),
         ]);
+        let texts = |lines: Vec<(String, String)>| -> Vec<(String, gtk::Widget)> {
+            lines.into_iter().map(|(name, value)| (name, words(&value).upcast())).collect()
+        };
+        let mut system = texts(system);
         if board {
             // A board starts the kernel on its card and has no TPM.
-            system.extend([
+            system.extend(texts(vec![
                 (fl!("field-board"), names::board(hardware.board).to_owned()),
                 (fl!("field-firmware"), fl!("boot-from-card")),
-            ]);
+            ]));
         } else {
-            system.extend([
-                (fl!("field-firmware"), format!("{}, {firmware_file}", names::firmware(hardware.firmware))),
+            let firmware = words(&format!("{}, {firmware_file}", names::firmware(hardware.firmware)));
+            break_name(&firmware);
+            system.push((fl!("field-firmware"), firmware.upcast()));
+            system.extend(texts(vec![
                 (fl!("field-machine-type"), format!("{} {}", details.arch, details.machine_type)),
                 ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
-            ]);
+            ]));
         }
 
         // An image changes here at once, as in a real drive, a running machine's too; a saved
@@ -600,7 +607,7 @@ impl App {
         let mut storage: Vec<(String, gtk::Widget)> = Vec::new();
         if let Some(drives) = &model.storage {
             if drives.disks.is_empty() {
-                storage.push((fl!("field-disk-size"), words(&fl!("no-disk"))));
+                storage.push((fl!("field-disk-size"), words(&fl!("no-disk")).upcast()));
             }
             for (index, disk) in drives.disks.iter().enumerate() {
                 let label = if drives.disks.len() > 1 {
@@ -608,7 +615,12 @@ impl App {
                 } else {
                     fl!("field-disk-size")
                 };
-                storage.push((label, words(&text::disk_line(disk))));
+                let value = words(&text::disk_line(disk));
+                // The line of an image the machine was given names its file.
+                if !disk.own {
+                    break_name(&value);
+                }
+                storage.push((label, value.upcast()));
             }
             for (index, cd) in drives.cds.iter().enumerate() {
                 let label = if drives.cds.len() > 1 {
@@ -617,12 +629,14 @@ impl App {
                     fl!("field-iso")
                 };
                 if cd.drivers {
-                    storage.push((label, words(&text::drivers_text(model.drivers.as_ref()))));
+                    storage.push((label, words(&text::drivers_text(model.drivers.as_ref())).upcast()));
                     continue;
                 }
                 let iso = if cd.iso.is_empty() { fl!("no-iso") } else { text::file_name(&cd.iso) };
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XXS);
-                line.append(&gtk::Label::builder().label(iso).xalign(0.0).wrap(true).build());
+                let image = gtk::Label::builder().label(iso).xalign(0.0).wrap(true).build();
+                break_name(&image);
+                line.append(&image);
                 let choose = line_tool("media-optical-symbolic", &fl!("iso-choose"));
                 choose.set_sensitive(iso_free);
                 let weak = Rc::downgrade(self);
@@ -652,16 +666,8 @@ impl App {
         }
 
         for folder in model.folders.as_deref().map(text::folder_lines).unwrap_or_default() {
-            // A path may be of any length, with nowhere to break it: it breaks rather than
-            // squeeze the screen.
-            let value = gtk::Label::builder()
-                .label(folder.value)
-                .xalign(0.0)
-                .wrap(true)
-                .max_width_chars(FOLDER_CHARS)
-                .selectable(true)
-                .build();
-            rows::break_anywhere(&value);
+            let value = words(&folder.value);
+            break_name(&value);
             let line = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
             line.append(&value);
             if let Some(problem) = folder.problem {
@@ -690,9 +696,8 @@ impl App {
                 (fl!("field-usb"), names::usb(hardware.usb).to_owned()),
             ]);
         }
-        let texts = |lines: Vec<(String, String)>| lines.into_iter().map(|(name, value)| (name, words(&value))).collect();
         vec![
-            (fl!("group-system"), texts(system)),
+            (fl!("group-system"), system),
             (fl!("group-storage"), storage),
             (fl!("group-devices"), texts(devices)),
         ]
@@ -753,14 +758,15 @@ fn facts(title: &str, lines: Vec<(String, gtk::Widget)>) -> gtk::Widget {
 }
 
 /// A value of words in a list.
-fn words(value: &str) -> gtk::Widget {
-    gtk::Label::builder()
-        .label(value)
-        .xalign(0.0)
-        .wrap(true)
-        .selectable(true)
-        .build()
-        .upcast()
+fn words(value: &str) -> gtk::Label {
+    gtk::Label::builder().label(value).xalign(0.0).wrap(true).selectable(true).build()
+}
+
+/// Lets a value with a file's or a directory's name break: the name may be of any length, with
+/// nowhere to break it, and would squeeze the screen otherwise.
+fn break_name(value: &gtk::Label) {
+    value.set_max_width_chars(NAME_CHARS);
+    rows::break_anywhere(value);
 }
 
 /// As [`App::choose_file`], over the window `parent`.

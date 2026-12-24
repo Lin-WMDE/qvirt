@@ -21,6 +21,7 @@ mod qemu;
 mod qga;
 mod qmp;
 mod raspi;
+mod snapshots;
 mod unit;
 mod windows;
 mod winfsp;

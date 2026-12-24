@@ -69,8 +69,10 @@ The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check 
 ## Tests
 
 The tests need neither the bus nor QEMU; the switch test binds sockets in a temporary directory,
-`a_new_disk_takes_a_free_name` writes a file into a temporary directory. What the graphical
-frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
+`a_new_disk_takes_a_free_name` writes a file into a temporary directory. The tests of
+`qvirtd/src/snapshots.rs` make their images with `qemu-img` and `qemu-io`, and those of a running
+machine have them held by `qemu-storage-daemon`, the test answering for the guest; on a host
+without these programs they pass with the line `skipped`. What the graphical frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
 lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
 window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `frontends/gtk/src/icons.rs`).
@@ -199,6 +201,9 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_folder_s_name_makes_a_free_tag` | `qvirt-lib/src/folder.rs` | `free_tag`: dashes for what a tag has not, `share` for a name that gives none, a number for a taken one, a long name cut between letters; what it gives passes `valid_tag` |
 | `a_machine_s_folders_are_checked` | `qvirt-lib/src/folder.rs` | `check`: one directory under two tags passes; two equal tags, a relative path, a bad tag, nine folders and a folder of a board are rejected |
 | `a_linux_guest_mounts_it_by_its_tag` | `qvirt-lib/src/folder.rs` | `mount_command` and `fstab_line` |
+| `snapshots_cross_the_bus_as_documented` | `qvirt-lib/src/snapshot.rs` | the signature `(ssa(sssxt))` |
+| `a_snapshot_is_found_by_its_name_and_its_id` | `qvirt-lib/src/snapshot.rs` | `named` and `with_id`, a snapshot called like another one's id among them |
+| `a_disk_the_guest_writes_is_qcow2` | `qvirt-lib/src/snapshot.rs` | `obstacle`: a writable raw disk by its index, a read-only one is none, a board, no disks |
 | `a_guest_s_folders_cross_the_bus_as_documented` | `qvirt-lib/src/windows.rs` | the signature `(sa(ssb))`; `GuestFoldersState::parse` and `as_str` are mutually inverse; `drive` tells `docs` from `Docs`; `is_windows` believes the guest before the template |
 | `a_service_s_name_holds_the_folder_s` | `qvirtd/src/windows.rs` | `service_name` and `tag_of` are mutually inverse in any case and script, ASCII, apart for `Docs` and `docs`; other services are not ours |
 | `the_registry_s_answers_are_read` | `qvirtd/src/windows.rs` | `value`, `keys`, `program_of` (a path in quotes and spaces, one with letters lost), `drive_of` |
@@ -219,22 +224,35 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_disk_comes_from_no_folder_a_guest_writes_in` | `qvirtd/src/guard.rs` | `file` and `machine`: a disk in the folder is refused by the name of the other machine, for a machine that had it before too; with the folder read-only it passes |
 | `a_folder_a_guest_can_replace_is_not_shared` | `qvirtd/src/guard.rs` | `folder`: a folder inside one a guest writes in, read-only or not; the outer one for writing while the inner is shared; one folder for two machines passes |
 | `what_a_machine_uses_and_qvirts_own_are_not_opened_for_writing` | `qvirtd/src/guard.rs` | `folder`: the directory of a machine's disk, the home, `.qvirt` and what is in it, the runtime directory, also with `.qvirt` a link to another place; read-only all of them pass |
-| `a_folder_no_guest_may_write_in_is_imported_read_only` | `qvirtd/src/guard.rs` | `read_import` of a `.vbox`: the home, a folder with the machine's own disk, one with another machine's, one with a CD image behind a link and the outer of two folders come read-only with a note of what is in them; one with nothing in it and the inner of the two come for writing. `machine` passes what comes, the disk copied or linked |
+| `a_folder_no_guest_may_write_in_is_imported_read_only` | `qvirtd/src/guard.rs` | `read_import` of a `.vbox`: the home, a folder with the machine's own disk, one with another machine's, now or only in a snapshot of it, one with a CD image behind a link and the outer of two folders come read-only with a note of what is in them; one with nothing in it and the inner of the two come for writing. `machine` passes what comes, the disk copied or linked |
 | `a_folder_a_guest_can_replace_is_not_imported` | `qvirtd/src/guard.rs` | the same: a folder in one another machine's guest writes in stays behind, noted, for writing or not; that very folder comes |
 | `an_image_of_a_written_folder_is_opened_without_following_the_guest` | `qvirtd/src/guard.rs` | `image`: a file outside is left to QEMU, one in the folder is opened, by the user's link to the folder too; a link to a file, a link to a directory, a `..`, a directory and a FIFO are refused |
+| `what_a_snapshot_has_is_not_opened_for_writing_either` | `qvirtd/src/guard.rs` | `folder`: a disk and a shared folder that only a snapshot has keep their directory from being shared for writing; read-only it passes |
+| `the_list_reads_as_documented` | `qvirtd/src/snapshots.rs` | `snapshots.toml` as the architecture chapter shows it, written and read |
+| `what_goes_on_from_a_deleted_snapshot_goes_on_from_its_parent` | `qvirtd/src/snapshots.rs` | `Index::forget`: two children and `current` move to the parent, to none from the first one |
+| `a_machine_goes_back_and_on_from_there` | `qvirtd/src/snapshots.rs` | images of `qemu-img`: a stopped and a saved machine's snapshots, going back to each, a second line from the first; the disks, the UEFI variables, the TPM, the memory and the settings are what they were, the name and the group are not; a deleted one is in no image; `leave` clears the given image only |
+| `a_guest_that_runs_stands_for_its_snapshot_and_goes_on` | `qvirtd/src/snapshots.rs` | the QMP commands and their order for a running and a paused guest, each left as it was; `delete` through QEMU, also of one left in `postmigrate`; a read-only disk of it is refused; `restore` has the memory and the disks |
+| `a_guest_goes_on_when_its_snapshot_fails_and_nothing_is_left_of_it` | `qvirtd/src/snapshots.rs` | a failure before and after the memory is written: the guest runs or stands as before, no image and no directory has anything of the snapshot; a QEMU with a saved state and one still writing are refused |
+| `a_guest_that_sleeps_is_refused_and_sleeps_on` | `qvirtd/src/snapshots.rs` | a guest in S3, and one paused in it: `create` is refused with neither `transaction` nor `migrate` sent, the status is what it was, no entry and no tag |
+| `a_guest_does_not_go_back_to_folders_that_are_not_there` | `qvirtd/src/snapshots.rs` | `check` with a shared folder gone: refused by its path for a snapshot with memory, passes for one without |
+| `an_image_in_use_is_refused_before_anything_is_done` | `qvirtd/src/snapshots.rs` | with the given image open in `qemu-io`, `create`, `restore`, `delete` and `leave` are refused by its name and change nothing |
+| `what_cannot_be_gone_back_to_is_said_before_anything_is_done` | `qvirtd/src/snapshots.rs` | an unknown id, a disk that is another machine's now, one not there, one without the tag; an image where a guest writes; a snapshot whose image is gone is deleted |
+| `only_a_machine_of_qcow2_disks_has_snapshots` | `qvirtd/src/snapshots.rs` | a writable raw disk is refused by its number and file, a read-only one is left out; a blank name |
+| `the_next_operation_clears_what_one_before_left` | `qvirtd/src/snapshots.rs` | `unfinished` entries, one with a tag in one image of two, are not listed and go with the next `create` |
+| `a_machine_half_way_back_goes_back_first` | `qvirtd/src/snapshots.rs` | with `going` set `create` and deleting that snapshot are refused; going back to another one ends it |
 | `a_drive_whose_image_is_handed_over_starts_empty_and_the_guest_waits` | `qvirtd/src/qemu.rs` | with `Host::handed` the drive's device is the same without `drive=`, its image is not in the command line, `-S` is; none with `-incoming`; the other drive keeps its image |
 | `a_drives_descriptors_are_told_from_another_drives` | `qvirtd/src/qmp.rs` | `fdsets`: the sets by `opaque`, `cdrom` apart from `cdrom1`, one without a name is nobody's |
 | `an_arm_machine_is_virt_with_its_own_devices` | `qvirtd/src/qemu.rs` | an `alpine-arm64` machine with TPM: `-machine virt-11.1` with the firmware, `-accel tcg -cpu max`, and the whole device list: `virtio-blk-pci`, `virtio-scsi-pci`, `scsi-cd` on `scsi-id=0`, `virtio-net-pci`, `virtio-gpu-pci`, `qemu-xhci`, `usb-tablet`, `usb-kbd`, `tpm-tis-device`, the agent's channel; without CD drives no `virtio-scsi-pci` |
-| `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
+| `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, S3 off, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
 | `the_drivers_drive_takes_the_place_after_the_cd_drive` | `qvirtd/src/qemu.rs` | the `drivers` CD drive with an image on `ide.2` on SATA, on `ide.1,unit=1` on IDE, without a place on virtio; without a drivers drive there is no image on the command line, even when the file exists |
 | `more_disks_and_cd_drives_come_after_the_first` | `qvirtd/src/qemu.rs` | a second CD drive (`cdrom1`, nodes `cd1-file` and `cd1`), a second qcow2 disk (`disk1`) and a given read-only VDI image (`disk2`, driver `vdi`, `read-only=on` on both nodes) come after the first disk and the first CD drive; a machine on virtio writes no places, a machine on SATA writes `ide.0`...`ide.3`, a disk on virtio takes no place; without disks and CD drives there is neither `drive=` nor `ide-cd` |
 | `a_machine_boots_in_its_own_order` | `qvirtd/src/qemu.rs` | its own order (card, second disk): `-boot strict=on`, `bootindex=1` on the card without `romfile=`, `bootindex=2` on the second disk, the first disk and the CD drive have no `bootindex`; the default order has no `-boot` |
 | `windows_7_boots_bios_with_usb_1` | `qvirtd/src/qemu.rs` | without `pflash` and `fw-*`, `e1000`, `piix3-usb-uhci`, without `-tpmdev` |
-| `windows_xp_gets_an_i440fx_machine_with_ide` | `qvirtd/src/qemu.rs` | `pc-i440fx-*`, `-cpu host` without Hyper-V, disk and ISO with `unit=0`, `rtl8139`, `cirrus-vga`, `piix3-usb-uhci` |
+| `windows_xp_gets_an_i440fx_machine_with_ide` | `qvirtd/src/qemu.rs` | `pc-i440fx-*`, `-cpu host` without Hyper-V, S3 off, disk and ISO with `unit=0`, `rtl8139`, `cirrus-vga`, `piix3-usb-uhci` |
 | `hyper_v_needs_kvm` | `qvirtd/src/qemu.rs` | without KVM a Windows machine gets the `max` processor |
 | `a_saved_machine_waits_for_its_state` | `qvirtd/src/qemu.rs` | `Host::incoming` gives `-incoming defer` |
 | `the_status_says_whether_the_guest_runs` | `qvirtd/src/qmp.rs` | `paused`: the `running` flag from `query-status`; without the flag - not paused |
-| `a_migration_is_over_when_completed_or_failed` | `qvirtd/src/qmp.rs` | `migration`: `completed`, `failed` and `cancelled` with text, anything else and an empty reply give `Active` |
+| `a_migration_is_over_when_completed_or_failed` | `qvirtd/src/qmp.rs` | `migration`: `completed`, `failed` and `cancelled` with text, anything else and an empty reply give `Active`; `migrating`: not after the end, and not for a QEMU that never had one |
 | `processor_time_is_counted_after_the_name` | `qvirtd/src/proc.rs` | `cpu_ticks` takes `utime + stime` after the last `)`, a short line gives `None` |
 | `resident_memory_is_read_in_kib` | `qvirtd/src/proc.rs` | `resident_bytes` converts `VmRSS` from KiB to bytes, without the line - `None` |
 | `disk_totals_sum_every_drive` | `qvirtd/src/proc.rs` | `disk_totals` sums all devices, without `stats` - skipped, not an array - zeros |
@@ -245,6 +263,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_journal_s_stream_is_told_by_device_and_inode` | `qvirt-ui/src/log.rs` | `JOURNAL_STREAM` names the standard error only when both its numbers do; anything but `device:inode` names nothing |
 | `sizes_scale_as_the_stack_prints_them` | `qvirt-ui/src/units.rs` | bytes below 1000 whole, then KB in tenths; 999.5 KB is 1.0 MB, no "1000 KB"; 100 KB whole; the last unit is TB; a comma when the locale says so |
 | `the_numeric_locale_names_the_decimal_sign` | `qvirt-ui/src/units.rs` | `uk_UA.UTF-8` and `de_DE@euro` write a comma, `en_US.UTF-8`, `C` and `POSIX` a point |
+| `a_chosen_language_adds_no_invisible_letters` | `qvirt-ui/src/localize.rs` | no isolation marks around a placeable after a language is chosen, in both languages |
 | `a_number_stays_with_its_unit` | `qvirt-ui/src/localize.rs` | in both languages a size keeps its unit and "read" and "write" their rates by no-break spaces; the only plain space of `disk-rates` is the one after the comma |
 | `a_drive_is_busy_when_its_counts_moved` | `qvirt-ui/src/drives.rs` | `drives_after`: the first reading lights nothing, a shift in `writes` lights the drive, a drive without a previous reading does not light |
 | `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
@@ -266,6 +285,10 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_page_asks_until_the_folders_are_drives` | `qvirt-ui/src/guest_folders.rs` | `Watch`: a machine that does not run is not asked; one question at a time, the next after a wait; a connected guest is asked again only on a signal |
 | `a_change_under_a_question_asks_again` | `qvirt-ui/src/guest_folders.rs` | a signal under a question is kept for its answer; `connecting` is asked about again after a wait; an answer about another machine is dropped |
 | `the_guest_is_believed_before_the_template` | `qvirt-ui/src/guest_folders.rs` | `is_windows` by the answer; the button is off while the folders are being connected |
+| `the_newest_snapshot_is_first_and_its_time_the_users` | `qvirt-ui/src/snapshots.rs` | `Page`: the order, the time in the zone given, the memory, the mark of the one the machine goes on from |
+| `what_stands_in_the_way_is_named` | `qvirt-ui/src/snapshots.rs` | a board, and a disk of another format by its number and file, an unknown format too: no new snapshot, the old ones are listed; half-way back to one it cannot be deleted |
+| `a_new_snapshot_has_a_name_no_other_has` | `qvirt-ui/src/snapshots.rs` | the name offered steps over one taken; a blank, a taken and a long name give no `Request`, the last two a problem in words |
+| `going_back_takes_the_present_state_first_unless_told_not_to` | `qvirt-ui/src/snapshots.rs` | `Question::restore`: the switch is on, absent for a machine that cannot have a snapshot taken; the words say that the present state will be lost unless the switch is on, and add what becomes of a machine that runs |
 | `the_network_sends_what_differs_and_checks_it` | `qvirt-ui/src/settings.rs` | the card form: a new rule without ports gives `Invalid::Network`; a rule and the cable go into `networks` as a whole list; a second rule on a port is rejected; an internal network without a name is rejected, with a name the mode, name, model and MAC address go as typed |
 | `without_kvm_and_without_an_iso` | `qvirtd/src/qemu.rs` | without KVM - `tcg` and `-cpu max`; without an ISO the CD drive `ide-cd,id=cdrom,bootindex=2` exists and is empty, the nodes `cd-file` and `drive=cd` are absent |
 | `commas_in_values_are_doubled` | `qvirtd/src/qemu.rs` | `escape` doubles a comma |
@@ -295,6 +318,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `screen_keys_clicks_and_the_guest_s_programs_and_files` | `qvirt-cli/src/main.rs` | `screenshot`, `keys` (chords parsed, an unknown key and no chord are errors), `type` (the text as chords, a character with no key is an error), `click` with `--double` and `--button`, `exec` with `--timeout` and the program's own `--help`, `exec --help` is help, `cat` and `put`, an extra argument is an error |
 | `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
 | `move_takes_a_name_and_a_group` | `qvirt-cli/src/main.rs` | `move` takes a name and a group; without a group it is a parse error |
+| `snapshots_are_listed_taken_gone_back_to_and_deleted` | `qvirt-cli/src/main.rs` | `snapshots NAME` with no option and with each of the three; an option without a name, a foreign one and two names are errors |
+| `the_snapshots_print_in_the_zone_of_the_user` | `qvirt-cli/src/main.rs` | `snapshot_list`: the blocks, the time in a given zone, the parent, the one the machine goes on from, the line of a going back that did not finish |
 | `bad_input_is_a_usage_error` | `qvirt-cli/src/main.rs` | an empty call, a non-numeric value, a foreign option and command are a parse error; `--help` and `-h` after a command give help; `create` with an option in place of the name is an error |
 | `the_guest_agent_and_the_drivers_image` | `qvirt-cli/src/main.rs` | `guest NAME`, `drivers` and `drivers --download`, a foreign option of `drivers` is an error; `--drivers` of `set`, `--no-drivers` of `create` |
 
@@ -758,14 +783,40 @@ needed; the path to it below is `$ISO`.
     `systemctl --user kill -s KILL qvirtd` in the middle of the first press: the next one ends it.
     The same under `qvirt folders NAME --connect` with the page open: it leaves "Папки
     підключаються" by itself.
-40. Window and daemon of different builds. Install the new packages without restarting the daemon
+40. Snapshots of a UEFI machine with a TPM and a second disk given from outside its directory.
+    `qvirt snapshots NAME --create one`, start, a file written in the guest on both disks, `save`,
+    `--create two`: `qemu-img snapshot -l` of every image shows two tags that are the ids,
+    `snapshots NAME` one after the other. `--restore one`: `stopped`, the guest has no file;
+    `--restore two`: `saved`, `start` goes on with the program that ran and the file is there.
+    A processor and a new disk added after `one` are gone after going back to it, the new disk's
+    file is not.
+    The machine running, with a shared folder mounted and a program that counts in memory:
+    `--create three` - the window says it is paused, then running, the program goes on, the folder
+    and `/sys/class/tpm/tpm0/pcr-sha256/0` read. `--restore three` a minute later: it runs, the
+    count is what it was then. `--delete three`: it runs on, `du` of the images is smaller.
+    Paused, `--create` leaves it paused, and `save` of it works. `--restore one` turns it off.
+    `systemctl --user kill -s KILL qvirtd` while `--create` writes the memory of a guest with a lot
+    of it: the machine is paused, `resume` goes on once QEMU is done, and after the next `--create`
+    `snapshots/` has no directory that is not listed.
+    `cat /sys/power/mem_sleep` in a Linux guest has no `deep`, `powercfg /a` in Windows no S3.
+    A guest put to sleep all the same (a write of `0x2400` to the port `0x604`): `--create` is refused,
+    also when it was paused in its sleep, and its QEMU runs on.
+    With BIOS on, `efivars.qcow2` stays, and UEFI on again boots with the same variables.
+    A board, and a machine with a VDI disk: refused, the disk by its number and file.
+    `qvirt delete NAME`: the given image has no snapshot left.
+    The page "Знімки": six tabs fit the window at 900x480, at a zoom of 200 % too. "Створити знімок"
+    opens the question with "Знімок N" selected, Enter takes it, a taken name says so. "Повернутися"
+    with the checkbox on leaves one more snapshot; Escape and "Скасувати" change nothing. What
+    `qvirt snapshots` does shows up by itself. A machine with a VDI disk: the button is gray, the
+    reason beside it.
+41. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-41. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+42. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

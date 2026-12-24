@@ -3983,6 +3983,7 @@ version = "1.12.1"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
+ "jiff 1.0.3",
  "qvirt-lib",
  "rust-embed",
  "tracing",

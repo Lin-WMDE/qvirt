@@ -67,13 +67,15 @@ pub enum Change {
     Folders(String),
     /// `GuestFoldersChanged`: this machine's folders began or ended to be connected in its guest.
     GuestFolders(String),
+    /// `SnapshotsChanged`: a snapshot of this machine came or went.
+    Snapshots(String),
     /// `ImportProgress`: the bytes an import of the settings file `path` has copied of `total`.
     Import { path: String, done: u64, total: u64 },
 }
 
 /// One message per `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged`,
-/// `GuestFoldersChanged` and `ImportProgress` of the daemon, on a connection of its own. Nothing
-/// comes when the subscription failed; the failure goes to the log.
+/// `GuestFoldersChanged`, `SnapshotsChanged` and `ImportProgress` of the daemon, on a connection
+/// of its own. Nothing comes when the subscription failed; the failure goes to the log.
 pub fn changes() -> mpsc::UnboundedReceiver<Change> {
     let (sender, receiver) = mpsc::unbounded_channel();
     RUNTIME.spawn(async move {
@@ -91,12 +93,17 @@ pub fn changes() -> mpsc::UnboundedReceiver<Change> {
                 let change = signal.args().ok().map(|args| Change::GuestFolders((*args.uuid()).to_owned()));
                 future::ready(change)
             });
+            let snapshots = manager.receive_snapshots_changed().await?.filter_map(|signal| {
+                let change = signal.args().ok().map(|args| Change::Snapshots((*args.uuid()).to_owned()));
+                future::ready(change)
+            });
             let imports = manager.receive_import_progress().await?.filter_map(|signal| {
                 let change = signal.args().ok().map(|args| Change::Import { path: (*args.path()).to_owned(), done: *args.done(), total: *args.total() });
                 future::ready(change)
             });
             let machines = stream::select(states.map(|_| Change::Machines), sets.map(|_| Change::Machines));
-            let others = stream::select(drivers.map(|_| Change::Drivers), stream::select(stream::select(folders, guest_folders), imports));
+            let folders = stream::select(folders, guest_folders);
+            let others = stream::select(drivers.map(|_| Change::Drivers), stream::select(folders, stream::select(snapshots, imports)));
             Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };
         let (_connection, mut changes) = match subscribed.await {
