@@ -912,7 +912,9 @@ done and have `snapshots::PATIENCE` (300 s, `execute_within`). Longer silence is
 until it is taken. `execute_with_fd` sends a descriptor as `SCM_RIGHTS` together with the first
 chunk of the command line.
 
-QMP accepts one client, and this client is the daemon. A machine has a QEMU while the daemon holds
+QMP accepts one client, and this client is the daemon. A second daemon would see running machines as
+stopped, so the name on the bus is not to be taken from the first (`RequestNameFlags::DO_NOT_QUEUE`
+alone): the second one ends with an error. A machine has a QEMU while the daemon holds
 its QMP (`Shared::running`, a `Live` record with the connection and the pause flag). `attach` asks
 `query-status` (`qmp::paused`: the `running` flag is false), puts the record into the table, takes
 the event channel and sends `StateChanged` with `running` or `paused`. For a running guest `attach`

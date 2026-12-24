@@ -627,7 +627,8 @@ them anew.
 The bus starts the daemon on the first call to `fun.wmde.QVirtd` through the activation file and
 the unit. `serve` in `qvirtd/src/main.rs` connects to the session bus, takes over the machines
 that already run (`Manager::reattach`), exposes the object and only after it claims the name: the
-caller for whom the bus started the daemon finds the object at once. After that the daemon works
+caller for whom the bus started the daemon finds the object at once. A name another daemon has is an
+error ([02-architecture.md](02-architecture.md), "QMP and state"). After that the daemon works
 until the end of the session, systemd stops it with SIGTERM. An error before this is a line in
 the log and exit code 1.
 
