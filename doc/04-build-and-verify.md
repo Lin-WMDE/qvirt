@@ -293,6 +293,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `answers_and_errors` | `qvirtd/src/qga.rs` | the `return` of an agent reply and the `desc` of its error |
 | `addresses_skip_loopback_and_link_local_and_put_ipv4_first` | `qvirtd/src/qga.rs` | `addresses` without `lo`, `127.0.0.1`, `::1`, `fe80::`, `169.254.`; IPv4 before IPv6 |
 | `a_program_s_status_comes_out_of_base64` | `qvirtd/src/qga.rs` | `exec_status`: a running program has only `exited` false; an exited one has its code, decoded output and truncation flags; a killed one its signal and code 0; no `exited` and output that is not base64 are errors |
+| `a_program_is_not_taken_for_a_forgotten_one_of_its_process_id` | `qvirtd/src/qga.rs` | `Agent::program` with an agent of the test: ended programs of the same `pid` are passed over, the wanted one still running or ended; an unknown `pid` is an error; an agent gone after the answer leaves the answer; one with an answer for every question does not hold the call |
 | `what_the_guest_wrote_loses_its_control_characters` | `qvirtd/src/qga.rs` | `printable` removes control characters and cuts by length |
 | `the_last_content_length_is_the_file_s` | `qvirtd/src/drivers.rs` | the image size is the last `Content-Length` after redirects; without the header - `None` |
 | `the_address_is_where_the_redirects_ended` | `qvirtd/src/drivers.rs` | `effective_url` is the line `qvirt-url: ` after the headers; an address that is not `https://` and output without the line give `None` |

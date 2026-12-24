@@ -749,13 +749,21 @@ absent altogether, therefore:
 Both switches are read from `machine.toml` at the moment of the call; a file that does not read
 counts as both on.
 | `GuestExec` | `guest-exec` with `path`, `arg`, `capture-output: true` and, for input that is not empty, `input-data` in base64 | on request; an agent that does not answer is a refusal, not an empty answer |
-| `GuestExecStatus` | `guest-exec-status` with `pid`; `qga::exec_status` decodes `out-data` and `err-data` from base64 | on request |
+| `GuestExecStatus` | `guest-exec-status` with `pid` (`Agent::program`), again after each program that exited, until the agent knows none of this `pid`; `qga::exec_status` decodes `out-data` and `err-data` from base64 | on request |
 | `GuestReadFile` | `guest-file-open` with mode `r`, `guest-file-seek` (`whence: set`) for an offset over 0, `guest-file-read` in pieces of `GUEST_FILE_PIECE` (512 KiB) up to the length or the end of the file, `guest-file-close` | on request; a read that brings neither data nor the end stops |
 | `GuestWriteFile` | `guest-file-open` with mode `w` or, with `append`, `a`; `guest-file-write` in pieces of 512 KiB, each one checked by its `count`; `guest-file-close` | on request |
 
 A file the agent opened is closed whatever the read or write did; a close that fails is a `warn`
 line, as the data went or came already. Each of these requests holds `Live::agent` for itself
 only: a long program is started by one call and followed by others.
+
+The agent keeps a program that exited until `guest-exec-status` is asked about it. One nobody asks
+about any more - the time given for it is over, the daemon died - stays in its list, while the guest
+gives the process id to another program, Windows within seconds. The agent answers with the oldest
+of that id and forgets it, so an answer that a program exited is the wanted one only when it is the
+last: `Agent::program` asks again until the agent knows no such `pid`, `MAX_FORGOTTEN` (100) times at
+most. When the agent falls silent in between, the answer there is stands: the program may have
+turned the guest off.
 
 ## Screen, keys and clicks
 
