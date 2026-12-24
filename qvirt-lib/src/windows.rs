@@ -37,13 +37,11 @@ pub enum GuestFoldersState {
     Unconnected,
     /// Every folder is a drive.
     Connected,
-    /// `WinFsp` asked for a restart of Windows; only `ConnectFolders` returns it.
-    Restart,
 }
 
 impl GuestFoldersState {
     pub const ALL: &[Self] =
-        &[Self::Off, Self::Silent, Self::Other, Self::NoTools, Self::Connecting, Self::Unconnected, Self::Connected, Self::Restart];
+        &[Self::Off, Self::Silent, Self::Other, Self::NoTools, Self::Connecting, Self::Unconnected, Self::Connected];
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -55,7 +53,6 @@ impl GuestFoldersState {
             Self::Connecting => "connecting",
             Self::Unconnected => "unconnected",
             Self::Connected => "connected",
-            Self::Restart => "restart",
         }
     }
 
@@ -67,7 +64,7 @@ impl GuestFoldersState {
     /// `ConnectFolders` would do its work now.
     #[must_use]
     pub fn takes_connect(self) -> bool {
-        matches!(self, Self::Unconnected | Self::Connected | Self::Restart)
+        matches!(self, Self::Unconnected | Self::Connected)
     }
 }
 
@@ -87,8 +84,8 @@ pub struct FolderDrive {
 pub struct GuestFolders {
     /// [`GuestFoldersState::as_str`]
     pub state: String,
-    /// The machine's folders in their order; none unless the state is `unconnected`, `connected`
-    /// or `restart`.
+    /// The machine's folders in their order; none unless the state is `unconnected` or
+    /// `connected`.
     pub drives: Vec<FolderDrive>,
 }
 

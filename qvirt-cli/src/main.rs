@@ -1037,7 +1037,7 @@ fn guest_drive(machine: &str, guest: Option<&GuestFolders>, tag: &str) -> String
         Some(GuestFoldersState::Silent) => "not known: the guest agent does not answer; Windows is starting or has no guest tools".into(),
         Some(GuestFoldersState::NoTools) => "none: Windows has no guest tools with virtiofs; install them from the drivers drive".into(),
         Some(GuestFoldersState::Connecting) => "the folders are being connected".into(),
-        Some(GuestFoldersState::Unconnected | GuestFoldersState::Connected | GuestFoldersState::Restart) => match guest.and_then(|guest| guest.drive(tag)) {
+        Some(GuestFoldersState::Unconnected | GuestFoldersState::Connected) => match guest.and_then(|guest| guest.drive(tag)) {
             Some(drive) if drive.connected => drive.drive.clone(),
             Some(drive) if !drive.drive.is_empty() => format!("{} when it is connected, now it is not; {connect}", drive.drive),
             _ => format!("none; {connect}"),
@@ -1313,9 +1313,6 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             };
             let os = manager.machine_details(&machine.uuid).await.map_err(call)?.os;
             let windows = windows::is_windows(&os, guest.as_ref());
-            if guest.as_ref().and_then(GuestFolders::state) == Some(GuestFoldersState::Restart) {
-                println!("WinFsp is installed: restart Windows for the folders to appear");
-            }
             if folders.is_empty() {
                 println!("no shared folder");
             }

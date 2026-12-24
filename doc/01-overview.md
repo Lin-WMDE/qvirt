@@ -101,6 +101,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/create.rs` | new machine form `Form` without a toolkit, its request `Request` |
 | `qvirt-ui/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`, `add_folder`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit`; shared folder fields `FolderFields`, their edit `FolderEdit` (`edit_folder`), how a folder stands `folder_state` and `follow_folders` |
 | `qvirt-ui/src/fields.rs` | hardware rows shared by the expert form and "Налаштування": `HardwareField` and its `apply`, `Part`, `MACHINE_BUSES` |
+| `qvirt-ui/src/guest_folders.rs` | when a window asks the guest about its folders: `Watch` - the page on the screen (`show`), a signal (`changed`), an answer (`answered`, which says `Next`: ask now, wait `INTERVAL`, nothing) and the end of a wait (`again`); one question at a time |
 | `qvirt-ui/src/sections.rs` | the sections of a machine `Section` and their names, `Outdated` |
 | `qvirt-ui/src/drives.rs` | the drive lights: `Drive`, `drives_after` |
 | `frontends/wmde/src/monitor.rs` | load of the selected machine `Monitor`: last reading, last load, rings and graph caches |
@@ -227,7 +228,7 @@ for a person.
 | `MachineStorage` | `uuid s` | `(a(sssbttby)a(sby))` | machine disks and CD drives in any state in order, the `storage::Storage` structure: one `DiskInfo` per disk (`DiskInfo::of`) and one `CdInfo` per drive, see below; sizes - `disk_sizes` of each image |
 | `MachineFolders` | `uuid s` | `a(ssbs)` | machine shared folders in any state in order, one `folder::FolderInfo` per folder, see below |
 | `GuestFolders` | `uuid s` | `(sa(ssb))` | how the machine's shared folders stand in its guest if that is Windows, the `windows::GuestFolders` structure, see below. It runs a few programs in the guest: a second, or several in a slow one |
-| `ConnectFolders` | `uuid s` | `(sa(ssb))` | makes the shared folders of a running machine drives of its Windows guest ([02-architecture.md](02-architecture.md), "Shared folders in Windows"), returns what `GuestFolders` says then: `connected`, or `restart`. It answers when it is done, in a minute or a few when WinFsp is to be installed. Called again it goes on after a break and follows a change of the folders |
+| `ConnectFolders` | `uuid s` | `(sa(ssb))` | makes the shared folders of a running machine drives of its Windows guest ([02-architecture.md](02-architecture.md), "Shared folders in Windows"), returns what `GuestFolders` says then, `connected`. It answers when it is done, in a minute or a few when WinFsp is to be installed. Called again it goes on after a break and follows a change of the folders |
 | `CreateMachine` | `name s`, `os s`, `options a{sv}` | `s` | creates a machine from the template `os`, returns its uuid; `options` is the `CreateOptions` structure, see below |
 | `InspectImport` | `path s` | `ImportPlan` | what importing the VirtualBox machine of the settings file `path` (`.vbox`, absolute), or the appliance `path` (`.ova`, `.ovf`; its descriptor's sum checked when its manifest has one), makes: name, group, template, numbers, hardware, disks with their sizes, CD drives, cards, shared folders, `sources` (every file of the host the import reads and every directory it shares) and `notes` (`code`, `detail`) on what does not come along ([02-architecture.md](02-architecture.md)) |
 | `ImportMachine` | `path s`, `options a{sv}` | `s` | imports that machine and returns the new uuid; `options` is `ImportOptions`: `name s`, `group s`, `link b` (VirtualBox's disks used where they are, no copy; refused for an appliance), `sources as` (the files and the shared directories the caller allows), `forward_addr s` (the address every forward listens on), `bridges b` (false: VirtualBox's bridged cards come on NAT, noted `bridge-off`), `folders b` (false: its shared folders stay behind, noted `shared-folders`) |
@@ -407,7 +408,7 @@ Fields of `GuestFolders` (`windows::GuestFolders`), in order.
 | Field | Type | What |
 |---|---|---|
 | `state` | `s` | `GuestFoldersState::as_str`, below |
-| `drives` | `a(ssb)` | the machine's folders in their order, `FolderDrive`: `tag s`, `drive s` - `Z:`, empty for a folder that has no service - and `connected b` - the drive is there. Empty unless the state is `unconnected`, `connected` or `restart` |
+| `drives` | `a(ssb)` | the machine's folders in their order, `FolderDrive`: `tag s`, `drive s` - `Z:`, empty for a folder that has no service - and `connected b` - the drive is there. Empty unless the state is `unconnected` or `connected` |
 
 | State in the guest | What | `ConnectFolders` |
 |---|---|---|
@@ -418,7 +419,6 @@ Fields of `GuestFolders` (`windows::GuestFolders`), in order.
 | `connecting` | `ConnectFolders` of the machine is at work, whoever called it | refuses |
 | `unconnected` | a folder is no drive, or a service is there of a folder the machine no longer has | works |
 | `connected` | every folder is a drive | works, changes nothing |
-| `restart` | WinFsp asked for a restart of Windows; only `ConnectFolders` returns it | works |
 
 Fields of `GuestInfo`, in order. For a machine without an agent or with an agent that did not
 answer within `qga::SYNC_TIMEOUT` (1 s), `agent` is false and the rest is empty; the agent of a
@@ -519,7 +519,7 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `Start` of `saved` | the state did not load: the unit is stopped, `state.sav` stays, the refusal text carries the QEMU reason, the unit whose journal has more and the advice to discard the state, and for a machine with shared folders that another version of virtiofsd may not take the state; `state.sav` was not removed after loading: the units are stopped before the guest ran, the state stays |
 | `Pause`, `Resume`, `Reset`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DriveActivity`, `GuestInfo`, `ConnectFolders`, `CaptureScreen`, `SendKeys`, `Click`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
 | `Pause`, `Shutdown`, `SendKeys`, `Click`, `ConnectFolders` | the machine is paused |
-| `ConnectFolders` | another one of the machine is at work; the agent does not answer; the guest is not Windows; it has no guest tools with virtiofs; WinFsp did not download, is not the release the daemon knows or did not install (with `msiexec`'s code; another installation under way is told apart); Windows did not make or start a service; no letter is free; a drive did not appear in 40 s |
+| `ConnectFolders` | another one of the machine is at work; the agent does not answer; the guest is not Windows; it has no guest tools with virtiofs; WinFsp did not download, is not the release the daemon knows or did not install (with `msiexec`'s code; another installation under way is told apart); Windows did not make or start a service; no letter is free; a drive did not appear in 40 s, or not before the restart of Windows that WinFsp's installer asked for |
 | `SendKeys` | more than 4096 chords; a chord of no key or of more than 16; a key `keymap::key` does not know (`no key named '<name>'`) - checked before any key goes to the guest |
 | `Click` | a button other than `left`, `middle`, `right`; a count outside 1-3; the point is off the screen (`(<x>, <y>) is off the screen of <width>x<height>`); the screen dump is no PNG |
 | `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the agent does not answer (`the guest agent does not answer`); the agent refused the command, with its reason (an unknown `pid` among them); `GuestExec` with input over 1 MiB; `GuestReadFile` with `length` over 16 MiB, `GuestWriteFile` with data over 16 MiB; the guest took fewer bytes than were written |
