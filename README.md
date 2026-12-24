@@ -38,10 +38,14 @@ Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.s
     qvirt start NAME | stop NAME | kill NAME | delete NAME
     qvirt set NAME --add-folder PATH | folders NAME [--connect]
     qvirt snapshots NAME [--create SNAPSHOT | --restore SNAPSHOT | --delete SNAPSHOT]
+    qvirt usb | usb NAME [--attach PORT | --detach PORT]
 
 In a Windows guest `folders --connect` makes the shared folders drives. For that it installs WinFsp
 there: WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 https://github.com/winfsp/winfsp, licensed under the GPLv3.
+
+A USB device of the host given to a machine is remembered and connected whenever it is plugged in.
+The system asks for an administrator's password, once per device and session.
 
 MCP server: `qvirt-mcp`, for an AI assistant's MCP client to start. It speaks MCP on stdin and
 stdout and is one more client of the daemon. Without options the assistant sees the machines,

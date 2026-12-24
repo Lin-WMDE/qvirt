@@ -173,7 +173,12 @@
   A check that is made only before the question does not count.
 - **A disk is given only under a claim** (`O_EXCL` on the whole disk, held until the host's driver is
   off). A list of mounts is no answer: it misses swap, LUKS, LVM, md and other namespaces.
-- **All unsafe code of the core is in `qvirt-usb/src/usbfs.rs`.**
+- **All unsafe code of the core is in `qvirt-usb/src/usbfs.rs`,** but for the one call in
+  `usb::Watch::new` of the daemon, which tokio wants for any descriptor.
+- **No device goes to a machine past `Shared::connect_usb`.** QEMU and the kernel take the same device
+  for two machines without an error; that lock is what keeps them apart.
+- **The guest's port is always named,** by `guest_ports`, and the number of ports of a controller does
+  not change: states saved before would not load.
 
 ## Screen and input
 
