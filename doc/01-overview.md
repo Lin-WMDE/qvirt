@@ -1038,8 +1038,9 @@ folders and is to be pressed again after they change; then what the first press 
 `WINFSP_LINK`), which its licence asks for wherever a program that uses it is shown.
 The window asks `GuestFolders` while a folder's page of a running machine is open
 (`sync_guest_folders` after every message, `App.guest_folders`): at once, on `GuestFoldersChanged`,
-and five seconds after an answer that may change by itself. Closing the page or the window leaves
-the daemon connecting.
+and five seconds after any answer but `connected` and `other`; after `connecting` too, whose signal
+does not come when the daemon dies at it. Closing the page or the window leaves the daemon
+connecting.
 The fields are `FolderFields`, one set per folder in `SettingsForm::folders`, an edit is a
 `FolderEdit` with the folder number (`Message::SettingsFolder`, `SettingsForm::edit_folder`):
 another directory renames a folder that is not the machine's yet and still has the name of its

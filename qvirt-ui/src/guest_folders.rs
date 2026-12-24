@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use qvirt_lib::windows::{GuestFolders, GuestFoldersState};
 
-/// How long after an answer the guest is asked again: no signal says that Windows has started, or
-/// that a drive came by itself. A slow guest answers for seconds, so the time runs from the answer.
+/// How long after an answer the guest is asked again: no signal says that Windows has started, that
+/// a drive came by itself, or that the daemon died while it connected the folders. A slow guest
+/// answers for seconds, so the time runs from the answer.
 pub const INTERVAL: Duration = Duration::from_secs(5);
 
 /// What to do after an answer.
@@ -71,10 +72,11 @@ impl Watch {
         if self.machine.as_deref() != Some(uuid) {
             return Next::Nothing;
         }
-        // The end of connecting has its signal; a connected guest and one that is not Windows stay so.
-        let holds = answer.as_ref().is_ok_and(|guest| {
-            matches!(guest.state(), Some(GuestFoldersState::Connecting | GuestFoldersState::Connected | GuestFoldersState::Other))
-        });
+        // A connected guest and one that is not Windows stay so. Connecting ends with a signal, but not
+        // when the daemon dies at it; it answers that without the guest.
+        let holds = answer
+            .as_ref()
+            .is_ok_and(|guest| matches!(guest.state(), Some(GuestFoldersState::Connected | GuestFoldersState::Other)));
         self.answer = Some(answer);
         self.pending = false;
         if self.stale && self.ask() {
@@ -158,7 +160,8 @@ mod tests {
         let mut watch = Watch::default();
         assert!(watch.show(Some(("a", true))) && !watch.changed("a"));
         assert_eq!(watch.answered("a", Ok(says(GuestFoldersState::Unconnected))), Next::Ask);
-        assert_eq!(watch.answered("a", Ok(says(GuestFoldersState::Connecting))), Next::Nothing);
+        // The signal of the end may never come: the daemon may die.
+        assert_eq!(watch.answered("a", Ok(says(GuestFoldersState::Connecting))), Next::Wait(2));
         // The answer about a machine whose page has gone is nobody's.
         assert!(watch.changed("a") && watch.show(Some(("b", true))));
         assert_eq!(watch.answered("a", Ok(says(GuestFoldersState::Connected))), Next::Nothing);
