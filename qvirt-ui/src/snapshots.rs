@@ -163,13 +163,15 @@ impl Question {
         let alive = state.is_some_and(State::alive);
         match self {
             Self::Take { .. } => (state == Some(State::Running)).then(|| fl!("snapshot-take-body")),
-            Self::Restore { memory, .. } => {
-                let body = fl!("snapshot-restore-body");
-                Some(match (alive, memory) {
-                    (false, _) => body,
-                    (true, true) => format!("{body} {}", fl!("snapshot-restore-starts")),
-                    (true, false) => format!("{body} {}", fl!("snapshot-restore-off")),
-                })
+            Self::Restore { memory, first, .. } => {
+                let mut body = vec![fl!("snapshot-restore-body")];
+                if *first != Some(true) {
+                    body.push(fl!("snapshot-restore-lost"));
+                }
+                if alive {
+                    body.push(if *memory { fl!("snapshot-restore-starts") } else { fl!("snapshot-restore-off") });
+                }
+                Some(body.join(" "))
             }
             Self::Delete { .. } => Some(fl!("snapshot-delete-body")),
         }
@@ -332,6 +334,12 @@ mod tests {
         let stopped = alone.body(Some(State::Stopped)).expect("words");
         let running = alone.body(Some(State::Running)).expect("words");
         assert!(running.starts_with(&stopped) && running.len() > stopped.len());
+        // The present state is lost unless a snapshot of it is taken first.
+        let lost = |first| {
+            let question = Question::Restore { id: id.clone(), name: name.clone(), memory, first };
+            question.body(Some(State::Running)).is_some_and(|body| body.contains("will be lost"))
+        };
+        assert_eq!([None, Some(false), Some(true)].map(lost), [true, true, false]);
         assert!(Question::take(&snapshots).body(Some(State::Paused)).is_none());
     }
 }

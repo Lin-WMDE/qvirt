@@ -1166,12 +1166,13 @@ question (`qvirt_ui::snapshots::Question`, `App::view_snapshot_question`), a dia
 | Question | Text | Control | Button |
 |---|---|---|---|
 | `snapshot-take-title` "Новий знімок" | of a running machine, that it stops while its memory is written (`snapshot-take-body`) | the name, filled in with `snapshot-name` "Знімок N" of a free N and selected; under it `snapshot-name-taken` or `snapshot-name-long` | `create`, gray for a name that will not do; Enter in the field does the same |
-| `snapshot-restore-title` "Повернутися до знімка ...?" | that the present state will be lost, and of a machine with QEMU, that it restarts from the snapshot or stays off | the checkbox `snapshot-restore-first` "Спершу зробити знімок поточного стану", on; absent for a machine that cannot have a snapshot taken | `snapshot-restore` |
+| `snapshot-restore-title` "Повернутися до знімка ...?" | that the disks, the settings and the memory become the snapshot's; that the present state will be lost (`snapshot-restore-lost`), unless the checkbox is on; of a machine with QEMU, that it restarts from the snapshot or stays off | the checkbox `snapshot-restore-first` "Спершу зробити знімок поточного стану", on; absent for a machine that cannot have a snapshot taken | `snapshot-restore` |
 | `snapshot-delete-title` "Видалити знімок ...?" | that the present state and the other snapshots stay | none | `delete`, destructive |
 
 With the checkbox on, `Request::run` calls `CreateSnapshot` with a free name first, and
-`RestoreSnapshot` only if that succeeded. After going back, the form of "Налаштування" and
-"Обладнання" is filled anew, unsaved edits too: they were edits of a machine that is no more.
+`RestoreSnapshot` only if that succeeded. Once there is an answer, the form of "Налаштування" and
+"Обладнання" is filled anew without the unsaved edits: they were edits of a machine that is no more.
+A refusal clears them as well, as a machine that went back and did not start is a refusal too.
 
 ### The import dialog
 

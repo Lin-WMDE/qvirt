@@ -1340,14 +1340,14 @@ impl App {
             Message::SnapshotDone(uuid, restored, done) => {
                 self.busy = false;
                 self.snapshot_progress = None;
-                match done {
-                    // What was being changed in the form was of the machine as it is no more.
-                    Ok(()) if restored && self.settings_of(&uuid).is_some() => {
-                        self.settings = None;
-                        return self.load_section();
-                    }
-                    Ok(()) => {}
-                    Err(error) => self.show_error(error),
+                if let Err(error) = done {
+                    self.show_error(error);
+                }
+                // What was being changed in the form was of the machine as it is no more; one that
+                // went back and did not start is an error too.
+                if restored && self.settings_of(&uuid).is_some() {
+                    self.settings = None;
+                    return self.load_section();
                 }
             }
             Message::Copy(text) => return cosmic::iced::clipboard::write(text),
