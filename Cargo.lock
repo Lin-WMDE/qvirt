@@ -534,6 +534,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link",
 ]
 
 [[package]]
@@ -777,6 +778,7 @@ dependencies = [
 name = "qvirt"
 version = "1.12.1"
 dependencies = [
+ "jiff",
  "qvirt-lib",
  "tokio",
  "zbus",
@@ -828,6 +830,7 @@ version = "1.12.1"
 dependencies = [
  "base64",
  "fatfs",
+ "jiff",
  "qvirt-lib",
  "rustix",
  "serde",

@@ -20,6 +20,7 @@ use qvirt_lib::folder::{self, FolderInfo, FolderState};
 use qvirt_lib::hardware::{Arch, Board, Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::boot;
+use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::swap::{self, Written};
@@ -39,7 +40,7 @@ use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
 use crate::windows::{self, Guest, Ran};
-use crate::{appliance, drivers, firmware, folders, guard, hub, proc, qemu, raspi, unit, winfsp};
+use crate::{appliance, drivers, firmware, folders, guard, hub, proc, qemu, raspi, snapshots, unit, winfsp};
 
 /// How long a starting QEMU gets to open its monitor.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -277,6 +278,24 @@ impl Shared {
     async fn not_running_unheld(&self, uuid: &str) -> fdo::Result<()> {
         if !unit::ended_within(&self.conn, &unit::name(uuid), UNIT_END_TIMEOUT).await {
             return Err(failed("the machine's QEMU runs, though the daemon has lost hold of it: start the machine to take it over"));
+        }
+        Ok(())
+    }
+
+    /// Refuses to do with the disks and the TPM of a machine what its QEMU must not be there for,
+    /// and waits until its swtpm has let go of them too: it leaves a moment after QEMU, and one
+    /// whose QEMU never connected waits for ever.
+    async fn without_qemu(&self, machine: &Machine) -> fdo::Result<()> {
+        if self.running.lock().await.contains_key(&machine.uuid) {
+            return Err(failed("the machine is running: shut it down or save its state first"));
+        }
+        self.not_running_unheld(&machine.uuid).await?;
+        let tpm = unit::tpm_name(&machine.uuid);
+        if machine.hardware.tpm && !unit::ended_within(&self.conn, &tpm, UNIT_END_TIMEOUT).await {
+            unit::stop(&self.conn, &tpm).await.map_err(|error| failed(format!("cannot stop {tpm}: {error}")))?;
+            if !unit::ended_within(&self.conn, &tpm, UNIT_END_TIMEOUT).await {
+                return Err(failed(format!("{tpm} does not stop")));
+            }
         }
         Ok(())
     }
@@ -745,6 +764,16 @@ impl Shared {
         }
     }
 
+    async fn emit_snapshots(&self, uuid: &str) {
+        let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
+            Ok(emitter) => Manager::snapshots_changed(&emitter, uuid).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = sent {
+            tracing::warn!("SnapshotsChanged not sent: {error}");
+        }
+    }
+
     async fn emit_drivers(&self) {
         let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
             Ok(emitter) => Manager::drivers_changed(&emitter).await,
@@ -1051,6 +1080,8 @@ impl Manager {
         let state = if live.is_some() { State::Running } else { self.shared.at_rest(&uuid) };
         allowed(state, &changes).map_err(failed)?;
         let dir = self.shared.dirs.machine(&uuid);
+        let snapshots = snapshots::Index::load(&dir).map_err(failed)?;
+        snapshots.settled().map_err(failed)?;
 
         // Everything is checked first; nothing on disk changes until it all holds.
         if let Some(name) = &changes.name {
@@ -1190,8 +1221,11 @@ impl Manager {
             let generic = hardware.board == Board::Generic;
             if generic && (hardware.firmware != machine.hardware.firmware || machine.firmware.is_none()) {
                 let uefi = find_firmware(&machine.arch, &machine.machine_type, hardware.firmware)?;
-                drop_vars = uefi.is_none() && machine.firmware.is_some();
-                if uefi.is_some() && machine.firmware.is_none() {
+                // The variables of snapshots are in the same file: it stays while there are any,
+                // and is the machine's again when it goes back to UEFI.
+                let kept = snapshots.keeps(machine::EFIVARS);
+                drop_vars = uefi.is_none() && machine.firmware.is_some() && !kept;
+                if uefi.is_some() && machine.firmware.is_none() && !(kept && dir.join(machine::EFIVARS).is_file()) {
                     new_vars.clone_from(&uefi);
                 }
                 machine.firmware = uefi.map(|uefi| Firmware {
@@ -1665,6 +1699,10 @@ impl Manager {
         }
         self.shared.not_running_unheld(&uuid).await?;
         let dir = self.shared.dirs.machine(&uuid);
+        // The images it was given stay, without its snapshots.
+        snapshots::leave(&dir, &guard::written(&self.shared.dirs.load_all()))
+            .await
+            .map_err(|error| failed(format!("the machine is not deleted, as its snapshots stay in a disk image it was given: {error}")))?;
         std::fs::remove_dir_all(&dir)
             .map_err(|error| failed(format!("cannot delete {}: {error}", dir.display())))?;
         // What a stopped machine left at runtime, if anything: a stale monitor socket.
@@ -1698,6 +1736,7 @@ impl Manager {
                 )));
             }
         }
+        snapshots::Index::load(&dirs.machine(&uuid)).and_then(|index| index.settled()).map_err(failed)?;
         // A hand-edited machine.toml gets the checks a change gets; QEMU would say less.
         storage::check(&machine.hardware, &machine.disks, &machine.cds).map_err(failed)?;
         network::check_cards(&machine.networks, &uuid).map_err(failed)?;
@@ -1986,6 +2025,54 @@ impl Manager {
         Ok(())
     }
 
+    fn machine_snapshots(&self, uuid: &str) -> fdo::Result<Snapshots> {
+        self.load(uuid)?;
+        let dir = self.shared.dirs.machine(uuid);
+        Ok(snapshots::Index::load(&dir).map_err(failed)?.info(&dir))
+    }
+
+    async fn create_snapshot(&self, uuid: String, name: String) -> fdo::Result<String> {
+        let machine = self.load(&uuid)?;
+        let _busy = self.shared.hold(&uuid)?;
+        self.shared.without_qemu(&machine).await?;
+        let dirs = &self.shared.dirs;
+        let id = snapshots::create(&dirs.machine(&uuid), &machine, &name, &guard::written(&dirs.load_all())).await.map_err(failed)?;
+        tracing::info!("snapshot {id} of machine {} taken", machine.name);
+        self.shared.emit_snapshots(&uuid).await;
+        Ok(id)
+    }
+
+    async fn restore_snapshot(&self, uuid: String, id: String) -> fdo::Result<()> {
+        // Held as UpdateMachine holds it: machine.toml is written, and no other machine is given
+        // one of the disks meanwhile.
+        let _creating = self.shared.creating.lock().await;
+        let machine = self.load(&uuid)?;
+        let _busy = self.shared.hold(&uuid)?;
+        self.shared.without_qemu(&machine).await?;
+        let restored = snapshots::restore(&self.shared.dirs, &uuid, &id).await;
+        if restored.is_ok() {
+            tracing::info!("machine {} went back to snapshot {id}", machine.name);
+        }
+        // One that failed half-way has changed the machine too.
+        self.shared.emit_snapshots(&uuid).await;
+        self.shared.emit_machines().await;
+        self.shared.emit_state(&uuid, self.shared.at_rest(&uuid)).await;
+        restored.map_err(failed)
+    }
+
+    async fn delete_snapshot(&self, uuid: String, id: String) -> fdo::Result<()> {
+        let machine = self.load(&uuid)?;
+        let _busy = self.shared.hold(&uuid)?;
+        self.shared.without_qemu(&machine).await?;
+        let dirs = &self.shared.dirs;
+        let deleted = snapshots::delete(&dirs.machine(&uuid), &id, &guard::written(&dirs.load_all())).await;
+        if deleted.is_ok() {
+            tracing::info!("snapshot {id} of machine {} deleted", machine.name);
+        }
+        self.shared.emit_snapshots(&uuid).await;
+        deleted.map_err(failed)
+    }
+
     async fn shutdown(&self, uuid: String) -> fdo::Result<()> {
         let (qmp, paused) = self.shared.live(&uuid).await?;
         // A paused guest would only see the button when it goes on.
@@ -2227,6 +2314,9 @@ impl Manager {
 
     #[zbus(signal)]
     async fn guest_folders_changed(emitter: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn snapshots_changed(emitter: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn drivers_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -3352,7 +3442,7 @@ fn failed(message: impl Into<String>) -> fdo::Error {
 }
 
 /// The words of a refusal made by [`failed`].
-fn said(error: fdo::Error) -> String {
+pub fn said(error: fdo::Error) -> String {
     match error {
         fdo::Error::Failed(message) => message,
         other => other.to_string(),
@@ -3360,7 +3450,7 @@ fn said(error: fdo::Error) -> String {
 }
 
 /// The absolute path of `program` on `PATH`: systemd wants one for `ExecStart`.
-fn which(program: &str) -> fdo::Result<PathBuf> {
+pub fn which(program: &str) -> fdo::Result<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin".into());
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
@@ -3369,7 +3459,7 @@ fn which(program: &str) -> fdo::Result<PathBuf> {
 }
 
 /// Runs a program to its end and returns what it printed.
-async fn run(program: &Path, args: &[&OsStr]) -> fdo::Result<String> {
+pub async fn run(program: &Path, args: &[&OsStr]) -> fdo::Result<String> {
     let output = Command::new(program)
         .args(args)
         .output()

@@ -69,8 +69,9 @@ The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check 
 ## Tests
 
 The tests need neither the bus nor QEMU; the switch test binds sockets in a temporary directory,
-`a_new_disk_takes_a_free_name` writes a file into a temporary directory. What the graphical
-frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
+`a_new_disk_takes_a_free_name` writes a file into a temporary directory. The tests of
+`qvirtd/src/snapshots.rs` make their images with `qemu-img` and `qemu-io`; on a host without them
+they pass with the line `skipped`. What the graphical frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
 lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
 window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `frontends/gtk/src/icons.rs`).
@@ -198,6 +199,9 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_folder_s_name_makes_a_free_tag` | `qvirt-lib/src/folder.rs` | `free_tag`: dashes for what a tag has not, `share` for a name that gives none, a number for a taken one, a long name cut between letters; what it gives passes `valid_tag` |
 | `a_machine_s_folders_are_checked` | `qvirt-lib/src/folder.rs` | `check`: one directory under two tags passes; two equal tags, a relative path, a bad tag, nine folders and a folder of a board are rejected |
 | `a_linux_guest_mounts_it_by_its_tag` | `qvirt-lib/src/folder.rs` | `mount_command` and `fstab_line` |
+| `snapshots_cross_the_bus_as_documented` | `qvirt-lib/src/snapshot.rs` | the signature `(ssa(sssxt))` |
+| `a_snapshot_is_found_by_its_name_and_its_id` | `qvirt-lib/src/snapshot.rs` | `named` and `with_id`, a snapshot called like another one's id among them |
+| `a_disk_the_guest_writes_is_qcow2` | `qvirt-lib/src/snapshot.rs` | `obstacle`: a writable raw disk by its index, a read-only one is none, a board, no disks |
 | `a_guest_s_folders_cross_the_bus_as_documented` | `qvirt-lib/src/windows.rs` | the signature `(sa(ssb))`; `GuestFoldersState::parse` and `as_str` are mutually inverse; `drive` tells `docs` from `Docs`; `is_windows` believes the guest before the template |
 | `a_service_s_name_holds_the_folder_s` | `qvirtd/src/windows.rs` | `service_name` and `tag_of` are mutually inverse in any case and script, ASCII, apart for `Docs` and `docs`; other services are not ours |
 | `the_registry_s_answers_are_read` | `qvirtd/src/windows.rs` | `value`, `keys`, `program_of` (a path in quotes and spaces, one with letters lost), `drive_of` |
@@ -219,6 +223,15 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_folder_a_guest_can_replace_is_not_shared` | `qvirtd/src/guard.rs` | `folder`: a folder inside one a guest writes in, read-only or not; the outer one for writing while the inner is shared; one folder for two machines passes |
 | `what_a_machine_uses_and_qvirts_own_are_not_opened_for_writing` | `qvirtd/src/guard.rs` | `folder`: the directory of a machine's disk, the home, `.qvirt` and what is in it, the runtime directory, also with `.qvirt` a link to another place; read-only all of them pass |
 | `an_image_of_a_written_folder_is_opened_without_following_the_guest` | `qvirtd/src/guard.rs` | `image`: a file outside is left to QEMU, one in the folder is opened, by the user's link to the folder too; a link to a file, a link to a directory, a `..`, a directory and a FIFO are refused |
+| `what_a_snapshot_has_is_not_opened_for_writing_either` | `qvirtd/src/guard.rs` | `folder`: a disk and a shared folder that only a snapshot has keep their directory from being shared for writing; read-only it passes |
+| `the_list_reads_as_documented` | `qvirtd/src/snapshots.rs` | `snapshots.toml` as the architecture chapter shows it, written and read |
+| `what_goes_on_from_a_deleted_snapshot_goes_on_from_its_parent` | `qvirtd/src/snapshots.rs` | `Index::forget`: two children and `current` move to the parent, to none from the first one |
+| `a_machine_goes_back_and_on_from_there` | `qvirtd/src/snapshots.rs` | images of `qemu-img`: a stopped and a saved machine's snapshots, going back to each, a second line from the first; the disks, the UEFI variables, the TPM, the memory and the settings are what they were, the name and the group are not; a deleted one is in no image; `leave` clears the given image only |
+| `an_image_in_use_is_refused_before_anything_is_done` | `qvirtd/src/snapshots.rs` | with the given image open in `qemu-io`, `create`, `restore`, `delete` and `leave` are refused by its name and change nothing |
+| `what_cannot_be_gone_back_to_is_said_before_anything_is_done` | `qvirtd/src/snapshots.rs` | an unknown id, a disk that is another machine's now, one not there, one without the tag; an image where a guest writes; a snapshot whose image is gone is deleted |
+| `only_a_machine_of_qcow2_disks_has_snapshots` | `qvirtd/src/snapshots.rs` | a writable raw disk is refused by its number and file, a read-only one is left out; a blank name |
+| `the_next_operation_clears_what_one_before_left` | `qvirtd/src/snapshots.rs` | `unfinished` entries, one with a tag in one image of two, are not listed and go with the next `create` |
+| `a_machine_half_way_back_goes_back_first` | `qvirtd/src/snapshots.rs` | with `going` set `create` and deleting that snapshot are refused; going back to another one ends it |
 | `a_drive_whose_image_is_handed_over_starts_empty_and_the_guest_waits` | `qvirtd/src/qemu.rs` | with `Host::handed` the drive's device is the same without `drive=`, its image is not in the command line, `-S` is; none with `-incoming`; the other drive keeps its image |
 | `a_drives_descriptors_are_told_from_another_drives` | `qvirtd/src/qmp.rs` | `fdsets`: the sets by `opaque`, `cdrom` apart from `cdrom1`, one without a name is nobody's |
 | `an_arm_machine_is_virt_with_its_own_devices` | `qvirtd/src/qemu.rs` | an `alpine-arm64` machine with TPM: `-machine virt-11.1` with the firmware, `-accel tcg -cpu max`, and the whole device list: `virtio-blk-pci`, `virtio-scsi-pci`, `scsi-cd` on `scsi-id=0`, `virtio-net-pci`, `virtio-gpu-pci`, `qemu-xhci`, `usb-tablet`, `usb-kbd`, `tpm-tis-device`, the agent's channel; without CD drives no `virtio-scsi-pci` |
@@ -291,6 +304,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `screen_keys_clicks_and_the_guest_s_programs_and_files` | `qvirt-cli/src/main.rs` | `screenshot`, `keys` (chords parsed, an unknown key and no chord are errors), `type` (the text as chords, a character with no key is an error), `click` with `--double` and `--button`, `exec` with `--timeout` and the program's own `--help`, `exec --help` is help, `cat` and `put`, an extra argument is an error |
 | `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
 | `move_takes_a_name_and_a_group` | `qvirt-cli/src/main.rs` | `move` takes a name and a group; without a group it is a parse error |
+| `snapshots_are_listed_taken_gone_back_to_and_deleted` | `qvirt-cli/src/main.rs` | `snapshots NAME` with no option and with each of the three; an option without a name, a foreign one and two names are errors |
+| `the_snapshots_print_in_the_zone_of_the_user` | `qvirt-cli/src/main.rs` | `snapshot_list`: the blocks, the time in a given zone, the parent, the one the machine goes on from, the line of a going back that did not finish |
 | `bad_input_is_a_usage_error` | `qvirt-cli/src/main.rs` | an empty call, a non-numeric value, a foreign option and command are a parse error; `--help` and `-h` after a command give help; `create` with an option in place of the name is an error |
 | `the_guest_agent_and_the_drivers_image` | `qvirt-cli/src/main.rs` | `guest NAME`, `drivers` and `drivers --download`, a foreign option of `drivers` is an error; `--drivers` of `set`, `--no-drivers` of `create` |
 
@@ -752,14 +767,23 @@ needed; the path to it below is `$ISO`.
     `systemctl --user kill -s KILL qvirtd` in the middle of the first press: the next one ends it.
     The same under `qvirt folders NAME --connect` with the page open: it leaves "Папки
     підключаються" by itself.
-40. Window and daemon of different builds. Install the new packages without restarting the daemon
+40. Snapshots of a stopped and a saved machine, a UEFI one with a TPM and a second disk given from
+    outside its directory. `qvirt snapshots NAME --create one`, start, a file written in the guest
+    on both disks, `save`, `--create two`: `qemu-img snapshot -l` of every image shows two tags that
+    are the ids, `snapshots NAME` one after the other. `--restore one`: `stopped`, the guest has no
+    file; `--restore two`: `saved`, `start` goes on with the program that ran and the file is there.
+    A processor and a new disk added after `one` are gone after going back to it, the new disk's file is not.
+    With BIOS on, `efivars.qcow2` stays, and UEFI on again boots with the same variables.
+    A board, and a machine with a VDI disk: refused, the disk by its number and file.
+    `qvirt delete NAME`: the given image has no snapshot left.
+41. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-41. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+42. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

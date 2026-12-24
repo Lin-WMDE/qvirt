@@ -216,8 +216,8 @@ Hardware and machine type on update:
 |---|---|
 | chipset (`Hardware::chipset`: machine bus `ide` against the others) | machine type anew from `machine_type_of`, the new type with version in `machine.toml` |
 | firmware, or the machine has no `[firmware]` | `find_firmware` for the new type and firmware; in `machine.toml` the new code and format, or no `[firmware]` |
-| from BIOS to UEFI | `create_efivars`: its own `efivars.qcow2` |
-| from UEFI to BIOS | `efivars.qcow2` is deleted after `machine.toml` is written; a failed deletion is an `error` line in the journal |
+| from BIOS to UEFI | `create_efivars`: its own `efivars.qcow2`; the one snapshots kept, if there is one (section "Snapshots") |
+| from UEFI to BIOS | `efivars.qcow2` is deleted after `machine.toml` is written; a failed deletion is an `error` line in the journal. It stays while a snapshot is kept in it |
 | between `uefi` and `uefi-secure-boot` | `efivars.qcow2` stays, the firmware code changes |
 | TPM on | `swtpm` must be in `PATH`; no directory `tpm/` - `create_tpm_state` |
 | TPM off | `tpm/` stays: the keys in it belong to the machine |
@@ -358,9 +358,9 @@ inside it is any directory. So a machine is given no such path. The rule is `swa
 
 | Where | What |
 |---|---|
-| `guard::file` | an image given as a disk, `image` of `CreateMachine`, the file to import and its disks, copied or linked |
-| `guard::folder` | a shared folder, by the rule; one for writing also must not hold a disk or a shared folder of any machine, nor QVirt's directories (`Dirs::own`: `~/.qvirt`, its `machines` and `drivers`, `$XDG_RUNTIME_DIR/qvirt`), nor lie in these |
-| `guard::machine` | both for a whole machine, at `ImportMachine` and at every `Start`: the folders of the other machines change |
+| `guard::file` | an image given as a disk, `image` of `CreateMachine`, the file to import and its disks, copied or linked; an image a snapshot is taken in or deleted from |
+| `guard::folder` | a shared folder, by the rule; one for writing also must not hold a disk or a shared folder of any machine, now or in a snapshot (`snapshots::settings`: going back gives the machine both again), nor QVirt's directories (`Dirs::own`: `~/.qvirt`, its `machines` and `drivers`, `$XDG_RUNTIME_DIR/qvirt`), nor lie in these |
+| `guard::machine` | both for a whole machine, at `ImportMachine`, before `RestoreSnapshot` does anything and at every `Start`: the folders of the other machines change |
 | `guard::image` | an image of a CD drive, below |
 
 Paths are kept and shown as they were given. `qvirt` makes them absolute and leaves the links in
@@ -918,9 +918,10 @@ by the next `Start`.
 (`not_running_unheld`, like `DiscardState`). It deletes the directory `~/.qvirt/machines/<uuid>/`
 whole, together with its own disks, and after it, if it exists, `$XDG_RUNTIME_DIR/qvirt/<uuid>/`
 with the leftover socket, and sends `MachinesChanged`. Images given to the machine lie outside the
-directory and stay: `UpdateMachine` gives no machine a file from another machine's directory, a
-disk that machine left out too, by its real path (`... lies in the directory of <name>, which goes
-with that machine`).
+directory and stay, without the machine's snapshots: `snapshots::leave` takes them out before the
+directory goes (section "Snapshots"). `UpdateMachine` gives no machine a file from another
+machine's directory, a disk that machine left out too, by its real path (`... lies in the directory
+of <name>, which goes with that machine`).
 `CreateMachine` and `ImportMachine` hold the lock `Shared::creating` while they check the name and
 again while they write `machine.toml`, not while the disks are made: unpacking an image, checking
 an appliance's sums and copying disks take minutes, and `UpdateMachine`, `SetGroup` and another
@@ -934,8 +935,8 @@ the path does not leave the machines directory.
 
 ### One request per machine
 
-`Start`, `SaveState`, `Resume`, `Reset`, `UpdateMachine`, `DiscardState` and `DeleteMachine` hold the
-machine lock (`Shared::hold`: a `tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call.
+`Start`, `SaveState`, `Resume`, `Reset`, `UpdateMachine`, `DiscardState`, `DeleteMachine`,
+`CreateSnapshot`, `RestoreSnapshot` and `DeleteSnapshot` hold the machine lock (`Shared::hold`: a `tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call.
 The lock is taken without waiting: a second such call to the same machine while the first runs gets
 a refusal `the machine is busy with another request`. Other machines are not affected by the lock.
 
@@ -943,6 +944,88 @@ A QEMU unit that is active although the daemon does not hold the machine (`reatt
 for its QMP) is taken over by `Start`. `UpdateMachine` of a machine without QMP, `DiscardState` and
 `DeleteMachine` refuse with such a unit (`Shared::not_running_unheld`: the unit did not go within
 `UNIT_END_TIMEOUT`): what is done to a stopped machine is not done under a running one.
+
+## Snapshots
+
+A snapshot is a machine as it was: the disks its guest writes, the UEFI variables, the TPM, the
+settings and, of a machine that was not turned off, the memory. The code is
+`qvirtd/src/snapshots.rs`.
+
+The disks and `efivars.qcow2` are kept as internal snapshots of their qcow2 images. The memory is a
+file beside them, the `state.sav` that `SaveState` writes: QEMU's own `snapshot-save` puts the
+memory into one of the disks and writes it in QEMU's main loop, where the monitor says nothing until
+it is done, and going back would load the memory in a second way. So a machine that went back to a
+snapshot with memory is an ordinary `saved` one: `Start` goes on from it, and when the state does
+not load on this host any more, `DiscardState` leaves the snapshot's disks to boot from.
+
+`snapshots.toml`:
+
+```toml
+current = "<id>"      # the snapshot the present state goes on from; no key - none
+going = "<id>"        # only while going back is not finished
+
+[[snapshot]]
+id = "<uuid>"
+name = "Before the update"
+created = "2026-12-24T12:31:07Z"
+parent = "<id>"       # no key - taken after no other
+images = ["disk.qcow2", "/data/x.qcow2", "efivars.qcow2"]
+unfinished = true     # not all there yet, or being deleted
+```
+
+- The tag in the images is the `id`. The user's name would not do: `qemu-img` takes a name like `2`
+  for the number of a snapshot, and lets two snapshots have one name.
+- `parent` and `current` make the snapshots a tree: a machine that went back to an older snapshot
+  and had another one taken has two lines from it.
+- An entry is `unfinished` from before the first image is touched until everything is there, and
+  again from `DeleteSnapshot` until the last image is rid of it. Nobody is told of such an entry;
+  the next `CreateSnapshot`, `RestoreSnapshot` or `DeleteSnapshot` clears it (`Index::sweep`), so
+  nothing a failure or a killed daemon left stays in an image for ever.
+
+**Taking one** (`create`): `snapshot::obstacle`, the name, `guard::file` and `qemu-img info` of each
+image, without `-U`, so that one in use is refused first; the entry, `unfinished`; `qemu-img
+snapshot -c` in each image; the directory with the TPM (without swtpm's `.lock`), the saved state,
+its screen and `machine.toml`; the entry finished and `current`. `qemu-img` changes one image at a
+time, and a failure on the way clears the entry with all it has made. The saved state is a hard
+link: it takes no room, and nothing writes in the file after `SaveState` renamed it, `Start` only
+removes its name and QEMU opens it for reading. The screen is a copy, as `screendump` writes into
+the file that is there.
+
+**Going back** (`restore`) checks everything first: the settings of the snapshot as `Start` checks
+them, that each disk is there and is no other machine's now, that each image holds the tag. Then
+`going` is written; `qemu-img snapshot -a` in each image; `tpm/`, `state.sav` and `screen.png` of the
+snapshot in the place of the machine's; `machine.toml` with the name, the group and the icon the
+machine has now; `current` in the place of `going`. Any step can be done twice, so a going back cut
+short is done again, to the same snapshot or to another one. Until then some of the disks are the
+snapshot's and the others are not: `Start`, `UpdateMachine` and `CreateSnapshot` refuse
+(`Index::settled`).
+
+What changed since the snapshot:
+
+| What | After going back |
+|---|---|
+| a disk added after it | leaves the machine, the image stays, as after a removal |
+| a disk removed after it | is the machine's again; its file is not there, or is another machine's disk - a refusal |
+| a disk grown after it | has the size it had; later snapshots keep theirs |
+| a disk read-only then and written since | is read-only again, with what was written: a snapshot does not hold a disk the guest could not write |
+| `tpm/` of a machine that had no TPM then | stays, as when the TPM is turned off: it is used again when the TPM is on again |
+| `efivars.qcow2` of a machine that booted with BIOS then | stays with the snapshots in it |
+
+**Deleting one** (`delete`): the images are asked first, then one write of the file makes its
+children the parent's, moves `current` there if it was on it and makes the entry `unfinished`; the
+images (`qemu-img snapshot -d`) and the directory follow, then the entry goes. An image that is not
+there took the snapshot along: a `warn` line.
+
+**The UEFI variables** stay in the directory while a snapshot is in them (`Index::keeps`): a machine
+moved to BIOS keeps the file and takes the same one when it goes back to UEFI, so `Undo` has
+nothing of it to delete.
+
+A machine's disks outside its directory outlive it. `DeleteMachine` takes the machine's snapshots
+out of them (`leave`) before it deletes anything: one that is in use is a refusal with its name.
+
+All three hold the machine lock and refuse a machine with QEMU; they wait until swtpm has ended
+(`Shared::without_qemu`), as it holds `tpm/`. `RestoreSnapshot` holds `Shared::creating` too: it
+writes `machine.toml`, and no other machine is given one of the disks meanwhile.
 
 ## Group, details, journal
 
