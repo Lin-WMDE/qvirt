@@ -101,8 +101,9 @@ Commands:
   network NAME    a machine's network cards: each one's mode, model, addresses, forwards and MAC
   snapshots NAME [--create SNAPSHOT | --restore SNAPSHOT | --delete SNAPSHOT]
                   a machine's snapshots, in the order they were taken. --create takes one of a
-                  machine that is turned off or saved; --restore goes back to one: the disks, the
-                  settings and the memory are what they were then, and what they are now is lost
+                  machine in any state, a running one with its memory; --restore goes back to
+                  one: the disks, the settings and the memory are what they were then, and what
+                  they are now is lost
   folders NAME [--connect]
                   a machine's shared folders: each one's directory, name, state and how a
                   Linux guest mounts it or which drive it is in a Windows guest; --connect
