@@ -8,10 +8,11 @@ One PKGBUILD yields all three packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 
 QVirt tree and sets `QVIRT_LIBCOSMIC_PATH` to its own libcosmic. The GTK window needs GTK 4,
 `gtk4` in `makedepends` and in the WMDE build image.
 
-The version is QVirt's own, started at 1.12.1 (the version at which QVirt left the WMDE stack), so
-that pacman does not consider the new packages older than the installed ones:
+The version is QVirt's own, not that of the WMDE stack:
 `<major>.<minor>.<release>.<commits since tag pre-<version>>.g<hash>`. The prefix in `pkgver()`
-equals the version in the root `Cargo.toml`.
+equals the version in the root `Cargo.toml`. The builds before the first release were numbered
+1.12.1, so pacman takes 0.1.0 for older than them: over such a build it is installed with
+`pacman -U`.
 
 | `just` recipe | What it does |
 |---|---|
