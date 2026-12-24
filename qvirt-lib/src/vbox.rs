@@ -90,6 +90,13 @@ pub const NOTE_SHARED_FOLDERS: &str = "shared-folders";
 /// A shared folder's directory is not on the host or is closed to the user: the folder stays
 /// behind, for the machine would not start with it. Detail: its path.
 pub const NOTE_FOLDER_MISSING: &str = "folder-missing";
+/// A shared folder for writing comes read-only: a guest that writes in it could put another file
+/// of the user's in the place of what QVirt or a machine uses. Detail: its path and what that is,
+/// on a line each.
+pub const NOTE_FOLDER_READ_ONLY: &str = "folder-read-only";
+/// A shared folder lies in one the guest of a machine writes in, which could put another directory
+/// in its place: it stays behind. Detail: its path and the machine's name, on a line each.
+pub const NOTE_FOLDER_REPLACEABLE: &str = "folder-replaceable";
 /// The shared folders come, and the guest mounts them another way than VirtualBox's.
 pub const NOTE_FOLDERS_MOUNT: &str = "folders-mount";
 /// 3D acceleration does not come along: the screen is VGA.
@@ -131,6 +138,14 @@ pub fn note_text(note: &ImportNote) -> String {
         NOTE_FLOPPY => "floppy drives do not come along".into(),
         NOTE_SHARED_FOLDERS => format!("{detail} shared folders do not come along"),
         NOTE_FOLDER_MISSING => format!("the shared folder {detail} is not there or cannot be read: it stays behind"),
+        NOTE_FOLDER_READ_ONLY => {
+            let (folder, used) = detail.split_once('\n').unwrap_or((detail, ""));
+            format!("the shared folder {folder} comes read-only: writing in it, the guest could replace {used}")
+        }
+        NOTE_FOLDER_REPLACEABLE => {
+            let (folder, machine) = detail.split_once('\n').unwrap_or((detail, ""));
+            format!("the shared folder {folder} stays behind: it lies in one the guest of {machine} writes in, which could replace it")
+        }
         NOTE_FOLDERS_MOUNT => "the shared folders are to be connected in the guest anew: qvirt folders NAME prints how, with --connect it does it in Windows".into(),
         NOTE_3D => "3D acceleration does not come along: the screen is VGA".into(),
         NOTE_TOO_MANY => format!("more than a QVirt machine has ({detail}): the rest stay behind"),
@@ -443,7 +458,7 @@ pub fn leave_folders(plan: &mut Plan) {
     if plan.folders.is_empty() {
         return;
     }
-    plan.notes.retain(|note| note.code != NOTE_FOLDERS_MOUNT);
+    plan.notes.retain(|note| ![NOTE_FOLDERS_MOUNT, NOTE_FOLDER_READ_ONLY].contains(&note.code.as_str()));
     plan.notes.push(ImportNote { code: NOTE_SHARED_FOLDERS.into(), detail: plan.folders.len().to_string() });
     plan.folders.clear();
 }
@@ -466,6 +481,35 @@ fn settle_folders(plan: &mut Plan) {
     if !plan.folders.is_empty() {
         notes.push(ImportNote { code: NOTE_FOLDERS_MOUNT.into(), detail: String::new() });
     }
+}
+
+/// Leaves behind each shared folder of `plan` that lies in one the guest of a machine writes in,
+/// which `replaceable` names, and makes read-only each one for writing in which the guest could
+/// replace what `used` finds, by the folder and the plan with the folders that come. Notes both.
+pub fn resolve_folders(plan: &mut Plan, replaceable: impl Fn(&Path) -> Option<String>, used: impl Fn(&Path, &Plan) -> Option<PathBuf>) {
+    let mut notes = Vec::new();
+    plan.folders.retain(|folder| {
+        let machine = replaceable(&folder.path);
+        notes.extend(machine.iter().map(|machine| ImportNote {
+            code: NOTE_FOLDER_REPLACEABLE.into(),
+            detail: format!("{}\n{machine}", folder.path.display()),
+        }));
+        machine.is_none()
+    });
+    for index in 0..plan.folders.len() {
+        let folder = &plan.folders[index];
+        if folder.read_only {
+            continue;
+        }
+        if let Some(used) = used(&folder.path, plan) {
+            let detail = format!("{}\n{}", folder.path.display(), used.display());
+            notes.push(ImportNote { code: NOTE_FOLDER_READ_ONLY.into(), detail });
+            plan.folders[index].read_only = true;
+        }
+    }
+    let mount = plan.notes.iter().position(|note| note.code == NOTE_FOLDERS_MOUNT).map(|index| plan.notes.remove(index));
+    plan.notes.append(&mut notes);
+    plan.notes.extend(mount.filter(|_| !plan.folders.is_empty()));
 }
 
 /// Gives each bridged card of `plan` the bridge `bridge_for` finds for the host device VirtualBox
@@ -909,6 +953,14 @@ mod tests {
         // The caller allows what the guest gets, not only what the import reads.
         assert_eq!(plan.sources().iter().filter(|path| **path == dir).count(), 1);
         assert_eq!(plan.info().folders.len(), 2);
+        // One closed for writing says so before how they are mounted, and no more once none comes.
+        super::resolve_folders(&mut plan, |_| None, |path, plan| (plan.folders.len() == 2).then(|| path.join("vm")));
+        assert!(plan.folders.iter().all(|folder| folder.read_only));
+        assert_eq!(codes(&plan), [super::NOTE_FOLDER_MISSING, super::NOTE_FOLDER_READ_ONLY, super::NOTE_FOLDERS_MOUNT]);
+        assert_eq!(plan.notes[1].detail, format!("{here}\n{here}/vm"));
+        let mut none = plan.clone();
+        super::resolve_folders(&mut none, |_| Some("debian".into()), |_, _| None);
+        assert_eq!((none.folders.len(), codes(&none).last().copied()), (0, Some(super::NOTE_FOLDER_REPLACEABLE)));
         super::leave_folders(&mut plan);
         assert_eq!(codes(&plan), [super::NOTE_FOLDER_MISSING, super::NOTE_SHARED_FOLDERS]);
         assert_eq!((plan.notes[1].detail.as_str(), plan.folders.len(), plan.sources().contains(&dir)), ("2", 0, false));

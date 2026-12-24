@@ -11,7 +11,7 @@ use qvirt_lib::folder::{self, FolderInfo};
 use qvirt_lib::network::{Forward, Mode, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
 use qvirt_lib::template::{self, Family};
-use qvirt_lib::vbox::{self, ImportNote, ImportPlan, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
+use qvirt_lib::vbox::{self, ImportNote, ImportPlan, NOTE_FOLDER_READ_ONLY, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
 use qvirt_lib::{GuestInfo, MachineDetails, MachineInfo};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -405,8 +405,8 @@ impl Import {
             notes: plan
                 .notes
                 .iter()
-                // How the guest mounts folders that stay behind.
-                .filter(|note| note.code != NOTE_FOLDERS_MOUNT)
+                // How folders that stay behind would come and be mounted.
+                .filter(|note| ![NOTE_FOLDERS_MOUNT, NOTE_FOLDER_READ_ONLY].contains(&note.code.as_str()))
                 .map(vbox::note_text)
                 .chain(left_folders(&plan.folders))
                 .chain(local_forwards(&plan.networks))
@@ -623,15 +623,23 @@ mod tests {
 
     #[test]
     fn an_import_shares_no_folder() {
-        use qvirt_lib::vbox::{ImportNote, ImportPlan, NOTE_FLOPPY, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS, note_text};
+        use qvirt_lib::vbox::{
+            ImportNote, ImportPlan, NOTE_FLOPPY, NOTE_FOLDER_READ_ONLY, NOTE_FOLDER_REPLACEABLE, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS, note_text,
+        };
 
         let note = |code: &str, detail: &str| ImportNote { code: code.into(), detail: detail.into() };
         let plan = ImportPlan {
             folders: vec![FolderInfo { path: "/home/u".into(), tag: "home".into(), ..FolderInfo::default() }; 2],
-            notes: vec![note(NOTE_FOLDERS_MOUNT, ""), note(NOTE_FLOPPY, "")],
+            notes: vec![
+                note(NOTE_FOLDER_READ_ONLY, "/home/u\n/home/u/.qvirt"),
+                note(NOTE_FOLDER_REPLACEABLE, "/srv/open/sub\ndebian"),
+                note(NOTE_FOLDERS_MOUNT, ""),
+                note(NOTE_FLOPPY, ""),
+            ],
             ..ImportPlan::default()
         };
-        assert_eq!(Import::of(&plan).notes, [note_text(&note(NOTE_FLOPPY, "")), note_text(&note(NOTE_SHARED_FOLDERS, "2"))]);
+        let left = [note(NOTE_FOLDER_REPLACEABLE, "/srv/open/sub\ndebian"), note(NOTE_FLOPPY, ""), note(NOTE_SHARED_FOLDERS, "2")];
+        assert_eq!(Import::of(&plan).notes, left.map(|note| note_text(&note)));
         assert_eq!(Import::of(&ImportPlan::default()).notes, Vec::<String>::new());
     }
 

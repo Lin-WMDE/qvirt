@@ -211,6 +211,8 @@ pub fn note(note: &ImportNote) -> String {
     let detail = note.detail.clone();
     // "3 BridgedInterface": the card's number, then what it is about.
     let (number, rest) = detail.split_once(' ').map_or((detail.clone(), String::new()), |(number, rest)| (number.to_owned(), rest.to_owned()));
+    // A folder's path, then what it is about, on a line each.
+    let (first, second) = detail.split_once('\n').map_or((detail.clone(), String::new()), |(first, second)| (first.to_owned(), second.to_owned()));
     match note.code.as_str() {
         vbox::NOTE_SAVED_STATE => fl!("import-note-saved-state"),
         vbox::NOTE_SNAPSHOTS => fl!("import-note-snapshots"),
@@ -228,6 +230,8 @@ pub fn note(note: &ImportNote) -> String {
         vbox::NOTE_FLOPPY => fl!("import-note-floppy"),
         vbox::NOTE_SHARED_FOLDERS => fl!("import-note-shared-folders", count = detail),
         vbox::NOTE_FOLDER_MISSING => fl!("import-note-folder-missing", path = detail),
+        vbox::NOTE_FOLDER_READ_ONLY => fl!("import-note-folder-read-only", path = first, used = second),
+        vbox::NOTE_FOLDER_REPLACEABLE => fl!("import-note-folder-replaceable", path = first, machine = second),
         vbox::NOTE_FOLDERS_MOUNT => fl!("import-note-folders-mount"),
         vbox::NOTE_3D => fl!("import-note-3d"),
         vbox::NOTE_TOO_MANY => fl!("import-note-too-many", what = detail),
@@ -242,7 +246,7 @@ pub fn note(note: &ImportNote) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_NETWORK_MODE, NOTE_SAVED_STATE};
+    use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_FOLDER_READ_ONLY, NOTE_FOLDER_REPLACEABLE, NOTE_NETWORK_MODE, NOTE_SAVED_STATE};
 
     use super::{ImportForm, note};
 
@@ -310,6 +314,11 @@ mod tests {
         assert_eq!(notes.len(), 3);
         assert!(notes[1].contains('2'), "{notes:?}");
         assert_eq!(note(&ImportNote { code: "a-new-one".into(), detail: "x".into() }), "a-new-one x");
+        // A path has spaces in it: what a note is about besides is on a line of its own.
+        for code in [NOTE_FOLDER_READ_ONLY, NOTE_FOLDER_REPLACEABLE] {
+            let text = note(&ImportNote { code: code.into(), detail: "/home/u/My docs\nWin 10".into() });
+            assert!(text.contains("/home/u/My docs ") && text.contains("Win 10") && !text.contains('\n'), "{text}");
+        }
     }
 
     #[test]
