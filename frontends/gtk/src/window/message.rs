@@ -25,7 +25,6 @@ const TEXT_HEIGHT: i32 = 300;
 /// How the chosen action's button looks.
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
-    Standard,
     Suggested,
     Destructive,
 }
@@ -118,7 +117,6 @@ impl App {
         let (label, kind) = primary;
         let primary = gtk::Button::with_label(label);
         match kind {
-            Kind::Standard => {}
             Kind::Suggested => primary.add_css_class("suggested-action"),
             Kind::Destructive => primary.add_css_class("destructive-action"),
         }

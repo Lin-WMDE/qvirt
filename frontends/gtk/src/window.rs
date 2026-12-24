@@ -695,7 +695,7 @@ impl App {
             return;
         }
         let app = Rc::clone(self);
-        let text = self.message(&fl!("error-title"), &error, (&fl!("ok"), message::Kind::Standard), None, move |_| {
+        let text = self.message(&fl!("error-title"), &error, (&fl!("ok"), message::Kind::Suggested), None, move |_| {
             app.model.borrow_mut().dialogs.error = None;
             // A screen that failed to open gets another try once the error is read.
             app.sync_screen();
