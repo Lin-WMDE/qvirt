@@ -14,6 +14,7 @@ use qvirt_lib::folder::FolderInfo;
 use qvirt_ui::settings::{Device, FolderEdit, SettingsForm};
 use qvirt_ui::{fl, text};
 
+use super::guest_folders::WindowsCard;
 use super::message::Kind;
 use super::rows::{self, Card};
 use super::settings::IntoFn;
@@ -28,9 +29,11 @@ const NAME_WIDTH: i32 = 160;
 pub(super) struct FolderPage {
     /// How the folder stands, in the colour of a warning when something is wrong with it.
     state: gtk::Label,
-    /// The card of a Linux guest: its commands and who in it writes the folder. Hidden for a
-    /// Windows guest and for a name that is not one yet.
+    /// The card for the guest: the commands of a Linux one and who in it writes the folder, or
+    /// the drive in a Windows one. Hidden for a name that is no Linux guest's yet.
     pub(super) guest: gtk::Box,
+    /// The card in `guest` while it is a Windows guest's.
+    windows: Option<WindowsCard>,
 }
 
 impl App {
@@ -95,15 +98,15 @@ impl App {
         card.add_widget(&lines);
 
         let guest = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        *self.hardware_page.folder.borrow_mut() = Some(FolderPage { state, guest });
+        *self.hardware_page.folder.borrow_mut() = Some(FolderPage { state, guest, windows: None });
         vec![card]
     }
 
     /// The shown folder's state and its card for the guest, as the form is now.
-    pub(super) fn sync_folder_page(&self) {
+    pub(super) fn sync_folder_page(self: &Rc<Self>) {
         let model = self.model.borrow();
-        let page = self.hardware_page.folder.borrow();
-        let (Some(page), Some(settings), Device::Folder(index)) = (page.as_ref(), model.settings.as_ref(), self.shown_device()) else {
+        let mut page = self.hardware_page.folder.borrow_mut();
+        let (Some(page), Some(settings), Device::Folder(index)) = (page.as_mut(), model.settings.as_ref(), self.shown_device()) else {
             return;
         };
         let Some(folder) = settings.folders.get(index) else { return };
@@ -115,10 +118,24 @@ impl App {
             page.state.remove_css_class(WARNING_CLASS);
         }
 
-        while let Some(child) = page.guest.first_child() {
-            page.guest.remove(&child);
-        }
         let os = model.selected_machine().map(|machine| machine.os.as_str()).unwrap_or_default();
+        let windows = model.guest_folders.is_windows(os);
+        if !windows || page.windows.is_none() {
+            while let Some(child) = page.guest.first_child() {
+                page.guest.remove(&child);
+            }
+            page.windows = None;
+        }
+        if windows {
+            let card = page.windows.get_or_insert_with(|| {
+                let card = self.windows_card();
+                page.guest.append(&card.card.root);
+                card
+            });
+            card.sync(&text::windows_folder(model.guest_folders.answer(), &folder.tag));
+            page.guest.set_visible(true);
+            return;
+        }
         let commands = text::folder_commands(os, &folder.tag);
         page.guest.set_visible(!commands.is_empty());
         if commands.is_empty() {
@@ -151,7 +168,7 @@ impl App {
     }
 
     /// How the folders of the machine `uuid` stand now, under fields someone may be editing.
-    pub(super) fn follow_folder_states(&self, uuid: &str, folders: &[FolderInfo]) {
+    pub(super) fn follow_folder_states(self: &Rc<Self>, uuid: &str, folders: &[FolderInfo]) {
         let states = |settings: &SettingsForm| (0..settings.folders.len()).map(|index| settings.folder_state(index)).collect::<Vec<_>>();
         let changed = {
             let mut model = self.model.borrow_mut();

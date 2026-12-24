@@ -44,6 +44,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
 | `frontends/gtk/src/window/folders.rs` | shared folders: a folder's page in Hardware (`folder_cards`, `FolderPage`), how the folders stand under fields being edited (`follow_folder_states`), the message of a lost one (`folders_changed`, `close_folders_lost`) |
+| `frontends/gtk/src/window/guest_folders.rs` | shared folders in a Windows guest: the card on a folder's page (`WindowsCard`) with WinFsp's notice, `GuestFolders` asked when `qvirt_ui::guest_folders::Watch` says so, `ConnectFolders` |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
 | `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, a lost shared folder, the outdated build's restart or close |
 | `frontends/gtk/src/window/import.rs` | Import of a machine: the chooser of a `.vbox`, `.ova` or `.ovf` (`qvirt_ui::import::PATTERNS`), `InspectImport`, the dialog on `qvirt_ui::import::ImportForm` (the switch to use the disks as they are only for a `.vbox`, `can_link`; for an appliance the line under the fields is only what the copy takes), `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link; for an appliance it counts the check of the sums too) |
@@ -79,6 +80,7 @@ types, the group order, the display client and the key tables.
 | the accent colour of a busy drive's light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
 | `warning_text_color` of a shared folder's trouble | `@warning_color`, which every GTK theme names, by the class `WARNING_CLASS` (`load_style`) |
 | `monotext` of a shared folder's commands | GTK's style class `monospace` |
+| the link under WinFsp's notice | a link in a `gtk::Label`, which stands in line with the notice and wraps, as a `gtk::LinkButton` would not |
 | a shared folder's alert, which waits under an error's | a message of its own over the main window, so with an error open there are two, the newer on top. A machine that loses another folder, or another machine that loses one, changes the open message's text; it closes by itself once the list says its machine has no QEMU (`close_folders_lost`) |
 
 A page of the WMDE window is drawn anew with every message; a GTK page is built and then follows.
@@ -94,6 +96,13 @@ folder's page its state and the card for the guest, whose commands carry the nam
 alone (`follow_folder_states`); the agent's
 answer sets the agent's line of Settings. A page built anew keeps where its scroll was.
 
+The card for a Windows guest is built once and then follows the answers of `GuestFolders`, so that
+one every five seconds takes neither the focus nor a selected text. `Watch` is told which page is
+shown by every change of the section, the device, the machine or its state (`watch_guest_folders`)
+and says when to ask. `ConnectFolders` answers in minutes: it is no call under way, so nothing waits
+for it, on the page or elsewhere; its refusal is the error message, whatever the window shows then,
+and the daemon goes on when the window is closed.
+
 An answer goes to what asked for it: Apply's to the form of its machine, a file chosen in Hardware
 to the form it was chosen for, Create's and Import's to their own dialog. A machine is made
 whether its dialog is still open or not; a refusal whose dialog was closed meanwhile is the error
@@ -105,10 +114,10 @@ zbus and the display client need a Tokio runtime, and GTK keeps the main thread.
 is a Tokio runtime of two threads (`qvirt-bus`); `daemon::run` spawns a future on it, and the window
 awaits the result on the GTK loop (`glib::spawn_future_local`). `daemon::call` is one call to the
 daemon with its refusal through `describe`. `daemon::changes` subscribes on a connection of its own
-to `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged` and `ImportProgress` and
-gives one `Change` per signal through a `tokio::sync::mpsc` channel: the window lists the machines
-again, reads the drivers image or the shared folders of the machine that lost one, or moves the
-import dialog's bar.
+to `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged`, `GuestFoldersChanged` and
+`ImportProgress` and gives one `Change` per signal through a `tokio::sync::mpsc` channel: the window
+lists the machines again, reads the drivers image or the shared folders of the machine that lost
+one, asks how the folders stand in the guest, or moves the import dialog's bar.
 
 The window's state is `App` behind an `Rc` on the main thread. The widgets' closures hold it
 weakly; the window's `close-request` handler holds it strongly, so it lives as long as the window,
@@ -220,6 +229,13 @@ to a corner and back, and the window takes it for a leave and loses the click.
    say "втрачена" also while another field of the form is edited, and what is typed stays; the
    machine powered off, the message goes. A folder with a path of 130 characters breaks in "Огляд"
    and leaves the screen its width, and on its page the name of the row stays in one line.
+   With a Windows guest the page has the card "Диск у гості Windows" in place of the one for Linux:
+   off, it says to start the machine and "Підключити у Windows" is gray; while Windows starts, the
+   card follows by itself, to "Не підключена" and the button. Pressed, it says that the folders are
+   being connected, and the window works on: another section, another machine, the screen; with the
+   window closed and opened anew the page still says so. At the end every folder's page names its
+   drive, and pressed again changes nothing. A refusal is the error message in full, and the page
+   goes back to how the folders stand.
 9. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
    Escape and the message's own close each end the program, with a screen in a window of its own
    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the

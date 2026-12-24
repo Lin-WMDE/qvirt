@@ -203,6 +203,7 @@ impl App {
         let shown = if now.is_some() { "page" } else { "loading" };
         self.settings_page.stack.set_visible_child_name(shown);
         self.hardware_page.stack.set_visible_child_name(shown);
+        self.watch_guest_folders();
         self.sync_bars();
     }
 

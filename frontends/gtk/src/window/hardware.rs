@@ -358,6 +358,7 @@ impl App {
             page.details.append(&folder.guest);
         }
         self.sync_folder_page();
+        self.watch_guest_folders();
         restore_scroll(&page.scroll, scrolled);
     }
 
