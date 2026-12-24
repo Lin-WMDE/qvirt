@@ -173,6 +173,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `an_icon_off_the_list_gives_way_to_the_template_s` | `qvirtd/src/manager.rs` | `icon_of`: a machine of `alpine`, `armbian-arm64` or `linux` that wears `distributor-logo` shows its template's icon, so does one without an icon; an icon from the list stays; an unknown template gives `computer` |
 | `keys_are_checked_before_any_goes` | `qvirtd/src/manager.rs` | `key_numbers`: `Ctrl+Alt+Delete` and `a` give their numbers; an unknown key, an empty chord and 4097 chords are errors; `chord_time` of three keys is 80 ms |
 | `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
+| `a_unit_is_not_gone_when_systemd_reads_its_configuration_anew` | `qvirtd/src/unit.rs` | `gone` with a stand-in for systemd: `UnitRemoved` of a unit that is there does not end the wait, that of one not there does |
 | `a_dollar_reaches_the_program_as_it_is` | `qvirtd/src/unit.rs` | `exec_argv` doubles every `$` of the argv given to systemd, in a name, a path and before `{` |
 | `a_board_s_card_needs_the_room_it_grows_into` | `qvirtd/src/manager.rs` | `sd_room`: a card of 8 GiB passes with 8 GiB free, or 2 free and 6 taken; with 1 taken and 3 free it is refused with how much more it takes and what is free; `free_space` of a directory not made yet measures the file system it would be on |
 | `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine`; a disk of that machine by a link, and an image in the folder its guest writes in |
@@ -260,6 +261,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_journal_s_stream_is_told_by_device_and_inode` | `qvirt-ui/src/log.rs` | `JOURNAL_STREAM` names the standard error only when both its numbers do; anything but `device:inode` names nothing |
 | `sizes_scale_as_the_stack_prints_them` | `qvirt-ui/src/units.rs` | bytes below 1000 whole, then KB in tenths; 999.5 KB is 1.0 MB, no "1000 KB"; 100 KB whole; the last unit is TB; a comma when the locale says so |
 | `the_numeric_locale_names_the_decimal_sign` | `qvirt-ui/src/units.rs` | `uk_UA.UTF-8` and `de_DE@euro` write a comma, `en_US.UTF-8`, `C` and `POSIX` a point |
+| `a_chosen_language_adds_no_invisible_letters` | `qvirt-ui/src/localize.rs` | no isolation marks around a placeable after a language is chosen, in both languages |
 | `a_number_stays_with_its_unit` | `qvirt-ui/src/localize.rs` | in both languages a size keeps its unit and "read" and "write" their rates by no-break spaces; the only plain space of `disk-rates` is the one after the comma |
 | `a_drive_is_busy_when_its_counts_moved` | `qvirt-ui/src/drives.rs` | `drives_after`: the first reading lights nothing, a shift in `writes` lights the drive, a drive without a previous reading does not light |
 | `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
@@ -742,6 +744,7 @@ needed; the path to it below is `$ISO`.
     `FoldersChanged` comes, the second folder and the guest work, `save` is refused; it stays `lost`
     over a restart of the daemon. With a program of the guest hung in that folder "Вимкнути" may not
     end the guest, `qvirt kill` does; the next `start` brings the folder back.
+    `systemctl --user daemon-reload` with the machine running: the folders stay `shared`.
     A saved state whose part of virtiofsd is damaged (in `state.sav` the bytes after the first
     `vhost-user-fs-backend`): `start` says that the state did not load and that virtiofsd may have
     been updated, the state stays, no unit is left.

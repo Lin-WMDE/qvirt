@@ -29,3 +29,5 @@ fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"]
 [dev-dependencies]
 # A test of a wait that nothing ends goes through it at once.
 tokio = { workspace = true, features = ["test-util"] }
+# A test stands in for systemd at the other end of a connection of its own.
+zbus = { workspace = true, features = ["p2p"] }
