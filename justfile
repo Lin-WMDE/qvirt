@@ -30,9 +30,9 @@ default: build-release
 # Compiles with debug profile: the core, then the windows
 build-debug *args: (build-core args) (build-window args) (build-gtk args)
 
-# Compiles the daemon, the command line and the MCP server
+# Compiles the daemon, its helper for USB devices, the command line and the MCP server
 build-core *args:
-    cargo build -p qvirtd -p qvirt -p qvirt-mcp {{args}}
+    cargo build -p qvirtd -p qvirt-usb -p qvirt -p qvirt-mcp {{args}}
 
 # Compiles the window against QVIRT_LIBCOSMIC_PATH
 build-window *args: patch-libcosmic
@@ -63,11 +63,11 @@ check-window *args: patch-libcosmic
 check-gtk *args:
     cargo clippy --manifest-path {{gtk-manifest}} --all-targets {{args}} -- -W clippy::pedantic
 
-# Runs the test suite of the daemon, the command line, the MCP server, the library and what the
+# Runs the test suite of the daemon, its USB helper, the command line, the MCP server, the library and what the
 # graphical frontends share (qvirt-ui: the Settings form, the hardware rows, sizes). The WMDE
 # window's own tests need a debug build of the whole toolkit: `just test-window`.
 test *args:
-    cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp -p qvirt-ui {{args}}
+    cargo test -p qvirt-lib -p qvirtd -p qvirt-usb -p qvirt -p qvirt-mcp -p qvirt-ui {{args}}
 
 # The window's tests.
 test-window *args: patch-libcosmic
@@ -102,7 +102,8 @@ patch-libcosmic:
     } > '{{libcosmic-patch}}'
 
 # Installs the daemon, the command line, the MCP server, D-Bus activation, the user unit, the
-# application icon, which every window of QVirt wears, and the machine icons no icon theme
+# helper for USB devices with its system unit, its place on the system bus and its polkit action,
+# the application icon, which every window of QVirt wears, and the machine icons no icon theme
 # has (res/icons/README.md): package qvirt
 install-qvirt:
     install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirtd' }} {{ bin-dir / 'qvirtd' }}
@@ -110,6 +111,11 @@ install-qvirt:
     install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirt-mcp' }} {{ bin-dir / 'qvirt-mcp' }}
     install -Dm0644 res/fun.wmde.QVirtd.service {{ data-dir / 'dbus-1' / 'services' / 'fun.wmde.QVirtd.service' }}
     install -Dm0644 res/qvirtd.service {{ lib-dir / 'systemd' / 'user' / 'qvirtd.service' }}
+    install -Dm0755 {{ cargo-target-dir / 'release' / 'qvirt-usb' }} {{ lib-dir / 'qvirt' / 'qvirt-usb' }}
+    install -Dm0644 res/qvirt-usb.service {{ lib-dir / 'systemd' / 'system' / 'qvirt-usb.service' }}
+    install -Dm0644 res/fun.wmde.QVirtUsb.service {{ data-dir / 'dbus-1' / 'system-services' / 'fun.wmde.QVirtUsb.service' }}
+    install -Dm0644 res/fun.wmde.QVirtUsb.conf {{ data-dir / 'dbus-1' / 'system.d' / 'fun.wmde.QVirtUsb.conf' }}
+    install -Dm0644 res/fun.wmde.QVirt.policy {{ data-dir / 'polkit-1' / 'actions' / 'fun.wmde.QVirt.policy' }}
     for icon in res/icons/hicolor/scalable/apps/*.svg; do install -Dm0644 "$icon" {{ data-dir / 'icons' / 'hicolor' / 'scalable' / 'apps' }}/"$(basename "$icon")"; done
 
 # Installs the window and its desktop entry: package wmde-qvirt

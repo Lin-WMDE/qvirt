@@ -1095,6 +1095,57 @@ All three hold the machine lock. Of a machine without a QEMU they wait until swt
 writes `machine.toml`, and no other machine is given one of the disks meanwhile; it lets go of it
 before the start.
 
+## USB devices of the host
+
+### The helper `qvirt-usb`
+
+The node of a USB device in `/dev/bus/usb` is root's, and QEMU runs as the user. QEMU takes a
+device as an open descriptor too, so somebody with the right to open the node has to do it: the
+system service `qvirt-usb.service`, which the system bus starts on the first call and which has one
+method, `Open(port) -> h`. It is not a program under `pkexec`, whose password window would not name
+the device and which would be given the caller's environment.
+
+The caller gives the name of a port, `1-6.3`, and nothing else; `Port` parses it, and the paths are
+made of it alone. `Helper::open`:
+
+1. The caller is the sender's unique name, which the bus vouches for. One question of a caller at a
+   time, 16 of all callers.
+2. `polkit::may_ask`: whom polkit would not even ask for, a caller from ssh among them, is refused
+   before anything is opened.
+3. `take::open`: `Host::open` opens the node, checks that it is the character device of the bus and
+   the number sysfs names, and compares the vendor and the product in the device's own descriptor.
+   The descriptor is of that very device and dead once it is unplugged, so what the user is asked
+   about is what is given, also when another device takes the port meanwhile.
+4. Refusals, before a password is asked for: a hub, a device a program holds (the driver `usbfs`), a
+   disk the host uses.
+5. `polkit::ask`: the action `fun.wmde.QVirt.usb`, `auth_admin`. The window names the device by what
+   it says of itself, cut to 60 characters, letters, digits and plain punctuation (`plain`), and by
+   vendor and product. The machine is not named: only the caller would say which.
+6. `Opened::take`: the checks of steps 3 and 4 again, for the window may have been open for minutes,
+   and the disks go off the host.
+
+**Whether the host uses a disk the kernel says.** `claim` opens the whole disk with `O_EXCL`. The
+kernel answers `EBUSY` while a file system, swap, LUKS, LVM or md has the disk or a partition of it,
+in whichever mount namespace. While the helper holds the claim nobody else can have the disk, and
+under the claim it takes the host's driver off the interface (`detach_driver`): the disk is gone
+before the descriptor is given, and there is no moment in which both the host and a guest have it.
+Only the interfaces of a disk are treated so, one without a disk yet included; the drivers of the
+others QEMU takes off itself. QEMU puts all of them back at `device_del` and at its end, for it
+marks an interface found without a driver as detached (`usb_host_detach_kernel`).
+
+**The password is asked for once** per caller, port, vendor and product (`Grant`), for as long as the
+caller is on the bus: for qvirtd that is until the end of the session. `auth_admin_keep` is not used,
+for it allows the action, any device, for some minutes. When the caller leaves the bus its grants
+are forgotten and an open window is closed. The service ends 10 s after its last caller left
+(`LINGER`).
+
+The errors have names of their own under `fun.wmde.QVirtUsb.Error` (`take::Refusal`): `Invalid`,
+`Gone`, `Hub`, `Held`, `InUse`, `Denied`, `NobodyToAsk`, `Failed`.
+
+The unit runs as root, the owner of the nodes, without a single capability: no network, a read-only
+file system, `DevicePolicy=closed` with the USB nodes for reading and writing and block devices for
+reading. The disks of USB devices are not a group of their own there, so it is all of them.
+
 ## Group, details, journal
 
 | Method | How |

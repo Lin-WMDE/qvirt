@@ -10,6 +10,7 @@
 | Object | `/fun/wmde/QVirtd` (`qvirt_lib::OBJECT_PATH`) |
 | Interface | `fun.wmde.QVirt.Manager1` (`qvirt_lib::INTERFACE`) |
 | Daemon unit | `qvirtd.service`, a systemd user unit |
+| USB helper | `fun.wmde.QVirtUsb` on the system bus, object `/fun/wmde/QVirtUsb`, one method `Open(s) -> h`; the system unit `qvirt-usb.service`; the polkit action `fun.wmde.QVirt.usb` |
 | Machine unit | `qvirt-<uuid>.service`, transient (`unit::name` in `qvirtd/src/unit.rs`) |
 | Machine TPM unit | `qvirt-<uuid>-tpm.service`, transient, only for a machine with a TPM (`unit::tpm_name`) |
 
@@ -19,8 +20,8 @@ libcosmic application id is taken on the bus by an application with the `single-
 
 ## Crates and packages
 
-Three Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-cli`,
-`qvirt-mcp` and `qvirt-ui`, what the graphical frontends share without a toolkit; it builds
+Three Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-usb`,
+`qvirt-cli`, `qvirt-mcp` and `qvirt-ui`, what the graphical frontends share without a toolkit; it builds
 anywhere and has neither libcosmic nor GTK in its graph. The window for WMDE is its own workspace in
 `frontends/wmde/Cargo.toml` (listed in `exclude` of the root one) with its own `Cargo.lock`; it
 takes `qvirt-lib` and `qvirt-ui` by the paths `../../qvirt-lib` and `../../qvirt-ui` and libcosmic from git `Lin-WMDE/libcosmic`, branch
@@ -33,6 +34,7 @@ gtk4-rs from crates.io ([07-gtk.md](07-gtk.md)).
 |---|---|---|---|
 | `qvirt-lib/` | `qvirt-lib` | - | compiled into the binaries |
 | `qvirtd/` | `qvirtd` | `qvirtd` | `qvirt` |
+| `qvirt-usb/` | `qvirt-usb` | `qvirt-usb`, in `/usr/lib/qvirt` | `qvirt` |
 | `qvirt-cli/` | `qvirt` | `qvirt` | `qvirt` |
 | `frontends/wmde/` | `wmde-qvirt` | `wmde-qvirt` | `wmde-qvirt` |
 | `frontends/gtk/` | `qvirt-gtk` | `qvirt-gtk` | `qvirt-gtk` |
@@ -101,6 +103,9 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/import.rs` | the "Імпорт машини" dialog `ImportForm`: `options`, `lines`, `notes`, `copy_size`, `can_link` (false for an appliance); `note`; the copy's progress: `start`, `stop`, `take_progress`, `fraction`, `progress_text`; `PATTERNS` for the file chooser |
 | `qvirt-ui/src/screen_menu.rs` | the menu bar of a screen window: `ScreenMenu::menus` (Машина, Вигляд, Введення, Пристрої) by the machine's state, the call under way, full screen, `Fit` and the CD drives; `Action`, `Keys` with their W3C codes; `fit_supported`, `guest_size` |
 | `qvirt-ui/src/desktop.rs` | a screen window as a program of its own on the panel: `machine_app_id` (`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), the hidden desktop entry by that id with the machine's name and icon (`entry`, `write` into `applications_dir`), `prune` of the entries of machines gone, `remove` |
+| `qvirt-usb/src/lib.rs` | the host's USB devices from sysfs: `Port`, `Device`, `Interface`, `Disk`, `Host` (`devices`, `device`, `open`), the helper's name on the bus |
+| `qvirt-usb/src/usbfs.rs` | the calls to the kernel on a device's descriptor: `detach_driver`, `attach_driver`, `release_interface` |
+| `qvirt-usb/src/main.rs`, `take.rs`, `polkit.rs` | the helper itself, see [02-architecture.md](02-architecture.md): the service and what a caller was allowed, what is given and how a disk leaves the host, the password |
 | `qvirt-ui/src/create.rs` | new machine form `Form` without a toolkit, its request `Request` |
 | `qvirt-ui/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`, `add_folder`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit`; shared folder fields `FolderFields`, their edit `FolderEdit` (`edit_folder`), how a folder stands `folder_state` and `follow_folders` |
 | `qvirt-ui/src/fields.rs` | hardware rows shared by the expert form and "Налаштування": `HardwareField` and its `apply`, `Part`, `MACHINE_BUSES` |
@@ -114,6 +119,10 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 |---|---|---|
 | `res/fun.wmde.QVirtd.service` | `/usr/share/dbus-1/services/` | D-Bus activation: `SystemdService=qvirtd.service` |
 | `res/qvirtd.service` | `/usr/lib/systemd/user/` | `Type=dbus`, `BusName=fun.wmde.QVirtd`, no `[Install]` |
+| `res/qvirt-usb.service` | `/usr/lib/systemd/system/` | the helper for USB devices: `Type=dbus`, `BusName=fun.wmde.QVirtUsb`, root without capabilities, no `[Install]` |
+| `res/fun.wmde.QVirtUsb.service` | `/usr/share/dbus-1/system-services/` | its activation: `SystemdService=qvirt-usb.service` |
+| `res/fun.wmde.QVirtUsb.conf` | `/usr/share/dbus-1/system.d/` | only root owns the name, anyone may call it |
+| `res/fun.wmde.QVirt.policy` | `/usr/share/polkit-1/actions/` | the action `fun.wmde.QVirt.usb` and the text of the password window |
 | `res/fun.wmde.QVirt.desktop` | `/usr/share/applications/` | window desktop entry |
 | `frontends/gtk/res/fun.wmde.QVirt.Gtk.desktop` | `/usr/share/applications/` | GTK window desktop entry |
 | `res/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` | `/usr/share/icons/hicolor/scalable/apps/` | the application icon, of the package `qvirt`: every window wears it |

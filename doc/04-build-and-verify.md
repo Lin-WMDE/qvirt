@@ -27,7 +27,7 @@ equals the version in the root `Cargo.toml`.
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
-| `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, the application icon |
+| `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, `qvirt-usb` with its system unit, activation, bus and polkit files, the application icon |
 | `install-ice` | `wmde-qvirt`, the desktop entry |
 | `install-gtk` | `qvirt-gtk`, its desktop entry |
 | `clean` | `cargo clean` in every workspace |
@@ -39,7 +39,7 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, t
 
 | Package | Files |
 |---|---|
-| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
+| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/lib/qvirt/qvirt-usb`, `usr/lib/systemd/system/qvirt-usb.service`, `usr/share/dbus-1/system-services/fun.wmde.QVirtUsb.service`, `usr/share/dbus-1/system.d/fun.wmde.QVirtUsb.conf`, `usr/share/polkit-1/actions/fun.wmde.QVirt.policy`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
 | `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop` |
 | `qvirt-gtk` | `usr/bin/qvirt-gtk`, `usr/share/applications/fun.wmde.QVirt.Gtk.desktop` |
 
@@ -308,6 +308,18 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_secure_boot_machine_takes_the_secure_build_on_q35_only` | `qvirtd/src/firmware.rs` | a Secure Boot machine fits the descriptor with `secure-boot` on q35, not on i440FX, and not the plain one |
 | `descriptors_go_by_file_name_and_later_dirs_replace` | `qvirtd/src/firmware.rs` | order by file name, an empty file in a later directory hides one of the same name, an ordinary machine and a Secure Boot machine each find their own; writes into a temporary directory |
 | `globs` | `qvirtd/src/firmware.rs` | the patterns `*` and `?` in `machines` |
+| `a_port_is_nothing_but_a_port` | `qvirt-usb/src/lib.rs` | `Port`: the kernel's names of ports and nothing else, paths and interfaces refused |
+| `a_card_reader_is_read_with_its_disks` | `qvirt-usb/src/lib.rs` | `Host::device` on a tree like sysfs's: the numbers, the name, the driver, the disks without their partitions; a link round in a circle is not followed |
+| `a_hub_keeps_what_is_plugged_into_it_apart` | `qvirt-usb/src/lib.rs` | `Host::devices`: the order of the ports, a hub's interfaces without those of its devices, one unplugged on the way left out |
+| `another_device_in_the_port_is_another_device` | `qvirt-usb/src/lib.rs` | `is_same`: the same kind in the same port with another number is another device |
+| `a_name_brings_nothing_but_words` | `qvirt-usb/src/lib.rs` | `plain`: no control characters, markup, `$` or marks that turn the text around; the length |
+| `a_node_that_is_no_usb_device_is_not_opened` | `qvirt-usb/src/lib.rs` | `Host::open` refuses a file and a link in the node's place |
+| `the_calls_have_the_kernel_s_numbers` | `qvirt-usb/src/usbfs.rs` | the call numbers of `linux/usbdevice_fs.h` |
+| `a_hub_and_a_device_held_stay` | `qvirt-usb/src/take.rs` | `refuse`: a hub, a device with the driver `usbfs` |
+| `a_node_that_is_not_the_disk_is_no_claim` | `qvirt-usb/src/take.rs` | `claim` of a node that is no disk or is not there: refused |
+| `a_password_is_for_one_device_in_one_port_of_one_caller` | `qvirt-usb/src/main.rs` | `Grant` and `Callers`: another port, product or caller has none, a caller that left is forgotten |
+| `a_caller_has_one_question_at_a_time` | `qvirt-usb/src/main.rs` | `Callers::question`: one per caller, 16 in all |
+| `what_is_installed_names_the_service_as_it_is` | `qvirt-usb/src/main.rs` | the unit, the activation, bus and polkit files name what the program has |
 | `create_takes_its_options_in_any_order` | `qvirt-cli/src/main.rs` | the options of `create`, including `--group`, in any order, omitted ones without a value (the daemon decides by the template) |
 | `create_takes_a_template_and_hardware` | `qvirt-cli/src/main.rs` | `--os`, `--nic`, `--disk-bus`, `--tpm` and `--no-tpm` (the latter wins), the `templates` command |
 | `set_takes_what_changes` | `qvirt-cli/src/main.rs` | `set` takes `--name`, `--memory`, `--eject`, `--no-tpm`, `--icon` in any order, `--eject` goes into the CD drive edits; without options, and `--iso` together with `--eject`, is a parse error |

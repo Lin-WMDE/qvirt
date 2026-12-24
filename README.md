@@ -14,6 +14,8 @@ from the daemon and talks to the display directly.
                      bus name, interface and proxy, groups, the
                      display client, the frame buffer, the key table
     qvirtd/          the daemon, started on demand by the session bus  qvirt
+    qvirt-usb/       the daemon's helper, a system service: gives a    qvirt
+                     USB device of the host once polkit allows it
     qvirt-cli/       the command line, binary qvirt                    qvirt
     qvirt-mcp/       the MCP server for AI assistants,                 qvirt
                      binary qvirt-mcp

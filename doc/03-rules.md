@@ -164,6 +164,17 @@
   `qemu-ui-dbus` module is loaded only next to it and does not pull it in itself; without it QEMU
   answers `Display 'dbus' is not available`, and no machine starts.
 
+## USB devices
+
+- **The helper trusts the caller with a port's name and nothing else.** No path, no name of a device
+  or a machine and no option comes from the caller; `Port` is the only way into a path. A new method
+  or argument of `fun.wmde.QVirtUsb` is a matter of the system's security and is reviewed apart.
+- **Nothing of the device is given before polkit allowed it, and everything is checked again after.**
+  A check that is made only before the question does not count.
+- **A disk is given only under a claim** (`O_EXCL` on the whole disk, held until the host's driver is
+  off). A list of mounts is no answer: it misses swap, LUKS, LVM, md and other namespaces.
+- **All unsafe code of the core is in `qvirt-usb/src/usbfs.rs`.**
+
 ## Screen and input
 
 - **An optional listener interface is not put into `Interfaces` until the client serves it.**
