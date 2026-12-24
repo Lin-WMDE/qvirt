@@ -131,7 +131,7 @@ pub fn note_text(note: &ImportNote) -> String {
         NOTE_FLOPPY => "floppy drives do not come along".into(),
         NOTE_SHARED_FOLDERS => format!("{detail} shared folders do not come along"),
         NOTE_FOLDER_MISSING => format!("the shared folder {detail} is not there or cannot be read: it stays behind"),
-        NOTE_FOLDERS_MOUNT => "the guest mounts the shared folders anew: qvirt folders NAME prints how".into(),
+        NOTE_FOLDERS_MOUNT => "the shared folders are to be connected in the guest anew: qvirt folders NAME prints how, with --connect it does it in Windows".into(),
         NOTE_3D => "3D acceleration does not come along: the screen is VGA".into(),
         NOTE_TOO_MANY => format!("more than a QVirt machine has ({detail}): the rest stay behind"),
         NOTE_NESTED_GROUP => format!("the group {detail} has groups in it: the machine comes into the first"),

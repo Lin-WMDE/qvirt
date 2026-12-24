@@ -23,6 +23,7 @@ use qvirt_lib::boot;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::swap::{self, Written};
+use qvirt_lib::windows::{GuestFolders, GuestFoldersState};
 use qvirt_lib::{icons, template};
 use qvirt_lib::{
     CreateOptions, DriversState, DriversStatus, GuestExecStatus, GuestInfo, ImportOptions, MachineChanges, MachineDetails,
@@ -37,7 +38,8 @@ use zbus::object_server::SignalEmitter;
 use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
-use crate::{appliance, drivers, firmware, folders, guard, hub, proc, qemu, raspi, unit};
+use crate::windows::{self, Guest, Ran};
+use crate::{appliance, drivers, firmware, folders, guard, hub, proc, qemu, raspi, unit, winfsp};
 
 /// How long a starting QEMU gets to open its monitor.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -68,6 +70,16 @@ const MAX_GUEST_FILE: usize = 16 << 20;
 const GUEST_FILE_PIECE: usize = 512 << 10;
 /// The most input one `GuestExec` gives a program; more goes in a file.
 const MAX_GUEST_INPUT: usize = 1 << 20;
+
+/// How often a program of `ConnectFolders` is asked whether it has ended: soon at first, as most
+/// end at once, then rarer.
+const PROGRAM_POLL: (Duration, Duration) = (Duration::from_millis(50), Duration::from_secs(1));
+/// How long the agent may be silent under such a program: a guest busy with an installation answers
+/// late, and one that restarted or hangs does not.
+const AGENT_SILENCE: Duration = Duration::from_secs(60);
+/// How long the agent gets for one answer about such a program: starting one takes a guest that
+/// installs something more than [`qga::DATA_TIMEOUT`]. A second question could start it twice.
+const PROGRAM_ANSWER: Duration = Duration::from_secs(30);
 
 pub struct Manager {
     shared: Arc<Shared>,
@@ -114,6 +126,10 @@ struct Shared {
     /// Numbers the files QEMU dumps a screen to, so two dumps at once do not mix.
     next_dump: AtomicU64,
     drivers: Mutex<DriversProgress>,
+    /// Held while the installer of `WinFsp` is downloaded or read: two at once would write one file.
+    winfsp: Mutex<()>,
+    /// The machines whose folders `ConnectFolders` connects now.
+    connecting: std::sync::Mutex<HashSet<String>>,
     /// The internal networks whose switch runs.
     hubs: Mutex<HashSet<String>>,
 }
@@ -131,6 +147,8 @@ impl Manager {
                 next_fd: AtomicU64::new(1),
                 next_dump: AtomicU64::new(1),
                 drivers: Mutex::new(DriversProgress::default()),
+                winfsp: Mutex::new(()),
+                connecting: std::sync::Mutex::default(),
                 hubs: Mutex::new(HashSet::new()),
             }),
         }
@@ -163,6 +181,71 @@ struct NameHeld<'a> {
 impl Drop for NameHeld<'_> {
     fn drop(&mut self) {
         self.shared.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.name);
+    }
+}
+
+/// A machine held in `Shared::connecting`, let go when its folders are connected or are not to be.
+struct ConnectingHeld<'a> {
+    shared: &'a Shared,
+    uuid: &'a str,
+}
+
+impl Drop for ConnectingHeld<'_> {
+    fn drop(&mut self) {
+        self.shared.connecting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(self.uuid);
+    }
+}
+
+/// The guest of a running machine, for [`windows`]. Every request to the agent is one of its own,
+/// so others get their turn between them while a program runs.
+struct AgentGuest<'a> {
+    shared: &'a Shared,
+    uuid: &'a str,
+}
+
+impl AgentGuest<'_> {
+    /// Connects to the agent, waiting out [`AGENT_SILENCE`] of a busy guest.
+    async fn agent(&self) -> Result<(OwnedMutexGuard<()>, Agent), String> {
+        let deadline = tokio::time::Instant::now() + AGENT_SILENCE;
+        loop {
+            let (guard, agent) = self.shared.agent(self.uuid).await.map_err(said)?;
+            match agent {
+                Ok(agent) => return Ok((guard, agent)),
+                Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+                Err(_) => drop(guard),
+            }
+            tokio::time::sleep(PROGRAM_POLL.1).await;
+        }
+    }
+}
+
+impl Guest for AgentGuest<'_> {
+    async fn run(&self, program: &str, args: &[&str], patience: Duration) -> Result<Ran, String> {
+        let deadline = tokio::time::Instant::now() + patience;
+        let pid = {
+            let (_guard, mut agent) = self.agent().await?;
+            exec(&mut agent, json!({ "path": program, "arg": args, "capture-output": true }), PROGRAM_ANSWER).await?
+        };
+        let mut wait = PROGRAM_POLL.0;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(PROGRAM_POLL.1);
+            let status = {
+                let (_guard, mut agent) = self.agent().await?;
+                exec_status(&mut agent, pid, PROGRAM_ANSWER).await?
+            };
+            if status.exited {
+                return Ok(Ran { code: status.exit_code, output: String::from_utf8_lossy(&status.stdout).into_owned() });
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!("{program} did not end in the guest in {} s", patience.as_secs()));
+            }
+        }
+    }
+
+    async fn put(&self, path: &str, data: &[u8]) -> Result<(), String> {
+        let (_guard, mut agent) = self.agent().await?;
+        put_guest_file(&mut agent, path, "wb", data).await.map_err(said)
     }
 }
 
@@ -624,6 +707,44 @@ impl Shared {
         }
     }
 
+    /// Whether the guest whose agent answers is Windows. An agent kept from saying is one of
+    /// another system: on Windows nothing is kept from it.
+    async fn is_windows(&self, uuid: &str) -> fdo::Result<Option<bool>> {
+        let (_guard, agent) = self.agent(uuid).await?;
+        let Ok(mut agent) = agent else {
+            return Ok(None);
+        };
+        let info = agent.execute("guest-get-osinfo", None).await;
+        Ok(Some(info.is_ok_and(|info| info.get("id").and_then(serde_json::Value::as_str) == Some("mswindows"))))
+    }
+
+    /// Holds the machine for connecting its folders; `None` while another request does.
+    fn hold_connecting<'a>(&'a self, uuid: &'a str) -> Option<ConnectingHeld<'a>> {
+        let free = self.connecting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(uuid.to_owned());
+        free.then_some(ConnectingHeld { shared: self, uuid })
+    }
+
+    fn is_connecting(&self, uuid: &str) -> bool {
+        self.connecting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(uuid)
+    }
+
+    /// The installer of `WinFsp`, downloaded the first time.
+    async fn winfsp(&self) -> Result<Vec<u8>, String> {
+        let _held = self.winfsp.lock().await;
+        let curl = which("curl").map_err(|_| "curl is not installed".to_owned())?;
+        winfsp::installer(&curl, &self.dirs.drivers).await
+    }
+
+    async fn emit_guest_folders(&self, uuid: &str) {
+        let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
+            Ok(emitter) => Manager::guest_folders_changed(&emitter, uuid).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = sent {
+            tracing::warn!("GuestFoldersChanged not sent: {error}");
+        }
+    }
+
     async fn emit_drivers(&self) {
         let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
             Ok(emitter) => Manager::drivers_changed(&emitter).await,
@@ -857,6 +978,58 @@ impl Manager {
             infos.push(FolderInfo::of(folder, state));
         }
         Ok(infos)
+    }
+
+    async fn guest_folders(&self, uuid: String) -> fdo::Result<GuestFolders> {
+        let machine = self.load(&uuid)?;
+        let bare = |state| Ok(GuestFolders::of(state, Vec::new()));
+        if self.shared.running.lock().await.get(&uuid).is_none_or(|live| live.paused) {
+            return bare(GuestFoldersState::Off);
+        }
+        if self.shared.is_connecting(&uuid) {
+            return bare(GuestFoldersState::Connecting);
+        }
+        match self.shared.is_windows(&uuid).await? {
+            None => return bare(GuestFoldersState::Silent),
+            Some(false) => return bare(GuestFoldersState::Other),
+            Some(true) => {}
+        }
+        let guest = AgentGuest { shared: &self.shared, uuid: &uuid };
+        let (state, drives) = windows::look(&guest, &machine.folders).await.map_err(failed)?;
+        Ok(GuestFolders::of(state, drives))
+    }
+
+    async fn connect_folders(&self, uuid: String) -> fdo::Result<GuestFolders> {
+        let machine = self.load(&uuid)?;
+        if self.shared.live(&uuid).await?.1 {
+            return Err(failed("the machine is paused"));
+        }
+        let already = || failed("the folders are being connected already");
+        if self.shared.is_connecting(&uuid) {
+            return Err(already());
+        }
+        match self.shared.is_windows(&uuid).await? {
+            None => return Err(failed("the guest agent does not answer: Windows is still starting, or has no guest tools; install them from the drivers drive")),
+            Some(false) => return Err(failed("the guest is not Windows: it mounts the folders itself")),
+            Some(true) => {}
+        }
+        // Not before the refusals: they have no signal, and `connecting` is to end with one.
+        let held = self.shared.hold_connecting(&uuid).ok_or_else(already)?;
+        self.shared.emit_guest_folders(&uuid).await;
+        let guest = AgentGuest { shared: &self.shared, uuid: &uuid };
+        let result = windows::connect(&guest, &machine.folders, self.shared.winfsp()).await;
+        drop(held);
+        self.shared.emit_guest_folders(&uuid).await;
+        match result {
+            Ok((state, drives)) => {
+                tracing::info!("shared folders of {uuid} connected in Windows: {}", state.as_str());
+                Ok(GuestFolders::of(state, drives))
+            }
+            Err(error) => {
+                tracing::error!("shared folders of {uuid} not connected in Windows: {error}");
+                Err(failed(error))
+            }
+        }
     }
 
     async fn drive_activity(&self, uuid: String) -> fdo::Result<Vec<DriveActivity>> {
@@ -1974,19 +2147,14 @@ impl Manager {
         if !input.is_empty() {
             arguments["input-data"] = json!(qga::encode(&input));
         }
-        let answer = agent.request("guest-exec", Some(arguments), qga::MAX_LINE, qga::DATA_TIMEOUT).await.map_err(failed)?;
-        answer.get("pid").and_then(serde_json::Value::as_i64).ok_or_else(|| failed("the guest agent gave no process id"))
+        exec(&mut agent, arguments, qga::DATA_TIMEOUT).await.map_err(failed)
     }
 
     async fn guest_exec_status(&self, uuid: String, pid: i64) -> fdo::Result<GuestExecStatus> {
         self.load(&uuid)?;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
-        let answer = agent
-            .request("guest-exec-status", Some(json!({ "pid": pid })), qga::STATUS_MAX_LINE, qga::DATA_TIMEOUT)
-            .await
-            .map_err(failed)?;
-        qga::exec_status(&answer).map_err(failed)
+        exec_status(&mut agent, pid, qga::DATA_TIMEOUT).await.map_err(failed)
     }
 
     async fn guest_read_file(&self, uuid: String, path: String, offset: u64, length: u32) -> fdo::Result<(Vec<u8>, bool)> {
@@ -2010,10 +2178,7 @@ impl Manager {
         }
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
-        let handle = open_guest_file(&mut agent, &path, if append { "a" } else { "w" }).await?;
-        let written = write_guest_file(&mut agent, handle, &data).await;
-        close_guest_file(&mut agent, handle, &path).await;
-        written
+        put_guest_file(&mut agent, &path, if append { "a" } else { "w" }, &data).await
     }
 
     /// The host's bridges a card can join, QEMU's helper and what its ACL file allows.
@@ -2059,6 +2224,9 @@ impl Manager {
 
     #[zbus(signal)]
     async fn folders_changed(emitter: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn guest_folders_changed(emitter: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn drivers_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -2927,15 +3095,15 @@ async fn insert_image(qmp: &Qmp, id: &str, medium: Medium<'_>) -> Result<(), Str
             (Some(set), Some(format!("/dev/fdset/{set}")))
         }
     };
+    // `force`: the guest holds the tray locked while the disc is mounted, and the image goes all the same.
     let changed = match filename {
         Some(filename) => {
             qmp.execute(
                 "blockdev-change-medium",
-                Some(json!({ "id": id, "filename": filename, "format": "raw", "read-only-mode": "read-only" })),
+                Some(json!({ "id": id, "filename": filename, "format": "raw", "read-only-mode": "read-only", "force": true })),
             )
             .await
         }
-        // The guest may hold the tray locked; the drive is emptied all the same.
         None => qmp.execute("eject", Some(json!({ "id": id, "force": true }))).await,
     };
     let unread = match &changed {
@@ -3093,6 +3261,18 @@ fn pointer_axis(point: u32, size: u32) -> u32 {
     u32::try_from(u64::from(point) * 0x7fff / u64::from(size.max(1))).unwrap_or(0x7fff)
 }
 
+/// Starts a program in the guest, by the arguments of `guest-exec`; its process id there.
+async fn exec(agent: &mut Agent, arguments: serde_json::Value, timeout: Duration) -> Result<i64, String> {
+    let answer = agent.request("guest-exec", Some(arguments), qga::MAX_LINE, timeout).await?;
+    answer.get("pid").and_then(serde_json::Value::as_i64).ok_or_else(|| "the guest agent gave no process id".to_owned())
+}
+
+/// How the program `pid` stands in the guest.
+async fn exec_status(agent: &mut Agent, pid: i64, timeout: Duration) -> Result<GuestExecStatus, String> {
+    let answer = agent.request("guest-exec-status", Some(json!({ "pid": pid })), qga::STATUS_MAX_LINE, timeout).await?;
+    qga::exec_status(&answer)
+}
+
 /// Opens a file in the guest; the agent's handle to it.
 async fn open_guest_file(agent: &mut Agent, path: &str, mode: &str) -> fdo::Result<i64> {
     let answer = agent.execute("guest-file-open", Some(json!({ "path": path, "mode": mode }))).await.map_err(failed)?;
@@ -3139,6 +3319,14 @@ async fn read_guest_file(agent: &mut Agent, handle: i64, offset: u64, length: us
     Ok((data, false))
 }
 
+/// Writes `data` to a file in the guest, opened in `mode`.
+async fn put_guest_file(agent: &mut Agent, path: &str, mode: &str, data: &[u8]) -> fdo::Result<()> {
+    let handle = open_guest_file(agent, path, mode).await?;
+    let written = write_guest_file(agent, handle, data).await;
+    close_guest_file(agent, handle, path).await;
+    written
+}
+
 /// Writes `data` to an open guest file piece by piece.
 async fn write_guest_file(agent: &mut Agent, handle: i64, data: &[u8]) -> fdo::Result<()> {
     for piece in data.chunks(GUEST_FILE_PIECE) {
@@ -3161,6 +3349,14 @@ async fn write_guest_file(agent: &mut Agent, handle: i64, data: &[u8]) -> fdo::R
 
 fn failed(message: impl Into<String>) -> fdo::Error {
     fdo::Error::Failed(message.into())
+}
+
+/// The words of a refusal made by [`failed`].
+fn said(error: fdo::Error) -> String {
+    match error {
+        fdo::Error::Failed(message) => message,
+        other => other.to_string(),
+    }
 }
 
 /// The absolute path of `program` on `PATH`: systemd wants one for `ExecStart`.

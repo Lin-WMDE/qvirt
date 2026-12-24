@@ -198,6 +198,17 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_folder_s_name_makes_a_free_tag` | `qvirt-lib/src/folder.rs` | `free_tag`: dashes for what a tag has not, `share` for a name that gives none, a number for a taken one, a long name cut between letters; what it gives passes `valid_tag` |
 | `a_machine_s_folders_are_checked` | `qvirt-lib/src/folder.rs` | `check`: one directory under two tags passes; two equal tags, a relative path, a bad tag, nine folders and a folder of a board are rejected |
 | `a_linux_guest_mounts_it_by_its_tag` | `qvirt-lib/src/folder.rs` | `mount_command` and `fstab_line` |
+| `a_guest_s_folders_cross_the_bus_as_documented` | `qvirt-lib/src/windows.rs` | the signature `(sa(ssb))`; `GuestFoldersState::parse` and `as_str` are mutually inverse; `drive` tells `docs` from `Docs`; `is_windows` believes the guest before the template |
+| `a_service_s_name_holds_the_folder_s` | `qvirtd/src/windows.rs` | `service_name` and `tag_of` are mutually inverse in any case and script, ASCII, apart for `Docs` and `docs`; other services are not ours |
+| `the_registry_s_answers_are_read` | `qvirtd/src/windows.rs` | `value`, `keys`, `program_of` (a path in quotes and spaces, one with letters lost), `drive_of` |
+| `the_guest_s_language_does_not_matter` | `qvirtd/src/windows.rs` | drives and a service's state out of what `fsutil` and `sc` print in another language; `free_letter` |
+| `every_folder_becomes_a_drive` | `qvirtd/src/windows.rs` | three folders in a Windows of the test: letters from `Z` down past the user's network drive, the installer in the tools' directory and gone, a second call that changes nothing |
+| `a_change_of_the_folders_leaves_the_others_their_letters` | `qvirtd/src/windows.rs` | a folder taken away loses its service, a new one gets a letter, the one that stays keeps its own |
+| `a_folder_whose_letter_was_taken_gets_another` | `qvirtd/src/windows.rs` | the letter of a service that does not run went to another drive |
+| `a_service_that_runs_without_its_drive_begins_anew` | `qvirtd/src/windows.rs` | a service with no letter in its command line, or running with another one, is stopped, set and started |
+| `broken_off_anywhere_it_goes_on_when_done_over` | `qvirtd/src/windows.rs` | the agent lost at each kind of step: the second call ends with every drive, its restart after a failure and no installer left |
+| `what_windows_refuses_is_told` | `qvirtd/src/windows.rs` | no guest tools, an installer busy, failed (it goes all the same) or wanting a restart, which is an error only when the drives do not appear |
+| `only_the_release_itself_goes_into_a_guest` | `qvirtd/src/winfsp.rs` | the sum of known bytes; a missing file and another one are not the release |
 | `folder_edits_go_onto_the_folders_the_machine_has` | `qvirt-cli/src/main.rs` | the options go to the folder just added or to `--folder`; a taken name gets a number; `--remove-folder`; a number that is not there is refused; `qvirt folders` |
 | `a_name_looked_up_in_the_folder_is_the_guests` | `qvirt-lib/src/swap.rs` | `through`: a file, a subdirectory and a name not there yet are in the folder, the folder's own directory and what is beside it are not; a folder that is not there holds nothing; a relative path is none |
 | `dots_leave_the_folder_only_by_names_that_are_not_in_it` | `qvirt-lib/src/swap.rs` | `share/../safe` is outside, `share/sub/../../safe` is not: `sub` is the guest's |
@@ -248,7 +259,10 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `forward_edits_go_onto_the_list_the_machine_has` | `qvirt-cli/src/main.rs` | `ForwardEdits::apply`: a new rule on a taken port replaces the old one, `--no-forward` removes its own, a rule of another protocol stays, `--no-forwards` clears |
 | `optional_devices_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | `devices`: memory, processors, `Disk(0)`, `Cd(0)`, card, video, USB; `add` of TPM and a second card (NAT, machine model, its own MAC address) gives `tpm` and two cards in `networks`, TPM disappears from `addable`; the first card goes - the second moves up with its old address; without cards `networks` is empty; the video card is not removable |
 | `shared_folders_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | a new folder is named after its directory, free of the other names, and renamed with another directory until its name is typed; the machine's own keeps its name; equal and impossible names give `Invalid::Folder`; the state is known only for the machine's directory and follows it under edited fields; no more than `MAX_FOLDERS` |
-| `a_shared_folder_tells_what_is_wrong_and_what_to_do` | `qvirt-ui/src/text.rs` | the Overview's lines: numbered when there are several, read-only, `missing` and `lost` as a problem; the commands of a Linux guest, none for a Windows one or an impossible name; the dialog's text only with a `lost` folder |
+| `a_shared_folder_tells_what_is_wrong_and_what_to_do` | `qvirt-ui/src/text.rs` | the Overview's lines: numbered when there are several, read-only, `missing` and `lost` as a problem; the commands of a Linux guest, none for a Windows one or an impossible name; `windows_folder`: the drive or what is wrong, the button only in the states that take it; the dialog's text only with a `lost` folder |
+| `a_page_asks_until_the_folders_are_drives` | `qvirt-ui/src/guest_folders.rs` | `Watch`: a machine that does not run is not asked; one question at a time, the next after a wait; a connected guest is asked again only on a signal |
+| `a_change_under_a_question_asks_again` | `qvirt-ui/src/guest_folders.rs` | a signal under a question is kept for its answer; `connecting` is asked about again after a wait; an answer about another machine is dropped |
+| `the_guest_is_believed_before_the_template` | `qvirt-ui/src/guest_folders.rs` | `is_windows` by the answer; the button is off while the folders are being connected |
 | `the_network_sends_what_differs_and_checks_it` | `qvirt-ui/src/settings.rs` | the card form: a new rule without ports gives `Invalid::Network`; a rule and the cable go into `networks` as a whole list; a second rule on a port is rejected; an internal network without a name is rejected, with a name the mode, name, model and MAC address go as typed |
 | `without_kvm_and_without_an_iso` | `qvirtd/src/qemu.rs` | without KVM - `tcg` and `-cpu max`; without an ISO the CD drive `ide-cd,id=cdrom,bootindex=2` exists and is empty, the nodes `cd-file` and `drive=cd` are absent |
 | `commas_in_values_are_doubled` | `qvirtd/src/qemu.rs` | `escape` doubles a comma |
@@ -450,6 +464,8 @@ needed; the path to it below is `$ISO`.
     "No medium found", the `[[cd]]` table is gone from `machine.toml`; `qvirt set alpine2 --iso
     "$ISO"` - the first read gives an I/O error (the guest learns of the media change), the next
     ones read, `machine.toml` has `[[cd]]` with `iso` again.
+    With the disc mounted in the guest, which locks the tray, another image goes in over it all the
+    same, and after a new `mount` the guest reads the new one.
     `qvirt set alpine2 --name alpine3 --icon windows` passes with the machine running, the window
     list (icon and name) and the title change by themselves. `qvirt save alpine3`: `--name`
     passes, `--eject` and `--cpus` refuse (`the machine has a saved state ...`);
@@ -720,14 +736,30 @@ needed; the path to it below is `$ISO`.
     path loads after its folder is opened for writing, and the other way round.
     The daemon killed between the start of QEMU and `cont`: the next one stops that QEMU, the
     machine is `stopped`, a saved one `saved`; a machine the user paused stays `paused`.
-39. Window and daemon of different builds. Install the new packages without restarting the daemon
+39. Shared folders of a Windows guest: Windows 10 or 11 with the guest tools of the drivers disk and
+    two folders, one with a Ukrainian name, its page open in the window. Stopped, starting and with
+    the tools missing, the button is off and the line says why; once Windows is up it is "Не
+    підключена" by itself. The button: "Папки підключаються", the rest of the window works; the
+    window closed meanwhile, the daemon goes on, and `qvirt folders NAME` ends with a drive for each.
+    The first press installs WinFsp and takes minutes without KVM. In Windows both are drives of
+    Explorer, `qvirt list` and `qvirt guest` answered meanwhile, no `.msi` is left beside
+    `virtiofs.exe`, `VirtioFsSvc` is as it was.
+    Pressed again nothing changes. `qvirt folders NAME --connect` with the page open: the page says
+    "підключаються", then the letter.
+    With "Завершити роботу" of Windows (fast startup) one folder is taken off the stopped machine and
+    another added: after the start the one that stayed has its letter, the button drops the first
+    and connects the second. `save` and `start` keep the drives and a program that writes there.
+    `systemctl --user kill -s KILL qvirtd` in the middle of the first press: the next one ends it.
+    The same under `qvirt folders NAME --connect` with the page open: it leaves "Папки
+    підключаються" by itself.
+40. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-40. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+41. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

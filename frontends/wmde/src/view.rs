@@ -19,6 +19,7 @@ use qvirt_lib::hardware::{Board, DiskBus, Nic};
 use qvirt_lib::network::{self, Mode};
 use qvirt_lib::stats::drive;
 use qvirt_lib::storage;
+use qvirt_lib::windows::{WINFSP_LICENSE, WINFSP_LINK, WINFSP_NOTICE};
 use qvirt_lib::{MachineInfo, State};
 
 use crate::console::Console;
@@ -28,6 +29,7 @@ use crate::fields;
 use crate::monitor;
 use crate::settings::{BootEdit, CdEdit, Device, DiskEdit, FolderEdit, Invalid, NetworkEdit, SettingsForm};
 use crate::names;
+use qvirt_ui::guest_folders::Watch;
 use qvirt_ui::text::{
     self, device_icon, device_name, disk_line, drivers_text, file_name, network_lines, new_device_hint, new_device_icon,
     new_device_name, os_name, summary,
@@ -904,7 +906,7 @@ impl App {
             Device::Network(card) => network_sections(settings, card, stopped, idle, self.bridges.as_ref()),
             Device::Folder(index) => {
                 let os = self.details.as_ref().map_or("", |(_, details)| details.os.as_str());
-                folder_sections(settings, index, stopped, os)
+                folder_sections(settings, index, stopped, os, &self.guest_folders)
             }
             Device::Video => vec![card(device_name(device, settings)).add(hardware(fields::Part::Video))],
             Device::Usb => vec![card(device_name(device, settings)).add(hardware(fields::Part::Usb))],
@@ -1810,9 +1812,10 @@ fn cd_sections<'a>(
 
 
 /// A shared folder's cards in the Hardware section: the directory, its name in the guest,
-/// read-only and how it stands; for a guest of the template `os` that mounts it by a command, the
-/// command, the line of `/etc/fstab` and who in the guest may write it.
-fn folder_sections<'a>(settings: &'a SettingsForm, index: usize, stopped: bool, os: &str) -> Vec<widget::settings::Section<'a, Message>> {
+/// read-only and how it stands; then for a Windows guest its drive there and the button that makes
+/// it one, for another that mounts it by a command, the command, the line of `/etc/fstab` and who
+/// in the guest may write it.
+fn folder_sections<'a>(settings: &'a SettingsForm, index: usize, stopped: bool, os: &str, guest: &Watch) -> Vec<widget::settings::Section<'a, Message>> {
     let spacing = cosmic::theme::spacing();
     let Some(folder) = settings.folders.get(index) else {
         return Vec::new();
@@ -1853,6 +1856,9 @@ fn folder_sections<'a>(settings: &'a SettingsForm, index: usize, stopped: bool, 
                 .width(Length::Fill)
                 .into(),
         ]));
+    if guest.is_windows(os) {
+        return vec![shared, windows_section(text::windows_folder(guest.answer(), &folder.tag))];
+    }
     let commands = text::folder_commands(os, &folder.tag);
     if commands.is_empty() {
         return vec![shared];
@@ -1872,6 +1878,34 @@ fn folder_sections<'a>(settings: &'a SettingsForm, index: usize, stopped: bool, 
     // Root and uid 1000 are a Linux guest's too.
     let access = widget::text::caption(text::folder_access(folder.read_only)).width(Length::Fill);
     vec![shared, guest.add(widget::settings::item_row(vec![access.into()]))]
+}
+
+/// How a shared folder stands in a Windows guest, the button that connects them all, and `WinFsp`,
+/// which it installs there: its author, licence and page, as its licence asks.
+fn windows_section<'a>(folder: text::WindowsFolder) -> widget::settings::Section<'a, Message> {
+    let spacing = cosmic::theme::spacing();
+    let mut line = widget::text::caption(folder.line).width(Length::Fill);
+    if folder.problem {
+        line = line.class(warning_text());
+    }
+    let lines = |lines: Vec<Element<'a, Message>>| widget::column::with_children(lines).spacing(spacing.space_xxxs).width(Length::Fill);
+    widget::settings::section()
+        .title(fl!("group-folder-windows"))
+        .add(widget::settings::item_row(vec![
+            lines(vec![widget::text::body(fl!("field-folder-state")).into(), line.into()]).into(),
+            widget::button::standard(fl!("folders-connect"))
+                .on_press_maybe(folder.connect.then_some(Message::ConnectFolders))
+                .into(),
+        ]))
+        .add(widget::settings::item_row(vec![widget::text::caption(fl!("folders-connect-hint")).width(Length::Fill).into()]))
+        .add(widget::settings::item_row(vec![
+            lines(vec![
+                widget::text::caption(fl!("winfsp-installs", license = WINFSP_LICENSE)).width(Length::Fill).into(),
+                widget::text::caption(WINFSP_NOTICE).width(Length::Fill).into(),
+                widget::button::link(WINFSP_LINK).padding(0).on_press(Message::WinFspPage).into(),
+            ])
+            .into(),
+        ]))
 }
 
 /// The colour of words about something wrong that the user can put right.

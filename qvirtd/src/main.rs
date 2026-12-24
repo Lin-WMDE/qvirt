@@ -22,6 +22,8 @@ mod qga;
 mod qmp;
 mod raspi;
 mod unit;
+mod windows;
+mod winfsp;
 
 use std::process::ExitCode;
 

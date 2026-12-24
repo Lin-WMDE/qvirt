@@ -14,6 +14,7 @@ pub mod create;
 pub mod desktop;
 pub mod drives;
 pub mod fields;
+pub mod guest_folders;
 pub mod import;
 pub mod localize;
 pub mod log;

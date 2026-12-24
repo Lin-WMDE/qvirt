@@ -12,6 +12,7 @@ use qvirt_lib::folder::{self, FolderInfo, FolderState};
 use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
+use qvirt_lib::windows::{self, GuestFolders, GuestFoldersState};
 use qvirt_lib::{CreateOptions, DriversState, ImportOptions, MachineChanges, ManagerProxy, State, describe, keymap};
 
 const USAGE: &str = "\
@@ -92,8 +93,12 @@ Commands:
   storage NAME    a machine's disks and CD drives: each disk's image, format, bus and size,
                   each drive's image
   network NAME    a machine's network cards: each one's mode, model, addresses, forwards and MAC
-  folders NAME    a machine's shared folders: each one's directory, name, state and how a
-                  Linux guest mounts it
+  folders NAME [--connect]
+                  a machine's shared folders: each one's directory, name, state and how a
+                  Linux guest mounts it or which drive it is in a Windows guest; --connect
+                  makes them drives of a running Windows guest that has the guest tools: it
+                  installs WinFsp there (Copyright (C) Bill Zissimopoulos, GPLv3,
+                  https://github.com/winfsp/winfsp). Use it again after a change of the folders
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
                   --download fetches it if it is not there
@@ -168,7 +173,7 @@ enum Command {
     Guest(String),
     Storage(String),
     Network(String),
-    Folders(String),
+    Folders { name: String, connect: bool },
     Drivers {
         download: bool,
     },
@@ -709,6 +714,14 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             return parse_set(name, args);
         }
         "bridges" => Command::Bridges,
+        "folders" => {
+            let name = args.next().ok_or("folders needs a machine name")?;
+            match args.next().as_deref() {
+                None => Command::Folders { name, connect: false },
+                Some("--connect") => Command::Folders { name, connect: true },
+                Some(other) => return Err(format!("unknown option '{other}'")),
+            }
+        }
         "drivers" => match args.next().as_deref() {
             None => Command::Drivers { download: false },
             Some("--download") => Command::Drivers { download: true },
@@ -790,7 +803,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
             Command::Move(name, group)
         }
         "delete" | "start" | "stop" | "kill" | "pause" | "reset" | "resume" | "save" | "discard" | "stats" | "guest"
-        | "storage" | "network" | "folders" => {
+        | "storage" | "network" => {
             let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
             match word.as_str() {
                 "delete" => Command::Delete(name),
@@ -805,7 +818,6 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 "guest" => Command::Guest(name),
                 "storage" => Command::Storage(name),
                 "network" => Command::Network(name),
-                "folders" => Command::Folders(name),
                 _ => Command::Kill(name),
             }
         }
@@ -1014,6 +1026,22 @@ fn folder_state(info: &FolderInfo) -> &str {
         Some(FolderState::Shared) => "shared",
         Some(FolderState::Lost) => "lost: turn the machine off (kill, if stop does not) and start it again",
         None => &info.state,
+    }
+}
+
+/// Which drive a shared folder is in a Windows guest, or what to do for it to become one.
+fn guest_drive(machine: &str, guest: Option<&GuestFolders>, tag: &str) -> String {
+    let connect = format!("qvirt folders '{machine}' --connect makes it one");
+    match guest.and_then(GuestFolders::state) {
+        None | Some(GuestFoldersState::Off | GuestFoldersState::Other) => format!("not known while the machine does not run; {connect} once Windows is up"),
+        Some(GuestFoldersState::Silent) => "not known: the guest agent does not answer; Windows is starting or has no guest tools".into(),
+        Some(GuestFoldersState::NoTools) => "none: Windows has no guest tools with virtiofs; install them from the drivers drive".into(),
+        Some(GuestFoldersState::Connecting) => "the folders are being connected".into(),
+        Some(GuestFoldersState::Unconnected | GuestFoldersState::Connected) => match guest.and_then(|guest| guest.drive(tag)) {
+            Some(drive) if drive.connected => drive.drive.clone(),
+            Some(drive) if !drive.drive.is_empty() => format!("{} when it is connected, now it is not; {connect}", drive.drive),
+            _ => format!("none; {connect}"),
+        },
     }
 }
 
@@ -1268,11 +1296,23 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 }
             }
         }
-        Command::Folders(name) => {
+        Command::Folders { name, connect } => {
             let machine = machine(&manager, &name).await?;
+            let guest = if connect {
+                eprintln!("connecting the folders; with WinFsp to install it takes a minute or a few");
+                Some(manager.connect_folders(&machine.uuid).await.map_err(call)?)
+            } else {
+                None
+            };
             let folders = manager.machine_folders(&machine.uuid).await.map_err(call)?;
+            let guest = match guest {
+                None if State::parse(&machine.state) == Some(State::Running) && !folders.is_empty() => {
+                    Some(manager.guest_folders(&machine.uuid).await.map_err(call)?)
+                }
+                guest => guest,
+            };
             let os = manager.machine_details(&machine.uuid).await.map_err(call)?.os;
-            let windows = template::find(&os).is_some_and(|template| template.family == Family::Windows);
+            let windows = windows::is_windows(&os, guest.as_ref());
             if folders.is_empty() {
                 println!("no shared folder");
             }
@@ -1285,7 +1325,9 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 println!("name       {}", info.tag);
                 println!("read-only  {}", if info.read_only { "on" } else { "off" });
                 println!("state      {}", folder_state(info));
-                if !windows {
+                if windows {
+                    println!("drive      {}", guest_drive(&machine.name, guest.as_ref(), &info.tag));
+                } else {
                     println!("mount      {}", folder::mount_command(&info.tag));
                     println!("fstab      {}", folder::fstab_line(&info.tag));
                 }
@@ -1660,7 +1702,9 @@ mod tests {
         assert!(edits("set alpine --folder 2 --folder-name a").apply(now).is_err());
         assert!(edits("set alpine --folder-name a").apply(Vec::new()).is_err());
         assert!(parse(words("set alpine --folder 0 --folder-name a")).is_err());
-        assert_eq!(parse(words("folders alpine")), Ok(Command::Folders("alpine".into())));
+        assert_eq!(parse(words("folders alpine")), Ok(Command::Folders { name: "alpine".into(), connect: false }));
+        assert_eq!(parse(words("folders win --connect")), Ok(Command::Folders { name: "win".into(), connect: true }));
+        assert!(parse(words("folders win --mount")).is_err() && parse(words("folders")).is_err());
     }
 
     #[test]
