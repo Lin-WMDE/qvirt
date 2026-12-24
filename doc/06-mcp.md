@@ -15,14 +15,15 @@ windows are. Crate and directory `qvirt-mcp/`, binary `qvirt-mcp`, package `qvir
 | Module | What is in it |
 |---|---|
 | `qvirt-mcp/src/main.rs` | options, the log to stderr, the session bus, one MCP session on `rmcp::transport::stdio` |
-| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `host_iso`, `import_file`, `import_sources`, `folders`), `normalize`, `check_unwritten`, `check_cards`, `check_internal`, `FORWARD_ADDR` |
+| `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `host_iso`, `import_file`, `import_sources`, `folders`, `going_back`), `Settings`, `normalize`, `check_unwritten`, `check_cards`, `check_internal`, `FORWARD_ADDR` |
 | `qvirt-mcp/src/server.rs` | `Server`, the routers `always_tools`, `guest_tools`, `manage_tools`, `tools`, the parameters of each tool, `get_info` with the instructions |
-| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `SharedFolder` and `folders`, `Details`, `Import`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
+| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `SharedFolder` and `folders`, `Details`, `Import`, `SnapshotList`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
 
 The SDK is `rmcp` with `default-features = false` and the features `server`, `macros` and
 `transport-io`: no HTTP, no TLS. `cargo tree -p qvirt-mcp -e normal` lists none of `ring`,
 `rustls`, `reqwest`, `hyper`, `openssl`. The parameters' schemas come from `schemars` 1, the
-major version `rmcp` takes; screenshots and files that are not text go out in base64 (`base64`).
+major version `rmcp` takes; screenshots and files that are not text go out in base64 (`base64`);
+`jiff` writes the time a snapshot was taken.
 
 ## Options
 
@@ -30,7 +31,7 @@ major version `rmcp` takes; screenshots and files that are not text go out in ba
 |---|---|
 | none | the tools of the first level only |
 | `--guest` | adds the tools that work inside the guests |
-| `--manage` | adds the tools that create, change and delete machines |
+| `--manage` | adds the tools that create, change and delete machines and their snapshots |
 | `--allow-dir DIR` | with `--manage` only: a directory whose files a machine may get - ISO images, system images, a VirtualBox machine or an appliance to import with its disks, folders shared for reading; may be given more than once. Without it no tool takes a file of the host |
 | `--group GROUP` | the assistant sees and touches only the machines of this group and creates machines in it; `""` is the machines of no group |
 | `-h`, `--help` | the help, `USAGE` |
@@ -58,6 +59,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 |---|---|---|---|
 | `list_machines` | always | `ListMachines`, the machines `Policy::sees` | true / - |
 | `machine_info` | always | `MachineDetails`, `MachineStorage`, `MachineNetworks`, `MachineFolders`; for a machine with QEMU `GuestInfo` | true / - |
+| `list_snapshots` | always | `MachineSnapshots` | true / - |
 | `machine_log` | always | `Log`, `lines` 100 when left out | true / - |
 | `start` | always | `Start` | false / false |
 | `pause`, `resume`, `save_state` | always | `Pause`, `Resume`, `SaveState` | false / false |
@@ -74,6 +76,9 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `update_machine` | `--manage` | `MachineNetworks`, with `--group` and `networks` of each machine of the group, for `boot_order` `MachineStorage`, for `folders` `MachineFolders` of it and of every machine of the host, then `UpdateMachine` | false / true |
 | `insert_iso`, `eject_iso` | `--manage` | for `insert_iso` `MachineFolders` of every machine of the host; `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
 | `discard_state`, `delete_machine` | `--manage` | `DiscardState`, `DeleteMachine` | false / true |
+| `create_snapshot` | `--manage` | `CreateSnapshot` | false / false |
+| `restore_snapshot` | `--manage` | `MachineSnapshots`, `SnapshotSettings`, `MachineNetworks` and `MachineFolders` of the machine, with `--group` `MachineNetworks` of each machine of the group, `MachineFolders` of every machine of the host, then `RestoreSnapshot` | false / true |
+| `delete_snapshot` | `--manage` | `MachineSnapshots`, `DeleteSnapshot` | false / true |
 
 Every tool has `openWorldHint` false. A tool that only reads has `readOnlyHint` true and no
 `destructiveHint`; every other one says both; the test
@@ -97,6 +102,11 @@ the name first, then the uuid, among the machines the assistant sees.
   each shared folder's `path`, `tag`, `read_only`, `state` (`FolderState::as_str`) and, unless the
   template is of Windows, `linux_mount` - `folder::mount_command`. The tool's description says
   what each state means: nothing tells an assistant of `FoldersChanged`.
+- `list_snapshots` gives `SnapshotList`: `snapshots` in the order they were taken, each with its
+  `name`, `taken` in UTC (ISO 8601), `after` - the name of its parent -, `memory_mib` - null for a
+  machine that was turned off - and `current`; `unfinished_restore`, the name of the snapshot a going
+  back to which did not finish, only when there is one. The other tools take a snapshot by its
+  name, which no two of one machine share; the ids stay out of the answers.
 - `guest_exec` asks `GuestExecStatus` after 50 ms, doubling the pause up to 1 s, until
   `timeout_seconds` (30 when left out, held to 1-600). An ended program gives `exit_code`, or
   `signal` when a signal ended it, and `stdout` and `stderr`, each cut at `MAX_OUTPUT` (64 KiB) with
@@ -175,6 +185,16 @@ What comes from inside a guest - output, file contents, what its agent reports -
   it is given; `import_machine` checks the plan's cards, also with `dry_run`, and a card the
   VirtualBox machine has on another internal network refuses the import. A network of the group's
   own is made in QVirt itself. Without `--group` any name goes.
+- **Going back to a snapshot opens nothing** (`Policy::going_back`). `RestoreSnapshot` gives the
+  machine the settings of then, and the user may have closed since what was open: a forward on every
+  address, a tunnel, a bridge, a folder the guest wrote in. `restore_snapshot` holds the cards and
+  the folders of `SnapshotSettings` against those the machine has now, by the rules of
+  `update_machine` above, and refuses before the machine is touched, naming everything the snapshot
+  would open. What the machine still has comes back, and so does less. The user goes back to such
+  a snapshot in the window or with `qvirt snapshots NAME --restore SNAPSHOT`; the refusal says only
+  that it is done in QVirt itself. The disks and the images in the CD drives come back unchecked:
+  they are what the snapshot is of, and the assistant gets no file by it that the user or it had not
+  given the machine.
 
 `update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib`, `sync_time`,
 `agent_shutdown` as they are; `folders` replaces every shared folder (`shape::folders`): one
@@ -210,6 +230,12 @@ not checked, and a note says so. The call lasts as long as the copying; a client
 that stops waiting cancels its request, not the import, and the machine shows in `list_machines`
 when the daemon is done.
 
+`create_snapshot`, `restore_snapshot` and `delete_snapshot` last as long as the daemon's calls: a
+guest that runs stands while its memory is written, and the server sets no time limit of its own. A
+client that stops waiting does not stop them either. What cannot have a snapshot taken - a board, a
+disk that is not qcow2, a sleeping guest - is refused by the daemon, in its words. The answer to
+`restore_snapshot` says what state the machine is in now.
+
 ## Connecting a client
 
 An MCP client gets the command and its arguments in its configuration of stdio servers:
@@ -229,7 +255,8 @@ Over ssh the program runs in the remote user's session: it finds the session bus
 
 ## Tests
 
-The tests need neither the bus nor the daemon; `host_files_come_only_from_the_allowed_directories`,
+The tests need neither the bus nor the daemon: those of going back to a snapshot in `server.rs` talk
+to a stand-in of it (`Daemon`) over a socket pair. `host_files_come_only_from_the_allowed_directories`,
 `a_guest_s_link_gives_no_file`, `an_ovf_s_manifest_comes_from_the_allowed_directories` and
 `new_shared_folders_are_for_reading_and_from_the_allowed_directories` make files and links in a
 temporary directory.
@@ -247,12 +274,17 @@ temporary directory.
 | `a_tunnel_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a tunnel the machine has stays; a new one and a moved one are refused |
 | `a_bridge_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a bridged card the machine has stays on any place, with its cable and model changed; a new one and one on another bridge are refused |
 | `a_group_joins_only_its_own_internal_networks` | `qvirt-mcp/src/policy.rs` | without a group any network; with one, a network of the group's machines; a NAT card's leftover name joins nothing; another network refused, naming the card; a group on no network joins none |
+| `going_back_opens_nothing_the_user_closed` | `qvirt-mcp/src/policy.rs` | what the machine has now comes back, and less; a forward and a folder closed since are both named in one refusal; a tunnel, a bridge and a folder no longer shared are refused; with a group, an internal network of no machine of it |
+| `a_machine_goes_back_only_to_what_it_may_have` | `qvirt-mcp/src/server.rs` | `RestoreSnapshot` with the id of the snapshot named, the state in the answer; an unknown name calls nothing |
+| `a_refused_going_back_leaves_the_machine_alone` | `qvirt-mcp/src/server.rs` | a snapshot that opens more, and one whose settings the daemon cannot give: no `RestoreSnapshot`; the refusal does not name the command that goes back |
+| `the_snapshots_of_another_group_are_out_of_reach` | `qvirt-mcp/src/server.rs` | the four tools do not find a machine outside `--group`, by name or uuid, and call nothing |
 | `a_card_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | `Card::of` and `to_info` give the card back, the recording and the boot place from the card before; a new card has neither; a bridged card's bridge is its own |
 | `a_forward_without_an_address_listens_on_the_host_alone` | `qvirt-mcp/src/shape.rs` | the defaults `tcp`, `127.0.0.1` and a plugged cable; an unknown key is refused |
 | `a_shared_folder_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | what `machine_info` gives of a folder is taken back as the same folder; no `linux_mount` for a Windows guest |
 | `a_shared_folder_without_a_word_is_for_reading_and_named_after_its_directory` | `qvirt-mcp/src/shape.rs` | `read_only` true and a free tag when left out, one not among the tags given; an unknown key is refused |
 | `boot_orders_name_devices` | `qvirt-mcp/src/shape.rs` | names in order, `["default"]` alone is `None`, an unknown name and `default` among others are refused |
 | `the_boot_order_reads_from_the_places` | `qvirt-mcp/src/shape.rs` | `Places::order` sorts by place |
+| `snapshots_go_by_their_names` | `qvirt-mcp/src/shape.rs` | parents and an unfinished going back by name, the time in UTC, the memory rounded up, none for a machine that was turned off; no snapshots - an empty list |
 | `an_import_shares_no_folder` | `qvirt-mcp/src/shape.rs` | the note says how many folders stay behind, those on mounting them and on one that would come read-only are left out, one on a folder in another guest's reach stays; no folders, no note |
 | `an_import_keeps_the_machine_off_the_network` | `qvirt-mcp/src/shape.rs` | `Import::of` puts every forward on `127.0.0.1` and a bridged card on NAT with its cable, and adds a note for each, after the daemon's notes |
 | `png_headers_give_the_size` | `qvirt-mcp/src/shape.rs` | width and height from IHDR; no PNG or a short one - none |
@@ -271,8 +303,8 @@ The steps run in the user's session on the VM, with an Alpine virt ISO in `~/qvi
 step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initialized`, then
 `tools/list` or `tools/call`, one object per line, and keeps stdin open until the answers are in.
 
-1. Levels: without options `tools/list` has the eleven tools of the first level; `--guest` adds six,
-   `--manage` adds seven others; `guest_exec` without `--guest` is `tool not found`.
+1. Levels: without options `tools/list` has the twelve tools of the first level; `--guest` adds six,
+   `--manage` adds ten others; `guest_exec` without `--guest` is `tool not found`.
 2. Files: `--manage --allow-dir ~/qvirt-test`. `create_machine` with the ISO there creates a stopped
    machine of the template `alpine`; `insert_iso` with `/etc/passwd`, with
    `~/qvirt-test/../.ssh/authorized_keys` and with a link in `~/qvirt-test` to a file outside is
@@ -340,4 +372,17 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     `--group` writes in `open`, the server's refusals do not name it. `import_machine` of a settings
     file with a shared folder leaves it behind, with the note, also with `dry_run`; one whose disk
     lies in a folder open for writing is refused, by the daemon, one whose CD image does is not.
-12. `power_off` and `delete_machine` take the machines of the steps away.
+12. Snapshots: `--manage --guest`, the machine of step 11 with a file `/root/mark` in the guest,
+    turned off. `create_snapshot` `off`, `start`, another text in the file, `create_snapshot` `on`:
+    the guest goes on, and `list_snapshots` gives both, `off` with `memory_mib` null and `on` after
+    it, current. A second `on` and an unknown name are refused. The file changed again,
+    `restore_snapshot` `on` ends with the machine running and the text of then, `off` with it stopped
+    and, once started, the first text. Without `--manage` there is `list_snapshots` only; with
+    `--group` of another group the machine is not found.
+    What the user closed: on the stopped machine `qvirt set NAME --forward 0.0.0.0:2299:22` and
+    `--add-folder ~/qvirt-test/open`, `create_snapshot` `open`; `restore_snapshot` of it passes while
+    both are there. After `update_machine` took the forward away and made the folder read-only, it
+    is refused with both named, and the machine keeps the settings it has; so it is with the machine
+    running, which runs on. `qvirt snapshots NAME --restore open` goes back.
+    `delete_snapshot` of each leaves the present state.
+13. `power_off` and `delete_machine` take the machines of the steps away.
