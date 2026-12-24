@@ -29,9 +29,10 @@
 - **A machine runs while the daemon holds its QMP.** A dropped connection is a shutdown of the
   machine and `StateChanged` with `stopped`.
 - **One request that changes a machine at a time.** `Start`, `SaveState`, `Resume`, `Reset`,
-  `UpdateMachine`, `DiscardState` and `DeleteMachine` hold the machine lock (`Shared::hold`); a second such call to
-  the same machine gets a refusal and does not wait. A new method that starts, saves, changes or
-  deletes a machine takes this lock.
+  `UpdateMachine`, `DiscardState`, `DeleteMachine`, `CreateSnapshot`, `RestoreSnapshot` and
+  `DeleteSnapshot` hold the machine lock (`Shared::hold`); a second such call to the same machine
+  gets a refusal and does not wait. A new method that starts, saves, changes or deletes a machine
+  takes this lock.
 - **An active QEMU unit is neither started a second time nor left without an owner.** `Start` takes
   over the QEMU whose unit is active; whatever is done to a stopped machine refuses when such a unit
   exists (`Shared::not_running_unheld`). The machine sockets are removed only when the unit is
@@ -80,6 +81,18 @@
   ranges, disks, hardware, firmware, `swtpm`, drives, network cards), not along the way. The steps
   shared with `CreateMachine` - `hardware_of`, `find_firmware`, `machine_type_of`, `create_efivars`,
   `create_tpm_state` - live in one place and are not duplicated.
+- **A snapshot has its entry before it is in an image and until it is in none** (`unfinished` in
+  `snapshots.toml`). What puts a tag into an image writes the entry first; what clears one removes
+  the entry last.
+- **An image a QEMU has open is asked about and changed through it** (`snapshots::Images`), never by
+  `qemu-img`, which would have to be told to ignore the lock. After a state was written the guest
+  goes on first (`go_on`), and only then the images are touched.
+- **A machine half-way back to a snapshot does nothing but go back** (`Index::settled`). A new method
+  that starts it, writes its disks or takes them as they are asks first.
+- **A snapshot's saved state is the machine's own file under a second name.** `state.sav` is never
+  written in place: a new one is written under another name and renamed.
+- **An image a snapshot is in is not deleted with what used it.** `efivars.qcow2` stays with BIOS on,
+  a removed disk's image stays as any other.
 - **A disabled TPM leaves the `tpm/` directory.** The keys in it belong to the machine; only
   `DeleteMachine` deletes them.
 - **Templates and hardware live only in `qvirt-lib`** (`template`, `hardware`). The daemon, the
@@ -100,8 +113,8 @@
 - **The UEFI variables are a separate copy for every UEFI machine, `efivars.qcow2`, in qcow2 from the
   moment of creation.** The template from the descriptor is converted with `qemu-img convert -O
   qcow2`; neither raw nor the template itself is attached for writing: `savevm` refuses a machine
-  that has a writable block device that is not qcow2. A BIOS machine has no such file and no
-  `[firmware]`.
+  that has a writable block device that is not qcow2. A BIOS machine has no `[firmware]` and no such
+  file, but for the snapshots kept in it.
 - **The firmware is chosen by the QEMU descriptors** (`firmware::find_uefi`), the paths to the OVMF
   files are not written in the code. A descriptor with a requirement from `REQUIREMENTS` does not
   suit an ordinary machine; for a `uefi-secure-boot` machine only a descriptor with `secure-boot`

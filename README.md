@@ -35,6 +35,7 @@ Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.s
     qvirt move NAME GROUP
     qvirt start NAME | stop NAME | kill NAME | delete NAME
     qvirt set NAME --add-folder PATH | folders NAME [--connect]
+    qvirt snapshots NAME [--create SNAPSHOT | --restore SNAPSHOT | --delete SNAPSHOT]
 
 In a Windows guest `folders --connect` makes the shared folders drives. For that it installs WinFsp
 there: WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,

@@ -5,9 +5,9 @@
 WMDE window and the command line, and takes from `qvirt-lib` what they take: the proxy, the API
 types, the group order, the display client and the key tables.
 
-- **The WMDE window's layout and features.** The list by groups, the strip of actions, the five
-  sections "Огляд", "Екран", "Журнал", "Налаштування", "Обладнання", the screen window, the New
-  dialog and the other dialogs are those of the WMDE window ([01-overview.md](01-overview.md),
+- **The WMDE window's layout and features.** The list by groups, the strip of actions, the six
+  sections "Огляд", "Екран", "Журнал", "Налаштування", "Обладнання", "Знімки", the screen window,
+  the New dialog and the other dialogs are those of the WMDE window ([01-overview.md](01-overview.md),
   "Window"; [02-architecture.md](02-architecture.md), "The screen in the WMDE window"). What both
   windows say and decide is `qvirt-ui`'s: the strings, the names, sizes, the fields of the New
   dialog and of Settings and Hardware and their checks, the drive lights. This chapter says how GTK
@@ -45,8 +45,9 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
 | `frontends/gtk/src/window/folders.rs` | shared folders: a folder's page in Hardware (`folder_cards`, `FolderPage`), how the folders stand under fields being edited (`follow_folder_states`), the message of a lost one (`folders_changed`, `close_folders_lost`) |
 | `frontends/gtk/src/window/guest_folders.rs` | shared folders in a Windows guest: the card on a folder's page (`WindowsCard`) with WinFsp's notice, `GuestFolders` asked when `qvirt_ui::guest_folders::Watch` says so, `ConnectFolders` |
+| `frontends/gtk/src/window/snapshots.rs` | the Snapshots section on `qvirt_ui::snapshots`: the page (`SnapshotsPage`), the questions over the window (`ask_snapshot`), the calls and what follows them (`change_snapshots`) |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
-| `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, a lost shared folder, the outdated build's restart or close |
+| `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, a lost shared folder, the outdated build's restart or close; with a control under its text (`message_with`), the questions about snapshots |
 | `frontends/gtk/src/window/import.rs` | Import of a machine: the chooser of a `.vbox`, `.ova` or `.ovf` (`qvirt_ui::import::PATTERNS`), `InspectImport`, the dialog on `qvirt_ui::import::ImportForm` (the switch to use the disks as they are only for a `.vbox`, `can_link`; for an appliance the line under the fields is only what the copy takes), `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link; for an appliance it counts the check of the sums too) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
 | `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `DriveLights` |
@@ -58,18 +59,18 @@ types, the group order, the display client and the key tables.
 
 | The WMDE window (libcosmic) | `qvirt-gtk` |
 |---|---|
-| the spacing scale of WMDE's standard: 4, 8, 12, 16, 24, 32 | the same steps in code, `SPACE_XXXS` (4) to `SPACE_L` (32) in `window.rs`: every margin and gap the window sets is one of them, as WMDE's view sets it. The shape of the widgets - heights, paddings, corners, fills of buttons, tabs, entries, switches, list rows, popovers - is the GTK theme's: the window has no CSS of its own for it |
+| the spacing scale of WMDE's standard: 4, 8, 12, 16, 24, 32 | the same steps in code, `SPACE_XXXS` (4) to `SPACE_L` (32) in `window.rs`: every margin and gap the window sets is one of them, as WMDE's view sets it. The shape of the widgets - heights, paddings, corners, fills of buttons, tabs, entries, switches, list rows, popovers - is the GTK theme's: the window has no CSS of its own for it but a tab's least width, below |
 | `text::title3`, `text::title4` | the machine's name in the Overview and the device's in Hardware as Pango markup, bold at 200% and 167% of the body's size |
 | `text::caption` | plain text of the body's size and colour, as WMDE's caption is (no `<small>`, no `dim-label`) |
 | the header strip | a strip of flat buttons under the title bar, without margins, 8 apart, a button's icon 4 from its name; between groups a line 16 high. On WMDE's GTK theme the strip and the bars of changes stand on its layer one step up, `@wmde_component_bg_color` (`load_layer`), without a line; on another theme, which names no such colour, a line parts them from the page. A window too narrow for the names has every action as an icon with its name in a tooltip, as the WMDE window: the strip is two rows, with the names and of icons (whose clicks and availability are the named buttons'), and `fit::Fit` gives it the icons' minimum width and draws the named row while the width is at least that row's minimum, the icons otherwise. So no button gets cut however narrow the window, and the threshold follows the language, the font and the scale. The window's minimum width is the larger of its 900 and what its pages need, as the sections' stack is as wide as its widest page: on WMDE's theme in Ukrainian 900, at which the strip is icons |
 | the sidebar entries of the list | a `gtk::ListBox` of style `navigation-sidebar`; an entry's content 8 from the row's top and bottom and 12 from its sides, its icon 24 and 12 from the name; a group's heading a bold row that selects nothing, 12 above the name, 4 under it, 8 at its sides. The Hardware section's device list is drawn the same. On WMDE's theme the selection fills the column from edge to edge without corners, as the stack's sidebars draw it: the theme (adw-gtk3 under it) sets a row 6 in from either side, and the window's rule for `SIDEBAR_CLASS` (`load_layer`) moves those 6 inside the row, around its content, which so stays where it was; on another theme the rows are the theme's own |
-| the tab bar | a `gtk::StackSwitcher` over a `gtk::Stack` of the sections, its tabs at their own width right by the list's rule, without margins. Past the last tab an empty box (`TAB_LINE_CLASS`) runs on to the window's right edge; on WMDE's theme, which draws a 1 px line of `@wmde_accent_text_color` under every tab, the box carries the same line (`load_layer`), so the line goes on to the edge. On another theme the tabs are the theme's own and nothing is drawn past them |
+| the tab bar | a `gtk::StackSwitcher` over a `gtk::Stack` of the sections, its tabs at their own width right by the list's rule, without margins. Past the last tab an empty box (`TAB_LINE_CLASS`) runs on to the window's right edge; on WMDE's theme, which draws a 1 px line of `@wmde_accent_text_color` under every tab, the box carries the same line (`load_layer`), so the line goes on to the edge. On another theme the tabs are the theme's own and nothing is drawn past them. A tab is at least 52 wide inside its padding (`TAB_MIN_WIDTH`), as WMDE's theme has it, on every theme: GTK's own asks for 100, and six such tabs would not let the window be 900 wide |
 | a settings card with its title | a bold title 8 over a `gtk::Frame` holding a `gtk::ListBox` of style `rich-list` with a line between the rows (`show-separators`); a row padded by the GTK theme, as every `rich-list` row, the name and its control at the right 12 apart (`rows::Card`) |
 | `text_input`, `toggler`, `dropdown` | `gtk::Entry`, `gtk::Switch`, `gtk::DropDown`; the system list of the New dialog draws each template's icon through a list item factory |
 | a `flex_row` of two columns | a `gtk::FlowBox` of at most two columns of 380 px |
-| the Overview's two columns: the details `Shrink`, the screen and the load `Fill` up to 480 at the right, the screen at 16:9 | `columns::Columns`: the details at their natural width, the right column in what they leave, 480 at most and at the right edge, so that it narrows first; below its minimum the details give way and wrap. The screen is a `columns::Room` of 480 by nature at 16:9, which keeps that proportion narrower, and in a window too low for the screen and the load under it takes the height the load leaves, 16:9 in the middle of the column, as in the WMDE window. Each line of the load is a `load::LoadLine`: where the column leaves the graph 56 at least, the name (72), the graph and the value (210) stand side by side; in a narrower one the name and the value, the latter at the right edge, stand over a graph as wide as the column, the disk's read and write rates one under the other and neither wrapped. The 72 and the 210 hold the longest name and the longest disk rates in the WMDE desktop's font, Noto Sans of 12 px, so there the change is at a column of 370, as in the WMDE window; in a larger font, such as GNOME's Adwaita Sans 11, both columns are as wide as those are in it, and the change moves with them, also when the font or the text's scale changes under the open window. So the disk's rates never wrap, and its line keeps its height under any load. A machine that is off has empty values of the same height, so nothing moves at its start. So the Overview holds neither the window's width at its 480 nor its height at the screen's 270 |
+| the Overview's two columns: the details `Shrink`, the screen and the load `Fill` up to 480 at the right, the screen at 16:9 | `columns::Columns`: the details at their natural width, the right column in what they leave, 480 at most and at the right edge, so that it narrows first; below its minimum the details give way and wrap. A value with a file's or a directory's name - a disk image the machine was given, a CD image, the firmware, a shared folder - is 40 characters wide at most, some 340 px, and breaks past them, inside a word too (`break_name`): a name of any length neither squeezes the screen nor widens the window. The screen is a `columns::Room` of 480 by nature at 16:9, which keeps that proportion narrower, and in a window too low for the screen and the load under it takes the height the load leaves, 16:9 in the middle of the column, as in the WMDE window. Each line of the load is a `load::LoadLine`: where the column leaves the graph 56 at least, the name (72), the graph and the value (210) stand side by side; in a narrower one the name and the value, the latter at the right edge, stand over a graph as wide as the column, the disk's read and write rates one under the other and neither wrapped. The 72 and the 210 hold the longest name and the longest disk rates in the WMDE desktop's font, Noto Sans of 12 px, so there the change is at a column of 370, as in the WMDE window; in a larger font, such as GNOME's Adwaita Sans 11, both columns are as wide as those are in it, and the change moves with them, also when the font or the text's scale changes under the open window. So the disk's rates never wrap, and its line keeps its height under any load. A machine that is off has empty values of the same height, so nothing moves at its start. So the Overview holds neither the window's width at its 480 nor its height at the screen's 270 |
 | a popover (the icons, the Add menu) | a `gtk::Popover` of a `gtk::MenuButton`; the Add menu, wider than its button, opens over it from the button's left edge, so that it stays off the list of machines |
-| the dialogs (`widget::dialog`) | a modal `gtk::Window` of 570 over the main one (`message.rs`), laid out as libcosmic's dialog: 24 around, the title at 167% bold (`title4`, as libcosmic's dialog title), the text 8 under it, the buttons at the right 32 under the text, the chosen action last and destructive (Delete) or suggested (Restart); Escape and the window's close answer as the other button. In the outdated build's message that button is Close: it ends the program, the screen windows with it, and the machines run on. The focus, and so Enter, starts on the chosen action, before Delete on Cancel. One error at a time: a newer one takes the open message's text. Its lines, and the refusal over the import dialog's buttons, wrap at the window's width: they ask for one character (`max_width_chars`), as a wrapped label asks for its whole line and the window would grow to it. In place of `gtk::AlertDialog`, which lays its buttons across the bottom and takes no class for them |
+| the dialogs (`widget::dialog`) | a modal `gtk::Window` of 570 over the main one (`message.rs`), laid out as libcosmic's dialog in a window of its own: 24 around, the title at 167% bold (`title4`, as libcosmic's dialog title), the text 8 under it, a control 16 under the text where there is one, the buttons at the right 8 apart, the chosen action last and destructive (Delete) or suggested (Restart). On WMDE's theme all over the buttons stands on `@dialog_bg_color` (`MESSAGE_CLASS`, `load_layer`), and the buttons in a band from edge to edge on the window's own colour, 16 above and below them; on another theme the message is of one colour, the buttons 32 under the text and 24 above the window's edge. Its title bar says what the main window's does, the machine and its state, and follows it while the message is open. A text higher than 300 (`TEXT_HEIGHT`) scrolls, the title, the control and the buttons staying; the scrollbar, which a shorter text does not have (`fit_text`), runs in the room at the right, and the scroll takes no focus. Escape and the window's close answer as the other button. In the outdated build's message that button is Close: it ends the program, the screen windows with it, and the machines run on. The focus, and so Enter, starts on the chosen action, before Delete on Cancel. One error at a time: a newer one takes the open message's text. Its lines, and the refusal over the import dialog's buttons, wrap at the window's width: they ask for one character (`max_width_chars`), as a wrapped label asks for its whole line and the window would grow to it. In place of `gtk::AlertDialog`, which lays its buttons across the bottom and takes no class for them |
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
 | a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws. `sheet::Sheet`, the window's child, asks for that height by nature and not as a minimum, so that GTK keeps the window within the desktop's bounds: on a low one the fields scroll over the buttons, which stay at the bottom |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240, in a `gtk::WindowGroup` of its own: a modal message or dialog holds the main window alone, as one of the WMDE window does, and the guest goes on |
@@ -110,16 +111,27 @@ to the form it was chosen for, Create's and Import's to their own dialog. A mach
 whether its dialog is still open or not; a refusal whose dialog was closed meanwhile is the error
 message.
 
+"Знімки" is drawn as the WMDE window's page ([01-overview.md](01-overview.md), "Знімки"), the list
+as a card without a title. The list is built anew only when a snapshot comes, goes or changes its
+line (`Shown`); a call under way changes the words over it and which buttons are gray, and nothing
+else. A question is a message with a control under its text: the name of a new snapshot in a
+`gtk::Entry`, which has the focus with the name selected, or a `gtk::CheckButton`. Its text, the
+words under the field and its button follow the answer, the snapshots and the machine's state
+(`sync_snapshot_question`). It closes by itself when another machine is selected. The calls answer
+once the memory is written or read, which may take minutes: they are calls under way
+(`set_busy`), so the actions on the machines wait and the rest of the window works on.
+
 ## Threads
 
 zbus and the display client need a Tokio runtime, and GTK keeps the main thread. `daemon::RUNTIME`
 is a Tokio runtime of two threads (`qvirt-bus`); `daemon::run` spawns a future on it, and the window
 awaits the result on the GTK loop (`glib::spawn_future_local`). `daemon::call` is one call to the
 daemon with its refusal through `describe`. `daemon::changes` subscribes on a connection of its own
-to `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged`, `GuestFoldersChanged` and
-`ImportProgress` and gives one `Change` per signal through a `tokio::sync::mpsc` channel: the window
-lists the machines again, reads the drivers image or the shared folders of the machine that lost
-one, asks how the folders stand in the guest, or moves the import dialog's bar.
+to `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged`, `GuestFoldersChanged`,
+`SnapshotsChanged` and `ImportProgress` and gives one `Change` per signal through a
+`tokio::sync::mpsc` channel: the window lists the machines again, reads the drivers image or the
+shared folders of the machine that lost one, asks how the folders stand in the guest, reads the
+snapshots of "Знімки", or moves the import dialog's bar.
 
 The window's state is `App` behind an `Rc` on the main thread. The widgets' closures hold it
 weakly; the window's `close-request` handler holds it strongly, so it lives as long as the window,
@@ -207,7 +219,8 @@ to a corner and back, and the window takes it for a leave and loses the click.
    the strip is icons, "Видалити" too, each with its name in a tooltip on hover and doing what the
    named button does; widened, the names are back.
 4. Tabs: on WMDE's theme the first tab stands right by the list's rule, the tabs as wide as
-   before, and the line under them runs on to the window's right edge without a seam.
+   before, and the line under them runs on to the window's right edge without a seam. On that theme
+   and on GTK's own the window narrows to 900x480 with all six tabs in it, at 200% too.
 5. Sidebars: on WMDE's theme the selected machine is filled from the window's left edge to the
    list's rule without corners, and the selected device in "Обладнання" across its column; the
    icons and names stand where they did before.
@@ -243,7 +256,31 @@ to a corner and back, and the window takes it for a leave and loses the click.
    With a running Linux guest that has no `qemu-guest-agent`, a command selected on the folder's page
    is still selected 15 seconds later, and the focus put on "Копіювати" is still there: GTK hides its
    frame after a few seconds, but Tab goes on from it.
-9. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
-   Escape and the message's own close each end the program, with a screen in a window of its own
-   too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the
-   window anew.
+9. Snapshots: the page's part of the snapshots step of
+   [04-build-and-verify.md](04-build-and-verify.md), and in this window: "Створити знімок" opens with
+   the name selected; typed over it, a taken name has words under the field and a gray "Створити",
+   and Enter does nothing; a free one goes with Enter. In the question about going back the text says
+   that the present state will be lost only while the checkbox is off. While a running machine's
+   memory is written, the page says so, its buttons and the strip's actions are gray, and "Огляд" and
+   the other sections open. With the name in "Налаштування" edited and not applied, going back leaves
+   the fields as the machine has them, a refused one too. With a question open, the machine deleted
+   by `qvirt delete` takes the question with it. A name of 64 letters without a space breaks in the
+   list and in the question's title, neither of which gets wider.
+10. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
+    Escape and the message's own close each end the program, with a screen in a window of its own
+    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the
+    window anew.
+11. Long file names: with an attached disk image and a CD image whose names have 90 letters without
+    a space, "Огляд" at 900x480 stays 900 wide, both names break in their lines, the CD drive's two
+    buttons stand after its name, and the screen and the load keep their column; the window widened
+    and narrowed back is 900 again. A value of up to some 340 px stands in one line.
+12. Messages: on WMDE's theme the error, "Видалити", the questions about snapshots, a lost shared
+    folder and "QVirt оновлено" look as in the WMDE window: the buttons in a band of the
+    window's own colour at the bottom, 16 above and below them, and the selected machine with its
+    state in the title bar, which changes when the machine is turned off with the message open;
+    without a machine it is "QVirt". On the light theme too. On another theme the message is of one
+    colour, without a band. An error longer than some 17 lines (one that names a path of 2000
+    letters) scrolls by the wheel and the scrollbar under its title, as wide as any other message,
+    with "Гаразд" over the panel at 1920x1080 and 200% too: Enter presses it at once, Escape closes
+    the message, and the text is selected with the mouse. In a question about a snapshot Tab goes
+    from the checkbox to the buttons and round again.

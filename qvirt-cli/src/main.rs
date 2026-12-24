@@ -10,9 +10,12 @@ mod out;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use qvirt_lib::boot::{self, BootDevice, Places};
 use qvirt_lib::folder::{self, FolderInfo, FolderState};
 use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
+use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
 use qvirt_lib::windows::{self, GuestFolders, GuestFoldersState};
@@ -96,6 +99,10 @@ Commands:
   storage NAME    a machine's disks and CD drives: each disk's image, format, bus and size,
                   each drive's image
   network NAME    a machine's network cards: each one's mode, model, addresses, forwards and MAC
+  snapshots NAME [--create SNAPSHOT | --restore SNAPSHOT | --delete SNAPSHOT]
+                  a machine's snapshots, in the order they were taken. --create takes one of a
+                  machine that is turned off or saved; --restore goes back to one: the disks, the
+                  settings and the memory are what they were then, and what they are now is lost
   folders NAME [--connect]
                   a machine's shared folders: each one's directory, name, state and how a
                   Linux guest mounts it or which drive it is in a Windows guest; --connect
@@ -177,6 +184,7 @@ enum Command {
     Storage(String),
     Network(String),
     Folders { name: String, connect: bool },
+    Snapshots { name: String, change: Option<SnapshotChange> },
     Drivers {
         download: bool,
     },
@@ -437,6 +445,14 @@ impl DriveEdits {
         }
         Ok(cds)
     }
+}
+
+/// What `snapshots` does, each with the snapshot's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SnapshotChange {
+    Create(String),
+    Restore(String),
+    Delete(String),
 }
 
 /// What `set` does to a machine's shared folders: `UpdateMachine` takes all of them.
@@ -728,6 +744,22 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 Some("--connect") => Command::Folders { name, connect: true },
                 Some(other) => return Err(format!("unknown option '{other}'")),
             }
+        }
+        "snapshots" => {
+            let name = args.next().ok_or("snapshots needs a machine name")?;
+            let change = match args.next() {
+                None => None,
+                Some(option) => {
+                    let mut snapshot = || args.next().ok_or(format!("{option} needs the snapshot's name"));
+                    Some(match option.as_str() {
+                        "--create" => SnapshotChange::Create(snapshot()?),
+                        "--restore" => SnapshotChange::Restore(snapshot()?),
+                        "--delete" => SnapshotChange::Delete(snapshot()?),
+                        other => return Err(format!("unknown option '{other}'")),
+                    })
+                }
+            };
+            Command::Snapshots { name, change }
         }
         "drivers" => match args.next().as_deref() {
             None => Command::Drivers { download: false },
@@ -1052,6 +1084,34 @@ fn guest_drive(machine: &str, guest: Option<&GuestFolders>, tag: &str) -> String
     }
 }
 
+/// A machine's snapshots as `snapshots` prints them, a block each, the times in the zone `zone`.
+fn snapshot_list(snapshots: &Snapshots, zone: &TimeZone) -> String {
+    let name = |id: &str| snapshots.with_id(id).map_or(id, |snapshot| &snapshot.name).to_owned();
+    let mut blocks = Vec::new();
+    if !snapshots.going.is_empty() {
+        blocks.push(format!(
+            "going back to '{}' did not finish: --restore it again, or another one; the machine does not start until then\n",
+            name(&snapshots.going)
+        ));
+    }
+    if snapshots.list.is_empty() {
+        blocks.push("no snapshot\n".to_owned());
+    }
+    for snapshot in &snapshots.list {
+        let taken = Timestamp::from_second(snapshot.created).unwrap_or_default().to_zoned_datetime(zone.clone());
+        let memory = if snapshot.memory_bytes == 0 { "none: the machine was turned off".to_owned() } else { size(snapshot.memory_bytes) };
+        let mut block = format!("snapshot   {}\ntaken      {}\nmemory     {memory}\n", snapshot.name, taken.strftime("%Y-%m-%d %H:%M"));
+        if !snapshot.parent.is_empty() {
+            block.extend(["after      ", &name(&snapshot.parent), "\n"]);
+        }
+        if snapshot.id == snapshots.current {
+            block.push_str("now        the machine goes on from this one\n");
+        }
+        blocks.push(block);
+    }
+    blocks.join("\n")
+}
+
 /// A size in bytes for a person: in the largest binary unit it has one of, with a decimal below 10.
 fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -1340,6 +1400,20 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 }
             }
         }
+        Command::Snapshots { name, change } => {
+            let uuid = uuid(&manager, &name).await?;
+            let snapshots = manager.machine_snapshots(&uuid).await.map_err(call)?;
+            let id = |snapshot: &str| {
+                let found = snapshots.named(snapshot).map(|found| found.id.clone());
+                found.ok_or_else(|| format!("{name} has no snapshot named '{snapshot}'"))
+            };
+            match change {
+                None => print!("{}", snapshot_list(&snapshots, &TimeZone::system())),
+                Some(SnapshotChange::Create(snapshot)) => println!("{}", manager.create_snapshot(&uuid, &snapshot).await.map_err(call)?),
+                Some(SnapshotChange::Restore(snapshot)) => manager.restore_snapshot(&uuid, &id(&snapshot)?).await.map_err(call)?,
+                Some(SnapshotChange::Delete(snapshot)) => manager.delete_snapshot(&uuid, &id(&snapshot)?).await.map_err(call)?,
+            }
+        }
         Command::Bridges => {
             let bridges = manager.host_bridges().await.map_err(call)?;
             match bridges.helper.as_str() {
@@ -1538,10 +1612,12 @@ async fn machine(manager: &ManagerProxy<'_>, name: &str) -> Result<qvirt_lib::Ma
 
 #[cfg(test)]
 mod tests {
-    use super::{BootOrder, CardEdits, Command, DriveEdits, ForwardEdits, Medium, parse, size};
+    use super::{BootOrder, CardEdits, Command, DriveEdits, ForwardEdits, Medium, SnapshotChange, parse, size, snapshot_list};
     use qvirt_lib::boot::BootDevice;
+    use jiff::tz::TimeZone;
     use qvirt_lib::folder::FolderInfo;
     use qvirt_lib::network::NetworkInfo;
+    use qvirt_lib::snapshot::{SnapshotInfo, Snapshots};
     use qvirt_lib::storage::{CdInfo, DiskInfo, GIB};
     use qvirt_lib::network::Forward;
     use qvirt_lib::{CreateOptions, MachineChanges};
@@ -1852,6 +1928,34 @@ mod tests {
         assert_eq!(parse(words("discard alpine")), Ok(Command::Discard("alpine".into())));
         assert!(parse(words("start")).is_err());
         assert!(parse(words("start a b")).is_err());
+    }
+
+    #[test]
+    fn snapshots_are_listed_taken_gone_back_to_and_deleted() {
+        let snapshots = |change| Ok(Command::Snapshots { name: "alpine".into(), change });
+        assert_eq!(parse(words("snapshots alpine")), snapshots(None));
+        assert_eq!(parse(words("snapshots alpine --create clean")), snapshots(Some(SnapshotChange::Create("clean".into()))));
+        assert_eq!(parse(words("snapshots alpine --restore clean")), snapshots(Some(SnapshotChange::Restore("clean".into()))));
+        assert_eq!(parse(words("snapshots alpine --delete clean")), snapshots(Some(SnapshotChange::Delete("clean".into()))));
+        for wrong in ["snapshots", "snapshots alpine --create", "snapshots alpine --rename a", "snapshots alpine --delete a b"] {
+            assert!(parse(words(wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_snapshots_print_in_the_zone_of_the_user() {
+        let zone = TimeZone::fixed(jiff::tz::offset(2));
+        assert_eq!(snapshot_list(&Snapshots::default(), &zone), "no snapshot\n");
+        let snapshot = |id: &str, name: &str, parent: &str, memory_bytes| SnapshotInfo { id: id.into(), name: name.into(), parent: parent.into(), created: 1_798_115_467, memory_bytes };
+        let list = vec![snapshot("a", "clean", "", 0), snapshot("b", "before the update", "a", 3 << 29)];
+        let text = snapshot_list(&Snapshots { current: "b".into(), going: "a".into(), list }, &zone);
+        let (going, blocks) = text.split_once("\n\n").unwrap();
+        assert!(going.starts_with("going back to 'clean' did not finish"), "{text}");
+        assert_eq!(
+            blocks,
+            "snapshot   clean\ntaken      2026-12-24 14:31\nmemory     none: the machine was turned off\n\n\
+             snapshot   before the update\ntaken      2026-12-24 14:31\nmemory     1.5 GiB\nafter      clean\nnow        the machine goes on from this one\n"
+        );
     }
 
     #[test]

@@ -15,6 +15,10 @@ use std::sync::{Mutex, PoisonError};
 static OUTPUT: Mutex<Option<Error>> = Mutex::new(None);
 static ERRORS: Mutex<Option<Error>> = Mutex::new(None);
 
+macro_rules! print {
+    ($($what:tt)*) => { $crate::out::output(format!($($what)*).as_bytes()) };
+}
+
 macro_rules! println {
     () => { $crate::out::output(b"\n") };
     ($($what:tt)*) => { $crate::out::output($crate::out::line(format_args!($($what)*)).as_bytes()) };

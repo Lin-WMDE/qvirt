@@ -54,6 +54,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-lib/src/folder.rs` | shared folders: `Folder` (a `[[folder]]` table), `FolderInfo` (a folder on the bus, `of` and `to_folder`), `FolderState`; `check`, `possible` (a board has none), `valid_tag`, `free_tag` (a tag of a directory's name), `mount_command` and `fstab_line` for a Linux guest; `MAX_FOLDERS` (8), `MAX_TAG` (36 bytes) |
 | `qvirt-lib/src/windows.rs` | shared folders in a Windows guest: `GuestFolders` (`GuestFoldersState`, a `FolderDrive` per folder), `is_windows` (by the guest's answer, else by the template); `WINFSP_NOTICE`, `WINFSP_LINK` and `WINFSP_LICENSE`, which every graphical frontend shows |
 | `qvirt-lib/src/swap.rs` | what a guest can put another file in the place of: `through` - whether a path is looked up in a shared folder a guest writes in (`Written`), and where (`Through`); `same` - two paths of one file |
+| `qvirt-lib/src/snapshot.rs` | snapshots: `Snapshots` and `SnapshotInfo` (the list on the bus, `named`, `with_id`), `obstacle` - what keeps a machine from having one (`Obstacle`), for the daemon and the windows |
 | `qvirt-lib/src/vbox.rs` | VirtualBox import: `plan` of a `.vbox`, `machine_plan` of a VirtualBox `Machine` element (a `.vbox`'s or an appliance's), `assemble` (what a QVirt machine has of the parts), `Plan`, `SourceDisk` (a file, or a member of an archive), `ImportPlan`, `ImportDisk`, `ImportNote` and its `NOTE_` codes, `note_text`, `template_of` |
 | `qvirt-lib/src/ova.rs` | an appliance's archive read in place: `index` (the regular files of a tar archive, `Member`: name, offset, size; ustar, pax, GNU long names and base-256 sizes), `manifest` (`Sum`, `Digest`: SHA1, SHA256, SHA512), `is_appliance`, `IMPORT_PATTERNS` |
 | `qvirt-lib/src/ovf.rs` | an appliance's descriptor: `plan` - VirtualBox's `vbox:Machine` through `vbox::machine_plan`, another program's standard sections otherwise |
@@ -79,13 +80,14 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirtd/src/windows.rs` | shared folders in a Windows guest by programs its agent runs: `look`, `connect`; the guest is the trait `Guest`, which `AgentGuest` of `manager.rs` is and the tests' own Windows |
 | `qvirtd/src/winfsp.rs` | the installer of WinFsp: its address, sum and download, `installer` |
 | `qvirtd/src/guard.rs` | the refusals over `swap.rs` for disks, imported files and shared folders (`file`, `folder`, `machine`), and an image of a folder a guest writes in opened for QEMU (`image`) |
+| `qvirtd/src/snapshots.rs` | snapshots on disk: `snapshots.toml` (`Index`), `create`, `restore`, `delete`, `leave` (a deleted machine's snapshots out of the images it was given), `settings` (what a machine had in each) |
 | `qvirtd/src/raspi.rs` | the start of a Raspberry Pi board: its SD card's boot partition read as its firmware reads it, `config.txt`, the kernel, the initramfs, the device tree and `cmdline.txt` (`prepare`, `Boot`) |
 | `qvirtd/src/hub.rs` | internal network switch: `start` |
 | `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DriveActivity`), monotonic clock |
 | `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
-| `qvirt-cli/src/out.rs` | what the command prints: `println!`, `eprintln!` and `eprint!` in place of the standard ones, which panic where they cannot write; `end` |
+| `qvirt-cli/src/out.rs` | what the command prints: `print!`, `println!`, `eprint!` and `eprintln!` in place of the standard ones, which panic where they cannot write; `end` |
 | `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
-| `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
+| `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", `view_snapshots` with `view_snapshot_question` - "Знімки", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
 | `frontends/wmde/src/fit.rs` | `Fit`: the action strip with the names while they fit, as icons when not |
 | `frontends/wmde/src/fields.rs` | the hardware rows of the expert form and "Налаштування" drawn: `item` - one row, `rows` - all in one card, `board_rows` - a board's |
@@ -103,6 +105,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/settings.rs` | form of the "Налаштування" and "Обладнання" pages `SettingsForm`: fields, `changes`, `dirty`, `reset`, `Invalid`; devices `Device`, `devices`, `remove`, add menu `NewDevice`, `addable`, `add`, `add_image`, `add_folder`; disk fields `DiskFields`, edits `DiskEdit` and `CdEdit` (`edit_disk`, `edit_cd`), `bus_choices`, `effective_hardware`; network fields `NetworkFields`, `ForwardRow` and their edit `NetworkEdit`; shared folder fields `FolderFields`, their edit `FolderEdit` (`edit_folder`), how a folder stands `folder_state` and `follow_folders` |
 | `qvirt-ui/src/fields.rs` | hardware rows shared by the expert form and "Налаштування": `HardwareField` and its `apply`, `Part`, `MACHINE_BUSES` |
 | `qvirt-ui/src/guest_folders.rs` | when a window asks the guest about its folders: `Watch` - the page on the screen (`show`), a signal (`changed`), an answer (`answered`, which says `Next`: ask now, wait `INTERVAL`, nothing) and the end of a wait (`again`); one question at a time |
+| `qvirt-ui/src/snapshots.rs` | the page of a machine's snapshots: `Page` - its lines, what stands in the way of a new one, a going back that did not finish; `Question` - what a window asks before it takes, goes back or deletes, with its words and `request`; `Request` - what the answer has the daemon do (`run`: no going back when the present state could not be taken first) and what the page says meanwhile (`progress`) |
 | `qvirt-ui/src/sections.rs` | the sections of a machine `Section` and their names, `Outdated` |
 | `qvirt-ui/src/drives.rs` | the drive lights: `Drive`, `drives_after` |
 | `frontends/wmde/src/monitor.rs` | load of the selected machine `Monitor`: last reading, last load, rings and graph caches |
@@ -132,10 +135,12 @@ UUID, and machines that failed to load, with a `warn` line `machine left out`.
 |---|---|
 | `~/.qvirt/machines/<uuid>/machine.toml` | machine description (`machine::CONFIG`) |
 | `~/.qvirt/machines/<uuid>/disk.qcow2`, `disk-2.qcow2`... | the machine's own disks made by QVirt: `disk.qcow2` at creation (`storage::FIRST_DISK`), a new one - the first `disk-<N>.qcow2` from 2 that is neither in the directory nor among the machine's disks (`machine::new_disk_file`). `UpdateMachine` only grows them; an own disk removed from the machine stays in the directory until `DeleteMachine` |
-| `~/.qvirt/machines/<uuid>/efivars.qcow2` | machine UEFI variables (`machine::EFIVARS`); a BIOS machine has no such file |
+| `~/.qvirt/machines/<uuid>/efivars.qcow2` | machine UEFI variables (`machine::EFIVARS`); a BIOS machine has none, but one that has snapshots of its UEFI days |
 | `~/.qvirt/machines/<uuid>/tpm/` | TPM state (`machine::TPM_STATE`, `Dirs::tpm_state`), mode 0700; created with the TPM and stays when the TPM is turned off |
 | `~/.qvirt/machines/<uuid>/screen.png` | screen of a saved machine as the guest left it (`machine::SCREENSHOT`, `Dirs::screenshot`); written at `SaveState`, removed together with `state.sav` |
 | `~/.qvirt/machines/<uuid>/state.sav` | guest memory of a saved machine (`machine::SAVED_STATE`, `Dirs::saved_state`); exists only while the machine is `saved`. During saving `state.sav.part` is written and renamed as a whole |
+| `~/.qvirt/machines/<uuid>/snapshots.toml` | the machine's snapshots (`snapshots::Index`), replaced whole like `machine.toml`: below; no file - no snapshot was ever taken |
+| `~/.qvirt/machines/<uuid>/snapshots/<id>/` | one snapshot, mode 0700: `machine.toml` as it was, `tpm/` if there was one, of a machine that was not turned off `state.sav` and `screen.png`. Its disks and UEFI variables are internal snapshots of the qcow2 images, tagged with the id |
 | `$XDG_RUNTIME_DIR/qvirt/<uuid>/qmp.sock` | QMP socket while QEMU runs (`Dirs::qmp`) |
 | `$XDG_RUNTIME_DIR/qvirt/<uuid>/qemu.pid` | QEMU PID, written by QEMU itself through `-pidfile` (`Dirs::pidfile`) |
 | `$XDG_RUNTIME_DIR/qvirt/<uuid>/starting` | an empty file there while `Start` is not over (`Dirs::starting`): by it a daemon started meanwhile tells a QEMU nobody finishes starting from a paused machine |
@@ -230,6 +235,7 @@ for a person.
 | `MachineFolders` | `uuid s` | `a(ssbs)` | machine shared folders in any state in order, one `folder::FolderInfo` per folder, see below |
 | `GuestFolders` | `uuid s` | `(sa(ssb))` | how the machine's shared folders stand in its guest if that is Windows, the `windows::GuestFolders` structure, see below. It runs a few programs in the guest: a second, or several in a slow one |
 | `ConnectFolders` | `uuid s` | `(sa(ssb))` | makes the shared folders of a running machine drives of its Windows guest ([02-architecture.md](02-architecture.md), "Shared folders in Windows"), returns what `GuestFolders` says then, `connected`. It answers when it is done, in a minute or a few when WinFsp is to be installed. Called again it goes on after a break and follows a change of the folders |
+| `MachineSnapshots` | `uuid s` | `(ssa(sssxt))` | the machine's snapshots in any state, the `snapshot::Snapshots` structure: the id of the one the present state goes on from, the id of the one a going back to which did not finish (both empty for none), and the list in the order they were taken - `id`, `name`, `parent` (the id of the one it was taken after, empty for none), `created` (seconds since the Unix epoch), `memory_bytes` (what the guest's memory in it takes on the host, 0 for a machine that was turned off) |
 | `CreateMachine` | `name s`, `os s`, `options a{sv}` | `s` | creates a machine from the template `os`, returns its uuid; `options` is the `CreateOptions` structure, see below |
 | `InspectImport` | `path s` | `ImportPlan` | what importing the VirtualBox machine of the settings file `path` (`.vbox`, absolute), or the appliance `path` (`.ova`, `.ovf`; its descriptor's sum checked when its manifest has one), makes: name, group, template, numbers, hardware, disks with their sizes, CD drives, cards, shared folders, `sources` (every file of the host the import reads and every directory it shares) and `notes` (`code`, `detail`) on what does not come along ([02-architecture.md](02-architecture.md)) |
 | `ImportMachine` | `path s`, `options a{sv}` | `s` | imports that machine and returns the new uuid; `options` is `ImportOptions`: `name s`, `group s`, `link b` (VirtualBox's disks used where they are, no copy; refused for an appliance), `sources as` (the files and the shared directories the caller allows), `forward_addr s` (the address every forward listens on), `bridges b` (false: VirtualBox's bridged cards come on NAT, noted `bridge-off`), `folders b` (false: its shared folders stay behind, noted `shared-folders`) |
@@ -243,6 +249,9 @@ for a person.
 | `Resume` | `uuid s` | - | QMP `cont`: a paused guest runs on |
 | `SaveState` | `uuid s` | - | writes the guest memory to `state.sav` and terminates QEMU; the machine becomes `saved` |
 | `DiscardState` | `uuid s` | - | removes `state.sav`; the machine becomes `stopped`, the next `Start` boots the guest anew |
+| `CreateSnapshot` | `uuid s`, `name s` | `s` | takes a snapshot of a machine in any state and returns its id; the machine stays as it is. A guest that runs stands while its disks and its memory are written, and goes on |
+| `RestoreSnapshot` | `uuid s`, `id s` | - | takes a machine back to a snapshot: its disks, UEFI variables, TPM, settings and memory are what they were, what they are now is lost. The machine keeps its name, group and icon. One that runs is turned off for it, as by `PowerOff`, and goes on running from a snapshot with memory; after one without it, it is `stopped`. A machine that does not run is then `saved` or `stopped`, as the snapshot was taken |
+| `DeleteSnapshot` | `uuid s`, `id s` | - | deletes a snapshot of a machine in any state; those taken after it go on from its parent. A guest that runs stands while its disks let go of it |
 | `Shutdown` | `uuid s` | - | if the guest agent answered and did not refuse within a second - its `guest-shutdown` with `powerdown`, otherwise QMP `system_powerdown`: a press of the power button. A board has neither and refuses |
 | `PowerOff` | `uuid s` | - | QMP `quit`: QEMU exits at once |
 | `OpenDisplay` | `uuid s` | `h` | D-Bus display socket of a machine with QEMU |
@@ -487,6 +496,7 @@ the reply. Firmware and other devices do not go into the reply.
 | `MachinesChanged` | - | a machine was created or deleted, `SetGroup` changed its group, `UpdateMachine` wrote changes |
 | `FoldersChanged` | `uuid s` | a shared folder of the machine became `lost`; `MachineFolders` tells which. The other states follow from the machine's own, so `StateChanged` stands for them |
 | `GuestFoldersChanged` | `uuid s` | `ConnectFolders` of the machine began or ended, whoever called it: time to ask `GuestFolders`. That Windows started, or a drive came by itself, has no signal |
+| `SnapshotsChanged` | `uuid s` | a snapshot of the machine was taken or deleted, or the machine went back to one, or half-way: time to ask `MachineSnapshots` |
 | `DriversChanged` | - | the virtio-win image download started or ended; during the download - when the downloaded amount grew, no more often than once per `drivers::PROGRESS_INTERVAL` (1 s) |
 | `ImportProgress` | `path s`, `done t`, `total t` | `ImportMachine` of the settings file or appliance `path` (the string as the caller sent it) copies the disks: `done` bytes of `total`, over all the disks, `total` being what the images take, and for an appliance also the bytes its sums are checked over, before the copy; 0 first, `total` last, between them no more often than `PROGRESS_STEP` (400 ms). None with `link` |
 
@@ -505,13 +515,13 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `CreateMachine` | the name does not pass `valid_name` or is taken; there is no template `os`; a group name with a control character or longer than 64 characters; a disk outside 1-65536 GiB, memory outside 64-1048576 MiB, processors outside 1-256; a key in `options` the daemon does not know; a hardware value not from the list (`unknown firmware 'x'`, `unknown disk bus`, `unknown network card`, `unknown video`, `unknown USB controller`); firmware other than `bios` with the disk `ide` (`Conflict::UefiWithIde`); for an ARM template anything but `uefi`, `virtio` disk and video, `xhci`, no TPM and no Hyper-V (`Conflict::NotOnArm`); a board's template with other memory or processors than the board's, without `image` or with `iso`, other hardware than the board's (`Conflict::Board`), less free on the host than the SD card's size (`the SD card of N GiB takes M GiB more on the host as its guest writes it, ...`); `iso` or `image` is not an absolute path to a file; `image` is looked up in a shared folder a guest writes in, or `iso` goes through a link inside one (below); `xz` does not unpack the image or is not in `PATH`; the image is an ISO, of a format a machine does not take, or reads another file; for a machine with a TPM there is no `swtpm` in `PATH`; there is no `qemu-system-<arch>` (`qemu-system-x86_64`, for an ARM template `qemu-system-aarch64`) or `qemu-img` in `PATH`; QEMU has no `q35` type (`pc` with the disk `ide`); there is no suitable UEFI firmware for the architecture, with `uefi-secure-boot` - one with Secure Boot (the refusal names `edk2-ovmf`, for ARM `edk2-aarch64`); `qemu-img` ended with an error |
 | `InspectImport`, `ImportMachine` | the path is not absolute or not a file, or larger than 16 MiB; the file or a disk of it is looked up in a shared folder a guest writes in (below); the file is no VirtualBox machine or one refused ([02-architecture.md](02-architecture.md): ARM, no disk, a disk outside the machine's registry or of another format, snapshots); an appliance refused (no tar archive, no descriptor, several machines, a disk compressed, in chunks, not VMDK or not there, a sum that differs); for `ImportMachine` also: a source not among `sources`, a disk not there, open in another process or of another format than the file says, a taken name given, a name `valid_name` refuses, too little space for the copies, an image in a drive that goes through a link inside a folder a guest writes in, and what `CreateMachine` refuses for the firmware, the machine type and swtpm. A shared folder `UpdateMachine` would refuse is no refusal here: it comes read-only or stays behind, noted ([02-architecture.md](02-architecture.md), "What a guest can replace") |
 | `UpdateMachine` | the uuid does not parse as a UUID or there is no machine; a key in `changes` the daemon does not know; for a machine with QEMU memory, processors, disks, hardware or shared folders are set (`the machine is running: stop it to change its memory, processors, disks, hardware or shared folders`); for `saved` the same are set or `cds` differs from the current one (`the machine has a saved state: start it or discard the state first`); for a machine with QEMU `cds` has another number of drives or another drivers drive (`stop the machine to add or remove a CD drive or to make one the drivers drive`); the name does not pass `valid_name` or is taken by another machine; the icon is not in `icons::ICONS` (`there is no machine icon ...`); memory outside 64-1048576 MiB, processors outside 1-256; an image in a drive is not an absolute path or, when new for its drive, not a file, or goes through a link inside a shared folder a guest writes in; the disk bus is not from the list (`unknown disk bus`); a new disk outside 1-65536 GiB; a machine disk smaller than the current one (`disk N only grows: it has M GiB`), larger than 65536 GiB or growing in a format that does not grow (`a vdi image does not grow`); a given image is not an absolute path to a file, is looked up in a shared folder a guest writes in, is a disk of a machine already, by whatever path (`... is a disk of <name>`) or lies in its directory (`... lies in the directory of <name>, which goes with that machine`), `qemu-img info` refused on it (without `-U`: an image that another program holds open for writing), its format is not from `storage::Format`, it reads another file - a backing file (`it reads another file`) or a data file (`its data is in another file`), or a part of a VMware image does not lie beside it (`its part ... is not beside it`); `storage::check` rejects disks and drives: more than 8 disks or more than 4 drives, a disk neither on virtio nor on a chipset controller, `read_only` not on virtio, two disks on one file, more than one drivers drive, a drivers drive with `iso`, not enough places on the controller for drives and non-virtio disks (6 SATA ports on q35, 4 IDE places on i440FX); `folder::check` rejects the shared folders: more than 8, a path not absolute, a tag that does not pass `valid_tag` or is there twice, a folder of a board; a directory the machine did not share before is not there or cannot be read (`... cannot be shared`); a folder new to the machine, or opened for writing now, that a guest can replace or that holds what a guest must not (below); virtiofsd is not installed; a hardware value not from the list; firmware other than `bios` with the bus `ide`; a TPM is turned on and there is no `swtpm` in `PATH`; QEMU has no needed machine type; there is no suitable UEFI firmware; there is no `qemu-img` or it ended with an error; QMP refused a medium change or a card change; for a machine without QEMU in the daemon table the QEMU unit is active and did not go away within 3 s (`the machine's QEMU runs, though the daemon has lost hold of it: ...`) |
-| `MachineDetails`, `MachineStorage`, `MachineFolders`, `GuestFolders`, `ConnectFolders`, `MachineScreenshot`, `SetGroup`, `Log`, `DeleteMachine`, `Start` | the uuid does not parse as a UUID or there is no machine |
+| `MachineDetails`, `MachineStorage`, `MachineFolders`, `GuestFolders`, `ConnectFolders`, `MachineScreenshot`, `MachineSnapshots`, `CreateSnapshot`, `RestoreSnapshot`, `DeleteSnapshot`, `SetGroup`, `Log`, `DeleteMachine`, `Start` | the uuid does not parse as a UUID or there is no machine |
 | `MachineScreenshot` | `screen.png` exists but is not readable |
 | `SetGroup` | a group name with a control character or longer than 64 characters; `machine.toml` was not written |
 | `Log` | there is no `journalctl` in `PATH`; `journalctl` ended with an error |
 | `DeleteMachine`, `Start`, `DiscardState` | the machine has QEMU |
-| `Start`, `SaveState`, `Resume`, `Reset`, `UpdateMachine`, `DiscardState`, `DeleteMachine` | another of these calls to the same machine is still in progress: `the machine is busy with another request` |
-| `DeleteMachine`, `DiscardState` | the machine QEMU unit is active though the daemon does not hold it, and did not go away within 3 s |
+| `Start`, `SaveState`, `Resume`, `Reset`, `UpdateMachine`, `DiscardState`, `DeleteMachine`, `CreateSnapshot`, `RestoreSnapshot`, `DeleteSnapshot` | another of these calls to the same machine is still in progress: `the machine is busy with another request` |
+| `DeleteMachine`, `DiscardState`, `CreateSnapshot`, `RestoreSnapshot`, `DeleteSnapshot` | the machine QEMU unit is active though the daemon does not hold it, and did not go away within 3 s |
 | `Start` | `storage::check` rejects the disks and drives from `machine.toml` (including a disk `file` that is neither an absolute path nor a file name); a board's SD card may take more on the host than is free (`sd_room`); the QEMU unit is active, its QMP did not answer within 2 s and the unit did not go away within 3 s: a refusal with the advice `systemctl --user stop qvirt-<uuid>.service` (an answering QMP is not a refusal: the machine is taken over); systemd did not accept the unit, the swtpm unit is stopped meanwhile; QEMU did not open QMP within `START_TIMEOUT` (10 s), the QEMU unit and the swtpm unit are stopped meanwhile |
 | `Start` of a machine with a TPM | there is no `swtpm` in `PATH`; the path of the `tpm/` directory or of the `swtpm.sock` socket has a comma (swtpm does not accept a comma in a value); systemd did not accept the swtpm unit even after a retry; swtpm did not open the socket within `START_TIMEOUT`, the swtpm unit is stopped meanwhile |
 | `Start` of a machine with shared folders | `folder::check` rejects the folders from `machine.toml`; a directory is missing or cannot be read: the refusal names it and says to put it back or take it off the machine, for a `saved` machine - to put it back or discard the state first; virtiofsd is not installed; systemd did not accept a folder's unit even after a retry, or its virtiofsd ended or did not open the socket within `START_TIMEOUT`: the refusal names the folder and the unit's journal, and the units already started are stopped |
@@ -527,20 +537,27 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `Resume` | the machine is not paused; `state.sav` lies beside it and is not removed |
 | `SaveState` | QEMU refused the migration or it did not finish: `.part` is removed, a guest that was running runs on |
 | `DiscardState` | the machine has no `state.sav` |
+| `Start`, `UpdateMachine`, `CreateSnapshot` | going back to a snapshot did not finish: `going back to the snapshot <name> did not finish: go back to it again, or to another one` |
+| `CreateSnapshot` | the name does not pass `valid_name` or is another snapshot's of the machine; the machine is a board; a disk the guest writes is not qcow2 (`disk N, <path>, is a raw image, and only qcow2 has snapshots: ...`); an image is open for writing in another program, or is looked up in a shared folder a guest writes in (below); `qemu-img` or QEMU ended with an error - nothing is left of the snapshot then, and the guest goes on. Of a machine with QEMU also what `SaveState` refuses for: a lost shared folder, a device whose state QEMU does not write; and a guest that sleeps (S3), one paused in its sleep too: `the guest is asleep, ...: wake it up first` - before anything is done, and it sleeps on |
+| `RestoreSnapshot` | there is no such snapshot; `Start` would refuse its settings (`storage::check`, `check_cards`, `folder::check`, what a guest can replace); a disk of it is not there, is a disk of another machine now (`its disk N, <path>, is a disk of <name> now`), does not hold the snapshot any more or is open in another program; of a machine that runs, and a snapshot with memory, a shared folder of the snapshot is not there: all of this before anything is done. A step that failed after that leaves the machine half-way: it does not start and does not change until going back is done again, to this snapshot or to another. A machine that ran is turned off only after the checks; one that went back and did not start says so and stays `saved` |
+| `CreateSnapshot`, `DeleteSnapshot` | the machine has QEMU and its state is saved, as the QEMU did not end after `SaveState`; QEMU still writes the memory for a request a daemon before did not finish |
+| `DeleteSnapshot` | there is no such snapshot; an image of it is a read-only disk of the running machine; the machine is half-way back to it; an image of it is open in another program or is looked up in a shared folder a guest writes in: before anything is done. An image that did not let go of it after that is an error too, but the snapshot is not listed any more, and the rest goes when the snapshots change next |
+| `DeleteMachine` | an image the machine was given holds a snapshot of it and is open in another program, is looked up in a shared folder a guest writes in, or did not let go of it: the machine stays. An image that is not there is a line in the journal |
 | `MachineStats` | there is no number in `qemu.pid`; `/proc/<pid>/stat` or `/proc/<pid>/status` is not readable; there are no processor times in `stat`; QMP refused `query-blockstats` |
 | `DriveActivity` | QMP refused `query-blockstats` |
 | `Start` with a network | `check_cards` rejects the cards; a forward host port or an own tunnel port cannot be opened (taken, below 1024): `cannot listen on <protocol> port <port> of <address>`; the internal network switch did not start |
 | `UpdateMachine` with a network | a network value is wrong or two rules are on one port; for a running machine the port of a new forward cannot be opened, `hostfwd_add` returned a text, QMP refused `set_link`, `object-add` or `object-del` |
 
 What a guest can replace, a machine is not given ([02-architecture.md](02-architecture.md), section
-"What a guest can replace"). The refusals of `CreateMachine`, `ImportMachine`, `UpdateMachine` and
-`Start`, `<machine>` being the one whose guest writes in the folder:
+"What a guest can replace"). The refusals of `CreateMachine`, `ImportMachine`, `UpdateMachine`,
+`Start` and the snapshots' methods, `<machine>` being the one whose guest writes in the folder:
 
 | What | Refusal |
 |---|---|
 | a disk, `image`, a file to import or a disk of it, looked up in the folder | `<path> lies in <folder>, a shared folder the guest of <machine> writes in, and a guest can put another file of yours in its place: move it out of that folder or make the folder read-only` |
 | a shared folder looked up in the folder, a read-only one too | `<path> cannot be shared: it lies in <folder>, a shared folder the guest of <machine> writes in, and a guest can put a link to another directory in its place: ...` |
 | a folder for writing with a disk or a shared folder of any machine in it | `<folder> cannot be shared for writing: <path>, which <machine> uses, lies in it, and the guest could put another file of yours in its place: move it or share the folder read-only` |
+| a folder for writing with a disk or a shared folder a machine had in a snapshot | `<folder> cannot be shared for writing: <path>, which a snapshot of <machine> uses, lies in it, and the guest could put another file of yours in its place: delete the snapshot or share the folder read-only` |
 | a folder for writing that holds `~/.qvirt` or `$XDG_RUNTIME_DIR/qvirt`, or lies in one of them | `<folder> cannot be shared for writing: QVirt keeps its machines in <directory>: share it read-only or choose another directory` |
 | an image for a CD drive that goes through a link, or a `..`, inside the folder | `<path> goes through a link inside <folder>, a shared folder the guest of <machine> writes in: give the image itself` |
 
@@ -604,6 +621,7 @@ from the menu hands the variable down to what runs in it.
 | `qvirt storage NAME` | `MachineStorage`: one block per disk, then one block per CD drive, an empty line between blocks. A disk is `disk` with a number from 1, `file`, `format`, `bus`, `size` - the size and, after a comma, `<used> on the host` (`size`: binary units, one digit after the point below 10, `20 GiB`, `1.5 GiB`), `read-only on\|off`, `boot` - the boot place from 1 or `off` (`boot_line`). A drive is `cd` with a number from 1, `image`: a path, `none` or `virtio-win, the drivers drive`, and `boot`. For a machine without disks the first line is `no disk` |
 | `qvirt network NAME` | `MachineNetworks`: one block per card, an empty line between blocks: `card` with a number from 1, `mode`, `nic`; for NAT - `nat-net`, `guest` (the guest address `network::guest_address`) and one `forward` per rule, for an internal network - `internal`, for a tunnel - `tunnel <port> -> <other end>`; then `mac`, `boot` - the boot place from 1 or `off`, `link on\|off`, `capture` with a path or `off`. Without cards - `no network` |
 | `qvirt folders NAME [--connect]` | with `--connect`, `ConnectFolders` first; `MachineFolders` and the template from `MachineDetails`: one block per folder, an empty line between blocks: `folder` with a number from 1, `path`, `name` (the tag), `read-only on\|off`, `state` with what to do about `missing` and `lost`; then for a Windows guest (`GuestFolders` of a running machine, else the template) `drive` - its letter or why it has none - and for another `mount` - the command that mounts it in a Linux guest - and `fstab` - the line that mounts it at every start. Without folders - `no shared folder` |
+| `qvirt snapshots NAME [--create SNAPSHOT \| --restore SNAPSHOT \| --delete SNAPSHOT]` | snapshots by their names. Without an option `MachineSnapshots`: one block per snapshot in the order they were taken, an empty line between blocks: `snapshot` with the name, `taken` - the date and time in the user's zone, `memory` - what it takes on the host or `none: the machine was turned off`, `after` - the parent's name, no line for none, `now` for the one the machine goes on from. A going back that did not finish is a line before them. Without snapshots - `no snapshot`. `--create` is `CreateSnapshot` and prints the id, `--restore` is `RestoreSnapshot`, `--delete` is `DeleteSnapshot` |
 | `qvirt bridges` | `HostBridges`: the helper's path or what is wrong with it, the ACL file when it cannot be read, each bridge with what keeps a card from it - not allowed (with the line to add), no port, a Wi-Fi port; `none` when the host has no bridge |
 | `qvirt drivers [--download]` | `DriversStatus`: `ready` with the image label, `downloading` with the downloaded and total size in bytes, `failed` with the error, or `absent`; with `--download`, `DownloadDrivers` first |
 | `qvirt screenshot NAME FILE` | `CaptureScreen` of a running or paused machine, `MachineScreenshot` of a saved one; writes the PNG to `FILE`; a saved machine without a picture - refusal |
@@ -671,7 +689,7 @@ background, with `snap`.
 | strip under the title bar (`header_strip` -> `App::view_strip`) | actions, see the table below |
 | machine list (`App::view_list`) | its own column modelled on the Files sidebar, in a scroll, of width `wmde_sidebar::WIDTH` = 208 and with the padding `wmde_sidebar::column_padding()`, both shared with Files |
 | page tabs | `tab_bar::horizontal` of the stack above the page, one tab per `Section::ALL` with the label `Section::name`, width by the labels (`Length::Shrink`), the first one right by the rule of the machine list, without a padding. The tab bar's own line under the tabs, 1 px of `accent_text_color`, goes on after them to the right edge of the content, where the pages end too: libcosmic keeps its `border_padding` (7 px, 8 maximized) between the content and the window's border. It is a container of that color 1 px high across the rest of the row, snapped to pixels as the tab bar's line is. The model is `App::tabs`, the active tab is always `App::section`: both a click on a tab (`Message::Tab`) and a jump from a button (`Message::Section`) change both. At startup "Огляд" is open |
-| page | a `space_m` padding on all sides. In "Огляд" and "Налаштування" it is inside the scroll: the scroll bar runs along the padding, not along the panels, the changes bar is edge to edge |
+| page | a `space_m` padding on all sides. In "Огляд", "Налаштування" and "Знімки" it is inside the scroll: the scroll bar runs along the padding, not along the panels, the changes bar is edge to edge |
 | no machines | instead of the whole window, centered `no-machines` and the button `new-machine`, no list |
 | no machine selected | the list, and to the right of it, centered, `choose-machine` |
 
@@ -695,6 +713,7 @@ there is no selected machine or it has disappeared, the first machine of the lis
 | `Section::Log` | `section-log` | "Журнал" |
 | `Section::Settings` | `section-settings` | "Налаштування" |
 | `Section::Hardware` | `section-hardware` | "Обладнання" |
+| `Section::Snapshots` | `section-snapshots` | "Знімки" |
 
 The strip under the title bar consists of `button::text` buttons with an icon on the left and the
 action name in the color of the strip, not the accent (class `Button::Icon`, function `action` in
@@ -746,14 +765,15 @@ embedded screen, stands under an error alert and goes by itself once the machine
 (`App::folders_lost`).
 
 Escape and the closing of a dialog's own window answer the dialog as its Cancel does
-(`App::on_escape`): the error alert and the lost folder's are closed as by their button, the `delete-title` dialog as by
-`cancel`, the `outdated-title` dialog as by `close`, with the program. In a screen window Escape is
+(`App::on_escape`): the error alert and the lost folder's are closed as by their button, the
+`delete-title` dialog and the questions about snapshots as by `cancel`, the `outdated-title` dialog
+as by `close`, with the program. In a screen window Escape is
 the guest's key.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into
-`Message::DriversChanged`, `FoldersChanged` into `Message::FoldersChanged` and `ImportProgress` into
-`Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
+`Message::DriversChanged`, `FoldersChanged` into `Message::FoldersChanged`, `SnapshotsChanged` into
+`Message::SnapshotsChanged` and `ImportProgress` into `Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
 against the machine (`App::sync_screen`), and the screen windows of machines that are no longer
 running are closed.
 
@@ -1129,6 +1149,38 @@ the machine again. A refusal of the daemon leaves the fields as they were and sh
 `error-title`. A re-read of the details (a change of list, a change of page) does not overwrite the
 form while it is `busy` or `dirty`.
 
+### "Знімки"
+
+`MachineSnapshots` with the machine's details, which tell whether it can have a snapshot taken;
+until both answers, `loading`. `SnapshotsChanged` of the selected machine reads the snapshots again.
+What the page says is `qvirt_ui::snapshots::Page`, in a scroll with a `space_m` padding on all sides:
+
+- a row with a line of text and at its right end the button `snapshot-take` "Створити знімок". The
+  line says why no snapshot can be taken (`snapshot-no-board`, `snapshot-no-disk` with the disk's
+  number, file and format), and while a request of this window about the snapshots is in progress,
+  what is being done (`Request::progress`);
+- `snapshot-unfinished` in the warning color, when going back did not finish;
+- a panel with a row per snapshot, the newest on top, or `snapshots-empty` "Знімків ще немає". Under
+  the name (`settings::item::builder` with a description) stand the time in the user's zone, the
+  memory - `snapshot-memory` "24.12.2026 14:31, з памʼяттю 1,2 ГБ" or `snapshot-off` "..., машина
+  вимкнена" - and `snapshot-current` "Поточний стан іде від цього знімка" for the one the machine
+  goes on from. At the end of the row are `snapshot-restore` "Повернутися" and the icon `delete`.
+
+The buttons are gray while a call on a machine is in progress; `snapshot-take` also when the page
+says why, the delete icon for the snapshot a going back to which did not finish. Each opens a
+question (`qvirt_ui::snapshots::Question`, `App::view_snapshot_question`), a dialog with `cancel`:
+
+| Question | Text | Control | Button |
+|---|---|---|---|
+| `snapshot-take-title` "Новий знімок" | of a running machine, that it stops while its memory is written (`snapshot-take-body`) | the name, filled in with `snapshot-name` "Знімок N" of a free N and selected; under it `snapshot-name-taken` or `snapshot-name-long` | `create`, gray for a name that will not do; Enter in the field does the same |
+| `snapshot-restore-title` "Повернутися до знімка ...?" | that the disks, the settings and the memory become the snapshot's; that the present state will be lost (`snapshot-restore-lost`), unless the checkbox is on; of a machine with QEMU, that it restarts from the snapshot or stays off | the checkbox `snapshot-restore-first` "Спершу зробити знімок поточного стану", on; absent for a machine that cannot have a snapshot taken | `snapshot-restore` |
+| `snapshot-delete-title` "Видалити знімок ...?" | that the present state and the other snapshots stay | none | `delete`, destructive |
+
+With the checkbox on, `Request::run` calls `CreateSnapshot` with a free name first, and
+`RestoreSnapshot` only if that succeeded. Once there is an answer, the form of "Налаштування" and
+"Обладнання" is filled anew without the unsaved edits: they were edits of a machine that is no more.
+A refusal clears them as well, as a machine that went back and did not start is a refusal too.
+
 ### The import dialog
 
 "Імпорт" opens the file chooser (`choose-import-title`) for a VirtualBox machine's settings file
@@ -1285,8 +1337,8 @@ The strings are qvirt-ui's, one set for every graphical frontend:
 `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, domain `qvirt_ui` (`qvirt-ui/i18n.toml`). The window calls
 `qvirt_ui::fl!`; the macro checks the message ids where it is expanded, so the window keeps an
 `i18n.toml` that names the same files and domain. The Fluent isolation marks are turned off
-(`set_use_isolating(false)` in `qvirt-ui/src/localize.rs`): the machine name is output in the
-strings without them. Sizes are `qvirt_ui::units`, the WMDE stack's format without ICU: the
+(`set_use_isolating(false)` in `qvirt-ui/src/localize.rs`, after every load of a language, which
+turns them on): the machine name is output in the strings without them. Sizes are `qvirt_ui::units`, the WMDE stack's format without ICU: the
 numbers stay below 1000, and the decimal sign is the numeric locale's. The number and its unit are
 held together by a no-break space (`{"\u00A0"}` in `size-*`), as are the words and the rates of
 `disk-rates`, `disk-read` and `disk-write`: the only plain space of `disk-rates` is the one after
