@@ -446,6 +446,68 @@ kernel drops its caches.
 <directory>` (`folder::mount_command`), or a line of `/etc/fstab` (`folder::fstab_line`, with
 `nofail`, so that the guest starts without the folder too).
 
+### Shared folders in Windows
+
+Windows mounts no virtiofs by itself. The guest tools of the virtio-win disk bring the driver
+(`viofs.sys`) and `virtiofs.exe`, which makes one folder a drive, and lack the file system layer it
+needs. That is WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
+<https://github.com/winfsp/winfsp>, licensed under the GPLv3; its licence lets free software hand on
+the unmodified installer and asks for this notice in the interface and in the documentation.
+
+`ConnectFolders` (`Manager::connect_folders`, `windows::connect`) does the rest through the guest
+agent, whose programs run there as `SYSTEM`:
+
+1. The program of the tools' own service `VirtioFsSvc` tells that the tools are there and where
+   `virtiofs.exe` lies. That service serves one folder on demand; it is not used and not changed.
+2. No `HKLM\SOFTWARE\WinFsp`: the installer (`winfsp.rs`) is written beside `virtiofs.exe`, run by
+   `msiexec /qn /norestart` and deleted, whatever came of it. In a directory open to everyone
+   another user of the guest could change it before `SYSTEM` runs it.
+3. The services `QVirtFolder-*` of folders the machine no longer has are stopped and deleted.
+4. Each folder has a service of its own that starts with Windows, `virtiofs.exe -t <tag> -F NTFS -m
+   <letter>:`. A new one gets the first free letter from `Z` down; taken are the drives there are,
+   the letters of the other folders and those the users who are logged in keep for the network. A
+   folder keeps its letter unless something else took it while the service did not run.
+5. The answer comes once every folder is a drive, `APPEAR` (40 s) at most.
+
+The service is named `QVirtFolder-` and the tag's bytes in hexadecimal: Windows takes `Docs` and
+`docs` for one service, `sc` and `reg` print other scripts in the guest's code page, and a name that
+gives the tag back tells whose service it is. No other service is touched.
+
+Every program is run by itself with its arguments, not through `cmd`, which reads quotes in its own
+way; only the deletion is a command of `cmd`. What a program says in the language of the guest is not
+read: exit codes, registry keys and numbers are.
+
+Every step first looks at what is there, so a second call goes on after a break at any point and
+changes nothing when all is done. The machine is held in `Shared::connecting`: a second call
+meanwhile is refused, `GuestFolders` answers `connecting`. The agent is taken for one request at a
+time (`AgentGuest`), so other requests go between the steps while the installer runs. A guest busy
+with it answers late: it gets `PROGRAM_ANSWER` (30 s) for an answer and `AGENT_SILENCE` (60 s) to
+come back.
+
+**The installer.** `~/.qvirt/drivers/winfsp-2.2.26323.msi` is one release, whose address and SHA-256
+sum are in `winfsp.rs`: downloaded by curl over https the first time a guest needs it, checked by
+`sha256sum` every time and never installed when the sum differs. A new release is a new address,
+name and sum there.
+
+**Fast startup.** "Shut down" of Windows 10 and 11 saves the system part and starts from it.
+`virtiofs.exe` ends when Windows goes down that way, and an automatic service starts only with a
+full start, so the drives would be gone. The service is set to restart after a failure, 5 s later,
+which brings them back before the desktop.
+
+**The name NTFS.** `virtiofs.exe` calls the file system `VirtIO-FS` unless told otherwise. Windows
+then refuses to start a program from the drive that asks for the administrator's rights: "Windows
+cannot access". The guest tools set NTFS for their service for the same reason, in the registry,
+which `virtiofs.exe` reads only when it has no arguments.
+
+| What Windows does with a folder | Why |
+|---|---|
+| makes a directory `System Volume Information` in a folder open for writing | it does so on every fixed drive; it is empty and may be deleted, Windows makes it again |
+| says "A device attached to the system is not functioning" when it writes to a read-only folder | the driver's word for a read-only file system |
+| a service whose folder was taken off the machine runs without a drive | `virtiofs.exe` waits for its device; the next `ConnectFolders` deletes it |
+
+**The saved state** holds a Windows guest's folders like a Linux one's: a program that was writing to
+a drive goes on after the restore.
+
 ### QEMU command line
 
 `qemu::args` in `qvirtd/src/qemu.rs` is a pure function of the machine and the host (`qemu::Host`:
