@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=fun.wmde.QVirtUsb
+Exec=/usr/lib/qvirt/qvirt-usb
+User=root
+SystemdService=qvirt-usb.service

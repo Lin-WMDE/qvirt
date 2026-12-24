@@ -28,6 +28,7 @@ pub mod stats;
 pub mod storage;
 pub mod swap;
 pub mod template;
+pub mod usb;
 pub mod vbox;
 pub mod windows;
 
@@ -508,6 +509,23 @@ pub trait Manager {
     /// present state and the other snapshots stay as they are.
     fn delete_snapshot(&self, uuid: &str, id: &str) -> zbus::Result<()>;
 
+    /// The USB devices plugged into the host, in the order of their ports, see
+    /// [`usb::HostDevice`].
+    fn host_usb(&self) -> zbus::Result<Vec<usb::HostDevice>>;
+
+    /// The USB devices the machine is given whenever they are plugged in, and how each stands, see
+    /// [`usb::MachineDevice`].
+    fn machine_usb(&self, uuid: &str) -> zbus::Result<Vec<usb::MachineDevice>>;
+
+    /// Gives the machine the device in the host's `port` now, if it has a QEMU, and from now on
+    /// whenever it is plugged in. The user may be asked for a password: the call returns once the
+    /// guest has the device. A file system of it that the user has mounted is unmounted.
+    fn attach_usb(&self, uuid: &str, port: &str) -> zbus::Result<()>;
+
+    /// Takes the device away from the machine, for good. `port` and `id` are those of its
+    /// [`usb::MachineDevice`].
+    fn detach_usb(&self, uuid: &str, port: &str, id: &str) -> zbus::Result<()>;
+
     /// Asks the guest to power off, as the power button does.
     fn shutdown(&self, uuid: &str) -> zbus::Result<()>;
 
@@ -579,6 +597,11 @@ pub trait Manager {
     /// A snapshot of the machine was taken or deleted, or the machine went back to one.
     #[zbus(signal)]
     fn snapshots_changed(&self, uuid: &str) -> zbus::Result<()>;
+
+    /// A USB device was plugged into the host or unplugged, or how one stands with a machine
+    /// changed: `HostUsb` and `MachineUsb` say how.
+    #[zbus(signal)]
+    fn usb_changed(&self) -> zbus::Result<()>;
 
     /// The virtio-win image's state or download progress changed; at most once a second.
     #[zbus(signal)]

@@ -917,7 +917,13 @@ impl App {
                 folder_sections(settings, index, stopped, os, &self.guest_folders)
             }
             Device::Video => vec![card(device_name(device, settings)).add(hardware(fields::Part::Video))],
-            Device::Usb => vec![card(device_name(device, settings)).add(hardware(fields::Part::Usb))],
+            Device::Usb => {
+                let mut cards = vec![card(device_name(device, settings)).add(hardware(fields::Part::Usb))];
+                if let Some(usb) = self.usb.get(&settings.uuid) {
+                    cards.extend(usb_sections(&settings.uuid, usb, &self.machines));
+                }
+                cards
+            }
             Device::Tpm => vec![card(device_name(device, settings)).add(widget::settings::item(
                 fl!("field-tpm-kind"),
                 widget::text::body(fl!("device-tpm-detail")),
@@ -1368,7 +1374,8 @@ impl App {
             (true, false) => Fit::Off,
         };
         let cables: Vec<bool> = console.networks.iter().map(|card| card.link).collect();
-        let menus = ScreenMenu { state, busy: self.busy, fullscreen: console.fullscreen, fit, cds: &console.cds, cables: &cables }.menus();
+        let usb = self.usb.get(&console.uuid);
+        let menus = ScreenMenu { state, busy: self.busy, fullscreen: console.fullscreen, fit, cds: &console.cds, cables: &cables, usb }.menus();
         let no_keys = std::collections::HashMap::new();
         let roots = menus
             .into_iter()
@@ -1999,6 +2006,39 @@ fn windows_section<'a>(folder: text::WindowsFolder) -> widget::settings::Section
             ])
             .into(),
         ]))
+}
+
+/// The USB devices of the host the machine is given, and those it can be given.
+fn usb_sections<'a>(uuid: &str, usb: &qvirt_ui::usb::Devices, machines: &[MachineInfo]) -> [widget::settings::Section<'a, Message>; 2] {
+    let line = |line: qvirt_ui::usb::Line, button: String| {
+        let mut texts = vec![widget::text::body(line.name).into(), widget::text::caption(line.place).into()];
+        if !line.detail.is_empty() {
+            let detail = widget::text::caption(line.detail);
+            texts.push(if line.warning { detail.class(warning_text()) } else { detail }.into());
+        }
+        widget::settings::item_row(vec![
+            widget::column::with_children(texts).spacing(cosmic::theme::spacing().space_xxxs).width(Length::Fill).into(),
+            widget::button::standard(button)
+                .on_press_maybe(line.request.map(|request| Message::ChangeUsb(uuid.to_owned(), request)))
+                .into(),
+        ])
+    };
+    let caption = |text: String| widget::settings::item_row(vec![widget::text::caption(text).width(Length::Fill).into()]);
+    let given = usb.given();
+    let hint = if given.is_empty() { fl!("usb-given-none") } else { fl!("usb-given-hint") };
+    let given = given
+        .into_iter()
+        .fold(widget::settings::section().title(fl!("group-usb-given")), |section, each| section.add(line(each, fl!("device-remove"))))
+        .add(caption(hint));
+    let mut offered = widget::settings::section().title(fl!("group-usb-offered"));
+    let devices = usb.offered(machines);
+    if usb.full() {
+        offered = offered.add(caption(fl!("usb-full")));
+    } else if devices.is_empty() {
+        offered = offered.add(caption(fl!("usb-none")));
+    }
+    let offered = devices.into_iter().fold(offered, |section, each| section.add(line(each, fl!("usb-connect"))));
+    [given, offered]
 }
 
 /// The colour of words about something wrong that the user can put right.

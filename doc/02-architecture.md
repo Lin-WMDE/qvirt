@@ -566,6 +566,7 @@ an x86 machine's command line is the same as before there was ARM.
 | `-device <video>` | the screen by `video`: `virtio-vga`, `VGA`, `cirrus-vga`; an ARM machine's `virtio` is `virtio-gpu-pci` |
 | `-device <controller>,id=usb`, `-device usb-tablet,bus=usb.0` | the controller by `usb`: `qemu-xhci`, `piix3-usb-uhci`; the tablet is an absolute pointer: the window sends positions, the mouse is not grabbed |
 | `-device usb-kbd,bus=usb.0` | ARM only: `virt` has no PS/2 keyboard |
+| `-device usb-host,id=absent-<P>,bus=usb.0,port=<P>,hostbus=255,...` | one per port of `state.usb`, only for `saved` (`usb::stand_in`): a device that is not there, in the place of one that was when the state was saved (section "USB devices of the host") |
 | `-chardev socket,id=tpm-chr,path=<swtpm.sock>`, `-tpmdev emulator,id=tpm,chardev=tpm-chr`, `-device tpm-crb,tpmdev=tpm` | only for a machine with TPM; on ARM `tpm-tis-device,tpmdev=tpm`, which only a hand-written `machine.toml` reaches: `Conflict::NotOnArm` refuses a TPM to an ARM machine |
 | `-device virtio-serial-pci,id=serial`, `-chardev socket,id=qga,path=<qga.sock>,server=on,wait=off`, `-device virtserialport,bus=serial.0,chardev=qga,name=org.qemu.guest_agent.0` | the guest agent channel, on every machine: the agent in the guest finds it by name, a guest without an agent does not open it. A command line with the channel differs from the earlier one, and a state saved without it may fail to load |
 | `-chardev socket,id=fs<N>-chr,path=<fs<N>.sock>`, `-device vhost-user-fs-pci,id=fs<N>,chardev=fs<N>-chr,tag=<tag>,queue-size=1024` | one pair per shared folder, N from zero. They come after every other device, so a folder more or less moves no other device to another PCI slot. A machine without folders has the command line it had before there were any |
@@ -888,8 +889,8 @@ a refusal of that is returned (`Shared::quit`).
 ## Pause, save and restore
 
 `Pause` is `stop`, `Resume` is `cont`; the state is changed not by the replies but by the events
-`STOP` and `RESUME`. `Resume` holds the machine lock and before `cont` deletes `state.sav` and
-`screen.png` if they exist: this is the state of a machine whose QEMU did not exit after
+`STOP` and `RESUME`. `Resume` holds the machine lock and before `cont` deletes `state.sav`,
+`state.usb` and `screen.png` if they exist: this is the state of a machine whose QEMU did not exit after
 `SaveState`, and the guest would move ahead of it; `state.sav` was not deleted - a refusal, the
 guest stands. `SaveState` also holds the machine lock.
 
@@ -910,23 +911,24 @@ The state of a machine is saved by a QEMU migration into a file (`SaveState`):
    `query-status` until it is no longer `finish-migrate`: QEMU calls the migration completed a
    moment before it takes a `cont`. Steps 3-5 are `write_state`, and a snapshot of a running machine
    is written by it too.
-6. `state.sav.part` is flushed to the disk and renamed to `state.sav`: an unfinished file is not
+6. `state.usb` is written or, without a device of the host in the guest, removed (`usb::note_ports`);
+   `state.sav.part` is flushed to the disk and renamed to `state.sav`: an unfinished file is not
    taken for a saved machine, after a power cut either.
 7. `quit`; the QMP break sends `StateChanged` with `saved`.
 
-A refusal at steps 3-6 deletes `.part` and `screen.png` and returns `cont` to a guest that was
+A refusal at steps 3-6 deletes `.part`, `state.usb` and `screen.png` and returns `cont` to a guest that was
 running before the save. Between steps 1 and 7 the window sees the machine as `paused`.
 `MachineScreenshot` returns `screen.png` as is; no snapshot - an empty array.
 
 `Start` of a machine with `state.sav` starts QEMU with `-incoming defer`, after the QMP connection
 `load_state`: `mapped-ram`, `migrate-incoming` from `state.sav` with the same `file_channel`,
 `wait_migration`. The state carries the stop with which `SaveState` began, and the loaded guest
-stands. Before `cont`, `state.sav` and `screen.png` are deleted: the guest will move ahead, and the
+stands. Before `cont`, `state.sav`, `state.usb` and `screen.png` are deleted: the guest will move ahead, and the
 disk with it, and loading the same state again would return the guest memory to a disk that is
 already different. `state.sav` was not deleted - the units are stopped, a refusal; the guest did
 not run, the state is intact. Then `cont`: a started machine runs even if it was saved paused; a
 `cont` refusal is a `warn` line, the machine stays paused. The state did not load - the unit is
-stopped, `state.sav` stays; `DiscardState` deletes it together with `screen.png`, and the next
+stopped, `state.sav` stays; `DiscardState` deletes it together with the other two, and the next
 `Start` boots the guest anew.
 
 The devices of the machine do not change between save and restore: the QEMU command line is a pure
@@ -1051,9 +1053,9 @@ and the next one loads a sleeping guest.
 
 **Going back** (`restore`) checks everything first: the settings of the snapshot as `Start` checks
 them, that each disk is there and is no other machine's now, that each image holds the tag. Then
-`going` is written; `qemu-img snapshot -a` in each image; `tpm/`, `state.sav` and `screen.png` of the
-snapshot in the place of the machine's; `machine.toml` with the name, the group and the icon the
-machine has now; `current` in the place of `going`. Any step can be done twice, so a going back cut
+`going` is written; `qemu-img snapshot -a` in each image; `tpm/`, `state.sav`, `state.usb` and
+`screen.png` of the snapshot in the place of the machine's; `machine.toml` with the name, the group,
+the icon and the USB devices the machine has now; `current` in the place of `going`. Any step can be done twice, so a going back cut
 short is done again, to the same snapshot or to another one. Until then some of the disks are the
 snapshot's and the others are not: `Start`, `UpdateMachine` and `CreateSnapshot` refuse
 (`Index::settled`).
@@ -1068,6 +1070,7 @@ What changed since the snapshot:
 
 | What | After going back |
 |---|---|
+| the USB devices of the host the machine is given | stay the present ones |
 | a disk added after it | leaves the machine, the image stays, as after a removal |
 | a disk removed after it | is the machine's again; its file is not there, or is another machine's disk - a refusal |
 | a disk grown after it | has the size it had; later snapshots keep theirs |
@@ -1095,6 +1098,116 @@ All three hold the machine lock. Of a machine without a QEMU they wait until swt
 writes `machine.toml`, and no other machine is given one of the disks meanwhile; it lets go of it
 before the start.
 
+## USB devices of the host
+
+### The helper `qvirt-usb`
+
+The node of a USB device in `/dev/bus/usb` is root's, and QEMU runs as the user. QEMU takes a
+device as an open descriptor too, so somebody with the right to open the node has to do it: the
+system service `qvirt-usb.service`, which the system bus starts on the first call and which has one
+method, `Open(port) -> h`. It is not a program under `pkexec`, whose password window would not name
+the device and which would be given the caller's environment.
+
+The caller gives the name of a port, `1-6.3`, and nothing else; `Port` parses it, and the paths are
+made of it alone. `Helper::open`:
+
+1. The caller is the sender's unique name, which the bus vouches for. One question of a caller at a
+   time, 16 of all callers.
+2. `polkit::may_ask`: whom polkit would not even ask for, a caller from ssh among them, is refused
+   before anything is opened.
+3. `take::open`: `Host::open` opens the node, checks that it is the character device of the bus and
+   the number sysfs names, and compares the vendor and the product in the device's own descriptor.
+   The descriptor is of that very device and dead once it is unplugged, so what the user is asked
+   about is what is given, also when another device takes the port meanwhile.
+4. Refusals, before a password is asked for: a hub, a device a program holds (the driver `usbfs`), a
+   disk the host uses.
+5. `polkit::ask`: the action `fun.wmde.QVirt.usb`, `auth_admin`. The window names the device by what
+   it says of itself, cut to 60 characters, letters, digits and plain punctuation (`plain`), and by
+   vendor and product. The machine is not named: only the caller would say which.
+6. `Opened::take`: the checks of steps 3 and 4 again, for the window may have been open for minutes,
+   and the disks go off the host.
+
+**Whether the host uses a disk the kernel says.** `claim` opens the whole disk with `O_EXCL`. The
+kernel answers `EBUSY` while a file system, swap, LUKS, LVM or md has the disk or a partition of it,
+in whichever mount namespace. While the helper holds the claim nobody else can have the disk, and
+under the claim it takes the host's driver off the interface (`detach_driver`): the disk is gone
+before the descriptor is given, and there is no moment in which both the host and a guest have it.
+Only the interfaces of a disk are treated so, one without a disk yet included; the drivers of the
+others QEMU takes off itself. QEMU puts all of them back at `device_del` and at its end, for it
+marks an interface found without a driver as detached (`usb_host_detach_kernel`).
+
+**The password is asked for once** per caller, port, vendor and product (`Grant`), for as long as the
+caller is on the bus: for qvirtd that is until the end of the session. `auth_admin_keep` is not used,
+for it allows the action, any device, for some minutes. When the caller leaves the bus its grants
+are forgotten and an open window is closed. The service ends 10 s after its last caller left
+(`LINGER`).
+
+The errors have names of their own under `fun.wmde.QVirtUsb.Error` (`take::Refusal`): `Invalid`,
+`Gone`, `Hub`, `Held`, `InUse`, `Denied`, `NobodyToAsk`, `Failed`.
+
+The unit runs as root, the owner of the nodes, without a single capability: no network, a read-only
+file system, `DevicePolicy=closed` with the USB nodes for reading and writing and block devices for
+reading. The disks of USB devices are not a group of their own there, so it is all of them.
+
+### Which device a machine has
+
+A machine is given devices, not ports: an entry of `[[usb]]` is a vendor and a product, and the serial
+number is not looked at, as two phones here have the same one. `usb::find` gives each entry a
+device: the one of its kind in the port it was in last, then, for those that moved, what is left of
+the kind in order.
+
+`Shared::connect_usb` connects one device at a time for all machines (`Devices::turn`): there is one
+password window at a time, and no two machines go after one device. The kernel would let them:
+two QEMU take the same device without an error. It goes for a device when the user asks
+(`AttachUsb`), when a machine starts or is taken over and when something is plugged in
+(`settle_usb`):
+
+1. A device another machine has is a refusal by that machine's name; a machine without a free port
+   is one too, before anybody is asked for a password.
+2. `Way::take`. A device that is no disk and that the user may open is opened by the daemon itself;
+   the others come from the helper. Before that the daemon unmounts what is mounted of the disk
+   through udisks2 (`Filesystem.Unmount` with `auth.no_user_interaction`): what the user did not
+   mount, or what is in use, stays, and that is a refusal by its path. The host may mount the disk
+   behind the password window, so on `InUse` it is unmounted again and the helper asked again,
+   which asks no second password; three times at most. If the machine does not get the disk after
+   all, the file systems are mounted back.
+3. The lock of the machine is waited for (`Shared::wait`), not refused as `hold` does: the window may
+   have been open for minutes, and a save may go on.
+4. `usb::plug`: `add-fd`, `device_add` of `usb-host` with `hostdevice=/dev/fdset/N`, `remove-fd`. The
+   guest's port is named, the first free one of `guest_ports`: left to itself QEMU puts a USB 1.1 hub
+   into the last port, and what comes after is slow. xHCI has four ports and UHCI two, the tablet has
+   one and on ARM the keyboard another: three devices, two on ARM, one with USB 1.1. More ports would
+   not load the states saved before.
+5. The device is written into `machine.toml`, or its new port.
+
+The id in QEMU is `host-<port>-<vendor>-<product>-<number>`, the number being the kernel's for this
+time the device is plugged in. So a daemon started anew knows from `qom-list` which devices its
+machines have (`adopt_usb`), and a device plugged in again is told from the one before.
+
+A device that failed is left alone (`Failure`) until its number is another, the machine starts or
+the user asks: the window is not put up again and again. A device taken away behind the window
+stays out (`Connecting::dropped`).
+
+`Watch` is an inotify watch of `/dev/bus/usb` and the directory of every bus. 300 ms after a change
+the devices are read again: an unplugged one is taken out of QEMU, which has no event for it and
+keeps the object, and a new one is connected.
+
+**Going back to the host.** QEMU puts the host's drivers back at `device_del` and at its end; one
+that was killed does not, and a disk stays without a driver until it is plugged in again. The daemon
+keeps a copy of the descriptor (`Link`), which is the same open file as QEMU's: once the unit has
+ended it releases the interfaces and attaches the drivers itself (`give_back`), as it does when QEMU
+did not take the device. After `device_del` it does the same, and it finds nothing to do. A daemon
+that took the machine over has no copy: a QEMU killed under it, or one killed together with the
+daemon, leaves the device to be plugged in again.
+
+**A saved state** has the device's place in it: QEMU loads it only into a command line with a
+`usb-host` in the same port. `state.usb` says which ports those are; a stand-in for a device that is
+not there takes each (`usb::stand_in`). After `cont` the stand-ins are taken out, so the guest sees
+its device unplugged, and what is plugged in is connected as at any start. Whether it is the same
+device does not matter. A snapshot with memory holds `state.usb` too. Which devices the machine is
+given is not the snapshot's to say: `[[usb]]` stays as it is now, and a device given away since does
+not come back by itself.
+
 ## Group, details, journal
 
 | Method | How |
@@ -1103,6 +1216,7 @@ before the start.
 | `MachineDetails` (`Manager::machine_details`) | fields from `machine.toml`; the volume and the used space of the first disk are `virtual-size` and `actual-size` from `qemu-img info -U -f <format> --output=json <image>` (`disk_sizes`). `-U` reads a disk held by a running QEMU; `-f` is the format from `machine.toml`: a raw disk is written by the guest, and a header it wrote there is not read as an image header. No `qemu-img`, it ended with an error or gave non-JSON - both numbers are 0, no refusal; for a machine without disks also 0. `iso` is the image of the first drive |
 | `MachineStorage` (`Manager::machine_storage`) | `Manager::load`; one `DiskInfo::of` per disk with `disk_sizes` of its image and one `CdInfo::of` per drive |
 | `MachineFolders` (`Manager::machine_folders`) | `Manager::load`; one `FolderInfo::of` per folder: with QEMU `lost` by `Live::lost_folders`, else `shared`; without it `ready` or `missing` by `folders::there`, which `Start` asks too |
+| `HostUsb`, `MachineUsb` (`Shared::host_usb`, `Shared::machine_usb`) | `qvirt_usb::Host::devices`, read from sysfs at every call, and what the daemon knows of its machines' devices, section "USB devices of the host" |
 | `SnapshotSettings` (`Manager::snapshot_settings`) | `Manager::load`, then `snapshots::settings_of`: the `machine.toml` in the snapshot's directory, which is what `RestoreSnapshot` reads; `snapshot_info` makes the answer of it: the cards and the folders by the functions of `MachineNetworks` and `MachineFolders`, `DiskInfo::of` per disk without `disk_sizes`, `CdInfo::of` per drive. Without `Shared::hold`: it only reads, and a snapshot's `machine.toml` never changes |
 | `Log` (`Manager::log`) | `journalctl --user --unit qvirt-<uuid>.service --lines <N> --output short-iso --no-pager --quiet`, `journalctl` from `PATH`; stdout is cut into lines. `--quiet` removes the line `-- No entries --`: an empty journal is an empty list |
 

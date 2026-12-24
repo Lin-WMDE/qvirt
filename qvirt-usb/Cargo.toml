@@ -1,0 +1,16 @@
+[package]
+name = "qvirt-usb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hands a USB device of the host to a virtual machine: a system service qvirtd calls"
+
+[dependencies]
+# The calls to usbfs, the claim on a disk.
+rustix = { version = "1", features = ["fs"] }
+# The service alone: the library, which qvirtd takes too, needs neither the bus nor a runtime.
+zbus = { workspace = true, features = ["proxy", "service"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true

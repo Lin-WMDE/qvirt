@@ -27,7 +27,7 @@ equals the version in the root `Cargo.toml`.
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
-| `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, the application icon |
+| `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, `qvirt-usb` with its system unit, activation, bus and polkit files, the application icon |
 | `install-ice` | `wmde-qvirt`, the desktop entry |
 | `install-gtk` | `qvirt-gtk`, its desktop entry |
 | `clean` | `cargo clean` in every workspace |
@@ -39,7 +39,7 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, t
 
 | Package | Files |
 |---|---|
-| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
+| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/lib/qvirt/qvirt-usb`, `usr/lib/systemd/system/qvirt-usb.service`, `usr/share/dbus-1/system-services/fun.wmde.QVirtUsb.service`, `usr/share/dbus-1/system.d/fun.wmde.QVirtUsb.conf`, `usr/share/polkit-1/actions/fun.wmde.QVirt.policy`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
 | `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop` |
 | `qvirt-gtk` | `usr/bin/qvirt-gtk`, `usr/share/applications/fun.wmde.QVirt.Gtk.desktop` |
 
@@ -310,6 +310,33 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_secure_boot_machine_takes_the_secure_build_on_q35_only` | `qvirtd/src/firmware.rs` | a Secure Boot machine fits the descriptor with `secure-boot` on q35, not on i440FX, and not the plain one |
 | `descriptors_go_by_file_name_and_later_dirs_replace` | `qvirtd/src/firmware.rs` | order by file name, an empty file in a later directory hides one of the same name, an ordinary machine and a Secure Boot machine each find their own; writes into a temporary directory |
 | `globs` | `qvirtd/src/firmware.rs` | the patterns `*` and `?` in `machines` |
+| `a_port_is_nothing_but_a_port` | `qvirt-usb/src/lib.rs` | `Port`: the kernel's names of ports and nothing else, paths and interfaces refused |
+| `a_card_reader_is_read_with_its_disks` | `qvirt-usb/src/lib.rs` | `Host::device` on a tree like sysfs's: the numbers, the name, the driver, the disks without their partitions; a link round in a circle is not followed |
+| `a_hub_keeps_what_is_plugged_into_it_apart` | `qvirt-usb/src/lib.rs` | `Host::devices`: the order of the ports, a hub's interfaces without those of its devices, one unplugged on the way left out |
+| `another_device_in_the_port_is_another_device` | `qvirt-usb/src/lib.rs` | `is_same`: the same kind in the same port with another number is another device |
+| `a_name_brings_nothing_but_words` | `qvirt-usb/src/lib.rs` | `plain`: no control characters, markup, `$` or marks that turn the text around; the length |
+| `a_node_that_is_no_usb_device_is_not_opened` | `qvirt-usb/src/lib.rs` | `Host::open` refuses a file and a link in the node's place |
+| `the_calls_have_the_kernel_s_numbers` | `qvirt-usb/src/usbfs.rs` | the call numbers of `linux/usbdevice_fs.h` |
+| `a_hub_and_a_device_held_stay` | `qvirt-usb/src/take.rs` | `refuse`: a hub, a device with the driver `usbfs` |
+| `a_node_that_is_not_the_disk_is_no_claim` | `qvirt-usb/src/take.rs` | `claim` of a node that is no disk or is not there: refused |
+| `a_password_is_for_one_device_in_one_port_of_one_caller` | `qvirt-usb/src/main.rs` | `Grant` and `Callers`: another port, product or caller has none, a caller that left is forgotten |
+| `a_caller_has_one_question_at_a_time` | `qvirt-usb/src/main.rs` | `Callers::question`: one per caller, 16 in all |
+| `what_is_installed_names_the_service_as_it_is` | `qvirt-usb/src/main.rs` | the unit, the activation, bus and polkit files name what the program has |
+| `devices_cross_the_bus_as_documented` | `qvirt-lib/src/usb.rs` | the signatures of `HostDevice` and `MachineDevice`, the strings of the states and kinds |
+| `a_guest_has_the_ports_its_own_devices_leave` | `qvirt-lib/src/usb.rs` | `guest_ports`: x86, ARM, USB 1.1, a board |
+| `a_device_is_known_again_by_its_id_in_qemu` | `qvirtd/src/usb.rs` | `Who` to an id and back; ids of other devices are none |
+| `two_alike_are_told_apart_by_their_ports` | `qvirtd/src/usb.rs` | `find`: two of a kind, one that moved, more remembered than there are |
+| `what_needs_care_is_told` | `qvirtd/src/usb.rs` | `kind`: a disk, a card reader, a keyboard, a headset's buttons |
+| `what_the_host_has_mounted_of_a_disk` | `qvirtd/src/usb.rs` | `mounts` of a `mountinfo`: a space in the path, btrfs, `sdab1` that is not of `sda`, `mmcblk0p1` |
+| `the_ports_beside_a_state_are_read_as_written` | `qvirtd/src/usb.rs` | `noted_ports`: a file and none |
+| `a_device_qemu_does_not_take_leaves_no_descriptor_there` | `qvirtd/src/usb.rs` | `in_qemu` and `plug` with a QEMU of the test: the port, the arguments of `device_add`, `remove-fd` after a refusal |
+| `a_device_plugged_in_is_seen_also_on_a_new_bus` | `qvirtd/src/usb.rs` | `Watch` on a temporary directory: a node, a new bus, a node in it, one that goes; nothing twice |
+| `usb_devices_are_tables_of_their_own` | `qvirtd/src/machine.rs` | `[[usb]]` to TOML and back, no table without devices |
+| `the_menu_gives_a_device_and_takes_it_away` | `qvirt-ui/src/usb.rs` | `Devices::menu` and `request`: the checks, two alike, a mouse, a device held, one that failed, no place, a password window open |
+| `a_machine_without_a_controller_has_no_such_menu` | `qvirt-ui/src/usb.rs` | no devices, a board |
+| `the_page_says_what_giving_a_device_does` | `qvirt-ui/src/usb.rs` | `offered` and `given`: what will be unmounted, another machine's device, a keyboard, the reason of a failure |
+| `usb_devices_are_listed_given_and_taken_away` | `qvirt-cli/src/main.rs` | `usb` and `usb NAME` with each option; `--input` only after `--attach` |
+| `usb_devices_print_with_who_has_them` | `qvirt-cli/src/main.rs` | the blocks of `usb` and `usb NAME`; `--detach` by port and by id, and when either names two |
 | `create_takes_its_options_in_any_order` | `qvirt-cli/src/main.rs` | the options of `create`, including `--group`, in any order, omitted ones without a value (the daemon decides by the template) |
 | `create_takes_a_template_and_hardware` | `qvirt-cli/src/main.rs` | `--os`, `--nic`, `--disk-bus`, `--tpm` and `--no-tpm` (the latter wins), the `templates` command |
 | `set_takes_what_changes` | `qvirt-cli/src/main.rs` | `set` takes `--name`, `--memory`, `--eject`, `--no-tpm`, `--icon` in any order, `--eject` goes into the CD drive edits; without options, and `--iso` together with `--eject`, is a parse error |
@@ -813,14 +840,30 @@ needed; the path to it below is `$ISO`.
     with the checkbox on leaves one more snapshot; Escape and "Скасувати" change nothing. What
     `qvirt snapshots` does shows up by itself. A machine with a VDI disk: the button is gray, the
     reason beside it.
-41. Window and daemon of different builds. Install the new packages without restarting the daemon
+41. USB devices of the host. Without a stick at hand `modprobe dummy_hcd` and `modprobe g_mass_storage
+    file=IMAGE removable=1` plug one in, `rmmod g_mass_storage` unplugs it. A running Linux guest,
+    the stick mounted by the file manager. "Пристрої" -> "USB" of the screen window: the device is
+    listed, chosen it asks for the password with the device's name; meanwhile the machine and the
+    window work. Then: the check is on, the host has neither the mount nor the disk, the guest has
+    it (`lsusb`, `lsblk`), `qvirt usb` names the machine. Unticked: the host mounts it again, the
+    guest has none; ticked again no password is asked for.
+    The password refused: the machine runs on, the page "USB" says why, the disk is mounted back. A
+    file open on the stick: refused by its path, and the same for a swap, LUKS or btrfs partition of
+    root's. A second machine: refused by the first one's name.
+    Unplugged and plugged in again: the guest loses it and gets it, without a password. The machine
+    stopped and started: it has the device. `save` and `start`, `snapshots --create` and `--restore`
+    with the device in and with it unplugged meanwhile: the guest goes on in both.
+    `systemctl --user restart qvirtd`: `qvirt usb NAME` says `connected`, `--detach` works.
+    `systemctl --user kill -s KILL qvirt-<uuid>`: the host has the disk again.
+    From ssh `qvirt usb NAME --attach PORT` of a stopped machine is remembered.
+42. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-42. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+43. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

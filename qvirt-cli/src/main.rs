@@ -18,6 +18,7 @@ use qvirt_lib::network::{self, Forward, Mode, NetworkInfo};
 use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
+use qvirt_lib::usb::{HostDevice, Kind, LinkState, MachineDevice};
 use qvirt_lib::windows::{self, GuestFolders, GuestFoldersState};
 use qvirt_lib::{CreateOptions, DriversState, ImportOptions, MachineChanges, ManagerProxy, State, describe, keymap};
 
@@ -103,13 +104,21 @@ Commands:
                   a machine's snapshots, in the order they were taken. --create takes one of a
                   machine in any state, a running one with its memory; --restore goes back to
                   one: the disks, the settings and the memory are what they were then, and what
-                  they are now is lost
+                  they are now is lost; the USB devices stay the ones given to it now
   folders NAME [--connect]
                   a machine's shared folders: each one's directory, name, state and how a
                   Linux guest mounts it or which drive it is in a Windows guest; --connect
                   makes them drives of a running Windows guest that has the guest tools: it
                   installs WinFsp there (Copyright (C) Bill Zissimopoulos, GPLv3,
                   https://github.com/winfsp/winfsp). Use it again after a change of the folders
+  usb             the USB devices plugged into the host: each one's port, name, kind, where the
+                  host has it mounted and which machine has it
+  usb NAME [--attach PORT [--input] | --detach PORT|ID]
+                  the USB devices a machine is given whenever they are plugged in, and how each
+                  stands. --attach gives it the device in PORT, a running machine at once: a
+                  window may ask for a password, and what the host has mounted of the device is
+                  unmounted. A keyboard or a mouse needs --input too: the host does without it
+                  while the machine has it. --detach takes a device away for good
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
                   --download fetches it if it is not there
@@ -186,6 +195,8 @@ enum Command {
     Network(String),
     Folders { name: String, connect: bool },
     Snapshots { name: String, change: Option<SnapshotChange> },
+    HostUsb,
+    Usb { name: String, change: Option<UsbChange> },
     Drivers {
         download: bool,
     },
@@ -454,6 +465,15 @@ enum SnapshotChange {
     Create(String),
     Restore(String),
     Delete(String),
+}
+
+/// What `usb` does with a machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UsbChange {
+    /// The device in a port of the host; a keyboard or a mouse only with `input`.
+    Attach { port: String, input: bool },
+    /// The device in a port, or with an id, of the machine's.
+    Detach(String),
 }
 
 /// What `set` does to a machine's shared folders: `UpdateMachine` takes all of them.
@@ -761,6 +781,24 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 }
             };
             Command::Snapshots { name, change }
+        }
+        "usb" => {
+            let Some(name) = args.next() else { return Ok(Command::HostUsb) };
+            let change = match args.next().as_deref() {
+                None => None,
+                Some("--attach") => {
+                    let port = args.next().ok_or("--attach needs the port of the device")?;
+                    let input = match args.next().as_deref() {
+                        None => false,
+                        Some("--input") => true,
+                        Some(other) => return Err(format!("unknown option '{other}'")),
+                    };
+                    Some(UsbChange::Attach { port, input })
+                }
+                Some("--detach") => Some(UsbChange::Detach(args.next().ok_or("--detach needs the port or the id of the device")?)),
+                Some(other) => return Err(format!("unknown option '{other}'")),
+            };
+            Command::Usb { name, change }
         }
         "drivers" => match args.next().as_deref() {
             None => Command::Drivers { download: false },
@@ -1113,6 +1151,60 @@ fn snapshot_list(snapshots: &Snapshots, zone: &TimeZone) -> String {
     blocks.join("\n")
 }
 
+/// The host's USB devices as `usb` prints them, a block each; `machines` are the machines' uuids
+/// and names.
+fn host_usb_list(devices: &[HostDevice], machines: &[(String, String)]) -> String {
+    let block = |device: &HostDevice| {
+        let mut block = usb_device(&device.port, &device.id, &device.name);
+        match Kind::parse(&device.kind) {
+            Kind::Storage => block.push_str("kind       storage\n"),
+            Kind::Input => block.push_str("kind       keyboard or mouse\n"),
+            Kind::Other => {}
+        }
+        for path in &device.mounted {
+            block.extend(["mounted    ", path, "\n"]);
+        }
+        if let Some((_, name)) = machines.iter().find(|(uuid, _)| *uuid == device.machine) {
+            block.extend(["machine    ", name, "\n"]);
+        } else if device.held {
+            block.push_str("used by    another program\n");
+        }
+        block
+    };
+    if devices.is_empty() { "no USB device\n".to_owned() } else { devices.iter().map(block).collect::<Vec<_>>().join("\n") }
+}
+
+/// The USB devices a machine is given as `usb NAME` prints them, a block each.
+fn machine_usb_list(devices: &[MachineDevice]) -> String {
+    let block = |device: &MachineDevice| {
+        let state = match device.state() {
+            Some(LinkState::Connected) => "connected",
+            Some(LinkState::Connecting) => "being connected",
+            Some(LinkState::Ready) => "plugged in, for the next start",
+            Some(LinkState::Absent) => "not plugged in",
+            Some(LinkState::Failed) => &format!("not connected: {}", device.reason),
+            None => &device.state,
+        };
+        format!("{}state      {state}\n", usb_device(&device.port, &device.id, &device.name))
+    };
+    if devices.is_empty() { "no USB device\n".to_owned() } else { devices.iter().map(block).collect::<Vec<_>>().join("\n") }
+}
+
+fn usb_device(port: &str, id: &str, name: &str) -> String {
+    format!("port       {port}\ndevice     {}\n", format!("{id} {name}").trim_end())
+}
+
+/// The machine's device `which` names, its port or its id.
+fn usb_named<'a>(devices: &'a [MachineDevice], which: &str) -> Result<&'a MachineDevice, String> {
+    let named: Vec<&MachineDevice> = devices.iter().filter(|device| device.port == which || device.id == which).collect();
+    match named[..] {
+        [] => Err(format!("the machine is not given a USB device '{which}'")),
+        [device] => Ok(device),
+        [one, ..] if one.port == which => Err(format!("the machine is given several devices last seen in port {which}: name one by its id")),
+        _ => Err(format!("the machine is given several devices {which}: name one by its port")),
+    }
+}
+
 /// A size in bytes for a person: in the largest binary unit it has one of, with a decimal below 10.
 fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -1415,6 +1507,30 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 Some(SnapshotChange::Delete(snapshot)) => manager.delete_snapshot(&uuid, &id(&snapshot)?).await.map_err(call)?,
             }
         }
+        Command::HostUsb => {
+            let devices = manager.host_usb().await.map_err(call)?;
+            let machines = manager.list_machines().await.map_err(call)?;
+            let machines: Vec<_> = machines.into_iter().map(|machine| (machine.uuid, machine.name)).collect();
+            print!("{}", host_usb_list(&devices, &machines));
+        }
+        Command::Usb { name, change } => {
+            let uuid = uuid(&manager, &name).await?;
+            match change {
+                None => print!("{}", machine_usb_list(&manager.machine_usb(&uuid).await.map_err(call)?)),
+                Some(UsbChange::Attach { port, input }) => {
+                    let devices = manager.host_usb().await.map_err(call)?;
+                    if !input && devices.iter().any(|device| device.port == port && Kind::parse(&device.kind) == Kind::Input) {
+                        return Err(format!("the device in {port} is a keyboard or a mouse, and the host does without it while the machine has it: add --input to give it all the same"));
+                    }
+                    manager.attach_usb(&uuid, &port).await.map_err(call)?;
+                }
+                Some(UsbChange::Detach(which)) => {
+                    let devices = manager.machine_usb(&uuid).await.map_err(call)?;
+                    let device = usb_named(&devices, &which)?;
+                    manager.detach_usb(&uuid, &device.port, &device.id).await.map_err(call)?;
+                }
+            }
+        }
         Command::Bridges => {
             let bridges = manager.host_bridges().await.map_err(call)?;
             match bridges.helper.as_str() {
@@ -1613,7 +1729,7 @@ async fn machine(manager: &ManagerProxy<'_>, name: &str) -> Result<qvirt_lib::Ma
 
 #[cfg(test)]
 mod tests {
-    use super::{BootOrder, CardEdits, Command, DriveEdits, ForwardEdits, Medium, SnapshotChange, parse, size, snapshot_list};
+    use super::{BootOrder, CardEdits, Command, DriveEdits, ForwardEdits, Medium, SnapshotChange, UsbChange, host_usb_list, machine_usb_list, parse, size, snapshot_list, usb_named};
     use qvirt_lib::boot::BootDevice;
     use jiff::tz::TimeZone;
     use qvirt_lib::folder::FolderInfo;
@@ -1621,6 +1737,7 @@ mod tests {
     use qvirt_lib::snapshot::{SnapshotInfo, Snapshots};
     use qvirt_lib::storage::{CdInfo, DiskInfo, GIB};
     use qvirt_lib::network::Forward;
+    use qvirt_lib::usb::{HostDevice, Kind, LinkState, MachineDevice};
     use qvirt_lib::{CreateOptions, MachineChanges};
 
     fn words(line: &str) -> Vec<String> {
@@ -1941,6 +2058,60 @@ mod tests {
         for wrong in ["snapshots", "snapshots alpine --create", "snapshots alpine --rename a", "snapshots alpine --delete a b"] {
             assert!(parse(words(wrong)).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn usb_devices_are_listed_given_and_taken_away() {
+        let usb = |change| Ok(Command::Usb { name: "alpine".into(), change });
+        let attach = |input| usb(Some(UsbChange::Attach { port: "1-6.3".into(), input }));
+        assert_eq!(parse(words("usb")), Ok(Command::HostUsb));
+        assert_eq!(parse(words("usb alpine")), usb(None));
+        assert_eq!(parse(words("usb alpine --attach 1-6.3")), attach(false));
+        assert_eq!(parse(words("usb alpine --attach 1-6.3 --input")), attach(true));
+        assert_eq!(parse(words("usb alpine --detach 8564:4000")), usb(Some(UsbChange::Detach("8564:4000".into()))));
+        for wrong in ["usb alpine --attach", "usb alpine --attach 1-6 --force", "usb alpine --detach", "usb alpine --detach 1-6 1-7", "usb alpine --input"] {
+            assert!(parse(words(wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn usb_devices_print_with_who_has_them() {
+        let device = |port: &str, id: &str, name: &str, kind: Kind| HostDevice {
+            port: port.into(),
+            id: id.into(),
+            name: name.into(),
+            kind: kind.as_str().into(),
+            ..HostDevice::default()
+        };
+        let stick = HostDevice { mounted: vec!["/run/media/u/STICK".into()], ..device("1-6.3", "8564:4000", "Mass Storage", Kind::Storage) };
+        let phone = HostDevice { machine: "uuid".into(), held: false, ..device("1-13", "12d1:155e", "Mobile", Kind::Other) };
+        let mouse = HostDevice { held: true, ..device("1-2", "046d:c077", "", Kind::Input) };
+        assert_eq!(
+            host_usb_list(&[stick, phone, mouse], &[("uuid".into(), "alpine".into())]),
+            "port       1-6.3\ndevice     8564:4000 Mass Storage\nkind       storage\nmounted    /run/media/u/STICK\n\n\
+             port       1-13\ndevice     12d1:155e Mobile\nmachine    alpine\n\n\
+             port       1-2\ndevice     046d:c077\nkind       keyboard or mouse\nused by    another program\n"
+        );
+        assert_eq!(host_usb_list(&[], &[]), "no USB device\n");
+
+        let given = |port: &str, id: &str, state: LinkState, reason: &str| MachineDevice {
+            port: port.into(),
+            id: id.into(),
+            name: "Stick".into(),
+            state: state.as_str().into(),
+            reason: reason.into(),
+        };
+        let devices = [given("1-6", "8564:4000", LinkState::Absent, ""), given("1-6", "0951:1666", LinkState::Failed, "no password"), given("1-7", "0951:1666", LinkState::Connected, "")];
+        assert_eq!(
+            machine_usb_list(&devices[..2]),
+            "port       1-6\ndevice     8564:4000 Stick\nstate      not plugged in\n\n\
+             port       1-6\ndevice     0951:1666 Stick\nstate      not connected: no password\n"
+        );
+        assert_eq!(usb_named(&devices, "8564:4000"), Ok(&devices[0]));
+        assert_eq!(usb_named(&devices, "1-7"), Ok(&devices[2]));
+        assert!(usb_named(&devices, "1-6").unwrap_err().ends_with("by its id"));
+        assert!(usb_named(&devices, "0951:1666").unwrap_err().ends_with("by its port"));
+        assert!(usb_named(&devices, "1-8").is_err());
     }
 
     #[test]

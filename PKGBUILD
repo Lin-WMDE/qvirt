@@ -3,8 +3,8 @@
 # Builds QVirt, Lin-WMDE/qvirt (branch master), for the WMDE package repository.
 #
 # QVirt manages virtual machines on QEMU, without libvirt. One repository, three packages:
-#   qvirt       the daemon qvirtd, which owns every machine, the command line qvirt and the
-#               MCP server qvirt-mcp for AI assistants
+#   qvirt       the daemon qvirtd, which owns every machine, its helper qvirt-usb, a system
+#               service, the command line qvirt and the MCP server qvirt-mcp for AI assistants
 #   wmde-qvirt  the window for WMDE on libcosmic, a client of the daemon
 #   qvirt-gtk   the window on GTK 4 for other desktops, under X11 or Wayland, a client of the
 #               daemon too
@@ -77,14 +77,17 @@ package_qvirt() {
   # the virtio GPU on PCI for their screen, a module of its own. The aarch64 emulator runs the
   # Raspberry Pi boards too.
   # xz: unpacks the system images (.img.xz) a machine's first disk is made of.
+  # polkit, qemu-hw-usb-host: a USB device of the host in a machine. qvirt-usb asks polkit, and
+  # QEMU's device for it is a module of its own.
   depends=('glibc' 'gcc-libs' 'dbus' 'systemd'
            'qemu-system-x86' 'qemu-img' 'qemu-ui-dbus' 'qemu-ui-opengl'
            'qemu-hw-display-virtio-vga' 'qemu-hw-display-virtio-gpu' 'edk2-ovmf' 'swtpm' 'virtiofsd'
-           'curl' 'xz'
+           'curl' 'xz' 'polkit' 'qemu-hw-usb-host'
            'qemu-system-aarch64' 'edk2-aarch64' 'qemu-hw-display-virtio-gpu-pci')
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/qvirtd, /usr/bin/qvirt, /usr/bin/qvirt-mcp, the D-Bus activation file, the
-  # user unit and the application icon, which every window of QVirt wears
+  # user unit, /usr/lib/qvirt/qvirt-usb with its system unit, bus and polkit files, and the
+  # application icon, which every window of QVirt wears
   just rootdir="$pkgdir" prefix=/usr install-qvirt
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

@@ -25,3 +25,4 @@ pub mod settings;
 pub mod snapshots;
 pub mod text;
 pub mod units;
+pub mod usb;
