@@ -242,7 +242,7 @@ mod tests {
     use super::{Refusal, claim, is_away, refuse};
 
     fn device(class: u8, driver: &str) -> Device {
-        let interface = Interface { number: 0, class: 8, protocol: 0x50, driver: Some(driver.to_owned()), disks: Vec::new() };
+        let interface = Interface { number: 0, class: 8, protocol: 0x50, driver: Some(driver.to_owned()), disks: Vec::new(), input: false };
         Device {
             port: "1-6.3".parse().unwrap(),
             bus: 1,

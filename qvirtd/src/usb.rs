@@ -32,7 +32,8 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// password window, or be at it right now, and a file manager looks into what it has mounted.
 const ATTEMPTS: usize = 4;
 const GONE: &str = "the device was unplugged meanwhile";
-/// The class of a keyboard's or a mouse's interface, and the protocols that are one.
+/// The class of a keyboard's or a mouse's interface, and the protocols that are one. Many have
+/// protocol 0, as a headset's buttons do.
 const CLASS_HID: u8 = 0x03;
 const HID_KEYBOARD_OR_MOUSE: [u8; 2] = [1, 2];
 
@@ -97,7 +98,9 @@ pub fn remembered(device: &Device) -> Remembered {
 }
 
 pub fn kind(device: &Device) -> Kind {
-    let input = |interface: &qvirt_usb::Interface| interface.class == CLASS_HID && HID_KEYBOARD_OR_MOUSE.contains(&interface.protocol);
+    let input = |interface: &qvirt_usb::Interface| {
+        interface.input || interface.class == CLASS_HID && HID_KEYBOARD_OR_MOUSE.contains(&interface.protocol)
+    };
     if device.is_storage() {
         Kind::Storage
     } else if device.interfaces.iter().any(input) {
@@ -521,7 +524,7 @@ mod tests {
 
     fn with(class: u8, protocol: u8, disks: &[&str]) -> Device {
         let disks = disks.iter().map(|name| Disk { name: (*name).to_owned(), major: 8, minor: 0 }).collect();
-        Device { interfaces: vec![Interface { number: 0, class, protocol, driver: None, disks }], ..device("1-6", 1, 5) }
+        Device { interfaces: vec![Interface { number: 0, class, protocol, driver: None, disks, input: false }], ..device("1-6", 1, 5) }
     }
 
     #[test]
@@ -554,8 +557,11 @@ mod tests {
         assert_eq!(kind(&with(0x08, 0x50, &[])), Kind::Storage);
         assert_eq!(kind(&with(0xff, 0, &["mmcblk0"])), Kind::Storage);
         assert_eq!(kind(&with(0x03, 1, &[])), Kind::Input);
-        // The buttons of a headset.
-        assert_eq!(kind(&with(0x03, 0, &[])), Kind::Other);
+        // The buttons of a headset, and a tablet: only the host's input devices tell them apart.
+        let mut device = with(0x03, 0, &[]);
+        assert_eq!(kind(&device), Kind::Other);
+        device.interfaces[0].input = true;
+        assert_eq!(kind(&device), Kind::Input);
         assert_eq!(kind(&with(0x02, 1, &[])), Kind::Other);
     }
 

@@ -1224,6 +1224,22 @@ The unit runs as root, the owner of the nodes, without a single capability: no n
 file system, `DevicePolicy=closed` with the USB nodes for reading and writing and block devices for
 reading. The disks of USB devices are not a group of their own there, so it is all of them.
 
+### Which device needs care
+
+`usb::kind` tells two kinds from the others. `storage` has disks or is of the class for them; the
+disks are unmounted before a machine gets it. `input` is what the host is worked with: without it the
+user may be left with no mouse. The class and the protocol of the interface (HID, 1 or 2) say so of
+most keyboards and mice, but tablets, touch screens and many mice have protocol 0, as the buttons of
+a headset do. So `Host::device` looks at the input devices the host's driver made of the interface
+(`Interface::input`), at their `capabilities` in sysfs, and goes by the marks udev does: all keys from
+Escape to S for a keyboard, the left button with two axes for a mouse, a touch or a pen with a place
+for a screen or a tablet. A headset, media keys and a gamepad, its touchpad included, have none of
+these.
+
+The host's driver has the interface only once the device is set up, and not while a machine has the
+device, so `Interface::input` is false then. `Host::device` therefore reads `bConfigurationValue`
+first: the kernel does not answer it before the device is set up.
+
 ### Which device a machine has
 
 A machine is given devices, not ports: an entry of `[[usb]]` is a vendor and a product, and the serial

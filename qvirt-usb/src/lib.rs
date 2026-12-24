@@ -77,6 +77,9 @@ pub struct Interface {
     pub driver: Option<String>,
     /// The disks the host has of it.
     pub disks: Vec<Disk>,
+    /// The host is worked with through it: a keyboard, a mouse, a touch screen or a graphics
+    /// tablet. Known while the host's driver has it.
+    pub input: bool,
 }
 
 impl Interface {
@@ -180,6 +183,9 @@ impl Host {
     /// When there is none, or it is unplugged while it is read.
     pub fn device(&self, port: &Port) -> io::Result<Device> {
         let dir = self.devices.join(&port.0);
+        // First: the kernel answers this once the device plugged in is set up, and what its
+        // interfaces are to the host is there only then. It writes an empty line for none.
+        let configuration = fs::read_to_string(dir.join("bConfigurationValue")).ok().and_then(|text| text.trim().parse().ok());
         let mut interfaces = Vec::new();
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
@@ -202,8 +208,7 @@ impl Host {
             name: name.trim().chars().take(MAX_NAME).collect(),
             class: hex_byte(&dir.join("bDeviceClass"))?,
             speed: decimal(&dir.join("speed"))?,
-            // The kernel writes an empty line for none.
-            configuration: fs::read_to_string(dir.join("bConfigurationValue")).ok().and_then(|text| text.trim().parse().ok()),
+            configuration,
             interfaces,
         })
     }
@@ -238,8 +243,8 @@ impl Host {
 }
 
 fn interface(dir: &Path) -> io::Result<Interface> {
-    let mut disks = Vec::new();
-    find_disks(dir, 0, &mut disks)?;
+    let (mut disks, mut input) = (Vec::new(), false);
+    find(dir, 0, &mut disks, &mut input)?;
     disks.sort_by(|one, other| one.name.cmp(&other.name));
     let driver = fs::read_link(dir.join("driver")).ok();
     Ok(Interface {
@@ -248,12 +253,14 @@ fn interface(dir: &Path) -> io::Result<Interface> {
         protocol: hex_byte(&dir.join("bInterfaceProtocol"))?,
         driver: driver.and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned())),
         disks,
+        input,
     })
 }
 
-/// The disks under an interface: a directory `block` with one directory per disk, as in
-/// `host8/target8:0:0/8:0:0:0/block/sda` and `mmc_host/mmc0/mmc0:0001/block/mmcblk0`.
-fn find_disks(dir: &Path, depth: usize, disks: &mut Vec<Disk>) -> io::Result<()> {
+/// What the host has of an interface: its disks, a directory `block` with one directory per disk,
+/// as in `host8/target8:0:0/8:0:0:0/block/sda` and `mmc_host/mmc0/mmc0:0001/block/mmcblk0`, and
+/// its input devices, a directory `input` with one per device, as in `0003:80EE:0021.0001/input/input3`.
+fn find(dir: &Path, depth: usize, disks: &mut Vec<Disk>, input: &mut bool) -> io::Result<()> {
     // Deeper than any driver nests them, so that nothing in sysfs keeps the reader for long.
     if depth > 8 {
         return Ok(());
@@ -264,8 +271,15 @@ fn find_disks(dir: &Path, depth: usize, disks: &mut Vec<Disk>) -> io::Result<()>
         if !entry.file_type()?.is_dir() {
             continue;
         }
+        if entry.file_name() == "input" {
+            for device in fs::read_dir(entry.path())? {
+                let marks = device?.path().join("capabilities");
+                *input |= marks.is_dir() && is_worked_with(&marks)?;
+            }
+            continue;
+        }
         if entry.file_name() != "block" {
-            find_disks(&entry.path(), depth + 1, disks)?;
+            find(&entry.path(), depth + 1, disks, input)?;
             continue;
         }
         for disk in fs::read_dir(entry.path())? {
@@ -280,6 +294,42 @@ fn find_disks(dir: &Path, depth: usize, disks: &mut Vec<Disk>) -> io::Result<()>
         }
     }
     Ok(())
+}
+
+/// Whether the host is worked with through the input device with these `capabilities`, told by the
+/// marks udev goes by: a keyboard has every key of the first rows, a mouse the left button and two
+/// axes, a screen or a tablet a touch or a pen. The buttons of a headset and a gamepad have none of
+/// it. A gamepad's touchpad reports a finger and is left out; a touchpad for the host is a mouse too.
+fn is_worked_with(capabilities: &Path) -> io::Result<bool> {
+    // As `linux/input-event-codes.h` numbers them.
+    const FIRST_ROWS: std::ops::RangeInclusive<usize> = 1..=31;
+    const BTN_LEFT: usize = 0x110;
+    const BTN_TOOL_PEN: usize = 0x140;
+    const BTN_TOOL_FINGER: usize = 0x145;
+    const BTN_TOUCH: usize = 0x14a;
+    const BTN_STYLUS: usize = 0x14b;
+    const X_AND_Y: [usize; 2] = [0, 1];
+
+    let (keys, moves, places) = (bits(&capabilities.join("key"))?, bits(&capabilities.join("rel"))?, bits(&capabilities.join("abs"))?);
+    let key = |number| has(&keys, number);
+    if FIRST_ROWS.into_iter().all(key) {
+        return Ok(true);
+    }
+    let pen = key(BTN_TOOL_PEN) || key(BTN_STYLUS);
+    let places = X_AND_Y.iter().all(|&axis| has(&places, axis)) && (pen || !key(BTN_TOOL_FINGER));
+    let moves = X_AND_Y.iter().all(|&axis| has(&moves, axis));
+    Ok(key(BTN_LEFT) && (moves || places) || places && (pen || key(BTN_TOUCH)))
+}
+
+/// A set of numbers as the kernel writes it: words in hexadecimal, the highest first.
+fn bits(path: &Path) -> io::Result<Vec<usize>> {
+    let text = fs::read_to_string(path)?;
+    text.split_whitespace().map(|word| usize::from_str_radix(word, 16).map_err(|_| unread(path))).collect()
+}
+
+fn has(bits: &[usize], number: usize) -> bool {
+    let size = usize::BITS as usize;
+    bits.iter().rev().nth(number / size).is_some_and(|word| word >> (number % size) & 1 == 1)
 }
 
 /// What a device says of itself, fit for a password window: a device may say anything, a line
@@ -395,6 +445,38 @@ mod tests {
         let disk = |name: &str, minor| Disk { name: name.to_owned(), major: 8, minor };
         assert_eq!(device.interfaces[0].disks, [disk("sda", 0), disk("sdb", 16)]);
         assert_eq!(device.interfaces[0].driver.as_deref(), Some("usb-storage"));
+    }
+
+    /// Whether an input device with these `capabilities` is one the host is worked with through.
+    fn input(tree: &Tree, name: &str, key: &str, rel: &str, abs: &str) -> bool {
+        let dir = format!("{name}/{name}:1.0");
+        tree.device(name, "3", ("80ee", "0021"), "00");
+        tree.interface(&dir, "00", "03", Some("usbhid"));
+        // A headset's volume wheel beside it is no such device, and a light of a keyboard no input device.
+        for (device, key, rel, abs) in [("input1", "3800000000 e000000000000 0", "0", "0"), ("input2", key, rel, abs)] {
+            tree.write(&format!("{dir}/0003:80EE:0021.0001/input/{device}/capabilities"), &[("key", key), ("rel", rel), ("abs", abs)]);
+        }
+        tree.write(&format!("{dir}/0003:80EE:0021.0001/input/input2/input2::capslock"), &[("brightness", "0")]);
+        tree.host().device(&port(name)).unwrap().interfaces[0].input
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn what_the_host_is_worked_with_through_is_told_from_buttons() {
+        let tree = Tree::new("input");
+        // As the kernel has them of real devices.
+        assert!(input(&tree, "1-1", "1f0000 0 0 0 0", "1940", "3"), "VirtualBox's tablet, a mouse that says where it is");
+        assert!(input(&tree, "1-2", "1f0000 0 0 0 0", "903", "0"), "a mouse");
+        assert!(input(&tree, "1-3", "1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe", "0", "0"), "a keyboard");
+        assert!(!input(&tree, "1-4", "1 100000000000000 0 0 0", "0", "0"), "a headset's buttons");
+        assert!(!input(&tree, "1-5", "0", "0", "10000000000"), "a headset's other axis");
+        let media = "3f00733fff 0 0 483ffff17aff32d bfd4444600000000 1 130ff38b17d000 677bfad9415fed 19ed68000004400 10000002";
+        assert!(!input(&tree, "1-6", media, "1040", "100000000"), "a keyboard's media keys alone");
+        // Made of the numbers of their buttons: 0x14a a touch, 0x140 and 0x14b a pen, 0x145 a finger, 0x130 a gamepad's.
+        assert!(input(&tree, "1-7", "400 0 0 0 0 0", "0", "3"), "a touch screen");
+        assert!(input(&tree, "1-8", "c01 0 0 0 0 0", "0", "3"), "a graphics tablet");
+        assert!(!input(&tree, "1-9", "420 10000 0 0 0 0", "0", "3"), "a gamepad's touchpad");
+        assert!(!input(&tree, "1-10", "7fdb000000000000 0 0 0 0", "0", "3f"), "a gamepad");
     }
 
     #[test]

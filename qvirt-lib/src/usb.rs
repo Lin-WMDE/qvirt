@@ -37,7 +37,8 @@ impl Remembered {
 pub enum Kind {
     /// It has disks, which the host may use.
     Storage,
-    /// A keyboard or a mouse: the host does without it while a machine has it.
+    /// A keyboard, a mouse, a touch screen or a graphics tablet: the host does without it while a
+    /// machine has it.
     Input,
     Other,
 }
