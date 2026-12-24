@@ -1286,7 +1286,7 @@ impl Manager {
 
     async fn inspect_import(&self, path: String) -> fdo::Result<vbox::ImportPlan> {
         let path = PathBuf::from(path);
-        let import = read_import(&path, true, &guard::written(&self.shared.dirs.load_all()))?;
+        let import = read_import(&path, true, &self.shared.dirs.load_all(), &self.shared.dirs)?;
         if let Some(check) = &import.descriptor {
             appliance::verify(&which(check.digest.program())?, check, |_| {}).await.map_err(failed)?;
         }
@@ -1311,8 +1311,7 @@ impl Manager {
     async fn import_machine(&self, path: String, options: ImportOptions) -> fdo::Result<String> {
         let creating = self.shared.creating.lock().await;
         let mut machines = self.shared.dirs.load_all();
-        let written = guard::written(&machines);
-        let mut import = read_import(Path::new(&path), options.bridges != Some(false), &written)?;
+        let mut import = read_import(Path::new(&path), options.bridges != Some(false), &machines, &self.shared.dirs)?;
         if options.folders == Some(false) {
             vbox::leave_folders(&mut import.plan);
         }
@@ -2840,14 +2839,16 @@ fn board_cards(board: Board, cards: &[Network]) -> fdo::Result<()> {
 /// What importing `path`, an absolute path, makes: the plan of a VirtualBox machine of its
 /// settings file, or of an appliance (`.ova`, `.ovf`) with its manifest's sums. With `bridges`
 /// false its bridged cards come on NAT instead of joining the host's bridges. Neither the file
-/// nor a disk of it may lie in the `written` folders: the file says what else is read.
-fn read_import(path: &Path, bridges: bool, written: &[Written]) -> fdo::Result<appliance::Import> {
+/// nor a disk of it may lie in a folder a guest of `machines` writes in: the file says what else
+/// is read. Its shared folders are what [`guard::import`] lets come beside those machines.
+pub(crate) fn read_import(path: &Path, bridges: bool, machines: &[Machine], dirs: &Dirs) -> fdo::Result<appliance::Import> {
     // Far more than any machine's settings file.
     const MAX_SIZE: u64 = 16 << 20;
     if !path.is_absolute() || !path.is_file() {
         return Err(failed(format!("{} is not a file", path.display())));
     }
-    guard::file(path, written).map_err(failed)?;
+    let written = guard::written(machines);
+    guard::file(path, &written).map_err(failed)?;
     // The files it names are beside it, not beside a link to it.
     let real = path.canonicalize().map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
     let path = if real.extension() == path.extension() { &real } else { path };
@@ -2864,8 +2865,9 @@ fn read_import(path: &Path, bridges: bool, written: &[Written]) -> fdo::Result<a
     };
     let plan = &mut import.plan;
     for disk in &plan.disks {
-        guard::file(&disk.path, written).map_err(failed)?;
+        guard::file(&disk.path, &written).map_err(failed)?;
     }
+    guard::import(plan, machines, dirs);
     if !bridges {
         vbox::drop_bridges(plan);
         return Ok(import);
