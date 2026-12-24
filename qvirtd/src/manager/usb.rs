@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use qvirt_lib::usb::{HostDevice, LinkState, MachineDevice, guest_ports};
 use qvirt_usb::Device;
@@ -20,9 +21,14 @@ use super::{Manager, OBJECT_PATH, Shared, UNIT_END_TIMEOUT, failed};
 use crate::machine::Machine;
 use crate::qmp::Qmp;
 use crate::unit;
-use crate::usb::{self, Watch, Way, Who};
+use crate::usb::{self, Mounts, Refusal, Watch, Way, Who};
 
-const TAKEN_AWAY: &str = "the device was taken away from the machine meanwhile";
+/// How often a machine whose QEMU is ending is looked at for the next one.
+const NEXT_POLL: Duration = Duration::from_millis(100);
+
+fn taken_away() -> Refusal {
+    Refusal::User("the device was taken away from the machine meanwhile".to_owned())
+}
 
 /// A device in a machine.
 struct Link {
@@ -196,7 +202,7 @@ impl Shared {
     }
 
     /// `AttachUsb`.
-    pub(super) async fn attach_usb(self: &Arc<Self>, uuid: &str, port: &str) -> Result<(), String> {
+    pub(super) async fn attach_usb(self: &Arc<Self>, uuid: &str, port: &str) -> Result<(), Refusal> {
         let devices = self.usb.way.devices().await?;
         let device = devices.iter().find(|device| device.port.to_string() == port);
         let device = device.ok_or_else(|| format!("there is no USB device in the host's port {port}"))?;
@@ -207,7 +213,7 @@ impl Shared {
         if self.running.lock().await.contains_key(uuid) {
             self.connect_usb(uuid, device, true).await?;
         }
-        self.remember_usb(uuid, &devices, device, true).await
+        Ok(self.remember_usb(uuid, &devices, device, true).await?)
     }
 
     /// `DetachUsb`: forgets the device first, so that nothing connects it again meanwhile. One
@@ -264,7 +270,7 @@ impl Shared {
     /// Connects a device to a machine that runs. `asked`: the user asked for it now, so a failure
     /// before does not count. Returns whether the guest has the device: one that failed before
     /// stays out without a word.
-    async fn connect_usb(&self, uuid: &str, device: &Device, asked: bool) -> Result<bool, String> {
+    async fn connect_usb(&self, uuid: &str, device: &Device, asked: bool) -> Result<bool, Refusal> {
         let _turn = self.usb.turn.lock().await;
         let who = Who::of(device);
         match self.usb.holder(&who) {
@@ -274,7 +280,7 @@ impl Shared {
                 let name = self.dirs.load(&holder).map_or(holder, |machine| machine.name);
                 let reason = format!("the machine {name} has the device");
                 self.usb.fail(uuid, who, reason.clone());
-                return Err(reason);
+                return Err(reason.into());
             }
             None => {}
         }
@@ -286,17 +292,17 @@ impl Shared {
         let mut connected = self.hand_over(uuid, device, &who).await;
         let dropped = self.usb.state().connecting.take().is_some_and(|connecting| connecting.dropped);
         if dropped && connected.is_ok() {
-            connected = self.disconnect_usb(uuid, &who).await.and_then(|()| Err(TAKEN_AWAY.to_owned()));
+            connected = self.disconnect_usb(uuid, &who).await.map_err(Refusal::from).and_then(|()| Err(taken_away()));
         }
         match &connected {
             Ok(()) => self.usb.forgive(uuid, &who),
-            Err(reason) => self.usb.fail(uuid, who, reason.clone()),
+            Err(refusal) => self.usb.fail(uuid, who, refusal.to_string()),
         }
         self.emit_usb().await;
         connected.map(|()| true)
     }
 
-    async fn hand_over(&self, uuid: &str, device: &Device, who: &Who) -> Result<(), String> {
+    async fn hand_over(&self, uuid: &str, device: &Device, who: &Who) -> Result<(), Refusal> {
         // Nobody is asked for a password for nothing.
         free_port(&self.dirs.load(uuid)?, &*self.monitor(uuid).await?).await?;
         let descriptor = self.usb.way.take(device).await?;
@@ -305,7 +311,7 @@ impl Shared {
         let _busy = self.wait(uuid).await;
         let plugged = async {
             if self.usb.state().connecting.as_ref().is_some_and(|connecting| connecting.dropped) {
-                return Err(TAKEN_AWAY.to_owned());
+                return Err(taken_away());
             }
             let machine = self.dirs.load(uuid)?;
             let qmp = self.monitor(uuid).await?;
@@ -324,7 +330,7 @@ impl Shared {
         if !running.get(uuid).is_some_and(|live| Arc::ptr_eq(&live.qmp, &qmp)) {
             drop(running);
             self.usb.way.give_back(who.clone(), descriptor).await;
-            return Err("the machine was turned off meanwhile".to_owned());
+            return Err("the machine was turned off meanwhile".to_owned().into());
         }
         // Under the lock of `running`: the machine's end finds the link.
         let link = Link { who: who.clone(), descriptor: Some(descriptor) };
@@ -375,7 +381,7 @@ impl Shared {
         for index in usb::find(&machine.usb, &devices).into_iter().flatten() {
             let device = &devices[index];
             let connected = match self.connect_usb(&uuid, device, false).await {
-                Ok(true) => self.remember_usb(&uuid, &devices, device, false).await,
+                Ok(true) => self.remember_usb(&uuid, &devices, device, false).await.map_err(Refusal::from),
                 Ok(false) => Ok(()),
                 Err(error) => Err(error),
             };
@@ -408,11 +414,23 @@ impl Shared {
         if links.is_empty() {
             return;
         }
-        let (shared, unit) = (self.clone(), unit::name(uuid));
+        let (shared, uuid) = (self.clone(), uuid.to_owned());
         tokio::spawn(async move {
             // The next to connect a device waits until these are back.
             let _turn = shared.usb.turn.lock().await;
-            if !unit::ended_within(&shared.conn, &unit, UNIT_END_TIMEOUT).await {
+            let unit = unit::name(&uuid);
+            // The machine's next QEMU is a unit of the same name, which starts only after this one.
+            let next = async {
+                while !shared.running.lock().await.contains_key(&uuid) {
+                    tokio::time::sleep(NEXT_POLL).await;
+                }
+                true
+            };
+            let ended = tokio::select! {
+                ended = unit::ended_within(&shared.conn, &unit, UNIT_END_TIMEOUT) => ended,
+                next = next => next,
+            };
+            if !ended {
                 tracing::warn!("{unit} does not end: its USB devices stay with it");
                 return;
             }
@@ -441,6 +459,28 @@ impl Shared {
             self.emit_usb().await;
         }
         tracing::error!("the host's USB devices are not followed any more");
+    }
+
+    /// Tells the front ends when the host mounts or unmounts a USB disk, for as long as the daemon
+    /// runs.
+    pub(super) async fn watch_mounts(self: Arc<Self>) {
+        let mounts = match Mounts::new() {
+            Ok(mounts) => mounts,
+            Err(error) => return tracing::info!("the host's mounts are not followed: {error}"),
+        };
+        let mounted = async || -> Option<Vec<String>> {
+            let devices = self.usb.way.devices().await.ok()?;
+            Some(devices.iter().flat_map(usb::mounted).collect())
+        };
+        let mut before = mounted().await;
+        while let Ok(()) = mounts.changed().await {
+            let now = mounted().await;
+            if now != before {
+                before = now;
+                self.emit_usb().await;
+            }
+        }
+        tracing::error!("the host's mounts are not followed any more");
     }
 
     async fn monitor(&self, uuid: &str) -> Result<Arc<Qmp>, String> {

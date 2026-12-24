@@ -41,6 +41,7 @@ use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
 use crate::windows::{self, Guest, Ran};
+use crate::usb::Refusal;
 use crate::{appliance, drivers, firmware, folders, guard, hub, proc, qemu, raspi, snapshots, unit, winfsp};
 
 mod usb;
@@ -165,6 +166,7 @@ impl Manager {
     /// Follows the USB devices of the host from now on.
     pub fn watch_usb(&self) {
         tokio::spawn(self.shared.clone().watch_usb());
+        tokio::spawn(self.shared.clone().watch_mounts());
     }
 
     /// Takes over machines started before this daemon: every one whose monitor answers.
@@ -1943,7 +1945,10 @@ impl Manager {
 
     async fn attach_usb(&self, uuid: String, port: String) -> fdo::Result<()> {
         self.load(&uuid)?;
-        self.shared.attach_usb(&uuid, &port).await.map_err(failed)
+        self.shared.attach_usb(&uuid, &port).await.map_err(|refusal| match refusal {
+            Refusal::User(reason) => fdo::Error::AccessDenied(reason),
+            Refusal::Other(reason) => failed(reason),
+        })
     }
 
     async fn detach_usb(&self, uuid: String, port: String, id: String) -> fdo::Result<()> {

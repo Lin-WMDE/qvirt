@@ -1129,7 +1129,8 @@ made of it alone. `Helper::open`:
 
 **Whether the host uses a disk the kernel says.** `claim` opens the whole disk with `O_EXCL`. The
 kernel answers `EBUSY` while a file system, swap, LUKS, LVM or md has the disk or a partition of it,
-in whichever mount namespace. While the helper holds the claim nobody else can have the disk, and
+in whichever mount namespace. A disk that is just being set up or taken down (`ENXIO`, no node), as
+after a QEMU that let go of the device, is waited for, 3 s at most. While the helper holds the claim nobody else can have the disk, and
 under the claim it takes the host's driver off the interface (`detach_driver`): the disk is gone
 before the descriptor is given, and there is no moment in which both the host and a guest have it.
 Only the interfaces of a disk are treated so, one without a disk yet included; the drivers of the
@@ -1152,7 +1153,7 @@ reading. The disks of USB devices are not a group of their own there, so it is a
 ### Which device a machine has
 
 A machine is given devices, not ports: an entry of `[[usb]]` is a vendor and a product, and the serial
-number is not looked at, as two phones here have the same one. `usb::find` gives each entry a
+number is not looked at, as devices of one maker may share one. `usb::find` gives each entry a
 device: the one of its kind in the port it was in last, then, for those that moved, what is left of
 the kind in order.
 
@@ -1168,9 +1169,10 @@ two QEMU take the same device without an error. It goes for a device when the us
    the others come from the helper. Before that the daemon unmounts what is mounted of the disk
    through udisks2 (`Filesystem.Unmount` with `auth.no_user_interaction`): what the user did not
    mount, or what is in use, stays, and that is a refusal by its path. The host may mount the disk
-   behind the password window, so on `InUse` it is unmounted again and the helper asked again,
-   which asks no second password; three times at most. If the machine does not get the disk after
-   all, the file systems are mounted back.
+   behind the password window, or be at it when a QEMU has just let go of the device, so a refusal
+   for a disk in use is tried again, four times in all and 300 ms apart (`ATTEMPTS`), with the disks
+   read anew; the helper asks no second password. If the machine does not get the disk after all,
+   the file systems are mounted back; a daemon stopped meanwhile leaves them unmounted.
 3. The lock of the machine is waited for (`Shared::wait`), not refused as `hold` does: the window may
    have been open for minutes, and a save may go on.
 4. `usb::plug`: `add-fd`, `device_add` of `usb-host` with `hostdevice=/dev/fdset/N`, `remove-fd`. The
@@ -1190,7 +1192,8 @@ stays out (`Connecting::dropped`).
 
 `Watch` is an inotify watch of `/dev/bus/usb` and the directory of every bus. 300 ms after a change
 the devices are read again: an unplugged one is taken out of QEMU, which has no event for it and
-keeps the object, and a new one is connected.
+keeps the object, and a new one is connected. `Mounts` waits for changes of `/proc/self/mountinfo`
+(`EPOLLPRI`): a disk is mounted a while after it is plugged in, and `UsbChanged` is sent again then.
 
 **Going back to the host.** QEMU puts the host's drivers back at `device_del` and at its end; one
 that was killed does not, and a disk stays without a driver until it is plugged in again. The daemon
