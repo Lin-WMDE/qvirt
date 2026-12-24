@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "jiff",
  "qvirt-lib",
@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-lib"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "roxmltree",
  "serde",
@@ -798,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-mcp"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "base64",
  "jiff",
@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-ui"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-usb"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "rustix",
  "tokio",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "qvirtd"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "base64",
  "fatfs",

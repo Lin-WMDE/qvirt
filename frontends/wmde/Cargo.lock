@@ -3967,7 +3967,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-lib"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "roxmltree 0.20.0",
  "serde",
@@ -3979,7 +3979,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-ui"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
@@ -6357,7 +6357,7 @@ dependencies = [
 
 [[package]]
 name = "wmde-qvirt"
-version = "1.12.1"
+version = "0.1.0"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",

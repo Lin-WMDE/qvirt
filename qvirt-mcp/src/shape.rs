@@ -12,6 +12,7 @@ use qvirt_lib::network::{Forward, Mode, NetworkInfo};
 use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
 use qvirt_lib::template::{self, Family};
+use qvirt_lib::usb::MachineDevice;
 use qvirt_lib::vbox::{self, ImportNote, ImportPlan, NOTE_FOLDER_READ_ONLY, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
 use qvirt_lib::{GuestInfo, MachineDetails, MachineInfo};
 use schemars::JsonSchema;
@@ -218,6 +219,7 @@ pub struct Details {
     pub disk_bus: String,
     pub nic: String,
     pub video: String,
+    /// The guest's controller.
     pub usb: String,
     pub tpm: bool,
     pub clock: String,
@@ -230,6 +232,8 @@ pub struct Details {
     pub cd_drives: Vec<Drive>,
     pub networks: Vec<Card>,
     pub folders: Vec<SharedFolder>,
+    /// The host's devices it is given whenever they are plugged in.
+    pub usb_devices: Vec<UsbDevice>,
     /// The devices it boots from, in order: `disk1`, `cd1`, `net1`.
     pub boot_order: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -256,6 +260,22 @@ pub struct Drive {
     pub drivers: bool,
 }
 
+/// A USB device of the host the machine is given.
+#[derive(Debug, Serialize)]
+pub struct UsbDevice {
+    /// What the device says of itself; may be empty.
+    pub name: String,
+    /// The vendor and the product, `8564:4000`.
+    pub id: String,
+    /// The port of the host it is in, or was in last.
+    pub port: String,
+    /// connected, connecting, ready, absent or failed.
+    pub state: String,
+    /// Why a failed one is not connected.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
 /// What the guest agent of a running machine said.
 #[derive(Debug, Serialize)]
 pub struct Guest {
@@ -272,6 +292,7 @@ impl Details {
         storage: &Storage,
         cards: &[NetworkInfo],
         folders: &[FolderInfo],
+        devices: Vec<MachineDevice>,
         guest: Option<GuestInfo>,
     ) -> Self {
         let windows = template::find(&info.os).is_some_and(|template| template.family == Family::Windows);
@@ -311,6 +332,10 @@ impl Details {
             cd_drives: storage.cds.iter().map(|cd| Drive { iso: cd.iso.clone(), drivers: cd.drivers }).collect(),
             networks: cards.iter().map(Card::of).collect(),
             folders: folders.iter().map(|folder| SharedFolder::of(folder, windows)).collect(),
+            usb_devices: devices
+                .into_iter()
+                .map(|MachineDevice { port, id, name, state, reason }| UsbDevice { name, id, port, state, reason })
+                .collect(),
             boot_order: places(&storage.disks, &storage.cds, cards).order().into_iter().map(BootDevice::name).collect(),
             guest: guest.map(|guest| Guest {
                 note: FROM_THE_GUEST,

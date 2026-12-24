@@ -737,6 +737,32 @@ change (`only_live_changes`). The steps of a card are recorded (`CardStep`); a f
 the steps of this card already done, in reverse order: a removed rule returns, an added one is
 removed, the cable and capture as they were. A revert that failed is an `error` line.
 
+### Whether packets pass
+
+The network's indicator under a screen lights when a packet passed a card. QEMU counts no packets,
+so `Traffic::look` (`qvirtd/src/traffic.rs`) tells it in one of two ways, by the model of the card:
+
+| Card | How | Cost |
+|---|---|---|
+| virtio | `x-query-virtio` names QEMU's virtio devices once per QEMU, `x-query-virtio-queue-status` gives `used-idx` of queues 0 and 1 of each `virtio-net`: how far QEMU has used the ring, a number that moves with every packet | two commands per look |
+| any other, the USB cards of a board too | a `filter-mirror` on the card's `netdev` writes a copy of every packet into a character device `ringbuf` of one byte; `ringbuf-read` takes the byte, and a byte there is a packet since the look before | a copy of every packet, while the filter is on |
+
+Both make one number per machine that moves with a packet and counts nothing; it is kept by the
+daemon, so two front ends that look at one machine both see it move.
+
+- **The registers of a card are not read.** An emulated card counts packets in them, but the guest
+  may move the registers at any time, and a read of the old address then reaches another device,
+  where reading may change something.
+- **The filter is on only while somebody looks.** The first look puts it on (`chardev-add`, then
+  `object-add`, both with the id `traffic<N>`), and it goes two seconds after the last one
+  (`WATCH`). A daemon that takes a running machine over takes away what the one before left
+  (`traffic::clear`). It stands beside the recording of the traffic (`capture<N>`) and does not
+  touch it; the filter lets every packet on unchanged.
+- **Nothing of it is on the command line**: a QEMU without the filter still starts the machine.
+- **A failure turns the light off and nothing else.** `x-query-virtio` has no promise to stay, and a
+  QEMU without it, or without the filter, leaves the mark where it is. The journal gets a `warn`
+  line; `DeviceActivity` answers for the drives as before.
+
 ## Guest agent
 
 The agent is `qemu-guest-agent` in the guest (in Windows - the installer from the virtio-win disk);
@@ -1412,7 +1438,7 @@ machine is running and the "Екран" page is open; otherwise the screen is `C
 |---|---|
 | Frames | the timer `FRAME_INTERVAL` (33 ms) runs while there is an embedded screen or at least one screen window; `Console::refresh` takes `take_frame` and builds `image::Handle::from_rgba`. The previous frame of the same size stays in `Console::previous`; a frame of another size resets it |
 | Layers | the screen and the thumbnail of the "Огляд" page draw `Console::layers` as a stack (`layered`, `Stack`): the previous frame below, the new one above, both of one size. The wgpu renderer puts an image larger than 2 MiB (`MAX_SYNC_SIZE` in `iced/wgpu/src/image/cache.rs` of libcosmic WMDE) into video memory with a background thread and draws nothing in its place until the load ends; the guest frame is larger, and without the lower layer the screen would go dark on every picture change. `image::allocate` does not suit this: the allocation goes into the renderer of the first window, and the screen window has its own renderer |
-| Drives | the timer `ACTIVITY_INTERVAL` (250 ms) runs together with the frame timer; `App::read_activity` asks `DriveActivity` of the machine of every open screen (`App::consoles`: the embedded one and the windows), while the previous question of this screen is unanswered there is no new one (`Console::drives_pending`). The reply goes to `Console::drives` through `console::drives_after`: a drive is busy if its `reads` or `writes` moved since the last reading; a drive that was absent in the last reading, including the first one, is not busy. A refusal clears `drives` and is written to the window journal at level `debug` |
+| Indicators | the timer `ACTIVITY_INTERVAL` (250 ms) runs together with the frame timer; `App::read_activity` asks `DeviceActivity` of the machine of every open screen (`App::consoles`: the embedded one and the windows), while the previous question of this screen is unanswered there is no new one (`Console::devices_pending`). The reply goes to `Console::devices` through `console::devices_after`: a device is busy if its `reads` or `writes` moved since the last reading; one that was absent in the last reading, including the first one, is not busy. A refusal clears `devices` and is written to the window journal at level `debug` |
 | Scale | `frame` in `frontends/wmde/src/view.rs`: inside `responsive` the scale is the smaller of the ratios of the sides of the place and of the frame, the picture is centered, proportions are kept; before the first frame - `waiting-screen` |
 | Pointer | a `mouse_area` on the picture; the position is divided by the scale and goes as `MouseMove` in frame pixels. For the embedded screen - without a keyboard grab |
 | Mouse buttons | the subscription `event::listen_with` with the `window::Id` of the window; the left, middle and right buttons reach the guest, and only while the pointer is over the picture (`Console::pointer_inside`: set by every movement over the picture, cleared by the exit from `mouse_area`; there is no `on_enter` entry - a movement that brings the pointer in would publish only an entry without a position, and a click right after it would land where the guest pointer was before). For the embedded screen - without a keyboard grab |

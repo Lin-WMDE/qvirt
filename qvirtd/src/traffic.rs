@@ -91,13 +91,15 @@ impl Traffic {
 
     /// Takes the filters away once nobody has looked for [`WATCH`].
     async fn unwatch(self: Arc<Self>, qmp: Arc<Qmp>) {
+        let mut rest = WATCH;
         loop {
-            tokio::time::sleep(WATCH).await;
+            tokio::time::sleep(rest).await;
             let mut held = self.0.lock().await;
             let Some(watch) = held.as_mut() else {
                 return;
             };
-            if watch.looked.elapsed() < WATCH {
+            rest = WATCH.saturating_sub(watch.looked.elapsed());
+            if !rest.is_zero() {
                 continue;
             }
             for card in &watch.mirrored {
@@ -305,7 +307,7 @@ mod tests {
         assert_ne!(caught, sent);
         assert_eq!(look().await, caught);
 
-        tokio::time::sleep(WATCH * 2 + WATCH / 4).await;
+        tokio::time::sleep(WATCH + WATCH / 4).await;
         assert_eq!(guest.lock().expect("the guest").ids, Vec::<&str>::new());
         // Somebody looks again: the filter is back, and the mark did not move meanwhile.
         assert_eq!(look().await, caught);
