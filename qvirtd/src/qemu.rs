@@ -5,10 +5,10 @@
 
 use std::path::Path;
 
-use qvirt_lib::hardware::{Arch, Board, Clock, DiskBus, Firmware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Arch, Board, Chipset, Clock, DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::network::{Mode, Network, parse_remote};
 use qvirt_lib::boot::{self, BootDevice};
-use qvirt_lib::storage::{self, Cd, Place};
+use qvirt_lib::storage::{self, Cd, Format, Place};
 
 use crate::machine::{EFIVARS, Machine};
 use crate::raspi::Boot;
@@ -95,6 +95,12 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     if secure_boot {
         push(&["-global", "driver=cfi.pflash01,property=secure,value=on"]);
     }
+    // The firmware does not offer the guest S3: a sleeping guest has no snapshots.
+    match hardware.chipset() {
+        Chipset::Q35 => push(&["-global", "ICH9-LPC.disable_s3=1"]),
+        Chipset::I440fx => push(&["-global", "PIIX4_PM.disable_s3=1"]),
+        Chipset::Virt | Chipset::Board(_) => {}
+    }
     if host.kvm {
         let cpu = if hardware.hyperv {
             format!("host,{HYPERV}")
@@ -128,8 +134,8 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
                 firmware.code_format
             ),
         ]);
-        push(&["-blockdev", &format!("driver=file,node-name=fw-vars-file,filename={vars}")]);
-        push(&["-blockdev", "driver=qcow2,node-name=fw-vars,file=fw-vars-file"]);
+        push(&["-blockdev", &format!("driver=file,node-name={VARS_NODE}-file,filename={vars}{FREES}")]);
+        push(&["-blockdev", &format!("driver=qcow2,node-name={VARS_NODE},file={VARS_NODE}-file")]);
     }
     // The first disk, the CD drives, the other disks: the order of their places on the
     // controller (`storage::places`). Each place is named, but the first port of a q35 machine
@@ -156,10 +162,11 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         let disk = &machine.disks[index];
         let node = disk_node(index);
         let read_only = if disk.read_only { ",read-only=on" } else { "" };
+        let frees = if disk.format == Format::Qcow2 && !disk.read_only { FREES } else { "" };
         let file = escape(&disk.path(host.dir).to_string_lossy());
         args.extend([
             "-blockdev".to_owned(),
-            format!("driver=file,node-name={node}-file,filename={file}{read_only}"),
+            format!("driver=file,node-name={node}-file,filename={file}{read_only}{frees}"),
             "-blockdev".to_owned(),
             format!("driver={},node-name={node},file={node}-file{read_only}", disk.format.as_str()),
         ]);
@@ -329,6 +336,13 @@ fn board_args(machine: &Machine, host: &Host) -> Vec<String> {
     }
     args
 }
+
+/// Of the file under a qcow2 image: what qcow2 lets go of in it, a deleted snapshot's data above
+/// all, goes back to the host. The guest's TRIM stops at the qcow2 node, as without it.
+const FREES: &str = ",discard=unmap";
+
+/// The node name of the UEFI variables.
+pub const VARS_NODE: &str = "fw-vars";
 
 /// The first disk's node name, which `query-blockstats` gives for it.
 pub const DISK_NODE: &str = "disk";
@@ -586,6 +600,7 @@ mod tests {
         // A foreign architecture runs under TCG whatever the host's KVM.
         let line = args(&arm, &host(false));
         assert_eq!(values(&line, "-machine"), ["virt-11.1,pflash0=fw-code,pflash1=fw-vars"]);
+        assert_eq!(values(&line, "-global"), [""; 0]);
         assert_eq!((values(&line, "-accel"), values(&line, "-cpu")), (vec!["tcg"], vec!["max"]));
         assert_eq!(
             values(&line, "-device"),
@@ -682,9 +697,9 @@ mod tests {
             [
                 "driver=file,node-name=fw-code-file,filename=/usr/share/edk2/x64/OVMF_CODE.4m.fd,read-only=on",
                 "driver=raw,node-name=fw-code,file=fw-code-file,read-only=on",
-                "driver=file,node-name=fw-vars-file,filename=/home/u/.qvirt/machines/0f4c/efivars.qcow2",
+                "driver=file,node-name=fw-vars-file,filename=/home/u/.qvirt/machines/0f4c/efivars.qcow2,discard=unmap",
                 "driver=qcow2,node-name=fw-vars,file=fw-vars-file",
-                "driver=file,node-name=disk-file,filename=/home/u/.qvirt/machines/0f4c/disk.qcow2",
+                "driver=file,node-name=disk-file,filename=/home/u/.qvirt/machines/0f4c/disk.qcow2,discard=unmap",
                 "driver=qcow2,node-name=disk,file=disk-file",
                 "driver=file,node-name=cd-file,filename=/home/u/alpine.iso,read-only=on",
                 "driver=raw,node-name=cd,file=cd-file,read-only=on",
@@ -729,7 +744,7 @@ mod tests {
             &host(true),
         );
         assert_eq!(values(&args, "-machine"), ["pc-q35-11.1,smm=on,pflash0=fw-code,pflash1=fw-vars"]);
-        assert_eq!(values(&args, "-global"), ["driver=cfi.pflash01,property=secure,value=on"]);
+        assert_eq!(values(&args, "-global"), ["driver=cfi.pflash01,property=secure,value=on", "ICH9-LPC.disable_s3=1"]);
         assert!(values(&args, "-cpu")[0].starts_with("host,hv-relaxed,"));
         assert_eq!(values(&args, "-rtc"), ["base=localtime"]);
         assert_eq!(
@@ -810,7 +825,7 @@ mod tests {
         assert!(blockdevs.ends_with(&[
             "driver=file,node-name=cd1-file,filename=/home/u/tools.iso,read-only=on",
             "driver=raw,node-name=cd1,file=cd1-file,read-only=on",
-            "driver=file,node-name=disk1-file,filename=/home/u/.qvirt/machines/0f4c/disk-2.qcow2",
+            "driver=file,node-name=disk1-file,filename=/home/u/.qvirt/machines/0f4c/disk-2.qcow2,discard=unmap",
             "driver=qcow2,node-name=disk1,file=disk1-file",
             "driver=file,node-name=disk2-file,filename=/srv/old.vdi,read-only=on",
             "driver=vdi,node-name=disk2,file=disk2-file,read-only=on",
@@ -880,6 +895,7 @@ mod tests {
     fn windows_xp_gets_an_i440fx_machine_with_ide() {
         let args = args(&from_template("windowsxp", "pc-i440fx-11.1", None), &host(true));
         assert_eq!(values(&args, "-machine"), ["pc-i440fx-11.1"]);
+        assert_eq!(values(&args, "-global"), ["PIIX4_PM.disable_s3=1"]);
         assert_eq!(values(&args, "-cpu"), ["host"]);
         assert_eq!(
             values(&args, "-device"),

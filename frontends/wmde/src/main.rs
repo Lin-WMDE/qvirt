@@ -38,6 +38,7 @@ use qvirt_lib::display::Display;
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::folder::FolderInfo;
+use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::storage::Storage;
 use qvirt_lib::windows::{GuestFolders, WINFSP_LINK};
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
@@ -47,6 +48,7 @@ use crate::create::Form;
 use crate::monitor::Monitor;
 use qvirt_ui::guest_folders::{self, Next, Watch};
 use qvirt_ui::settings::SettingsForm;
+use qvirt_ui::snapshots::{self, Question, Request};
 
 /// Matches the basename of `res/fun.wmde.QVirt.desktop` and its `Icon=`: the toolkit hands
 /// this out as the Wayland app id, and that is the only thing tying a window to its entry and
@@ -164,6 +166,22 @@ pub enum Message {
     FoldersConnected(String, Result<GuestFolders, String>),
     /// Opens the page of `WinFsp`, which the folders in Windows need.
     WinFspPage,
+    /// The daemon says a snapshot of the machine with this uuid came or went.
+    SnapshotsChanged(String),
+    Snapshots(String, Result<Snapshots, String>),
+    /// The Snapshots section's buttons: each opens its question; the text is a snapshot's id.
+    TakeSnapshot,
+    RestoreSnapshot(String),
+    DeleteSnapshot(String),
+    /// The name in the question about a new snapshot.
+    SnapshotName(String),
+    /// "Спершу зробити знімок поточного стану" switched.
+    SnapshotFirst(bool),
+    SnapshotConfirmed,
+    SnapshotCancelled,
+    /// The answer to what a question had the daemon do to the machine with this uuid, and
+    /// whether that was going back.
+    SnapshotDone(String, bool, Result<(), String>),
     /// This text goes to the clipboard.
     Copy(String),
 
@@ -343,6 +361,13 @@ struct App {
     guest_folders: Watch,
     /// The wait for the next question to that guest.
     guest_folders_wait: Option<u32>,
+    /// The selected machine's snapshots, loaded for their section.
+    snapshots: Option<Snapshots>,
+    /// The question about the selected machine's snapshots that is up.
+    snapshot_question: Option<Question>,
+    /// The machine whose snapshots the daemon is changing for this window, and what the section
+    /// says meanwhile.
+    snapshot_progress: Option<(String, String)>,
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
@@ -596,6 +621,21 @@ impl App {
         self.call(move |manager| async move { manager.guest_folders(&uuid).await }, move |guest| Message::GuestFolders(of, guest))
     }
 
+    fn load_snapshots(&self) -> Task<Message> {
+        let Some(uuid) = self.selected.clone() else {
+            return Task::none();
+        };
+        let of = uuid.clone();
+        self.call(move |manager| async move { manager.machine_snapshots(&uuid).await }, move |snapshots| Message::Snapshots(of, snapshots))
+    }
+
+    /// The page of the selected machine's snapshots, once it and the machine's details came.
+    fn snapshots_page(&self) -> Option<snapshots::Page> {
+        let uuid = self.selected.as_ref()?;
+        let (_, details) = self.details.as_ref().filter(|(of, _)| of == uuid)?;
+        Some(snapshots::Page::of(self.snapshots.as_ref()?, &qvirt_ui::names::details_hardware(details), &self.storage.as_ref()?.disks))
+    }
+
     fn load_log(&self) -> Task<Message> {
         let (Some(uuid), Some(manager)) = (self.selected.clone(), self.manager.clone()) else {
             return Task::none();
@@ -608,7 +648,7 @@ impl App {
 
     /// A dialog is up over the main window (`view_dialog`).
     fn dialog_open(&self) -> bool {
-        self.outdated.is_some() || self.error.is_some() || self.folders_lost.is_some() || self.confirm_delete.is_some()
+        self.outdated.is_some() || self.error.is_some() || self.folders_lost.is_some() || self.snapshot_question.is_some() || self.confirm_delete.is_some()
     }
 
     /// A screen window has the focus: Escape and F11 are the guest's there.
@@ -634,6 +674,8 @@ impl App {
         self.folders = None;
         self.settings = None;
         self.log = None;
+        self.snapshots = None;
+        self.snapshot_question = None;
         Task::batch([self.load_section(), self.sync_screen(), self.sync_title()])
     }
 
@@ -666,6 +708,8 @@ impl App {
             // The cards' editors offer the host's bridges, read again each time.
             Section::Hardware => Task::batch([self.load_details(), self.load_bridges()]),
             Section::Log => self.load_log(),
+            // What can have a snapshot taken is told by the machine's hardware and disks.
+            Section::Snapshots => Task::batch([self.load_details(), self.load_snapshots()]),
             Section::Screen => Task::none(),
         };
         Task::batch([section, self.sync_load()])
@@ -1102,7 +1146,7 @@ impl App {
                 }
                 self.show_error(error);
             }
-            Message::Details(uuid, Err(error)) | Message::Log(uuid, Err(error)) => {
+            Message::Details(uuid, Err(error)) | Message::Log(uuid, Err(error)) | Message::Snapshots(uuid, Err(error)) => {
                 self.error_after_list = Some((uuid, error));
                 return self.list();
             }
@@ -1242,6 +1286,70 @@ impl App {
                 return self.ask_guest_folders(ask);
             }
             Message::WinFspPage => open_url(WINFSP_LINK),
+            Message::SnapshotsChanged(uuid) => {
+                if self.section == Section::Snapshots && self.selected.as_ref() == Some(&uuid) {
+                    return self.load_snapshots();
+                }
+            }
+            Message::Snapshots(uuid, Ok(snapshots)) => {
+                if self.selected.as_ref() == Some(&uuid) {
+                    self.snapshots = Some(snapshots);
+                }
+            }
+            Message::TakeSnapshot => {
+                self.snapshot_question = self.snapshots.as_ref().map(Question::take);
+                return Task::batch([
+                    widget::text_input::focus(view::snapshot_name_id()),
+                    widget::text_input::select_all(view::snapshot_name_id()),
+                ]);
+            }
+            Message::RestoreSnapshot(id) => {
+                let can_take = self.snapshots_page().is_some_and(|page| page.can_take());
+                self.snapshot_question = self.snapshots.as_ref().and_then(|snapshots| Question::restore(snapshots, &id, can_take));
+            }
+            Message::DeleteSnapshot(id) => {
+                self.snapshot_question = self.snapshots.as_ref().and_then(|snapshots| Question::delete(snapshots, &id));
+            }
+            Message::SnapshotName(typed) => {
+                if let Some(Question::Take { name }) = &mut self.snapshot_question {
+                    *name = typed;
+                }
+            }
+            Message::SnapshotFirst(on) => {
+                if let Some(Question::Restore { first, .. }) = &mut self.snapshot_question {
+                    *first = Some(on);
+                }
+            }
+            Message::SnapshotCancelled => self.snapshot_question = None,
+            Message::SnapshotConfirmed => {
+                let request = self.snapshot_question.as_ref().zip(self.snapshots.as_ref()).and_then(|(question, snapshots)| question.request(snapshots));
+                // Enter in the field of a name that will not do.
+                let (Some(request), Some(uuid), Some(manager)) = (request, self.selected.clone(), self.manager.clone()) else {
+                    return Task::none();
+                };
+                self.snapshot_question = None;
+                self.busy = true;
+                let state = self.selected_machine().and_then(MachineInfo::state);
+                self.snapshot_progress = Some((uuid.clone(), request.progress(state)));
+                let restores = matches!(request, Request::Restore { .. });
+                return cosmic::task::future(async move {
+                    let done = request.run(&manager, &uuid).await;
+                    Message::SnapshotDone(uuid, restores, done)
+                });
+            }
+            Message::SnapshotDone(uuid, restored, done) => {
+                self.busy = false;
+                self.snapshot_progress = None;
+                if let Err(error) = done {
+                    self.show_error(error);
+                }
+                // What was being changed in the form was of the machine as it is no more; one that
+                // went back and did not start is an error too.
+                if restored && self.settings_of(&uuid).is_some() {
+                    self.settings = None;
+                    return self.load_section();
+                }
+            }
             Message::Copy(text) => return cosmic::iced::clipboard::write(text),
             Message::Stats(uuid, stats) => {
                 if self.monitor.uuid.as_ref() == Some(&uuid) {
@@ -1916,6 +2024,9 @@ impl cosmic::Application for App {
             folders: None,
             guest_folders: Watch::default(),
             guest_folders_wait: None,
+            snapshots: None,
+            snapshot_question: None,
+            snapshot_progress: None,
             log: None,
             monitor: Monitor::default(),
             guest: Guest::default(),
@@ -1966,6 +2077,9 @@ impl cosmic::Application for App {
         }
         if self.folders_lost.is_some() {
             return self.handle(Message::DismissLost);
+        }
+        if self.snapshot_question.is_some() {
+            return self.handle(Message::SnapshotCancelled);
         }
         if self.confirm_delete.is_some() {
             return self.handle(Message::DeleteCancelled);
@@ -2110,7 +2224,7 @@ fn choose_file_of(title: String, filter: Option<FileFilter>, done: impl FnOnce(O
 
 /// `Changed` on every `StateChanged` and `MachinesChanged` of the daemon, `DriversChanged` on its
 /// `DriversChanged`, `FoldersChanged` on its `FoldersChanged`, `GuestFoldersChanged` on its
-/// `GuestFoldersChanged`.
+/// `GuestFoldersChanged`, `SnapshotsChanged` on its `SnapshotsChanged`.
 fn daemon_signals() -> impl stream::Stream<Item = Message> {
     cosmic::iced::stream::channel(8, async |mut output| {
         let subscribed = async {
@@ -2122,6 +2236,7 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let imports = manager.receive_import_progress().await?;
             let folders = manager.receive_folders_changed().await?;
             let guests = manager.receive_guest_folders_changed().await?;
+            let snapshots = manager.receive_snapshots_changed().await?;
             let machines = stream::select(states.map(|_| Message::Changed), sets.map(|_| Message::Changed));
             let imports = imports.filter_map(|signal| {
                 let message = signal.args().ok().map(|args| Message::ImportProgress(args.path.to_owned(), args.done, args.total));
@@ -2133,7 +2248,10 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let guests = guests.filter_map(|signal| {
                 std::future::ready(signal.args().ok().map(|args| Message::GuestFoldersChanged(args.uuid.to_owned())))
             });
-            let folders = stream::select(folders, guests);
+            let snapshots = snapshots.filter_map(|signal| {
+                std::future::ready(signal.args().ok().map(|args| Message::SnapshotsChanged(args.uuid.to_owned())))
+            });
+            let folders = stream::select(stream::select(folders, guests), snapshots);
             let others = stream::select(stream::select(drivers.map(|_| Message::DriversChanged), folders), imports);
             Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };

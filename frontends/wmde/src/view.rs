@@ -30,6 +30,7 @@ use crate::monitor;
 use crate::settings::{BootEdit, CdEdit, Device, DiskEdit, FolderEdit, Invalid, NetworkEdit, SettingsForm};
 use crate::names;
 use qvirt_ui::guest_folders::Watch;
+use qvirt_ui::snapshots::Question;
 use qvirt_ui::text::{
     self, device_icon, device_name, disk_line, drivers_text, file_name, network_lines, new_device_hint, new_device_icon,
     new_device_name, os_name, summary,
@@ -66,6 +67,11 @@ const DEVICE_LIST_WIDTH: f32 = 280.0;
 /// The Hardware section's Add menu.
 const ADD_MENU_WIDTH: f32 = 300.0;
 
+/// The field of a new snapshot's name.
+pub(crate) fn snapshot_name_id() -> widget::Id {
+    widget::Id::new("snapshot-name")
+}
+
 impl App {
     pub(crate) fn view_main(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
@@ -92,11 +98,12 @@ impl App {
             Section::Log => self.view_log(),
             Section::Settings => self.view_settings(machine),
             Section::Hardware => self.view_hardware(machine),
+            Section::Snapshots => self.view_snapshots(machine),
         };
         // Every section keeps the same margin all round. The Overview and Settings keep it inside,
         // so that their scrollbar runs in the margin and the bar of changes from edge to edge.
         let padding = match self.section {
-            Section::Overview | Section::Settings | Section::Hardware => 0,
+            Section::Overview | Section::Settings | Section::Hardware | Section::Snapshots => 0,
             Section::Screen | Section::Log => spacing.space_m,
         };
         // The tabs at their own width right by the list's rule, and the tab bar's line under them,
@@ -1003,6 +1010,88 @@ impl App {
         .into()
     }
 
+    /// The machine's snapshots, the newest on top, each with its buttons; over them the button
+    /// that takes one, and why it does not when it cannot.
+    fn view_snapshots<'a>(&'a self, machine: &'a MachineInfo) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let Some(page) = self.snapshots_page() else {
+            return widget::container(widget::text::body(fl!("loading"))).padding(spacing.space_m).into();
+        };
+        let idle = !self.busy;
+        let progress = self.snapshot_progress.as_ref().filter(|(of, _)| *of == machine.uuid).map(|(_, text)| text.clone());
+        let can_take = idle && page.can_take();
+        let mut content: Vec<Element<'a, Message>> = vec![
+            widget::row::with_children(vec![
+                widget::text::body(progress.or(page.obstacle).unwrap_or_default()).width(Length::Fill).into(),
+                widget::button::standard(fl!("snapshot-take")).on_press_maybe(can_take.then_some(Message::TakeSnapshot)).into(),
+            ])
+            .spacing(spacing.space_s)
+            .align_y(Alignment::Center)
+            .into(),
+        ];
+        content.extend(page.unfinished.map(|text| widget::text::body(text).class(warning_text()).into()));
+        if page.lines.is_empty() {
+            content.push(widget::text::body(fl!("snapshots-empty")).into());
+        } else {
+            let list = page.lines.into_iter().fold(widget::settings::section(), |list, line| {
+                let restore = idle.then(|| Message::RestoreSnapshot(line.id.clone()));
+                let delete = (idle && line.deletable).then_some(Message::DeleteSnapshot(line.id));
+                list.add(
+                    widget::settings::item::builder(line.name).description(line.text).control(
+                        widget::row::with_children(vec![
+                            widget::button::standard(fl!("snapshot-restore")).on_press_maybe(restore).into(),
+                            tool("edit-delete-symbolic", fl!("delete"), delete),
+                        ])
+                        .spacing(spacing.space_xxs)
+                        .align_y(Alignment::Center),
+                    ),
+                )
+            });
+            content.push(list.into());
+        }
+        widget::scrollable(widget::column::with_children(content).spacing(spacing.space_s).padding(spacing.space_m))
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// The question about the selected machine's snapshots: the name of a new one, whether to
+    /// take one before going back, or whether to delete one.
+    fn view_snapshot_question<'a>(&'a self, question: &'a Question) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let snapshots = self.snapshots.as_ref();
+        let ready = snapshots.is_some_and(|snapshots| question.request(snapshots).is_some());
+        let mut dialog = widget::dialog().title(question.title());
+        if let Some(body) = question.body(self.selected_machine().and_then(MachineInfo::state)) {
+            dialog = dialog.body(body);
+        }
+        dialog = match question {
+            Question::Take { name } => {
+                let mut field = widget::column::with_capacity(2).spacing(spacing.space_xxs).push(
+                    widget::text_input("", name.as_str())
+                        .id(snapshot_name_id())
+                        .on_input(Message::SnapshotName)
+                        .on_submit(|_| Message::SnapshotConfirmed),
+                );
+                if let Some(problem) = snapshots.and_then(|snapshots| question.problem(snapshots)) {
+                    field = field.push(widget::text::caption(problem));
+                }
+                dialog.control(field)
+            }
+            Question::Restore { first: Some(first), .. } => {
+                dialog.control(widget::checkbox(*first).label(fl!("snapshot-restore-first")).on_toggle(Message::SnapshotFirst))
+            }
+            Question::Restore { .. } | Question::Delete { .. } => dialog,
+        };
+        let confirm = match question {
+            Question::Delete { .. } => widget::button::destructive(question.confirm()),
+            Question::Take { .. } | Question::Restore { .. } => widget::button::suggested(question.confirm()),
+        };
+        dialog
+            .primary_action(confirm.on_press_maybe(ready.then_some(Message::SnapshotConfirmed)))
+            .secondary_action(widget::button::standard(fl!("cancel")).on_press(Message::SnapshotCancelled))
+            .into()
+    }
+
     pub(crate) fn view_dialog(&self) -> Option<Element<'_, Message>> {
         // A daemon of another build answers nothing this window understands: the program starts
         // anew or ends.
@@ -1025,6 +1114,9 @@ impl App {
         }
         if let Some((_, text)) = &self.folders_lost {
             return Some(widget::alert(fl!("folder-lost-title"), Message::DismissLost).body(text.as_str()).into());
+        }
+        if let Some(question) = &self.snapshot_question {
+            return Some(self.view_snapshot_question(question));
         }
         let machine = self.confirm_delete.as_ref()?;
         Some(

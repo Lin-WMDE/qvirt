@@ -428,14 +428,7 @@ impl Dirs {
     ///
     /// The file cannot be read, is not a machine, or names another uuid.
     pub fn load(&self, uuid: &str) -> Result<Machine, String> {
-        let path = self.machine(uuid).join(CONFIG);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let machine = Machine::from_toml(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-        if machine.uuid != uuid {
-            return Err(format!("{}: the file is of machine {}, not of the directory it is in", path.display(), machine.uuid));
-        }
-        Ok(machine)
+        read(&self.machine(uuid).join(CONFIG), uuid)
     }
 
     /// Writes the machine's `machine.toml` whole: a new file renamed over the old one, so a
@@ -445,25 +438,8 @@ impl Dirs {
     ///
     /// The file cannot be written.
     pub fn save(&self, machine: &Machine) -> Result<(), String> {
-        use std::io::Write;
         let text = machine.to_toml().map_err(|error| error.to_string())?;
-        let dir = self.machine(&machine.uuid);
-        let fresh = dir.join(format!(".{CONFIG}.new"));
-        // The file reaches the disk before it takes the old one's name, and the names after it:
-        // a power cut left an empty machine.toml, or none, where a rename had gone ahead of the
-        // data. The parent holds a new machine's directory, written with the first save.
-        let durable = || -> std::io::Result<()> {
-            let mut file = std::fs::File::create(&fresh)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            std::fs::rename(&fresh, dir.join(CONFIG))?;
-            std::fs::File::open(&dir)?.sync_all()?;
-            if let Some(parent) = dir.parent() {
-                std::fs::File::open(parent)?.sync_all()?;
-            }
-            Ok(())
-        };
-        durable().map_err(|error| format!("cannot write {}: {error}", dir.join(CONFIG).display()))
+        replace(&self.machine(&machine.uuid), CONFIG, &text)
     }
 
     /// Every machine that loads, sorted by name. One that does not load is logged and left out.
@@ -485,6 +461,46 @@ impl Dirs {
         machines.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.uuid.cmp(&b.uuid)));
         machines
     }
+}
+
+/// The machine `uuid` that the file `path` describes.
+///
+/// # Errors
+///
+/// The file cannot be read, is not a machine, or names another uuid.
+pub fn read(path: &Path, uuid: &str) -> Result<Machine, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let machine = Machine::from_toml(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    if machine.uuid != uuid {
+        return Err(format!("{}: the file is of machine {}, not of the directory it is in", path.display(), machine.uuid));
+    }
+    Ok(machine)
+}
+
+/// Writes the file `name` of a machine's directory `dir` whole: a new file renamed over the old
+/// one, so a failure leaves the old file as it was.
+///
+/// # Errors
+///
+/// The file cannot be written.
+pub fn replace(dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let fresh = dir.join(format!(".{name}.new"));
+    // The file reaches the disk before it takes the old one's name, and the names after it:
+    // a power cut left an empty machine.toml, or none, where a rename had gone ahead of the
+    // data. The parent holds a new machine's directory, written with the first save.
+    let durable = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&fresh)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&fresh, dir.join(name))?;
+        std::fs::File::open(dir)?.sync_all()?;
+        if let Some(parent) = dir.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    };
+    durable().map_err(|error| format!("cannot write {}: {error}", dir.join(name).display()))
 }
 
 /// A name a machine may take: not blank, no control characters, at most 64 characters.
