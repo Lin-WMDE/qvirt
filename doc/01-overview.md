@@ -85,6 +85,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirtd/src/hub.rs` | internal network switch: `start` |
 | `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DriveActivity`), monotonic clock |
 | `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
+| `qvirt-cli/src/out.rs` | what the command prints: `print!`, `println!`, `eprint!` and `eprintln!` in place of the standard ones, which panic where they cannot write; `end` |
 | `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
 | `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", `view_snapshots` with `view_snapshot_question` - "Знімки", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
@@ -645,6 +646,11 @@ machine with that name, there is no ISO file or disk image file; 2 - an error in
 together with the help. Errors are plain text in stderr with the prefix `qvirt: `; a refusal of the
 daemon is its own text.
 
+A command whose output nobody reads any more (`qvirt list | head -1`) goes on without it and ends as
+it would have: what it asked of the daemon is done to the end. Only `cat` stops reading the guest's
+file. Output that cannot be written for another reason, such as a full disk, is told at the end,
+`qvirt: cannot write the output: ...`, with code 1.
+
 ## Window
 
 **Window and daemon of different builds.** The window and the daemon are built together, and each
@@ -780,8 +786,9 @@ top with a `space_m` gap and a `space_m` padding on top and on the sides: on the
 (`header`) and under it, after `space_m`, the details in a scroll; on the right a column of at
 most `SCREEN_WIDTH` = 480 - the screen (`App::view_screen_small`) and under it, after `space_s`, the
 load (`App::view_load`). The details keep their natural width (`Length::Shrink`): no value is cut
-or broken across lines, but for a shared folder's name and path, which take `FOLDER_WIDTH` = 340 at
-most and then break, inside a word too: a path may be of any length and would push the screen out.
+or broken across lines, but for those with a file's name or a path in them - the firmware, a disk,
+an image, a shared folder - which take `VALUE_WIDTH` = 340 at most and then break, inside a word too
+(`breaking`): a name may be of any length and would push the screen out.
 The right column takes what is left, up to 480, at the right end, so in a
 narrow window it narrows first, the screen with it. In a low window the load keeps its height and
 the screen takes what is left above it, smaller and in the middle of the column; `space_m` stays
