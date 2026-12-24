@@ -22,5 +22,6 @@ pub mod names;
 pub mod screen_menu;
 pub mod sections;
 pub mod settings;
+pub mod snapshots;
 pub mod text;
 pub mod units;

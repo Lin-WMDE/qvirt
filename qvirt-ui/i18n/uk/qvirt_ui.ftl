@@ -363,3 +363,33 @@ import-note-too-many = Більше, ніж має машина QVirt ({ $what }
 import-note-nested-group = Група { $group } вкладена: машина потрапить до першої групи шляху.
 import-note-network-named = Мережева карта { $card } підключена до мережі { $network }, якої в QVirt немає: вона приїде на NAT.
 import-note-signature = Підпис OVA не перевіряється, лише контрольні суми її файлів.
+
+## Знімки
+
+# A date with its time in lists: the parts have their leading zeros.
+date-time = { $day }.{ $month }.{ $year } { $time }
+snapshot-name = Знімок { $number }
+snapshot-memory = { $date }, з памʼяттю { $size }
+snapshot-off = { $date }, машина вимкнена
+snapshot-current = Поточний стан іде від цього знімка
+snapshots-empty = Знімків ще немає
+snapshot-take = Створити знімок
+snapshot-restore = Повернутися
+snapshot-no-board = Для плат знімків немає: SD-карта - образ raw, а знімки бувають лише в qcow2.
+snapshot-no-disk = Знімок не зробити: диск { $number }, { $file }, має формат { $format }, а знімки бувають лише в qcow2.
+snapshot-unfinished = Повернення до знімка { $name } не завершено: машина не запуститься, доки ви не повернетеся до нього ще раз або до іншого знімка.
+snapshot-take-title = Новий знімок
+snapshot-take-body = Машина зупиниться, доки записується її памʼять, і сама піде далі.
+snapshot-name-taken = Знімок із такою назвою вже є.
+snapshot-name-long = Назва довша за { $max } символи.
+snapshot-restore-title = Повернутися до знімка { $name }?
+snapshot-restore-body = Диски, налаштування і памʼять машини стануть такими, як у знімку. Поточний стан буде втрачено.
+snapshot-restore-starts = Машина перезапуститься і піде далі зі знімка.
+snapshot-restore-off = Машину буде вимкнено: у цьому знімку немає памʼяті.
+snapshot-restore-first = Спершу зробити знімок поточного стану
+snapshot-delete-title = Видалити знімок { $name }?
+snapshot-delete-body = Поточний стан машини та інші знімки лишаться. Цю дію не можна скасувати.
+snapshot-taking = Створюється знімок...
+snapshot-taking-running = Створюється знімок. Машина стоїть, доки записується її памʼять...
+snapshot-restoring = Повернення до знімка...
+snapshot-deleting = Знімок видаляється...
