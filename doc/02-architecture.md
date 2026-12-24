@@ -412,8 +412,9 @@ task of `Shared::attach` that waits for the end of QMP removes them (`Shared::re
 **A virtiofsd that ends under its machine.** QEMU does not connect to another one, and every
 program of the guest that touches the folder hangs for good; the guest's other folders and the rest
 of it work on. `Shared::watch_folder`, one task per folder from `attach` on and so after a restart
-of the daemon too, waits for the end of the unit (`unit::gone`: systemd's signal `UnitRemoved`, or
-no such unit at the first look), then `FOLDER_LOST_DELAY` (3 s) for the machine to end: a QEMU that
+of the daemon too, waits for the end of the unit (`unit::gone`: no such unit at the first look
+or after systemd's signal `UnitRemoved`; the signal alone says nothing, as `daemon-reload`, which
+pacman runs after every package with a user's unit, sends it for each unit that goes on), then `FOLDER_LOST_DELAY` (3 s) for the machine to end: a QEMU that
 quits takes its virtiofsd with it. The machine still runs - the folder's number goes to
 `Live::lost_folders`, an `error` line in the journal, `FoldersChanged`; `MachineFolders` gives the
 state `lost`. `SaveState` refuses then: QEMU would ask the lost virtiofsd for its part of the
