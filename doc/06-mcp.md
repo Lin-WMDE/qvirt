@@ -77,7 +77,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `insert_iso`, `eject_iso` | `--manage` | for `insert_iso` `MachineFolders` of every machine of the host; `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
 | `discard_state`, `delete_machine` | `--manage` | `DiscardState`, `DeleteMachine` | false / true |
 | `create_snapshot` | `--manage` | `CreateSnapshot` | false / false |
-| `restore_snapshot` | `--manage` | `MachineSnapshots`, `SnapshotSettings`, `MachineNetworks` and `MachineFolders` of the machine, with `--group` `MachineNetworks` of each machine of the group, `MachineFolders` of every machine of the host, then `RestoreSnapshot` | false / true |
+| `restore_snapshot` | `--manage` | `MachineSnapshots`, `SnapshotSettings`, `MachineNetworks`, `MachineFolders` and `MachineStorage` of the machine, with `--group` `MachineNetworks` of each machine of the group, `MachineFolders` of every machine of the host, then `RestoreSnapshot` | false / true |
 | `delete_snapshot` | `--manage` | `MachineSnapshots`, `DeleteSnapshot` | false / true |
 
 Every tool has `openWorldHint` false. A tool that only reads has `readOnlyHint` true and no
@@ -192,9 +192,16 @@ What comes from inside a guest - output, file contents, what its agent reports -
   `update_machine` above, and refuses before the machine is touched, naming everything the snapshot
   would open. What the machine still has comes back, and so does less. The user goes back to such
   a snapshot in the window or with `qvirt snapshots NAME --restore SNAPSHOT`; the refusal says only
-  that it is done in QVirt itself. The disks and the images in the CD drives come back unchecked:
-  they are what the snapshot is of, and the assistant gets no file by it that the user or it had not
-  given the machine.
+  that it is done in QVirt itself.
+- **Nor does it bring back an image the user took away** (`Policy::storage`), a part of the same
+  check against `MachineStorage`. The disks QVirt made come back always, and so does an image the
+  machine has now, an ISO also from another drive. Another disk for reading only comes back when
+  `Policy::host_file` takes it, another ISO when `Policy::host_iso` does, as if it were given now. A
+  disk the guest does not write now, taken away or made read-only, does not come back for writing,
+  from `--allow-dir` neither: that is leave to read, and going back also takes the content of the
+  image to the snapshot, so what was written there since would be lost. An installation ISO from
+  outside `--allow-dir`, taken out once the system was installed, refuses the snapshots taken while
+  it was in the drive.
 
 `update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib`, `sync_time`,
 `agent_shutdown` as they are; `folders` replaces every shared folder (`shape::folders`): one
@@ -257,9 +264,9 @@ Over ssh the program runs in the remote user's session: it finds the session bus
 
 The tests need neither the bus nor the daemon: those of going back to a snapshot in `server.rs` talk
 to a stand-in of it (`Daemon`) over a socket pair. `host_files_come_only_from_the_allowed_directories`,
-`a_guest_s_link_gives_no_file`, `an_ovf_s_manifest_comes_from_the_allowed_directories` and
-`new_shared_folders_are_for_reading_and_from_the_allowed_directories` make files and links in a
-temporary directory.
+`a_guest_s_link_gives_no_file`, `an_ovf_s_manifest_comes_from_the_allowed_directories`,
+`new_shared_folders_are_for_reading_and_from_the_allowed_directories` and
+`going_back_brings_no_image_the_user_took_away` make files and links in a temporary directory.
 
 | Test | Where | What it holds |
 |---|---|---|
@@ -275,8 +282,9 @@ temporary directory.
 | `a_bridge_stays_only_as_it_is` | `qvirt-mcp/src/policy.rs` | a bridged card the machine has stays on any place, with its cable and model changed; a new one and one on another bridge are refused |
 | `a_group_joins_only_its_own_internal_networks` | `qvirt-mcp/src/policy.rs` | without a group any network; with one, a network of the group's machines; a NAT card's leftover name joins nothing; another network refused, naming the card; a group on no network joins none |
 | `going_back_opens_nothing_the_user_closed` | `qvirt-mcp/src/policy.rs` | what the machine has now comes back, and less; a forward and a folder closed since are both named in one refusal; a tunnel, a bridge and a folder no longer shared are refused; with a group, an internal network of no machine of it |
+| `going_back_brings_no_image_the_user_took_away` | `qvirt-mcp/src/policy.rs` | QVirt's own disks and what the machine has now come back, an ISO into another drive, a disk also for reading only; for writing neither a disk that is read-only now nor one taken away, inside `--allow-dir` too; a read-only disk and an ISO inside it come back, those outside, behind a link out or without `--allow-dir` do not; in a folder a guest writes in an ISO passes, a disk and the guest's link do not; each is named with its number, after the cards |
 | `a_machine_goes_back_only_to_what_it_may_have` | `qvirt-mcp/src/server.rs` | `RestoreSnapshot` with the id of the snapshot named, the state in the answer; an unknown name calls nothing |
-| `a_refused_going_back_leaves_the_machine_alone` | `qvirt-mcp/src/server.rs` | a snapshot that opens more, and one whose settings the daemon cannot give: no `RestoreSnapshot`; the refusal does not name the command that goes back |
+| `a_refused_going_back_leaves_the_machine_alone` | `qvirt-mcp/src/server.rs` | a snapshot that opens more and has an ISO taken out since, and one whose settings the daemon cannot give: no `RestoreSnapshot`; the refusal names both and does not name the command that goes back |
 | `the_snapshots_of_another_group_are_out_of_reach` | `qvirt-mcp/src/server.rs` | the four tools do not find a machine outside `--group`, by name or uuid, and call nothing |
 | `a_card_goes_back_as_it_came` | `qvirt-mcp/src/shape.rs` | `Card::of` and `to_info` give the card back, the recording and the boot place from the card before; a new card has neither; a bridged card's bridge is its own |
 | `a_forward_without_an_address_listens_on_the_host_alone` | `qvirt-mcp/src/shape.rs` | the defaults `tcp`, `127.0.0.1` and a plugged cable; an unknown key is refused |
@@ -384,5 +392,10 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     both are there. After `update_machine` took the forward away and made the folder read-only, it
     is refused with both named, and the machine keeps the settings it has; so it is with the machine
     running, which runs on. `qvirt snapshots NAME --restore open` goes back.
+    What the user took away: the stopped machine with a second disk from an image outside its
+    directory and an ISO in the drive, `create_snapshot` `images`; `restore_snapshot` of it passes
+    while both are there. After `qvirt set NAME --remove-disk 2` and `eject_iso` it is refused with
+    both named, and the machine and the image stay as they are. With `--allow-dir` of the directory
+    of both only the disk is named.
     `delete_snapshot` of each leaves the present state.
 13. `power_off` and `delete_machine` take the machines of the steps away.

@@ -626,7 +626,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Takes a machine back to a snapshot: its disks, settings and memory become what they were then, and what they are now is lost for good, unless create_snapshot takes a snapshot of it first. The machine keeps its name and group. A running one is turned off for it at once and runs on from a snapshot with memory; after one without, it is stopped. A machine that does not run is saved or stopped then, as the snapshot was taken. The settings of then come back too, so a snapshot is refused when it has what the machine does not have now and update_machine does not give it: a forward on another address than 127.0.0.1, a tunnel, a bridge, a folder the guest writes in or one this server does not share, with a group an internal network of no machine of the group.",
+        description = "Takes a machine back to a snapshot: its disks, settings and memory become what they were then, and what they are now is lost for good, unless create_snapshot takes a snapshot of it first. The machine keeps its name and group. A running one is turned off for it at once and runs on from a snapshot with memory; after one without, it is stopped. A machine that does not run is saved or stopped then, as the snapshot was taken. The settings of then come back too, so a snapshot is refused when it has what the machine does not have now and this server does not give it: a forward on another address than 127.0.0.1, a tunnel, a bridge, a folder the guest writes in or one this server does not share, with a group an internal network of no machine of the group, a disk image the user gave the machine for writing, or an ISO or a read-only disk this server does not give.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn restore_snapshot(&self, Parameters(args): Parameters<SnapshotArgs>) -> Answer {
@@ -735,22 +735,23 @@ impl Server {
         }
     }
 
-    /// Takes the machine `name` names back to its snapshot `snapshot`, unless that opens what the
-    /// assistant may not open. A snapshot does not change once it is taken, so what was checked is
-    /// what comes back.
+    /// Takes the machine `name` names back to its snapshot `snapshot`, unless that opens or gives it
+    /// what the assistant may not. A snapshot does not change once it is taken, so what was checked
+    /// is what comes back.
     async fn go_back(&self, name: &str, snapshot: &str) -> Result<String, String> {
         let (machine, snapshot) = self.snapshot(name, snapshot).await?;
         let uuid = &machine.uuid;
         let then = self.manager.snapshot_settings(uuid, &snapshot.id).await.map_err(call)?;
-        let then = Settings { cards: then.networks, folders: then.folders };
+        let then = Settings { cards: then.networks, folders: then.folders, storage: then.storage };
         let now = Settings {
             cards: self.manager.machine_networks(uuid).await.map_err(call)?,
             folders: self.manager.machine_folders(uuid).await.map_err(call)?,
+            storage: self.manager.machine_storage(uuid).await.map_err(call)?,
         };
         let (networks, written) = (self.group_networks().await?, self.written_folders().await?);
         self.policy.going_back(&now, &then, networks.as_deref(), &written).map_err(|error| {
             format!(
-                "going back to the snapshot '{}' would open what {} does not have open now, and this server does not open it: {error}. Nothing was changed; the user can go back to it in QVirt itself",
+                "going back to the snapshot '{}' would bring what {} does not have now and this server does not give it: {error}. Nothing was changed; the user can go back to it in QVirt itself",
                 snapshot.name, machine.name
             )
         })?;
@@ -992,6 +993,7 @@ mod tests {
     use qvirt_lib::folder::FolderInfo;
     use qvirt_lib::network::NetworkInfo;
     use qvirt_lib::snapshot::{SnapshotInfo, SnapshotSettings, Snapshots};
+    use qvirt_lib::storage::{CdInfo, Storage};
     use qvirt_lib::{MachineInfo, ManagerProxy};
     use rmcp::handler::server::wrapper::Parameters;
 
@@ -1126,6 +1128,11 @@ mod tests {
             self.now.folders.clone()
         }
 
+        fn machine_storage(&self, uuid: &str) -> Storage {
+            assert!(UUIDS.contains(&uuid));
+            self.now.storage.clone()
+        }
+
         #[allow(clippy::unused_self)] // as above
         fn machine_snapshots(&self, uuid: &str) -> Snapshots {
             assert!(UUIDS.contains(&uuid));
@@ -1169,10 +1176,12 @@ mod tests {
         (Server::new(ManagerProxy::new(&ours).await.unwrap(), policy), daemon, done)
     }
 
-    /// A machine whose guest writes in a folder of the host.
+    /// A machine whose guest writes in a folder of the host and has an ISO.
     fn open() -> SnapshotSettings {
         let folder = FolderInfo { path: "/home/u/work".into(), tag: "work".into(), read_only: false, ..FolderInfo::default() };
-        SnapshotSettings { folders: vec![folder], ..SnapshotSettings::default() }
+        let cd = CdInfo { iso: "/home/u/setup.iso".into(), ..CdInfo::default() };
+        let storage = Storage { cds: vec![cd], ..Storage::default() };
+        SnapshotSettings { folders: vec![folder], storage, ..SnapshotSettings::default() }
     }
 
     #[tokio::test]
@@ -1186,10 +1195,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_going_back_leaves_the_machine_alone() {
-        // The user has closed the folder since.
+        // The user has closed the folder and taken the ISO out since.
         let (closed, _daemon, done) = server(None, SnapshotSettings::default(), Some(open())).await;
         let error = closed.go_back("alpine", "clean").await.unwrap_err();
-        assert!(error.contains("/home/u/work") && error.contains("in QVirt itself") && !error.contains("--restore"), "{error}");
+        for part in ["/home/u/work", "/home/u/setup.iso", "in QVirt itself"] {
+            assert!(error.contains(part), "{part} is not in: {error}");
+        }
+        assert!(!error.contains("--restore"), "{error}");
         assert!(done.lock().unwrap().is_empty());
         // What the snapshot has is not known.
         let (unknown, _daemon, done) = server(None, open(), None).await;
