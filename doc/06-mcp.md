@@ -17,7 +17,7 @@ windows are. Crate and directory `qvirt-mcp/`, binary `qvirt-mcp`, package `qvir
 | `qvirt-mcp/src/main.rs` | options, the log to stderr, the session bus, one MCP session on `rmcp::transport::stdio` |
 | `qvirt-mcp/src/policy.rs` | `parse`, `USAGE`, `Policy` (`sees`, `group_for`, `host_file`, `host_iso`, `import_file`, `import_sources`, `folders`, `going_back`), `Settings`, `normalize`, `check_unwritten`, `check_cards`, `check_internal`, `FORWARD_ADDR` |
 | `qvirt-mcp/src/server.rs` | `Server`, the routers `always_tools`, `guest_tools`, `manage_tools`, `tools`, the parameters of each tool, `get_info` with the instructions |
-| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `SharedFolder` and `folders`, `Details`, `Import`, `SnapshotList`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
+| `qvirt-mcp/src/shape.rs` | what the tools give and take: `Card`, `CardForward`, `SharedFolder` and `folders`, `Details`, `UsbDevice`, `Import`, `SnapshotList`, `places`, `boot_order`, `png_size`, `clip`, `FROM_THE_GUEST` |
 
 The SDK is `rmcp` with `default-features = false` and the features `server`, `macros` and
 `transport-io`: no HTTP, no TLS. `cargo tree -p qvirt-mcp -e normal` lists none of `ring`,
@@ -58,7 +58,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | Tool | Level | Daemon calls | `readOnlyHint` / `destructiveHint` |
 |---|---|---|---|
 | `list_machines` | always | `ListMachines`, the machines `Policy::sees` | true / - |
-| `machine_info` | always | `MachineDetails`, `MachineStorage`, `MachineNetworks`, `MachineFolders`; for a machine with QEMU `GuestInfo` | true / - |
+| `machine_info` | always | `MachineDetails`, `MachineStorage`, `MachineNetworks`, `MachineFolders`, `MachineUsb`; for a machine with QEMU `GuestInfo` | true / - |
 | `list_snapshots` | always | `MachineSnapshots` | true / - |
 | `machine_log` | always | `Log`, `lines` 100 when left out | true / - |
 | `start` | always | `Start` | false / false |
@@ -101,7 +101,9 @@ the name first, then the uuid, among the machines the assistant sees.
   `disk1`, `cd1`, `net1` of `Places::order` - and, for a machine with QEMU, `guest`. `folders` has
   each shared folder's `path`, `tag`, `read_only`, `state` (`FolderState::as_str`) and, unless the
   template is of Windows, `linux_mount` - `folder::mount_command`. The tool's description says
-  what each state means: nothing tells an assistant of `FoldersChanged`.
+  what each state means: nothing tells an assistant of `FoldersChanged`. `usb_devices` has the USB
+  devices of the host the machine is given, those of `MachineUsb`: `name`, `id`, `port`, `state`
+  (`LinkState::as_str`) and, of a `failed` one, `reason`; `usb` is the guest's controller.
 - `list_snapshots` gives `SnapshotList`: `snapshots` in the order they were taken, each with its
   `name`, `taken` in UTC (ISO 8601), `after` - the name of its parent -, `memory_mib` - null for a
   machine that was turned off - and `current`; `unfinished_restore`, the name of the snapshot a going
@@ -124,7 +126,8 @@ the name first, then the uuid, among the machines the assistant sees.
 
 What comes from inside a guest - output, file contents, what its agent reports - carries the note
 `FROM_THE_GUEST` in the answer, and the tool's description says so; the server's instructions
-(`get_info`) say it for the screen too.
+(`get_info`) say it for the screen too. The name of a USB device is what the device says of itself,
+and the description of `machine_info` says so in the same words.
 
 ## What the server checks
 
@@ -176,8 +179,8 @@ What comes from inside a guest - output, file contents, what its agent reports -
   `create_machine` and `import_machine` put the machine into it, a `group` that is another one is
   refused; `update_machine` refuses a `group` that is another one. A refusal of the daemon and a
   note on an import go to the assistant as they are and may name a machine outside the group, as the
-  one whose guest writes in the folder a disk to import lies in: a name is no secret, and the machine
-  stays out of reach.
+  one whose guest writes in the folder a disk to import lies in, and so may the `reason` of a USB
+  device another machine has: a name is no secret, and the machine stays out of reach.
 - **Internal networks within the group** (`check_internal`, `Server::group_networks`). With
   `--group` a card of mode `internal` passes only on a network a machine of the group is on: the
   machines on one network see each other, and a machine of another group, which the assistant
@@ -202,6 +205,12 @@ What comes from inside a guest - output, file contents, what its agent reports -
   image to the snapshot, so what was written there since would be lost. An installation ISO from
   outside `--allow-dir`, taken out once the system was installed, refuses the snapshots taken while
   it was in the drive.
+- **USB devices of the host are told of, not given.** No tool calls `HostUsb`, `AttachUsb` or
+  `DetachUsb`: what a machine is given the user sets in QVirt itself. `Policy::going_back` does not
+  look at them, as `RestoreSnapshot` leaves the machine those it is given now. They are connected
+  when the machine starts, by `start` or as a running one goes on from a snapshot with memory: a
+  disk is unmounted from the host, and a password window may open before the user, who did not
+  start the machine. The descriptions of `start` and `restore_snapshot` say so.
 
 `update_machine` sends only what was given: `name`, `group`, `cpus`, `memory_mib`, `sync_time`,
 `agent_shutdown` as they are; `folders` replaces every shared folder (`shape::folders`): one
@@ -262,9 +271,10 @@ Over ssh the program runs in the remote user's session: it finds the session bus
 
 ## Tests
 
-The tests need neither the bus nor the daemon: those of going back to a snapshot in `server.rs` talk
-to a stand-in of it (`Daemon`) over a socket pair. `host_files_come_only_from_the_allowed_directories`,
-`a_guest_s_link_gives_no_file`, `an_ovf_s_manifest_comes_from_the_allowed_directories`,
+The tests need neither the bus nor the daemon: those of snapshots and of `machine_info` in
+`server.rs` talk to a stand-in of it (`Daemon`) over a socket pair.
+`host_files_come_only_from_the_allowed_directories`, `a_guest_s_link_gives_no_file`,
+`an_ovf_s_manifest_comes_from_the_allowed_directories`,
 `new_shared_folders_are_for_reading_and_from_the_allowed_directories` and
 `going_back_brings_no_image_the_user_took_away` make files and links in a temporary directory.
 
@@ -283,6 +293,7 @@ to a stand-in of it (`Daemon`) over a socket pair. `host_files_come_only_from_th
 | `a_group_joins_only_its_own_internal_networks` | `qvirt-mcp/src/policy.rs` | without a group any network; with one, a network of the group's machines; a NAT card's leftover name joins nothing; another network refused, naming the card; a group on no network joins none |
 | `going_back_opens_nothing_the_user_closed` | `qvirt-mcp/src/policy.rs` | what the machine has now comes back, and less; a forward and a folder closed since are both named in one refusal; a tunnel, a bridge and a folder no longer shared are refused; with a group, an internal network of no machine of it |
 | `going_back_brings_no_image_the_user_took_away` | `qvirt-mcp/src/policy.rs` | QVirt's own disks and what the machine has now come back, an ISO into another drive, a disk also for reading only; for writing neither a disk that is read-only now nor one taken away, inside `--allow-dir` too; a read-only disk and an ISO inside it come back, those outside, behind a link out or without `--allow-dir` do not; in a folder a guest writes in an ISO passes, a disk and the guest's link do not; each is named with its number, after the cards |
+| `machine_info_tells_of_the_usb_devices_the_machine_is_given` | `qvirt-mcp/src/server.rs` | `usb_devices` of the machine asked about, a `reason` only for a `failed` one, an empty list for a machine without them; `usb` stays the controller |
 | `a_machine_goes_back_only_to_what_it_may_have` | `qvirt-mcp/src/server.rs` | `RestoreSnapshot` with the id of the snapshot named, the state in the answer; an unknown name calls nothing |
 | `a_refused_going_back_leaves_the_machine_alone` | `qvirt-mcp/src/server.rs` | a snapshot that opens more and has an ISO taken out since, and one whose settings the daemon cannot give: no `RestoreSnapshot`; the refusal names both and does not name the command that goes back |
 | `the_snapshots_of_another_group_are_out_of_reach` | `qvirt-mcp/src/server.rs` | the four tools do not find a machine outside `--group`, by name or uuid, and call nothing |
@@ -400,4 +411,15 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     both named, and the machine and the image stay as they are. With `--allow-dir` of the directory
     of both only the disk is named; so it is with the disk back as `--read-only`.
     `delete_snapshot` of each leaves the present state, of a running machine too.
-13. `power_off` and `delete_machine` take the machines of the steps away.
+13. USB devices of the host: a stick made as in step 41 of
+    [04-build-and-verify.md](04-build-and-verify.md), mounted by the user, and the stopped machine of
+    step 11. `machine_info` gives an empty `usb_devices`; after `qvirt usb NAME --attach PORT` it
+    gives the stick, `ready`. After `start` it is `connecting` while the password window is open and
+    `failed` with the reason once the window is closed: the machine runs on, and the stick is mounted
+    on the host again. With the user in the group `qvirt-usb`, `start` ends with it `connected`: the
+    host has neither the mount nor the disk, `guest_exec` of `cat /proc/partitions` shows it.
+    `rmmod g_mass_storage` makes it `absent`. The running machine goes back with `restore_snapshot`
+    to a snapshot with memory taken before the stick was given: it runs, the stick is `connected`.
+    After `--detach`, going back to one taken with the stick leaves `usb_devices` empty. Take the
+    user out of the group again.
+14. `power_off` and `delete_machine` take the machines of the steps away.
