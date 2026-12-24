@@ -54,8 +54,8 @@ const ICON_POPUP_WIDTH: f32 = 300.0;
 /// The guest's screen in the Overview's right column at its widest, 16:9; the column narrows
 /// with the window and the screen with it.
 const SCREEN_WIDTH: f32 = 480.0;
-/// The most a shared folder takes of a line of the Overview before it breaks.
-const FOLDER_WIDTH: f32 = 340.0;
+/// The most a value with a file's name or a path takes of a line of the Overview before it breaks.
+const VALUE_WIDTH: f32 = 340.0;
 const SCREEN_HEIGHT: f32 = 270.0;
 /// The size of a symbolic icon in an icon button, libcosmic's for them.
 const LINE_ICON: u16 = 16;
@@ -292,7 +292,7 @@ impl App {
                 } else {
                     fl!("field-disk-size")
                 };
-                storage_lines.extend(texts(vec![(label, disk_line(disk))]));
+                storage_lines.push((label, breaking(disk_line(disk))));
             }
             for (index, cd) in storage.cds.iter().enumerate() {
                 let label = if storage.cds.len() > 1 {
@@ -306,7 +306,7 @@ impl App {
                 }
                 let iso = if cd.iso.is_empty() { fl!("no-iso") } else { file_name(&cd.iso) };
                 let iso_line = widget::row::with_children(vec![
-                    widget::text::body(iso).into(),
+                    breaking(iso),
                     widget::row::with_children(vec![
                         line_tool("media-optical-symbolic", fl!("iso-choose"), iso_free.then_some(Message::ChooseIso(index))),
                         line_tool(
@@ -323,9 +323,7 @@ impl App {
             }
         }
         for line in text::folder_lines(self.folders.as_deref().unwrap_or_default()) {
-            // A path may be of any length: it breaks rather than push the screen out.
-            let path = widget::text::body(line.value).wrapping(Wrapping::WordOrGlyph);
-            let mut value = widget::row::with_children(vec![widget::container(path).max_width(FOLDER_WIDTH).into()])
+            let mut value = widget::row::with_children(vec![breaking(line.value)])
                 .spacing(spacing.space_xs)
                 .align_y(Alignment::Center);
             if let Some(problem) = line.problem {
@@ -1982,6 +1980,12 @@ fn facts(title: String, lines: Vec<(String, Element<'static, Message>)>) -> Elem
         );
     }
     column.into()
+}
+
+/// A value of `facts` with a file's name or a path in it, which may be of any length: it breaks
+/// rather than push the screen out.
+fn breaking(value: String) -> Element<'static, Message> {
+    widget::container(widget::text::body(value).wrapping(Wrapping::WordOrGlyph)).max_width(VALUE_WIDTH).into()
 }
 
 /// Lines of `facts` whose values are words.

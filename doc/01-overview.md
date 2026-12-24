@@ -764,8 +764,9 @@ top with a `space_m` gap and a `space_m` padding on top and on the sides: on the
 (`header`) and under it, after `space_m`, the details in a scroll; on the right a column of at
 most `SCREEN_WIDTH` = 480 - the screen (`App::view_screen_small`) and under it, after `space_s`, the
 load (`App::view_load`). The details keep their natural width (`Length::Shrink`): no value is cut
-or broken across lines, but for a shared folder's name and path, which take `FOLDER_WIDTH` = 340 at
-most and then break, inside a word too: a path may be of any length and would push the screen out.
+or broken across lines, but for those with a file's name or a path in them - a disk, an image, a
+shared folder - which take `VALUE_WIDTH` = 340 at most and then break, inside a word too
+(`breaking`): a name may be of any length and would push the screen out.
 The right column takes what is left, up to 480, at the right end, so in a
 narrow window it narrows first, the screen with it. In a low window the load keeps its height and
 the screen takes what is left above it, smaller and in the middle of the column; `space_m` stays

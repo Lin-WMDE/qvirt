@@ -731,7 +731,7 @@ needed; the path to it below is `$ISO`.
     is noted, and so says the import window. One with the home directory for writing: the plan and
     the window say it comes read-only and why, and the machine imported has it so, with `--link` too.
     The window: "Огляд" has a line for each folder, and one with a path of 130 characters breaks and
-    leaves the screen its width; the folder's page copies the command and the line of `/etc/fstab`,
+    leaves the screen its width, as do a disk and an ISO with a name of 90 characters without a space; the folder's page copies the command and the line of `/etc/fstab`,
     a Windows guest has neither; a wrong name closes "Застосувати" and the bar says why; a lost
     folder opens the dialog "Спільну папку втрачено".
     What a guest can replace, with a folder shared for writing. Refused by the texts of
