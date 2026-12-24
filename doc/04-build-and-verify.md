@@ -734,14 +734,28 @@ needed; the path to it below is `$ISO`.
     path loads after its folder is opened for writing, and the other way round.
     The daemon killed between the start of QEMU and `cont`: the next one stops that QEMU, the
     machine is `stopped`, a saved one `saved`; a machine the user paused stays `paused`.
-39. Window and daemon of different builds. Install the new packages without restarting the daemon
+39. Shared folders of a Windows guest: Windows 10 or 11 with the guest tools of the drivers disk and
+    two folders, one with a Ukrainian name, its page open in the window. Stopped, starting and with
+    the tools missing, the button is off and the line says why; once Windows is up it is "Не
+    підключена" by itself. The button: "Папки підключаються", the rest of the window works; the
+    window closed meanwhile, the daemon goes on, and `qvirt folders NAME` ends with a drive for each.
+    The first press installs WinFsp and takes minutes without KVM. In Windows both are drives of
+    Explorer, `qvirt list` and `qvirt guest` answered meanwhile, no `.msi` is left beside
+    `virtiofs.exe`, `VirtioFsSvc` is as it was.
+    Pressed again nothing changes. `qvirt folders NAME --connect` with the page open: the page says
+    "підключаються", then the letter.
+    With "Завершити роботу" of Windows (fast startup) one folder is taken off the stopped machine and
+    another added: after the start the one that stayed has its letter, the button drops the first
+    and connects the second. `save` and `start` keep the drives and a program that writes there.
+    `systemctl --user kill -s KILL qvirtd` in the middle of the first press: the next one ends it.
+40. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens
     again without the dialog, `qvirt ping` prints the build of the new package. A window opened
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-40. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+41. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

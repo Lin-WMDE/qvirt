@@ -39,11 +39,13 @@ use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::storage::Storage;
+use qvirt_lib::windows::{GuestFolders, WINFSP_LINK};
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
 
 use crate::console::Console;
 use crate::create::Form;
 use crate::monitor::Monitor;
+use qvirt_ui::guest_folders::{self, Next, Watch};
 use qvirt_ui::settings::SettingsForm;
 
 /// Matches the basename of `res/fun.wmde.QVirt.desktop` and its `Icon=`: the toolkit hands
@@ -151,6 +153,17 @@ pub enum Message {
     Folders(String, Result<Vec<FolderInfo>, String>),
     /// The dialog about a lost folder is read.
     DismissLost,
+    /// The daemon began or ended connecting the folders in the Windows guest of this machine.
+    GuestFoldersChanged(String),
+    /// How the folders of this machine stand in its guest.
+    GuestFolders(String, Result<GuestFolders, String>),
+    /// The wait of this number for the next question is over.
+    GuestFoldersAgain(u32),
+    /// Connects the selected machine's folders in its Windows guest.
+    ConnectFolders,
+    FoldersConnected(String, Result<GuestFolders, String>),
+    /// Opens the page of `WinFsp`, which the folders in Windows need.
+    WinFspPage,
     /// This text goes to the clipboard.
     Copy(String),
 
@@ -326,6 +339,10 @@ struct App {
     storage: Option<Storage>,
     /// The selected machine's shared folders, loaded with its details.
     folders: Option<Vec<FolderInfo>>,
+    /// The folders in the guest of the machine whose folder's page is open.
+    guest_folders: Watch,
+    /// The wait for the next question to that guest.
+    guest_folders_wait: Option<u32>,
     log: Option<(String, Vec<String>)>,
     /// The load the Overview draws.
     monitor: Monitor,
@@ -556,6 +573,27 @@ impl App {
     fn read_folders(&self, uuid: String) -> Task<Message> {
         let of = uuid.clone();
         self.call(move |manager| async move { manager.machine_folders(&uuid).await }, move |folders| Message::Folders(of, folders))
+    }
+
+    /// Follows the page on the screen: a folder's asks the guest how the folders stand there.
+    fn sync_guest_folders(&mut self) -> Task<Message> {
+        let shown = self.section == Section::Hardware
+            && matches!(self.device, settings::Device::Folder(index) if self.settings.as_ref().is_some_and(|settings| index < settings.folders.len()));
+        let machine = self
+            .selected_machine()
+            .filter(|_| shown)
+            .map(|machine| (machine.uuid.clone(), machine.state() == Some(State::Running)));
+        let ask = self.guest_folders.show(machine.as_ref().map(|(uuid, running)| (uuid.as_str(), *running)));
+        self.ask_guest_folders(ask)
+    }
+
+    /// Asks the guest of the open folder's page, if `ask`.
+    fn ask_guest_folders(&self, ask: bool) -> Task<Message> {
+        let Some(uuid) = self.guest_folders.machine().filter(|_| ask).map(str::to_owned) else {
+            return Task::none();
+        };
+        let of = uuid.clone();
+        self.call(move |manager| async move { manager.guest_folders(&uuid).await }, move |guest| Message::GuestFolders(of, guest))
     }
 
     fn load_log(&self) -> Task<Message> {
@@ -1174,6 +1212,36 @@ impl App {
             }
             Message::Folders(uuid, Err(error)) => tracing::warn!("no state of the shared folders of {uuid}: {error}"),
             Message::DismissLost => self.folders_lost = None,
+            Message::GuestFoldersChanged(uuid) => {
+                let ask = self.guest_folders.changed(&uuid);
+                return self.ask_guest_folders(ask);
+            }
+            Message::GuestFolders(uuid, guest) => match self.guest_folders.answered(&uuid, guest) {
+                Next::Ask => return self.ask_guest_folders(true),
+                Next::Wait(turn) => self.guest_folders_wait = Some(turn),
+                Next::Nothing => self.guest_folders_wait = None,
+            },
+            Message::GuestFoldersAgain(turn) => {
+                self.guest_folders_wait = None;
+                let ask = self.guest_folders.again(turn);
+                return self.ask_guest_folders(ask);
+            }
+            Message::ConnectFolders => {
+                if let Some(uuid) = self.guest_folders.machine().map(str::to_owned) {
+                    self.guest_folders.connecting();
+                    let of = uuid.clone();
+                    return self.call(move |manager| async move { manager.connect_folders(&uuid).await }, move |done| Message::FoldersConnected(of, done));
+                }
+            }
+            // The same as the next question would bring, only sooner.
+            Message::FoldersConnected(uuid, Ok(guest)) => return self.handle(Message::GuestFolders(uuid, Ok(guest))),
+            // A refusal has no signal.
+            Message::FoldersConnected(uuid, Err(error)) => {
+                self.show_error(error);
+                let ask = self.guest_folders.changed(&uuid);
+                return self.ask_guest_folders(ask);
+            }
+            Message::WinFspPage => open_url(WINFSP_LINK),
             Message::Copy(text) => return cosmic::iced::clipboard::write(text),
             Message::Stats(uuid, stats) => {
                 if self.monitor.uuid.as_ref() == Some(&uuid) {
@@ -1846,6 +1914,8 @@ impl cosmic::Application for App {
             networks: None,
             storage: None,
             folders: None,
+            guest_folders: Watch::default(),
+            guest_folders_wait: None,
             log: None,
             monitor: Monitor::default(),
             guest: Guest::default(),
@@ -1913,7 +1983,8 @@ impl cosmic::Application for App {
     }
 
     fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
-        self.handle(message)
+        let task = self.handle(message);
+        Task::batch([task, self.sync_guest_folders()])
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
@@ -1964,6 +2035,9 @@ impl cosmic::Application for App {
         }
         if self.monitor.uuid.is_some() {
             subscriptions.push(cosmic::iced::time::every(monitor::INTERVAL).map(|_| Message::LoadTick));
+        }
+        if let Some(turn) = self.guest_folders_wait {
+            subscriptions.push(cosmic::iced::time::every(guest_folders::INTERVAL).with(turn).map(|(turn, _)| Message::GuestFoldersAgain(turn)));
         }
         Subscription::batch(subscriptions)
     }
@@ -2035,7 +2109,8 @@ fn choose_file_of(title: String, filter: Option<FileFilter>, done: impl FnOnce(O
 
 
 /// `Changed` on every `StateChanged` and `MachinesChanged` of the daemon, `DriversChanged` on its
-/// `DriversChanged`, `FoldersChanged` on its `FoldersChanged`.
+/// `DriversChanged`, `FoldersChanged` on its `FoldersChanged`, `GuestFoldersChanged` on its
+/// `GuestFoldersChanged`.
 fn daemon_signals() -> impl stream::Stream<Item = Message> {
     cosmic::iced::stream::channel(8, async |mut output| {
         let subscribed = async {
@@ -2046,6 +2121,7 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let drivers = manager.receive_drivers_changed().await?;
             let imports = manager.receive_import_progress().await?;
             let folders = manager.receive_folders_changed().await?;
+            let guests = manager.receive_guest_folders_changed().await?;
             let machines = stream::select(states.map(|_| Message::Changed), sets.map(|_| Message::Changed));
             let imports = imports.filter_map(|signal| {
                 let message = signal.args().ok().map(|args| Message::ImportProgress(args.path.to_owned(), args.done, args.total));
@@ -2054,6 +2130,10 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let folders = folders.filter_map(|signal| {
                 std::future::ready(signal.args().ok().map(|args| Message::FoldersChanged(args.uuid.to_owned())))
             });
+            let guests = guests.filter_map(|signal| {
+                std::future::ready(signal.args().ok().map(|args| Message::GuestFoldersChanged(args.uuid.to_owned())))
+            });
+            let folders = stream::select(folders, guests);
             let others = stream::select(stream::select(drivers.map(|_| Message::DriversChanged), folders), imports);
             Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };

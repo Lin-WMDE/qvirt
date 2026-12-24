@@ -64,7 +64,8 @@ impl Watch {
         self.machine.as_deref() == Some(uuid) && self.ask()
     }
 
-    /// The answer about `uuid`, or the daemon's error in words.
+    /// The answer about `uuid`, or the daemon's error in words; what `ConnectFolders` returned is one
+    /// too.
     #[must_use]
     pub fn answered(&mut self, uuid: &str, answer: Result<GuestFolders, String>) -> Next {
         if self.machine.as_deref() != Some(uuid) {

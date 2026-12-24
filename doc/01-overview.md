@@ -1026,8 +1026,20 @@ the switch `field-read-only`; `field-folder-state` "Стан" - `text::folder_st
 yet. `group-folder-guest` "Підключення в гості Linux": `folder-command` and `folder-fstab`, each the
 text in monospace and the `line_tool` `edit-copy-symbolic` that copies it (`Message::Copy`), and the
 caption `text::folder_access`: root and the user with uid 1000 write to the folder, for a read-only
-one read it, the others only read what is open to everyone. A guest of a Windows template
-(`text::folder_commands`) and a name that is not a tag have no second panel.
+one read it, the others only read what is open to everyone. A name that is not a tag has no second
+panel (`text::folder_commands`).
+For a Windows guest - by what it says itself, else by the template (`Watch::is_windows`) - the second
+panel is `group-folder-windows` "Диск у гості Windows" (`windows_section`): `field-folder-state`
+"Стан" with `text::windows_folder`, in `warning_text_color` where something is to be done, and beside
+it the button `folders-connect` "Підключити у Windows" (`Message::ConnectFolders`), which is off
+where `ConnectFolders` would refuse, the line saying why; `folders-connect-hint`: it connects all the
+folders and is to be pressed again after they change; then what the first press installs,
+`winfsp-installs` with `WINFSP_LICENSE`, and the author and the page of WinFsp (`WINFSP_NOTICE`,
+`WINFSP_LINK`), which its licence asks for wherever a program that uses it is shown.
+The window asks `GuestFolders` while a folder's page of a running machine is open
+(`sync_guest_folders` after every message, `App.guest_folders`): at once, on `GuestFoldersChanged`,
+and five seconds after an answer that may change by itself. Closing the page or the window leaves
+the daemon connecting.
 The fields are `FolderFields`, one set per folder in `SettingsForm::folders`, an edit is a
 `FolderEdit` with the folder number (`Message::SettingsFolder`, `SettingsForm::edit_folder`):
 another directory renames a folder that is not the machine's yet and still has the name of its
