@@ -15,6 +15,7 @@ mod rows;
 mod screen_menu;
 mod screens;
 mod settings;
+mod snapshots;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -26,6 +27,7 @@ use gtk::{gdk, glib, pango};
 
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::network::NetworkInfo;
+use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, MachineDetails, MachineInfo, ManagerProxy, State};
 
@@ -43,6 +45,7 @@ use overview::{Guest, Monitor, OverviewPage};
 use qvirt_ui::settings::{Device, SettingsForm};
 use settings::{Built, SettingsPage};
 use screens::{ConsoleWindow, Screen, ScreenPage};
+use snapshots::{OpenQuestion, SnapshotsPage};
 
 /// The application id: the GTK application on the session bus, the Wayland app id, the X11
 /// window class and the desktop entry's name. Not the WMDE window's `fun.wmde.QVirt`: both may
@@ -82,6 +85,7 @@ fn section_id(section: Section) -> &'static str {
         Section::Log => "log",
         Section::Settings => "settings",
         Section::Hardware => "hardware",
+        Section::Snapshots => "snapshots",
     }
 }
 
@@ -115,6 +119,11 @@ struct Model {
     settings: Option<SettingsForm>,
     /// What those pages were built for.
     built: Option<Built>,
+    /// The selected machine's snapshots, loaded for their section.
+    snapshots: Option<Snapshots>,
+    /// The machine whose snapshots the daemon is changing for this window, and what the section
+    /// says of it.
+    snapshot_progress: Option<(String, String)>,
     /// The keyboard goes to the guest.
     captured: bool,
     dialogs: Dialogs,
@@ -122,11 +131,13 @@ struct Model {
 }
 
 /// The dialogs that are open: one of each at a time; the texts of the error and of the lost
-/// shared folders, which a newer one takes, the latter with its machine.
+/// shared folders, which a newer one takes, the latter with its machine; the question about the
+/// selected machine's snapshots.
 #[derive(Default)]
 struct Dialogs {
     error: Option<gtk::Label>,
     folders_lost: Option<(String, gtk::Label)>,
+    snapshot: Option<OpenQuestion>,
     outdated: bool,
 }
 
@@ -170,6 +181,7 @@ pub struct App {
     log_text: gtk::TextBuffer,
     settings_page: SettingsPage,
     hardware_page: HardwarePage,
+    snapshots_page: SnapshotsPage,
     /// The device the Hardware section shows; at start the first disk.
     device: Cell<Device>,
     /// The New dialog while it is open, the mode it opens in, and the machine it made, to be
@@ -179,8 +191,8 @@ pub struct App {
     import: RefCell<Option<ImportWindow>>,
     expert_mode: Cell<bool>,
     select_after_list: RefCell<Option<String>>,
-    /// A machine's details or log that could not be read, shown once the list read again still
-    /// has the machine: one deleted meanwhile, by `qvirt delete` or another window, is no error.
+    /// A machine's details, log or snapshots that could not be read, shown once the list read
+    /// again still has the machine: one deleted meanwhile, by `qvirt delete` or another window, is no error.
     error_after_list: RefCell<Option<(String, String)>>,
     /// A screen that did not open, shown once the list read again still has its machine running
     /// and the screen awaited: one killed meanwhile fails its `OpenDisplay` before its state comes.
@@ -231,12 +243,14 @@ impl App {
         let (log, log_text, log_refresh) = log_page();
         let settings_page = SettingsPage::new();
         let hardware_page = HardwarePage::new();
+        let snapshots_page = SnapshotsPage::new();
         let pages = [
             (Section::Overview, overview.stack.clone().upcast()),
             (Section::Screen, screen_page.stack.clone().upcast()),
             (Section::Log, log.upcast()),
             (Section::Settings, settings_page.root.clone().upcast()),
             (Section::Hardware, hardware_page.root.clone().upcast()),
+            (Section::Snapshots, snapshots_page.stack.clone().upcast()),
         ];
         let (body, list, right, sections, empty_new) = body(&pages);
 
@@ -276,6 +290,7 @@ impl App {
             log_text,
             settings_page,
             hardware_page,
+            snapshots_page,
             device: Cell::new(Device::Disk(0)),
             form: RefCell::new(None),
             import: RefCell::new(None),
@@ -338,6 +353,7 @@ impl App {
         self.connect_overview();
         self.connect_settings();
         self.connect_hardware();
+        self.connect_snapshots();
     }
 
     fn on_click(self: &Rc<Self>, button: &gtk::Button, action: impl Fn(&Rc<Self>) + 'static) {
@@ -383,6 +399,7 @@ impl App {
                     daemon::Change::Drivers => app.read_drivers(),
                     daemon::Change::Folders(uuid) => app.folders_changed(uuid),
                     daemon::Change::GuestFolders(uuid) => app.guest_folders_changed(&uuid),
+                    daemon::Change::Snapshots(uuid) => app.snapshots_changed(&uuid),
                     daemon::Change::Import { path, done, total } => app.import_progress(&path, done, total),
                 }
             }
@@ -499,7 +516,9 @@ impl App {
             model.screenshot = None;
             model.settings = None;
             model.built = None;
+            model.snapshots = None;
         }
+        self.close_snapshot_question();
         self.sync_list_selection();
         self.load_section();
         self.sync_screen();
@@ -546,6 +565,11 @@ impl App {
                 self.load_bridges();
             }
             Section::Log => self.load_log(),
+            // What can have a snapshot taken is told by the machine's hardware and disks.
+            Section::Snapshots => {
+                self.load_details();
+                self.load_snapshots();
+            }
             Section::Screen => {}
         }
         self.sync_load();
@@ -574,7 +598,7 @@ impl App {
         });
     }
 
-    /// A machine's details or log could not be read: the list is read again, and the error shown
+    /// A machine's details, log or snapshots could not be read: the list is read again, and the error shown
     /// only if the machine is still in it.
     fn error_after_list(self: &Rc<Self>, uuid: String, error: String) {
         *self.error_after_list.borrow_mut() = Some((uuid, error));
@@ -601,22 +625,25 @@ impl App {
         let Some(manager) = self.model.borrow().manager.clone() else {
             return;
         };
-        self.model.borrow_mut().busy = true;
-        self.sync_actions();
-        self.sync_window_menus();
-        // The Overview's drive buttons wait too.
-        self.sync_overview();
+        self.set_busy(true);
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let done = daemon::call(&manager, move |manager| call(manager, uuid)).await;
-            app.model.borrow_mut().busy = false;
-            app.sync_actions();
-            app.sync_window_menus();
-            app.sync_overview();
+            app.set_busy(false);
             if let Err(error) = done {
                 app.show_error(error);
             }
         });
+    }
+
+    /// A call on a machine began or ended: everything that waits for it follows.
+    fn set_busy(self: &Rc<Self>, busy: bool) {
+        self.model.borrow_mut().busy = busy;
+        self.sync_actions();
+        self.sync_window_menus();
+        // The Overview's drive buttons wait too, and the snapshots' buttons.
+        self.sync_overview();
+        self.sync_snapshots();
     }
 
     fn start_or_resume(self: &Rc<Self>) {
@@ -723,6 +750,7 @@ impl App {
         self.sync_screen_page();
         self.sync_log();
         self.sync_form_pages();
+        self.sync_snapshots();
     }
 
     fn sync_body(&self) {
@@ -929,6 +957,7 @@ fn body(pages: &[(Section, gtk::Widget)]) -> (gtk::Stack, gtk::ListBox, gtk::Sta
     // The tabs at their own width right by the list's rule; past them the line the theme draws
     // under its tabs goes on to the window's edge, on WMDE's theme (`load_layer`).
     let switcher = gtk::StackSwitcher::builder().stack(&sections).build();
+    switcher.add_css_class(TABS_CLASS);
     let tab_line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     tab_line.set_hexpand(true);
     tab_line.add_css_class(TAB_LINE_CLASS);
@@ -1100,6 +1129,10 @@ const LAYER_COLOR: &str = "wmde_component_bg_color";
 pub(super) const LAYER_CLASS: &str = "qvirt-layer";
 /// The colour of the line WMDE's GTK theme draws under every tab, 1 high.
 const TAB_LINE_COLOR: &str = "wmde_accent_text_color";
+/// The class of the tabs, and the least width of one inside its padding, the one WMDE's GTK theme
+/// has. GTK's own theme has 100, with which the six tabs would not let the window be `WINDOW_MIN`.
+const TABS_CLASS: &str = "qvirt-tabs";
+const TAB_MIN_WIDTH: i32 = 52;
 /// The class of the tab bar's line on past its last tab.
 const TAB_LINE_CLASS: &str = "qvirt-tab-line";
 /// The class of words for what is wrong with a part of the machine.
@@ -1140,8 +1173,8 @@ fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
 }
 
 /// The window's own style: a busy drive's light and the load graphs in the theme's selection
-/// colour and what is wrong in its warning colour, both of which every GTK theme names; and the
-/// window's own icons.
+/// colour and what is wrong in its warning colour, both of which every GTK theme names; the least
+/// width of a tab; and the window's own icons.
 fn load_style() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -1149,7 +1182,8 @@ fn load_style() {
     icons::add_to_theme(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_data(&format!(
-        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }} .{WARNING_CLASS} {{ color: @warning_color; }}",
+        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }} .{WARNING_CLASS} {{ color: @warning_color; }} \
+         .{TABS_CLASS} > button {{ min-width: {TAB_MIN_WIDTH}px; }}",
         crate::screen::BUSY_CLASS,
         crate::graph::CLASS
     ));

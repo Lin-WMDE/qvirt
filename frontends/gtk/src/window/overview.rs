@@ -221,6 +221,7 @@ impl App {
             model.folders = Some(folders);
         }
         self.sync_overview();
+        self.sync_snapshots();
     }
 
     /// The screenshot of the selected machine, when it is saved.

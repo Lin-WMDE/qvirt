@@ -12,7 +12,7 @@ use gtk::{gdk, glib};
 
 use qvirt_ui::fl;
 
-use super::{App, ICON, SPACE_L, SPACE_M, SPACE_XXS};
+use super::{App, ICON, SPACE_L, SPACE_M, SPACE_S, SPACE_XXS, rows};
 
 /// What a message calls once it goes away: whether its chosen action was pressed.
 type Answer = Rc<RefCell<Option<Box<dyn FnOnce(bool)>>>>;
@@ -28,6 +28,22 @@ pub(super) enum Kind {
     Destructive,
 }
 
+/// A message that is open, by what of it may change meanwhile.
+pub(super) struct Open {
+    pub(super) window: gtk::Window,
+    body: gtk::Label,
+    /// The chosen action.
+    pub(super) primary: gtk::Button,
+}
+
+impl Open {
+    /// The text under the title; without one the message has no line for it.
+    pub(super) fn set_body(&self, body: &str) {
+        self.body.set_text(body);
+        self.body.set_visible(!body.is_empty());
+    }
+}
+
 impl App {
     /// A modal message over the main window: `title`, `body`, the button `primary` and, at its
     /// left, a button `secondary` that closes the message, as Escape and the window's close do.
@@ -41,11 +57,26 @@ impl App {
         secondary: Option<&str>,
         done: impl FnOnce(bool) + 'static,
     ) -> gtk::Label {
+        self.message_with(title, body, None, primary, secondary, done).body
+    }
+
+    /// The same with a `control` under the text, 16 from it, as libcosmic's dialog has one.
+    pub(super) fn message_with(
+        &self,
+        title: &str,
+        body: &str,
+        control: Option<&gtk::Widget>,
+        primary: (&str, Kind),
+        secondary: Option<&str>,
+        done: impl FnOnce(bool) + 'static,
+    ) -> Open {
         // A wrapped label asks for its whole line's width, and the window would grow to it: one
         // character asked, it wraps at the message's width.
         let heading = gtk::Label::builder().xalign(0.0).wrap(true).max_width_chars(1).build();
         // WMDE's title4, as libcosmic's dialog has its title: 167% of the body's size, bold.
         heading.set_markup(&format!("<span size=\"167%\" weight=\"bold\">{}</span>", glib::markup_escape_text(title)));
+        // A name in it may be one word longer than the line.
+        rows::break_anywhere(&heading);
         let text = gtk::Label::builder().label(body).xalign(0.0).wrap(true).max_width_chars(1).selectable(true).build();
         // Selectable for copying an error, yet not where the focus starts: it would select it all.
         text.set_focusable(false);
@@ -74,6 +105,10 @@ impl App {
         content.set_size_request(MESSAGE_WIDTH - 2 * SPACE_M, -1);
         content.append(&heading);
         content.append(&text);
+        if let Some(control) = control {
+            control.set_margin_top(SPACE_S - SPACE_XXS);
+            content.append(control);
+        }
         content.append(&buttons);
 
         let window = gtk::Window::builder()
@@ -95,6 +130,8 @@ impl App {
                 done(chosen);
             }
         };
+        let open = Open { window: window.clone(), body: text, primary: primary.clone() };
+        open.set_body(body);
         let (chosen, shut) = (answer.clone(), window.clone());
         primary.connect_clicked(move |_| {
             chosen(true);
@@ -130,6 +167,6 @@ impl App {
         window.set_default_widget(Some(&first));
         window.present();
         first.grab_focus();
-        text
+        open
     }
 }
