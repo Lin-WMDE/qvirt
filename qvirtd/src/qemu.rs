@@ -8,7 +8,7 @@ use std::path::Path;
 use qvirt_lib::hardware::{Arch, Board, Clock, DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::network::{Mode, Network, parse_remote};
 use qvirt_lib::boot::{self, BootDevice};
-use qvirt_lib::storage::{self, Cd, Place};
+use qvirt_lib::storage::{self, Cd, Format, Place};
 
 use crate::machine::{EFIVARS, Machine};
 use crate::raspi::Boot;
@@ -128,8 +128,8 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
                 firmware.code_format
             ),
         ]);
-        push(&["-blockdev", &format!("driver=file,node-name=fw-vars-file,filename={vars}")]);
-        push(&["-blockdev", "driver=qcow2,node-name=fw-vars,file=fw-vars-file"]);
+        push(&["-blockdev", &format!("driver=file,node-name={VARS_NODE}-file,filename={vars}{FREES}")]);
+        push(&["-blockdev", &format!("driver=qcow2,node-name={VARS_NODE},file={VARS_NODE}-file")]);
     }
     // The first disk, the CD drives, the other disks: the order of their places on the
     // controller (`storage::places`). Each place is named, but the first port of a q35 machine
@@ -156,10 +156,11 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
         let disk = &machine.disks[index];
         let node = disk_node(index);
         let read_only = if disk.read_only { ",read-only=on" } else { "" };
+        let frees = if disk.format == Format::Qcow2 && !disk.read_only { FREES } else { "" };
         let file = escape(&disk.path(host.dir).to_string_lossy());
         args.extend([
             "-blockdev".to_owned(),
-            format!("driver=file,node-name={node}-file,filename={file}{read_only}"),
+            format!("driver=file,node-name={node}-file,filename={file}{read_only}{frees}"),
             "-blockdev".to_owned(),
             format!("driver={},node-name={node},file={node}-file{read_only}", disk.format.as_str()),
         ]);
@@ -329,6 +330,13 @@ fn board_args(machine: &Machine, host: &Host) -> Vec<String> {
     }
     args
 }
+
+/// Of the file under a qcow2 image: what qcow2 lets go of in it, a deleted snapshot's data above
+/// all, goes back to the host. The guest's TRIM stops at the qcow2 node, as without it.
+const FREES: &str = ",discard=unmap";
+
+/// The node name of the UEFI variables.
+pub const VARS_NODE: &str = "fw-vars";
 
 /// The first disk's node name, which `query-blockstats` gives for it.
 pub const DISK_NODE: &str = "disk";
@@ -682,9 +690,9 @@ mod tests {
             [
                 "driver=file,node-name=fw-code-file,filename=/usr/share/edk2/x64/OVMF_CODE.4m.fd,read-only=on",
                 "driver=raw,node-name=fw-code,file=fw-code-file,read-only=on",
-                "driver=file,node-name=fw-vars-file,filename=/home/u/.qvirt/machines/0f4c/efivars.qcow2",
+                "driver=file,node-name=fw-vars-file,filename=/home/u/.qvirt/machines/0f4c/efivars.qcow2,discard=unmap",
                 "driver=qcow2,node-name=fw-vars,file=fw-vars-file",
-                "driver=file,node-name=disk-file,filename=/home/u/.qvirt/machines/0f4c/disk.qcow2",
+                "driver=file,node-name=disk-file,filename=/home/u/.qvirt/machines/0f4c/disk.qcow2,discard=unmap",
                 "driver=qcow2,node-name=disk,file=disk-file",
                 "driver=file,node-name=cd-file,filename=/home/u/alpine.iso,read-only=on",
                 "driver=raw,node-name=cd,file=cd-file,read-only=on",
@@ -810,7 +818,7 @@ mod tests {
         assert!(blockdevs.ends_with(&[
             "driver=file,node-name=cd1-file,filename=/home/u/tools.iso,read-only=on",
             "driver=raw,node-name=cd1,file=cd1-file,read-only=on",
-            "driver=file,node-name=disk1-file,filename=/home/u/.qvirt/machines/0f4c/disk-2.qcow2",
+            "driver=file,node-name=disk1-file,filename=/home/u/.qvirt/machines/0f4c/disk-2.qcow2,discard=unmap",
             "driver=qcow2,node-name=disk1,file=disk1-file",
             "driver=file,node-name=disk2-file,filename=/srv/old.vdi,read-only=on",
             "driver=vdi,node-name=disk2,file=disk2-file,read-only=on",

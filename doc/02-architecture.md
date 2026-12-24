@@ -538,8 +538,8 @@ an x86 machine's command line is the same as before there was ARM.
 | `-object memory-backend-memfd,id=mem,size=<memory_mib>M,share=on` | the memory shared with virtiofsd; only with shared folders |
 | `-rtc base=localtime` | only with `clock = localtime` |
 | `-blockdev` `fw-code-file` -> `fw-code` | the UEFI code, read-only, the driver is `code_format`; only for a machine with `[firmware]` |
-| `-blockdev` `fw-vars-file` -> `fw-vars` | `efivars.qcow2`, driver `qcow2`; only for a machine with `[firmware]` |
-| `-blockdev` `<node>-file` -> `<node>`, `-device <disk>` | one node pair and one device per disk; the node is `qemu::disk_node`: `disk` for the first, `disk1`, `disk2`... for the following. The file node is the image path (`Disk::path`), the format node is the `format` driver of the disk; for a `read_only` disk, `read-only=on` on both. The device is `virtio-blk-pci,drive=<node>` for a virtio disk, `ide-hd,drive=<node><place>` for a disk on a controller; `bootindex` is its place in the boot order, a disk outside the order has none |
+| `-blockdev` `fw-vars-file` -> `fw-vars` | `efivars.qcow2`, driver `qcow2`, its file with `discard=unmap`; only for a machine with `[firmware]` |
+| `-blockdev` `<node>-file` -> `<node>`, `-device <disk>` | one node pair and one device per disk; the node is `qemu::disk_node`: `disk` for the first, `disk1`, `disk2`... for the following. The file node is the image path (`Disk::path`), and `discard=unmap` for a qcow2 one the guest writes: what the image lets go of, a deleted snapshot's data above all, returns to the host; the guest's own TRIM stops at the format node, the format node is the `format` driver of the disk; for a `read_only` disk, `read-only=on` on both. The device is `virtio-blk-pci,drive=<node>` for a virtio disk, `ide-hd,drive=<node><place>` for a disk on a controller; `bootindex` is its place in the boot order, a disk outside the order has none |
 | `-device ide-cd,id=<id>[,drive=<medium>][<place>][,bootindex=<N>]` (ARM: `scsi-cd`) | one device per CD drive, with an image and without: an empty drive accepts an image live. The id is `qemu::cd_id`: `cdrom` for the first drive, `cdrom<N>` for the following, where N is the number of the drive from zero (`cdrom1` for the second), `drivers` (`qemu::DRIVERS`) for the drivers drive in any position. `bootindex` is the place of the drive in the boot order |
 | `-device virtio-scsi-pci,id=scsi` | ARM only, and only with CD drives: the controller they sit on, as `virt` has neither AHCI nor IDE |
 | `-blockdev` `<file>` -> `<medium>`, `drive=<medium>` in the drive | the image of the drive, driver `raw`, read-only; only with an image: the ISO of the drive, for the drivers drive the virtio-win image when the file exists (`Host::drivers`). A drive of `Host::handed` has none: its image goes in over QMP. Nodes: `cd-file` and `cd` for the first drive, `cd<N>-file` and `cd<N>` for the following, `drivers-file` and `drivers-medium` for the drivers drive |
@@ -831,9 +831,10 @@ journal. A machine starting later gets the image in the command line.
 `qvirtd/src/qmp.rs`: one JSON object per line. `Qmp::connect` waits for the greeting
 `GREETING_TIMEOUT` (5 s), checks it for `"QMP"` and leaves the negotiation mode
 (`qmp_capabilities`). Commands carry an `id`, replies are matched by it. A command waits for the
-reply `COMMAND_TIMEOUT` (20 s): all daemon commands answer at once, migrations run in the
-background; longer silence is a refusal `QEMU did not answer <command> in 20 s`, a late reply is
-discarded. Events are written to the journal at level `debug` and go by name to a channel
+reply `COMMAND_TIMEOUT` (20 s): the daemon's commands answer at once, migrations run in the
+background; only `transaction` and `blockdev-snapshot-delete-internal-sync` answer when they are
+done and have `snapshots::PATIENCE` (300 s, `execute_within`). Longer silence is a refusal
+`QEMU did not answer <command> in 20 s`, a late reply is discarded. Events are written to the journal at level `debug` and go by name to a channel
 (`Qmp::events`) that one receiver takes; events from the moment of connection accumulate in it
 until it is taken. `execute_with_fd` sends a descriptor as `SCM_RIGHTS` together with the first
 chunk of the command line.
@@ -856,7 +857,7 @@ by the guest. `PowerOff` is `quit`: QEMU exits and may close the monitor before 
 daemon does not return the reply error. The machine becomes stopped on the QMP break, not on the
 reply to the command. If `quit` fails and the QEMU unit is still active 3 s later
 (`UNIT_END_TIMEOUT`), QEMU's main loop is stuck: the daemon stops the unit (`StopUnit`), and only
-a refusal of that is returned.
+a refusal of that is returned (`Shared::quit`).
 
 ## Pause, save and restore
 
@@ -874,11 +875,15 @@ The state of a machine is saved by a QEMU migration into a file (`SaveState`):
    goes on without a snapshot.
 3. `migrate-set-capabilities` with `mapped-ram` (`set_mapped_ram`): every page has its own place in
    the file, the file is not larger than the guest memory, a page written again is not duplicated.
-   Enabled on both sides.
+   Enabled on both sides. `migrate-set-parameters` with `max-bandwidth` 0: QEMU otherwise writes
+   128 MiB a second at most, and the guest stands all the while.
 4. `migrate` with the channel `file_channel`: `transport: file`, the path in the field `filename`,
    not in a URI, so a comma or space in the path means nothing. `state.sav.part` is written.
 5. `wait_migration`: `query-migrate` every `MIGRATION_POLL` (200 ms) until `completed`
-   (`qmp::migration`); `failed` and `cancelled` are a refusal with the `error-desc` of QEMU.
+   (`qmp::migration`); `failed` and `cancelled` are a refusal with the `error-desc` of QEMU. Then
+   `query-status` until it is no longer `finish-migrate`: QEMU calls the migration completed a
+   moment before it takes a `cont`. Steps 3-5 are `write_state`, and a snapshot of a running machine
+   is written by it too.
 6. `state.sav.part` is renamed to `state.sav`: an unfinished file is not taken for a saved machine.
 7. `quit`; the QMP break sends `StateChanged` with `saved`.
 
@@ -936,9 +941,10 @@ the path does not leave the machines directory.
 ### One request per machine
 
 `Start`, `SaveState`, `Resume`, `Reset`, `UpdateMachine`, `DiscardState`, `DeleteMachine`,
-`CreateSnapshot`, `RestoreSnapshot` and `DeleteSnapshot` hold the machine lock (`Shared::hold`: a `tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call.
-The lock is taken without waiting: a second such call to the same machine while the first runs gets
-a refusal `the machine is busy with another request`. Other machines are not affected by the lock.
+`CreateSnapshot`, `RestoreSnapshot` and `DeleteSnapshot` hold the machine lock (`Shared::hold`: a
+`tokio::sync::Mutex` per uuid in `Shared::busy`) until the end of the call. The lock is taken without
+waiting: a second such call to the same machine while the first runs gets a refusal `the machine is
+busy with another request`. Other machines are not affected by the lock.
 
 A QEMU unit that is active although the daemon does not hold the machine (`reattach` did not wait
 for its QMP) is taken over by `Start`. `UpdateMachine` of a machine without QMP, `DiscardState` and
@@ -991,6 +997,25 @@ link: it takes no room, and nothing writes in the file after `SaveState` renamed
 removes its name and QEMU opens it for reading. The screen is a copy, as `screendump` writes into
 the file that is there.
 
+**Of a machine with a QEMU** the same is taken through it (`take_running`), as no other program
+changes the images it has open. `Images::node` tells which those are, by the machine's disks:
+
+1. `stop`, then `screendump` into the snapshot's directory.
+2. `transaction` with a `blockdev-snapshot-internal-sync` for the node of each disk the guest writes
+   and for `fw-vars`: in all the images or in none.
+3. `write_state` into the snapshot's `state.sav`, as `SaveState` does.
+4. `tpm/` is copied, now and not before: QEMU has waited for the last thing the guest asked of the
+   TPM, and swtpm has it in its files.
+5. `go_on`: `cont`. A guest that was paused gets `stop` right after it: a QEMU that has written a
+   state (`postmigrate`) holds its images no more and refuses to write another until the guest has
+   run.
+
+Only then is the state flushed to the disk and the entry finished, or, after a failure, cleared: in
+`postmigrate` the images answer that they have no internal snapshots. A daemon that dies on the way
+leaves the machine paused and the entry `unfinished`; `Resume` goes on, and the next operation on
+the snapshots clears the entry, after a `cont` and a `stop` of its own if nobody resumed the machine
+(`Images::ready`). The guest's clock is set afterwards, as after a pause.
+
 **Going back** (`restore`) checks everything first: the settings of the snapshot as `Start` checks
 them, that each disk is there and is no other machine's now, that each image holds the tag. Then
 `going` is written; `qemu-img snapshot -a` in each image; `tpm/`, `state.sav` and `screen.png` of the
@@ -999,6 +1024,11 @@ machine has now; `current` in the place of `going`. Any step can be done twice, 
 short is done again, to the same snapshot or to another one. Until then some of the disks are the
 snapshot's and the others are not: `Start`, `UpdateMachine` and `CreateSnapshot` refuse
 (`Index::settled`).
+
+A machine with a QEMU is checked while the guest still runs (`check`), its images through QMP. Then
+its QEMU ends as with `PowerOff` (`Shared::end`, up to `QUIT_TIMEOUT`, 60 s: it writes out what its
+disks have not taken yet), and everything is checked again without it. If the snapshot has memory,
+the machine is started (`Manager::start_held`, under the same machine lock).
 
 What changed since the snapshot:
 
@@ -1014,7 +1044,10 @@ What changed since the snapshot:
 **Deleting one** (`delete`): the images are asked first, then one write of the file makes its
 children the parent's, moves `current` there if it was on it and makes the entry `unfinished`; the
 images (`qemu-img snapshot -d`) and the directory follow, then the entry goes. An image that is not
-there took the snapshot along: a `warn` line.
+there took the snapshot along: a `warn` line. In an image a QEMU has open it is
+`blockdev-snapshot-delete-internal-sync`, and the guest stands until QEMU has done it; one it has
+open read-only is refused, as QEMU would end on a write there. What the images let go of returns to
+the host by `discard=unmap` of their files (section "QEMU command line").
 
 **The UEFI variables** stay in the directory while a snapshot is in them (`Index::keeps`): a machine
 moved to BIOS keeps the file and takes the same one when it goes back to UEFI, so `Undo` has
@@ -1023,9 +1056,10 @@ nothing of it to delete.
 A machine's disks outside its directory outlive it. `DeleteMachine` takes the machine's snapshots
 out of them (`leave`) before it deletes anything: one that is in use is a refusal with its name.
 
-All three hold the machine lock and refuse a machine with QEMU; they wait until swtpm has ended
+All three hold the machine lock. Of a machine without a QEMU they wait until swtpm has ended
 (`Shared::without_qemu`), as it holds `tpm/`. `RestoreSnapshot` holds `Shared::creating` too: it
-writes `machine.toml`, and no other machine is given one of the disks meanwhile.
+writes `machine.toml`, and no other machine is given one of the disks meanwhile; it lets go of it
+before the start.
 
 ## Group, details, journal
 

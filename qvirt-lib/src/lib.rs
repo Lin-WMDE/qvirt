@@ -490,12 +490,14 @@ pub trait Manager {
     fn machine_snapshots(&self, uuid: &str) -> zbus::Result<snapshot::Snapshots>;
 
     /// Takes a snapshot of a machine, in the state it is in, and returns the snapshot's id. `name`
-    /// is no other snapshot's of the machine. [`snapshot::obstacle`] says which machine has none.
+    /// is no other snapshot's of the machine. A guest that runs stands meanwhile, which takes as
+    /// long as writing its memory does. [`snapshot::obstacle`] says which machine has none.
     fn create_snapshot(&self, uuid: &str, name: &str) -> zbus::Result<String>;
 
     /// Goes back to the snapshot `id`: the machine's disks, settings and memory are what they were
-    /// then, and what they are now is lost. The machine keeps its name, group and icon, and is
-    /// then stopped or saved, as the snapshot was taken.
+    /// then, and what they are now is lost. The machine keeps its name, group and icon. One
+    /// that runs is turned off for it and goes on running from a snapshot with memory; otherwise
+    /// it is stopped or saved then, as the snapshot was taken.
     fn restore_snapshot(&self, uuid: &str, id: &str) -> zbus::Result<()>;
 
     /// Deletes the snapshot `id`; the ones taken after it go on from its parent. The machine's

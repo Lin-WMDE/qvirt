@@ -14,20 +14,121 @@
 use std::ffi::OsStr;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use qvirt_lib::snapshot::{Obstacle, SnapshotInfo, Snapshots, obstacle};
 use qvirt_lib::swap::{self, Written};
 use qvirt_lib::{folder, network, storage};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::guard;
 use crate::machine::{self, Dirs, Machine};
-use crate::manager::{run, said, which};
+use crate::manager::{dump_screen, run, said, which, write_state};
+use crate::qmp::{self, Qmp};
+use crate::qemu;
 
 /// The list of a machine's snapshots, in the machine's directory.
 const INDEX: &str = "snapshots.toml";
 /// The directory with a directory for each snapshot.
 const DIR: &str = "snapshots";
+/// How long QEMU gets to take or delete the snapshots of its images. It answers when it is done,
+/// and a large image on a slow disk takes its time.
+const PATIENCE: Duration = Duration::from_secs(300);
+
+/// A machine's images, and what they are reached through.
+#[derive(Clone, Copy)]
+pub struct Images<'a> {
+    /// The machine's directory.
+    pub dir: &'a Path,
+    /// The folders guests write in; no image there is touched.
+    pub written: &'a [Written],
+    /// The machine's QEMU, if it runs: no other program changes the images it has open.
+    pub qemu: Option<Qemu<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Qemu<'a> {
+    pub qmp: &'a Qmp,
+    pub machine: &'a Machine,
+}
+
+impl Images<'_> {
+    /// The node of an image the QEMU has open, and whether the guest only reads it.
+    fn node(&self, image: &Path) -> Option<(&Qmp, String, bool)> {
+        let Qemu { qmp, machine } = self.qemu?;
+        if machine.firmware.is_some() && swap::same(&self.dir.join(machine::EFIVARS), image) {
+            return Some((qmp, qemu::VARS_NODE.to_owned(), false));
+        }
+        let index = machine.disks.iter().position(|disk| swap::same(&disk.path(self.dir), image))?;
+        Some((qmp, qemu::disk_node(index), machine.disks[index].read_only))
+    }
+
+    /// The tags of the snapshots in an image. One another program has open for writing is
+    /// refused, and one that lies where a guest can replace it.
+    async fn tags(&self, image: &Path) -> Result<Vec<String>, String> {
+        guard::file(image, self.written)?;
+        let Some((qmp, node, _)) = self.node(image) else {
+            return tags(image).await;
+        };
+        let nodes = qmp.execute("query-named-block-nodes", Some(json!({ "flat": true }))).await?;
+        let found = nodes.as_array().into_iter().flatten().find(|each| each.get("node-name").and_then(Value::as_str) == Some(&node));
+        found
+            .and_then(|node| node.get("image"))
+            .map(tags_of)
+            .ok_or_else(|| format!("the running machine does not have {} open", image.display()))
+    }
+
+    /// Refuses an image a snapshot could not be deleted from now: QEMU does not write in one it
+    /// has read-only, and lets nobody else.
+    fn changeable(&self, image: &Path) -> Result<(), String> {
+        match self.node(image) {
+            Some((_, _, true)) => Err(format!("{} is a read-only disk of the running machine: shut the machine down first", image.display())),
+            _ => Ok(()),
+        }
+    }
+
+    /// Deletes the snapshot `id` of an image.
+    async fn delete(&self, image: &Path, id: &str) -> Result<(), String> {
+        self.changeable(image)?;
+        let Some((qmp, node, _)) = self.node(image) else {
+            return change(image, "-d", id).await;
+        };
+        let arguments = json!({ "device": node, "name": id });
+        let deleted = qmp.execute_within("blockdev-snapshot-delete-internal-sync", Some(arguments), PATIENCE).await;
+        deleted.map(drop).map_err(|error| format!("{}: {error}", image.display()))
+    }
+
+    /// Readies the QEMU, if there is one, for its images to be changed. One whose daemon died
+    /// while it wrote a state has let go of them until the guest runs again.
+    async fn ready(&self) -> Result<(), String> {
+        let Some(Qemu { qmp, .. }) = self.qemu else {
+            return Ok(());
+        };
+        if self.dir.join(machine::SAVED_STATE).is_file() {
+            return Err("the machine's state is saved, but its QEMU did not end: go on with the machine or turn it off first".into());
+        }
+        if qmp::migrating(&qmp.execute("query-migrate", None).await?) {
+            return Err("QEMU still writes the machine's memory for a request that was cut short: try again when it is done".into());
+        }
+        go_on(qmp, true).await
+    }
+}
+
+/// Lets a guest whose memory was being written go on, or stand if it stood before. A QEMU that
+/// has written a state holds its images no more and writes no other one until the guest has run,
+/// so a guest that is to stand runs for a moment.
+async fn go_on(qmp: &Qmp, stands: bool) -> Result<(), String> {
+    let status = qmp.execute("query-status", None).await?;
+    let written = status.get("status").and_then(Value::as_str) == Some("postmigrate");
+    if !stands || written {
+        qmp.execute("cont", None).await?;
+    }
+    if stands && written {
+        qmp.execute("stop", None).await?;
+    }
+    Ok(())
+}
 
 /// `snapshots.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,10 +250,11 @@ impl Index {
 
     /// Clears what the operations before left unfinished. What does not go now is logged and
     /// waits for the next one.
-    async fn sweep(&mut self, dir: &Path, written: &[Written]) -> Result<(), String> {
+    async fn sweep(&mut self, images: Images<'_>) -> Result<(), String> {
+        let dir = images.dir;
         let left: Vec<Snapshot> = self.list.iter().filter(|snapshot| snapshot.unfinished).cloned().collect();
         for snapshot in left {
-            match clear(dir, &snapshot, written).await {
+            match clear(images, &snapshot).await {
                 Ok(()) => {
                     self.list.retain(|other| other.id != snapshot.id);
                     self.save(dir)?;
@@ -177,14 +279,15 @@ pub fn settings(dir: &Path, uuid: &str) -> Vec<Machine> {
         .collect()
 }
 
-/// Takes a snapshot of a machine without a QEMU, `dir` being its directory, and returns the
-/// snapshot's id. `written` are the folders guests write in.
+/// Takes a snapshot of a machine and returns its id. A guest that runs stands while its disks and
+/// its memory are taken, and goes on.
 ///
 /// # Errors
 ///
 /// The machine cannot have a snapshot, the name is not a new one, or an image is in use or does
 /// not take it. Nothing is left of the snapshot then.
-pub async fn create(dir: &Path, machine: &Machine, name: &str, written: &[Written]) -> Result<String, String> {
+pub async fn create(images: Images<'_>, machine: &Machine, name: &str) -> Result<String, String> {
+    let dir = images.dir;
     let mut index = Index::load(dir)?;
     index.settled()?;
     let name = name.trim();
@@ -217,16 +320,16 @@ pub async fn create(dir: &Path, machine: &Machine, name: &str, written: &[Writte
         images: disks.chain(vars).collect(),
         unfinished: true,
     };
+    images.ready().await?;
     for image in snapshot.paths(dir) {
-        guard::file(&image, written)?;
         // One in use is refused before anything is done.
-        tags(&image).await?;
+        images.tags(&image).await?;
     }
-    index.sweep(dir, written).await?;
+    index.sweep(images).await?;
 
     index.list.push(snapshot.clone());
     index.save(dir)?;
-    let taken = match take(dir, machine, &snapshot).await {
+    let taken = match take(images, machine, &snapshot).await {
         Ok(()) => {
             let mut done = index.clone();
             done.current = Some(snapshot.id.clone());
@@ -239,7 +342,7 @@ pub async fn create(dir: &Path, machine: &Machine, name: &str, written: &[Writte
     };
     if let Err(error) = taken {
         // The caller is told of the step that failed; what stays is said in the log.
-        if let Err(left) = index.sweep(dir, written).await {
+        if let Err(left) = index.sweep(images).await {
             tracing::error!("{left}");
         }
         return Err(error);
@@ -248,7 +351,8 @@ pub async fn create(dir: &Path, machine: &Machine, name: &str, written: &[Writte
 }
 
 /// Puts the snapshot into the images and fills its directory.
-async fn take(dir: &Path, machine: &Machine, snapshot: &Snapshot) -> Result<(), String> {
+async fn take(images: Images<'_>, machine: &Machine, snapshot: &Snapshot) -> Result<(), String> {
+    let dir = images.dir;
     let settings = machine.to_toml().map_err(|error| error.to_string())?;
     let into = snapshot.dir(dir);
     // The TPM's keys and the guest's memory are nobody else's to read.
@@ -257,17 +361,89 @@ async fn take(dir: &Path, machine: &Machine, snapshot: &Snapshot) -> Result<(), 
         .mode(0o700)
         .create(&into)
         .map_err(|error| format!("cannot create {}: {error}", into.display()))?;
-    for image in snapshot.paths(dir) {
-        change(&image, "-c", &snapshot.id).await?;
+    if let Some(Qemu { qmp, .. }) = images.qemu {
+        take_running(images, machine, snapshot, qmp).await?;
+    } else {
+        for image in snapshot.paths(dir) {
+            change(&image, "-c", &snapshot.id).await?;
+        }
+        let (from, into) = (dir.to_path_buf(), into.clone());
+        blocking(move || {
+            copy_tpm(&from.join(machine::TPM_STATE), &into.join(machine::TPM_STATE))?;
+            copy_state(&from, &into)
+        })
+        .await?;
     }
-    let from = dir.to_path_buf();
     blocking(move || {
-        copy_tpm(&from.join(machine::TPM_STATE), &into.join(machine::TPM_STATE))?;
-        copy_state(&from, &into)?;
+        let state = into.join(machine::SAVED_STATE);
+        if state.is_file() {
+            sync(&state)?;
+        }
         // Last: writing it takes the names of the files before it to the disk.
         machine::replace(&into, machine::CONFIG, &settings)
     })
     .await
+}
+
+/// Takes the disks, the memory and the TPM of a machine through its QEMU while the guest stands,
+/// all of them at one moment of it. The guest goes on whether or not they were taken: images are
+/// rid of what was not only in a QEMU that holds them again.
+async fn take_running(images: Images<'_>, machine: &Machine, snapshot: &Snapshot, qmp: &Qmp) -> Result<(), String> {
+    let into = snapshot.dir(images.dir);
+    let stands = qmp::paused(&qmp.execute("query-status", None).await?);
+    qmp.execute("stop", None).await?;
+    let taken = async {
+        dump_screen(qmp, &into.join(machine::SCREENSHOT), &machine.name).await;
+        let nodes = snapshot.paths(images.dir).filter_map(|image| images.node(&image));
+        let actions: Vec<Value> = nodes
+            .map(|(_, node, _)| json!({ "type": "blockdev-snapshot-internal-sync", "data": { "device": node, "name": snapshot.id } }))
+            .collect();
+        // Of all the images or of none.
+        qmp.execute_within("transaction", Some(json!({ "actions": actions })), PATIENCE).await?;
+        write_state(qmp, &into.join(machine::SAVED_STATE)).await.map_err(said)?;
+        // Now, and not before the memory: QEMU waits for what the guest last asked of the TPM.
+        let from = images.dir.join(machine::TPM_STATE);
+        blocking(move || copy_tpm(&from, &into.join(machine::TPM_STATE))).await
+    }
+    .await;
+    if let Err(error) = go_on(qmp, stands).await {
+        tracing::error!("machine {} stays paused after its snapshot: {error}", machine.name);
+    }
+    taken
+}
+
+/// Whether the machine `uuid` could go back to the snapshot `id`, `qemu` being the QEMU that is to
+/// end for it: what [`restore`] refuses before it does anything.
+///
+/// # Errors
+///
+/// The machine could not be what it was then.
+pub async fn check(dirs: &Dirs, uuid: &str, id: &str, qemu: Option<Qemu<'_>>) -> Result<(), String> {
+    way(dirs, uuid, id, qemu).await.map(drop)
+}
+
+/// The way back to a snapshot, checked: the list, the snapshot, the machine as it is to be and the
+/// folders guests write in.
+async fn way(dirs: &Dirs, uuid: &str, id: &str, qemu: Option<Qemu<'_>>) -> Result<(Index, Snapshot, Machine, Vec<Written>), String> {
+    let dir = dirs.machine(uuid);
+    let index = Index::load(&dir)?;
+    let snapshot = index.find(id)?.clone();
+    let present = dirs.load(uuid)?;
+    let then = machine::read(&snapshot.dir(&dir).join(machine::CONFIG), uuid)?;
+    let machine = Machine { name: present.name, group: present.group, icon: present.icon, ..then };
+    let mut machines = dirs.load_all();
+    for this in machines.iter_mut().filter(|other| other.uuid == uuid) {
+        this.clone_from(&machine);
+    }
+    possible(dirs, &machine, &machines).map_err(|error| format!("the snapshot {} cannot be gone back to: {error}", snapshot.name))?;
+    let written = guard::written(&machines);
+    let images = Images { dir: &dir, written: &written, qemu };
+    for image in snapshot.paths(&dir) {
+        if !images.tags(&image).await?.contains(&snapshot.id) {
+            return Err(format!("{} does not hold the snapshot {} any more", image.display(), snapshot.name));
+        }
+    }
+    Ok((index, snapshot, machine, written))
 }
 
 /// Goes back to the snapshot `id` of the machine `uuid`, which has no QEMU. The machine keeps the
@@ -280,22 +456,8 @@ async fn take(dir: &Path, machine: &Machine, snapshot: &Snapshot) -> Result<(), 
 /// not [`Index::settled`].
 pub async fn restore(dirs: &Dirs, uuid: &str, id: &str) -> Result<(), String> {
     let dir = dirs.machine(uuid);
-    let mut index = Index::load(&dir)?;
-    let snapshot = index.find(id)?.clone();
-    let present = dirs.load(uuid)?;
-    let then = machine::read(&snapshot.dir(&dir).join(machine::CONFIG), uuid)?;
-    let machine = Machine { name: present.name, group: present.group, icon: present.icon, ..then };
-    let mut machines = dirs.load_all();
-    for this in machines.iter_mut().filter(|other| other.uuid == uuid) {
-        this.clone_from(&machine);
-    }
-    possible(dirs, &machine, &machines).map_err(|error| format!("the snapshot {} cannot be gone back to: {error}", snapshot.name))?;
-    for image in snapshot.paths(&dir) {
-        if !tags(&image).await?.contains(&snapshot.id) {
-            return Err(format!("{} does not hold the snapshot {} any more", image.display(), snapshot.name));
-        }
-    }
-    index.sweep(&dir, &guard::written(&machines)).await?;
+    let (mut index, snapshot, machine, written) = way(dirs, uuid, id, None).await?;
+    index.sweep(Images { dir: &dir, written: &written, qemu: None }).await?;
 
     index.going = Some(snapshot.id.clone());
     index.save(&dir)?;
@@ -345,27 +507,29 @@ fn possible(dirs: &Dirs, machine: &Machine, machines: &[Machine]) -> Result<(), 
     Ok(())
 }
 
-/// Deletes the snapshot `id` of a machine without a QEMU, `dir` being its directory.
+/// Deletes the snapshot `id` of a machine.
 ///
 /// # Errors
 ///
 /// The machine is half-way back to it, an image is in use - refused before anything is done - or
 /// an image did not let go of it: the snapshot is no longer listed then, and the next operation
 /// clears the rest.
-pub async fn delete(dir: &Path, id: &str, written: &[Written]) -> Result<(), String> {
+pub async fn delete(images: Images<'_>, id: &str) -> Result<(), String> {
+    let dir = images.dir;
     let mut index = Index::load(dir)?;
     let snapshot = index.find(id)?.clone();
     if index.going.as_deref() == Some(id) {
         return Err(format!("the machine is half-way back to the snapshot {}: go back to it again, or to another one, first", snapshot.name));
     }
+    images.ready().await?;
     for image in snapshot.paths(dir).filter(|image| image.exists()) {
-        guard::file(&image, written)?;
-        tags(&image).await?;
+        images.changeable(&image)?;
+        images.tags(&image).await?;
     }
-    index.sweep(dir, written).await?;
+    index.sweep(images).await?;
     index.forget(id);
     index.save(dir)?;
-    clear(dir, &snapshot, written)
+    clear(images, &snapshot)
         .await
         .map_err(|error| format!("the snapshot {} is deleted, but not all of it is gone: {error}. The rest goes when the snapshots change next", snapshot.name))?;
     index.list.retain(|other| other.id != snapshot.id);
@@ -380,38 +544,35 @@ pub async fn delete(dir: &Path, id: &str, written: &[Written]) -> Result<(), Str
 /// An image is in use, lies where a guest can replace it, or did not let go of a snapshot. The
 /// first two are found before any image is touched.
 pub async fn leave(dir: &Path, written: &[Written]) -> Result<(), String> {
+    let images = Images { dir, written, qemu: None };
     let mut held = Vec::new();
     for snapshot in Index::load(dir)?.list {
         for image in snapshot.images.iter().filter(|image| image.is_absolute()) {
-            if there(image, &snapshot) {
-                guard::file(image, written)?;
-                if tags(image).await?.contains(&snapshot.id) {
-                    held.push((image.clone(), snapshot.id.clone()));
-                }
+            if there(image, &snapshot) && images.tags(image).await?.contains(&snapshot.id) {
+                held.push((image.clone(), snapshot.id.clone()));
             }
         }
     }
     for (image, id) in held {
-        change(&image, "-d", &id).await?;
+        images.delete(&image, &id).await?;
     }
     Ok(())
 }
 
 /// Removes what there is of a snapshot: from its images, those that hold it, and its directory.
 /// One image that fails does not keep the snapshot in the others.
-async fn clear(dir: &Path, snapshot: &Snapshot, written: &[Written]) -> Result<(), String> {
+async fn clear(images: Images<'_>, snapshot: &Snapshot) -> Result<(), String> {
     let mut result = Ok(());
-    for image in snapshot.paths(dir).filter(|image| there(image, snapshot)) {
+    for image in snapshot.paths(images.dir).filter(|image| there(image, snapshot)) {
         let cleared = async {
-            guard::file(&image, written)?;
-            if tags(&image).await?.contains(&snapshot.id) {
-                change(&image, "-d", &snapshot.id).await?;
+            if images.tags(&image).await?.contains(&snapshot.id) {
+                images.delete(&image, &snapshot.id).await?;
             }
             Ok(())
         };
         result = result.and(cleared.await);
     }
-    result.and(remove_dir(&snapshot.dir(dir)))
+    result.and(remove_dir(&snapshot.dir(images.dir)))
 }
 
 /// Whether an image a snapshot is to go from is there; one that is not took the snapshot along.
@@ -423,13 +584,18 @@ fn there(image: &Path, snapshot: &Snapshot) -> bool {
     there
 }
 
-/// The tags of the snapshots in an image. An image another program has open for writing is
-/// refused.
+/// The tags of the snapshots in an image `qemu-img` reads; one another program has open for
+/// writing is refused.
 async fn tags(image: &Path) -> Result<Vec<String>, String> {
     let info = qemu_img(&["info", "-f", "qcow2", "--output=json"], image).await?;
-    let info: serde_json::Value = serde_json::from_str(&info).map_err(|error| format!("{}: qemu-img said no JSON: {error}", image.display()))?;
-    let snapshots = info.get("snapshots").and_then(serde_json::Value::as_array);
-    Ok(snapshots.into_iter().flatten().filter_map(|snapshot| snapshot.get("name")?.as_str().map(str::to_owned)).collect())
+    let info: Value = serde_json::from_str(&info).map_err(|error| format!("{}: qemu-img said no JSON: {error}", image.display()))?;
+    Ok(tags_of(&info))
+}
+
+/// The tags in what `qemu-img info` and QEMU say of an image; without snapshots it has no list.
+fn tags_of(info: &Value) -> Vec<String> {
+    let snapshots = info.get("snapshots").and_then(Value::as_array);
+    snapshots.into_iter().flatten().filter_map(|snapshot| snapshot.get("name")?.as_str().map(str::to_owned)).collect()
 }
 
 /// Takes (`-c`), applies (`-a`) or deletes (`-d`) the snapshot `id` of an image. The format is not
@@ -499,9 +665,13 @@ fn put_tpm(from: &Path, into: &Path) -> Result<(), String> {
 
 /// Copies a file; it is on the disk when this returns.
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::copy(from, to)
-        .and_then(|_| std::fs::File::open(to)?.sync_all())
-        .map_err(|error| format!("cannot copy {} to {}: {error}", from.display(), to.display()))
+    std::fs::copy(from, to).map_err(|error| format!("cannot copy {} to {}: {error}", from.display(), to.display()))?;
+    sync(to)
+}
+
+/// Waits until what was written in a file is on the disk.
+fn sync(path: &Path) -> Result<(), String> {
+    std::fs::File::open(path).and_then(|file| file.sync_all()).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 /// Removes a file that may not be there.
@@ -524,12 +694,17 @@ fn remove_dir(path: &Path) -> Result<(), String> {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use qvirt_lib::storage::{Disk, Format};
     use qvirt_lib::swap::Written;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-    use super::{Index, Snapshot, create, delete, leave, restore, settings, tags};
+    use super::{Images, Index, Qemu, Snapshot, check, create, delete, leave, restore, settings, tags};
     use crate::machine::{self, Dirs, Machine};
+    use crate::qmp::Qmp;
 
     /// A home for a test with one machine: a disk of its own, one it was given, UEFI variables, a
     /// TPM. Gone with it.
@@ -605,7 +780,11 @@ mod tests {
         }
 
         async fn create(&self, name: &str) -> Result<String, String> {
-            create(&self.dir(), &self.dirs.load(&self.machine.uuid)?, name, &[]).await
+            create(Images { dir: &self.dir(), written: &[], qemu: None }, &self.dirs.load(&self.machine.uuid)?, name).await
+        }
+
+        async fn delete(&self, id: &str) -> Result<(), String> {
+            delete(Images { dir: &self.dir(), written: &[], qemu: None }, id).await
         }
 
         async fn restore(&self, id: &str) -> Result<(), String> {
@@ -629,6 +808,131 @@ mod tests {
                 all.push(tags(&image).await.unwrap());
             }
             all
+        }
+    }
+
+    /// A QEMU of the home's machine without a guest: `qemu-storage-daemon` holds the images and
+    /// does what is asked of them, the test does the rest as QEMU would. Ends with the test.
+    struct Guest {
+        storage: std::process::Child,
+        qmp: Arc<Qmp>,
+        said: Arc<Mutex<Said>>,
+    }
+
+    #[derive(Default)]
+    struct Said {
+        status: String,
+        /// The commands that change something, in their order.
+        commands: Vec<String>,
+        /// The answer to `query-migrate` once there was a `migrate`.
+        ends: &'static str,
+        migration: Option<&'static str>,
+    }
+
+    impl Guest {
+        async fn new(home: &Home) -> Option<Self> {
+            let socket = home.root.join("storage.sock");
+            let mut command = Command::new("qemu-storage-daemon");
+            for (node, image) in ["disk", "disk1", "fw-vars"].iter().zip(home.images()) {
+                command.args(["--blockdev", &format!("driver=file,node-name={node}-file,filename={},discard=unmap", image.display())]);
+                command.args(["--blockdev", &format!("driver=qcow2,node-name={node},file={node}-file")]);
+            }
+            command.args(["--chardev", &format!("socket,id=m,path={},server=on,wait=off", socket.display()), "--monitor", "chardev=m"]);
+            let Ok(storage) = command.spawn() else {
+                eprintln!("skipped: qemu-storage-daemon is not installed");
+                return None;
+            };
+            while !socket.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let images = Qmp::connect(&socket).await.unwrap();
+            let said = Arc::new(Mutex::new(Said { status: "running".into(), ends: "completed", ..Said::default() }));
+            let path = home.root.join("qmp.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            tokio::spawn(answer(listener, images, said.clone()));
+            Some(Self { storage, qmp: Qmp::connect(&path).await.unwrap(), said })
+        }
+
+        fn status(&self) -> String {
+            self.said.lock().unwrap().status.clone()
+        }
+
+        /// The commands since the last call.
+        fn commands(&self) -> String {
+            std::mem::take(&mut self.said.lock().unwrap().commands).join(" ")
+        }
+
+        async fn tags(&self, home: &Home) -> Vec<Vec<String>> {
+            let dir = home.dir();
+            let images = Images { dir: &dir, written: &[], qemu: Some(Qemu { qmp: &self.qmp, machine: &home.machine }) };
+            let mut all = Vec::new();
+            for image in home.images() {
+                all.push(images.tags(&image).await.unwrap());
+            }
+            all
+        }
+
+        async fn create(&self, home: &Home, name: &str) -> Result<String, String> {
+            let qemu = Some(Qemu { qmp: &self.qmp, machine: &home.machine });
+            create(Images { dir: &home.dir(), written: &[], qemu }, &home.machine, name).await
+        }
+    }
+
+    impl Drop for Guest {
+        fn drop(&mut self) {
+            let _ = self.storage.kill();
+            let _ = self.storage.wait();
+        }
+    }
+
+    async fn answer(listener: tokio::net::UnixListener, images: Arc<Qmp>, said: Arc<Mutex<Said>>) {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        writer.write_all(b"{\"QMP\": {}}\n").await.unwrap();
+        let mut lines = tokio::io::BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            let command = asked["execute"].as_str().unwrap();
+            let arguments = asked.get("arguments").cloned();
+            let of_images = command == "transaction" || command.contains("block");
+            let answer = if of_images && said.lock().unwrap().status == "postmigrate" && command != "query-named-block-nodes" {
+                // It has let go of them.
+                Err("Block format 'qcow2' does not support internal snapshots".to_owned())
+            } else if of_images {
+                images.execute(command, arguments.clone()).await
+            } else {
+                Ok(said.lock().unwrap().answer(command, arguments.as_ref()))
+            };
+            if !command.starts_with("query") && !command.contains("migrate-set") && !command.contains("capabilities") {
+                said.lock().unwrap().commands.push(command.to_owned());
+            }
+            let answer = match answer {
+                Ok(value) => json!({ "return": value, "id": asked["id"] }),
+                Err(error) => json!({ "error": { "class": "GenericError", "desc": error }, "id": asked["id"] }),
+            };
+            writer.write_all(format!("{answer}\n").as_bytes()).await.unwrap();
+        }
+    }
+
+    impl Said {
+        fn answer(&mut self, command: &str, arguments: Option<&Value>) -> Value {
+            let file = |pointer: &str| arguments.and_then(|arguments| arguments.pointer(pointer)?.as_str()).unwrap();
+            match command {
+                "stop" => self.status = "paused".into(),
+                "cont" => self.status = "running".into(),
+                "screendump" => std::fs::write(file("/filename"), "memory of a guest").unwrap(),
+                "migrate" => {
+                    std::fs::write(file("/channels/0/addr/filename"), "memory of a guest").unwrap();
+                    self.migration = Some(self.ends);
+                    if self.ends == "completed" {
+                        self.status = "postmigrate".into();
+                    }
+                }
+                "query-migrate" => return self.migration.map_or(json!({}), |status| json!({ "status": status, "error-desc": "No space left on device" })),
+                "query-status" => return json!({ "status": self.status, "running": self.status == "running" }),
+                _ => {}
+            }
+            json!({})
         }
     }
 
@@ -711,7 +1015,7 @@ mod tests {
             std::fs::write(home.dir().join(machine::SCREENSHOT), "3").unwrap();
         }
 
-        delete(&home.dir(), &first, &[]).await.unwrap();
+        home.delete(&first).await.unwrap();
         assert_eq!(home.line(), line(&[("updated", ""), ("other way", "")], "updated"));
         assert!(!home.dir().join("snapshots").join(&first).exists());
         assert!(home.tags().await.iter().all(|tags| tags.len() == 2 && !tags.contains(&first)));
@@ -725,6 +1029,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_guest_that_runs_stands_for_its_snapshot_and_goes_on() {
+        let Some(home) = Home::new("runs") else { return };
+        let first = home.create("off").await.unwrap();
+        home.write(2);
+        let Some(guest) = Guest::new(&home).await else { return };
+        let second = guest.create(&home, "running").await.unwrap();
+        assert_eq!(guest.commands(), "stop screendump transaction migrate cont");
+        assert_eq!(guest.status(), "running");
+        // One that stood stands again, though a QEMU that wrote a state has to run in between.
+        guest.qmp.execute("stop", None).await.unwrap();
+        guest.commands();
+        guest.create(&home, "paused").await.unwrap();
+        assert_eq!(guest.commands(), "stop screendump transaction migrate cont stop");
+        assert_eq!(guest.status(), "paused");
+        assert_eq!(home.line(), line(&[("off", ""), ("running", "off"), ("paused", "running")], "paused"));
+        assert!(guest.tags(&home).await.iter().all(|tags| tags.len() == 3));
+
+        // Deleted under the guest, it is in no image. After a daemon that died while it wrote the
+        // memory, QEMU takes its images back first.
+        guest.said.lock().unwrap().status = "postmigrate".into();
+        let qemu = Some(Qemu { qmp: &guest.qmp, machine: &home.machine });
+        check(&home.dirs, &home.machine.uuid, &second, qemu).await.unwrap();
+        delete(Images { dir: &home.dir(), written: &[], qemu }, &first).await.unwrap();
+        assert!(guest.commands().starts_with("cont stop blockdev-snapshot-delete-internal-sync"));
+        assert_eq!(guest.status(), "paused");
+        assert!(guest.tags(&home).await.iter().all(|tags| tags.len() == 2 && !tags.contains(&first)));
+
+        // An image it only reads is not QEMU's to change, nor anyone's meanwhile.
+        let reads = Machine { disks: vec![home.machine.disks[0].clone(), Disk { read_only: true, ..home.machine.disks[1].clone() }], ..home.machine.clone() };
+        let qemu = Some(Qemu { qmp: &guest.qmp, machine: &reads });
+        let error = delete(Images { dir: &home.dir(), written: &[], qemu }, &second).await.unwrap_err();
+        assert!(error.contains("given.qcow2 is a read-only disk"), "{error}");
+        drop(guest);
+
+        home.write(3);
+        home.restore(&second).await.unwrap();
+        assert!(home.holds(2));
+        assert_eq!(home.saved().as_deref(), Some("memory of a guest"));
+    }
+
+    #[tokio::test]
+    async fn a_guest_goes_on_when_its_snapshot_fails_and_nothing_is_left_of_it() {
+        let Some(home) = Home::new("fails") else { return };
+        let Some(guest) = Guest::new(&home).await else { return };
+        let clean = || home.index() == Index::default() && std::fs::read_dir(home.dir().join("snapshots")).unwrap().count() == 0;
+        // The memory did not go into the file: QEMU holds its images still.
+        guest.said.lock().unwrap().ends = "failed";
+        assert_eq!(guest.create(&home, "one").await.unwrap_err(), "No space left on device");
+        assert!(guest.commands().starts_with("stop screendump transaction migrate cont blockdev-snapshot-delete"));
+        assert!(clean() && guest.tags(&home).await.iter().all(Vec::is_empty));
+        // It did, and then the TPM was not to be copied: QEMU has to take them back first.
+        guest.said.lock().unwrap().ends = "completed";
+        std::fs::create_dir(home.dir().join("tpm/odd")).unwrap();
+        for (stands, commands) in [(false, "cont blockdev"), (true, "cont stop blockdev")] {
+            guest.qmp.execute(if stands { "stop" } else { "cont" }, None).await.unwrap();
+            guest.commands();
+            assert!(guest.create(&home, "one").await.unwrap_err().contains("tpm/odd"));
+            assert!(guest.commands().starts_with(&format!("stop screendump transaction migrate {commands}")));
+            assert_eq!(guest.status(), if stands { "paused" } else { "running" });
+            assert!(clean() && guest.tags(&home).await.iter().all(Vec::is_empty));
+        }
+        // A QEMU that did not end after the state was saved, and one still writing.
+        home.save_state("saved");
+        assert!(guest.create(&home, "one").await.unwrap_err().contains("its QEMU did not end"));
+        std::fs::remove_file(home.dir().join(machine::SAVED_STATE)).unwrap();
+        guest.said.lock().unwrap().migration = Some("active");
+        assert!(guest.create(&home, "one").await.unwrap_err().contains("still writes"));
+        assert_eq!(guest.commands(), "");
+    }
+
+    #[tokio::test]
     async fn an_image_in_use_is_refused_before_anything_is_done() {
         let Some(home) = Home::new("busy") else { return };
         let id = home.create("one").await.unwrap();
@@ -735,7 +1110,7 @@ mod tests {
         for error in [
             home.create("two").await.unwrap_err(),
             home.restore(&id).await.unwrap_err(),
-            delete(&home.dir(), &id, &[]).await.unwrap_err(),
+            home.delete(&id).await.unwrap_err(),
             leave(&home.dir(), &[]).await.unwrap_err(),
         ] {
             assert!(error.contains("given.qcow2") && error.contains("lock"), "{error}");
@@ -759,7 +1134,7 @@ mod tests {
         std::fs::remove_dir_all(home.dirs.machine(&other.uuid)).unwrap();
         // It lies where a guest writes.
         let open = [Written { path: home.root.clone(), machine: "other".into() }];
-        for error in [delete(&home.dir(), &id, &open).await.unwrap_err(), leave(&home.dir(), &open).await.unwrap_err()] {
+        for error in [delete(Images { dir: &home.dir(), written: &open, qemu: None }, &id).await.unwrap_err(), leave(&home.dir(), &open).await.unwrap_err()] {
             assert!(error.contains("the guest of other writes in"), "{error}");
         }
         // It is gone, and then there again without the snapshot.
@@ -774,7 +1149,7 @@ mod tests {
         assert_eq!(home.index().settled(), Ok(()));
         // A snapshot whose image is gone for good is deleted all the same.
         std::fs::remove_file(&given).unwrap();
-        delete(&home.dir(), &id, &[]).await.unwrap();
+        home.delete(&id).await.unwrap();
         assert_eq!(home.index(), Index::default());
     }
 
@@ -783,12 +1158,14 @@ mod tests {
         let Some(home) = Home::new("format") else { return };
         let raw = Disk { file: "raw.img".into(), format: Format::Raw, ..Disk::first() };
         let machine = |read_only| Machine { disks: vec![Disk::first(), Disk { read_only, ..raw.clone() }], ..home.machine.clone() };
-        let error = create(&home.dir(), &machine(false), "one", &[]).await.unwrap_err();
+        let dir = home.dir();
+        let images = Images { dir: &dir, written: &[], qemu: None };
+        let error = create(images, &machine(false), "one").await.unwrap_err();
         assert!(error.contains("disk 2") && error.contains("raw.img") && error.contains("raw image"), "{error}");
-        assert!(create(&home.dir(), &home.machine, " ", &[]).await.is_err());
+        assert!(create(images, &home.machine, " ").await.is_err());
         assert_eq!(home.index(), Index::default());
         // One the guest does not write is no part of it, whatever it is.
-        create(&home.dir(), &machine(true), "one", &[]).await.unwrap();
+        create(images, &machine(true), "one").await.unwrap();
         assert_eq!(home.index().list[0].images, [Path::new("disk.qcow2"), Path::new(machine::EFIVARS)]);
         assert!(home.index().keeps(machine::EFIVARS));
     }
@@ -830,7 +1207,7 @@ mod tests {
         for error in [home.index().settled().unwrap_err(), home.create("three").await.unwrap_err()] {
             assert!(error.contains("going back to the snapshot one did not finish"), "{error}");
         }
-        assert!(delete(&home.dir(), &first, &[]).await.unwrap_err().contains("half-way back"));
+        assert!(home.delete(&first).await.unwrap_err().contains("half-way back"));
         assert_eq!(home.index().info(&home.dir()).going, first);
         // To another one as well as to the same.
         home.restore(&second).await.unwrap();

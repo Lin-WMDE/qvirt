@@ -70,8 +70,9 @@ The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check 
 
 The tests need neither the bus nor QEMU; the switch test binds sockets in a temporary directory,
 `a_new_disk_takes_a_free_name` writes a file into a temporary directory. The tests of
-`qvirtd/src/snapshots.rs` make their images with `qemu-img` and `qemu-io`; on a host without them
-they pass with the line `skipped`. What the graphical frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
+`qvirtd/src/snapshots.rs` make their images with `qemu-img` and `qemu-io`, and those of a running
+machine have them held by `qemu-storage-daemon`, the test answering for the guest; on a host
+without these programs they pass with the line `skipped`. What the graphical frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
 lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
 window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `frontends/gtk/src/icons.rs`).
@@ -227,6 +228,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_list_reads_as_documented` | `qvirtd/src/snapshots.rs` | `snapshots.toml` as the architecture chapter shows it, written and read |
 | `what_goes_on_from_a_deleted_snapshot_goes_on_from_its_parent` | `qvirtd/src/snapshots.rs` | `Index::forget`: two children and `current` move to the parent, to none from the first one |
 | `a_machine_goes_back_and_on_from_there` | `qvirtd/src/snapshots.rs` | images of `qemu-img`: a stopped and a saved machine's snapshots, going back to each, a second line from the first; the disks, the UEFI variables, the TPM, the memory and the settings are what they were, the name and the group are not; a deleted one is in no image; `leave` clears the given image only |
+| `a_guest_that_runs_stands_for_its_snapshot_and_goes_on` | `qvirtd/src/snapshots.rs` | the QMP commands and their order for a running and a paused guest, each left as it was; `delete` through QEMU, also of one left in `postmigrate`; a read-only disk of it is refused; `restore` has the memory and the disks |
+| `a_guest_goes_on_when_its_snapshot_fails_and_nothing_is_left_of_it` | `qvirtd/src/snapshots.rs` | a failure before and after the memory is written: the guest runs or stands as before, no image and no directory has anything of the snapshot; a QEMU with a saved state and one still writing are refused |
 | `an_image_in_use_is_refused_before_anything_is_done` | `qvirtd/src/snapshots.rs` | with the given image open in `qemu-io`, `create`, `restore`, `delete` and `leave` are refused by its name and change nothing |
 | `what_cannot_be_gone_back_to_is_said_before_anything_is_done` | `qvirtd/src/snapshots.rs` | an unknown id, a disk that is another machine's now, one not there, one without the tag; an image where a guest writes; a snapshot whose image is gone is deleted |
 | `only_a_machine_of_qcow2_disks_has_snapshots` | `qvirtd/src/snapshots.rs` | a writable raw disk is refused by its number and file, a read-only one is left out; a blank name |
@@ -244,7 +247,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `hyper_v_needs_kvm` | `qvirtd/src/qemu.rs` | without KVM a Windows machine gets the `max` processor |
 | `a_saved_machine_waits_for_its_state` | `qvirtd/src/qemu.rs` | `Host::incoming` gives `-incoming defer` |
 | `the_status_says_whether_the_guest_runs` | `qvirtd/src/qmp.rs` | `paused`: the `running` flag from `query-status`; without the flag - not paused |
-| `a_migration_is_over_when_completed_or_failed` | `qvirtd/src/qmp.rs` | `migration`: `completed`, `failed` and `cancelled` with text, anything else and an empty reply give `Active` |
+| `a_migration_is_over_when_completed_or_failed` | `qvirtd/src/qmp.rs` | `migration`: `completed`, `failed` and `cancelled` with text, anything else and an empty reply give `Active`; `migrating`: not after the end, and not for a QEMU that never had one |
 | `processor_time_is_counted_after_the_name` | `qvirtd/src/proc.rs` | `cpu_ticks` takes `utime + stime` after the last `)`, a short line gives `None` |
 | `resident_memory_is_read_in_kib` | `qvirtd/src/proc.rs` | `resident_bytes` converts `VmRSS` from KiB to bytes, without the line - `None` |
 | `disk_totals_sum_every_drive` | `qvirtd/src/proc.rs` | `disk_totals` sums all devices, without `stats` - skipped, not an array - zeros |
@@ -767,12 +770,20 @@ needed; the path to it below is `$ISO`.
     `systemctl --user kill -s KILL qvirtd` in the middle of the first press: the next one ends it.
     The same under `qvirt folders NAME --connect` with the page open: it leaves "Папки
     підключаються" by itself.
-40. Snapshots of a stopped and a saved machine, a UEFI one with a TPM and a second disk given from
-    outside its directory. `qvirt snapshots NAME --create one`, start, a file written in the guest
+40. Snapshots of a UEFI machine with a TPM and a second disk given from outside its directory. `qvirt snapshots NAME --create one`, start, a file written in the guest
     on both disks, `save`, `--create two`: `qemu-img snapshot -l` of every image shows two tags that
     are the ids, `snapshots NAME` one after the other. `--restore one`: `stopped`, the guest has no
     file; `--restore two`: `saved`, `start` goes on with the program that ran and the file is there.
-    A processor and a new disk added after `one` are gone after going back to it, the new disk's file is not.
+    A processor and a new disk added after `one` are gone after going back to it, the new disk's
+    file is not.
+    The machine running, with a shared folder mounted and a program that counts in memory:
+    `--create three` - the window says it is paused, then running, the program goes on, the folder
+    and `/sys/class/tpm/tpm0/pcr-sha256/0` read. `--restore three` a minute later: it runs, the
+    count is what it was then. `--delete three`: it runs on, `du` of the images is smaller.
+    Paused, `--create` leaves it paused, and `save` of it works. `--restore one` turns it off.
+    `systemctl --user kill -s KILL qvirtd` while `--create` writes the memory of a guest with a lot
+    of it: the machine is paused, `resume` goes on once QEMU is done, and after the next `--create`
+    `snapshots/` has no directory that is not listed.
     With BIOS on, `efivars.qcow2` stays, and UEFI on again boots with the same variables.
     A board, and a machine with a VDI disk: refused, the disk by its number and file.
     `qvirt delete NAME`: the given image has no snapshot left.
