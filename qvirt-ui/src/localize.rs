@@ -6,6 +6,7 @@
 //! `i18n.toml` that names these files and the `qvirt_ui` domain.
 
 use i18n_embed::fluent::{FluentLanguageLoader, fluent_language_loader};
+use i18n_embed::unic_langid::LanguageIdentifier;
 use i18n_embed::{DefaultLocalizer, LanguageLoader, Localizer};
 use rust_embed::RustEmbed;
 use std::sync::LazyLock;
@@ -20,8 +21,6 @@ pub static LANGUAGE_LOADER: LazyLock<FluentLanguageLoader> = LazyLock::new(|| {
     loader
         .load_fallback_language(&Localizations)
         .expect("Error while loading fallback language");
-    // Machine names will go into titles and messages; the bidi isolation marks Fluent wraps
-    // them in would reach the window title and the panel as visible boxes.
     loader.set_use_isolating(false);
 
     loader
@@ -41,12 +40,17 @@ macro_rules! fl {
 
 /// Chooses the language of the interface by the desktop's, English when there is none of it.
 pub fn localize() {
-    let localizer = DefaultLocalizer::new(&*LANGUAGE_LOADER, &Localizations);
-    let requested_languages = i18n_embed::DesktopLanguageRequester::requested_languages();
+    choose(&LANGUAGE_LOADER, &i18n_embed::DesktopLanguageRequester::requested_languages());
+}
 
-    if let Err(error) = localizer.select(&requested_languages) {
+fn choose(loader: &FluentLanguageLoader, languages: &[LanguageIdentifier]) {
+    if let Err(error) = DefaultLocalizer::new(loader, &Localizations).select(languages) {
         tracing::error!("Error while loading language for QVirt {}", error);
     }
+    // Machine names go into titles and messages; the bidi isolation marks Fluent wraps them in
+    // would reach the window title and the panel as visible boxes, and the name a snapshot is
+    // offered as invisible letters nobody can type. A language just loaded has them on.
+    loader.set_use_isolating(false);
 }
 
 #[cfg(test)]
@@ -57,6 +61,17 @@ mod tests {
     use i18n_embed::fluent::{FluentLanguageLoader, fluent_language_loader};
 
     use super::Localizations;
+
+    #[test]
+    fn a_chosen_language_adds_no_invisible_letters() {
+        for language in ["en", "uk"] {
+            let loader: FluentLanguageLoader = fluent_language_loader!();
+            super::choose(&loader, &[language.parse().expect("a language")]);
+            assert_eq!(loader.current_language().language.as_str(), language);
+            let name = loader.get_args("snapshot-name", HashMap::from([("number", "1")]));
+            assert!(name.ends_with(" 1"), "{language}: {name:?}");
+        }
+    }
 
     #[test]
     fn a_number_stays_with_its_unit() {
