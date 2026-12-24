@@ -171,6 +171,7 @@ mod tests {
 
     #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
     impl Systemd {
+        #[allow(clippy::unused_self)] // a method of the bus
         fn subscribe(&self) {}
 
         fn get_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
@@ -189,6 +190,7 @@ mod tests {
 
     #[zbus::interface(name = "org.freedesktop.systemd1.Unit")]
     impl Unit {
+        #[allow(clippy::unused_self)] // as above
         #[zbus(property)]
         fn active_state(&self) -> &'static str {
             "active"
