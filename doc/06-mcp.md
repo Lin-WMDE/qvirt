@@ -380,13 +380,15 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     `--group` writes in `open`, the server's refusals do not name it. `import_machine` of a settings
     file with a shared folder leaves it behind, with the note, also with `dry_run`; one whose disk
     lies in a folder open for writing is refused, by the daemon, one whose CD image does is not.
-12. Snapshots: `--manage --guest`, the machine of step 11 with a file `/root/mark` in the guest,
-    turned off. `create_snapshot` `off`, `start`, another text in the file, `create_snapshot` `on`:
-    the guest goes on, and `list_snapshots` gives both, `off` with `memory_mib` null and `on` after
-    it, current. A second `on` and an unknown name are refused. The file changed again,
-    `restore_snapshot` `on` ends with the machine running and the text of then, `off` with it stopped
-    and, once started, the first text. Without `--manage` there is `list_snapshots` only; with
-    `--group` of another group the machine is not found.
+12. Snapshots: `--manage --guest`, the machine of step 11, turned off, with a text at the start of its
+    empty disk (`dd of=/dev/vda`). `create_snapshot` `off`, `start`, another text there and a file
+    `/root/mark`, which a live system keeps in memory, `create_snapshot` `on`: the guest goes on, and
+    `list_snapshots` gives both, `off` with `memory_mib` null and `on` after it, current. A second
+    `on` and an unknown name are refused. Both texts changed again, `restore_snapshot` `on` ends with
+    the machine running and both of then, `off` with it stopped and, once started, the first text on
+    the disk. A snapshot of the machine after `save_state` gives a saved one back, which `start`
+    brings to where it was. Without `--manage` there is `list_snapshots` only; with `--group` of
+    another group the machine is not found.
     What the user closed: on the stopped machine `qvirt set NAME --forward 0.0.0.0:2299:22` and
     `--add-folder ~/qvirt-test/open`, `create_snapshot` `open`; `restore_snapshot` of it passes while
     both are there. After `update_machine` took the forward away and made the folder read-only, it
@@ -396,6 +398,6 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     directory and an ISO in the drive, `create_snapshot` `images`; `restore_snapshot` of it passes
     while both are there. After `qvirt set NAME --remove-disk 2` and `eject_iso` it is refused with
     both named, and the machine and the image stay as they are. With `--allow-dir` of the directory
-    of both only the disk is named.
-    `delete_snapshot` of each leaves the present state.
+    of both only the disk is named; so it is with the disk back as `--read-only`.
+    `delete_snapshot` of each leaves the present state, of a running machine too.
 13. `power_off` and `delete_machine` take the machines of the steps away.
