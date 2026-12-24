@@ -6,10 +6,11 @@
 //! folders count, a stopped one's too.
 
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use qvirt_lib::folder::Folder;
 use qvirt_lib::swap::{Through, Written, same, through};
+use qvirt_lib::vbox::{self, Plan};
 use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
@@ -62,29 +63,64 @@ pub fn folder(folder: &Folder, machines: &[Machine], dirs: &Dirs) -> Result<(), 
     if folder.read_only {
         return Ok(());
     }
-    let this = [Written { path: folder.path.clone(), machine: String::new() }];
-    for dir in dirs.own() {
-        let own = [Written { path: dir.to_path_buf(), machine: String::new() }];
-        if same(dir, &folder.path) || through(dir, &this).is_some() || through(&folder.path, &own).is_some() {
-            return Err(format!(
-                "{path} cannot be shared for writing: QVirt keeps its machines in {}: share it read-only or choose another directory",
-                dir.display()
-            ));
-        }
+    match used(&folder.path, machines, dirs) {
+        None => Ok(()),
+        Some(Used { path: dir, machine: None }) => Err(format!(
+            "{path} cannot be shared for writing: QVirt keeps its machines in {}: share it read-only or choose another directory",
+            dir.display()
+        )),
+        Some(Used { path: used, machine: Some(machine) }) => Err(format!(
+            "{path} cannot be shared for writing: {}, which {machine} uses, lies in it, and the guest could put another file of yours in its place: move it or share the folder read-only",
+            used.display()
+        )),
     }
-    for machine in machines {
+}
+
+/// What a guest that writes in a folder could replace: a disk or a shared folder of a machine, by
+/// its name, or without one a directory of QVirt's own.
+struct Used {
+    path: PathBuf,
+    machine: Option<String>,
+}
+
+/// The first of what QVirt and `machines` use that a guest writing in `folder` could replace.
+fn used(folder: &Path, machines: &[Machine], dirs: &Dirs) -> Option<Used> {
+    let this = writes(folder);
+    let own = dirs.own().into_iter().find(|dir| same(dir, folder) || through(dir, &this).is_some() || through(folder, &writes(dir)).is_some());
+    if let Some(dir) = own {
+        return Some(Used { path: dir.to_path_buf(), machine: None });
+    }
+    machines.iter().find_map(|machine| {
         let dir = dirs.machine(&machine.uuid);
         let disks = machine.disks.iter().map(|disk| disk.path(&dir));
         let mut uses = disks.chain(machine.folders.iter().map(|folder| folder.path.clone()));
-        if let Some(used) = uses.find(|used| through(used, &this).is_some()) {
-            return Err(format!(
-                "{path} cannot be shared for writing: {}, which {} uses, lies in it, and the guest could put another file of yours in its place: move it or share the folder read-only",
-                used.display(),
-                machine.name
-            ));
-        }
-    }
-    Ok(())
+        let path = uses.find(|used| through(used, &this).is_some())?;
+        Some(Used { path, machine: Some(machine.name.clone()) })
+    })
+}
+
+/// `path` as a folder a guest writes in, of no machine.
+fn writes(path: &Path) -> [Written; 1] {
+    [Written { path: path.to_path_buf(), machine: String::new() }]
+}
+
+/// Has the shared folders of a machine to import pass [`machine`], beside `machines`, all there
+/// are: one [`folder`] refuses for writing comes read-only, one it refuses at all stays behind,
+/// and the plan notes it. A folder the machine's own disks lie in comes read-only whether they are
+/// copied or used where they are: the plan is shown before that is chosen.
+pub fn import(plan: &mut Plan, machines: &[Machine], dirs: &Dirs) {
+    let written = written(machines);
+    let replaceable = |folder: &Path| through(folder, &written).map(|through| through.folder.machine.clone());
+    vbox::resolve_folders(plan, replaceable, |folder, plan| {
+        let this = writes(folder);
+        let disks = plan.disks.iter().map(|disk| &disk.path);
+        let mut own = disks.chain(plan.folders.iter().map(|folder| &folder.path));
+        used(folder, machines, dirs).map(|used| used.path).or_else(|| {
+            own.find(|used| through(used, &this).is_some())
+                .or_else(|| plan.cds.iter().flatten().find(|iso| image(iso, &this).is_err()))
+                .cloned()
+        })
+    });
 }
 
 /// Refuses a machine whose folders or disks a guest can replace; `machines` are all of them,
@@ -149,6 +185,7 @@ mod tests {
 
     use qvirt_lib::folder::Folder;
     use qvirt_lib::storage::Disk;
+    use qvirt_lib::vbox::{self, Plan};
 
     use super::{file, folder, image, machine, written};
     use crate::machine::{Dirs, Machine};
@@ -253,6 +290,96 @@ mod tests {
         for path in ["data", "data/qvirt", "data/qvirt/drivers"] {
             assert!(refused(path).contains("QVirt keeps its machines in"), "{path}: {}", refused(path));
         }
+    }
+
+    /// What the daemon makes, beside `machines`, of a VirtualBox machine with the disk
+    /// `disks/b.qcow2`, the image `iso` in its drive and the folders given, each with whether the
+    /// guest writes in it.
+    fn plan(home: &Home, iso: &str, folders: &[(&str, bool)], machines: &[Machine]) -> Plan {
+        let at = |path: &str| home.0.join(path).display().to_string();
+        let folders: Vec<String> = folders
+            .iter()
+            .map(|(path, writable)| format!(r#"<SharedFolder name="{path}" hostPath="{}" writable="{writable}"/>"#, at(path)))
+            .collect();
+        let folders = folders.concat();
+        let xml = format!(
+            r#"<VirtualBox xmlns="http://www.virtualbox.org/" version="1.18-linux"><Machine uuid="{{2}}" name="ubuntu" OSType="Ubuntu_64">
+            <MediaRegistry><HardDisks><HardDisk uuid="{{d}}" location="{}" format="VDI" type="Normal"/></HardDisks>
+            <DVDImages><Image uuid="{{i}}" location="{}"/></DVDImages></MediaRegistry>
+            <Hardware><CPU count="2"/><Memory RAMSize="2048"/><SharedFolders>{folders}</SharedFolders>
+            <StorageControllers><StorageController name="IDE" type="PIIX4" PortCount="2">
+            <AttachedDevice type="HardDisk" port="0" device="0"><Image uuid="{{d}}"/></AttachedDevice>
+            <AttachedDevice type="DVD" port="1" device="0"><Image uuid="{{i}}"/></AttachedDevice>
+            </StorageController></StorageControllers></Hardware></Machine></VirtualBox>"#,
+            at("disks/b.qcow2"),
+            at(iso)
+        );
+        let file = home.0.join("ubuntu.vbox");
+        std::fs::write(&file, xml).unwrap();
+        crate::manager::read_import(&file, false, machines, &home.dirs()).unwrap().plan
+    }
+
+    /// The folders of an import, each one's path in the home and whether it is read-only, and the
+    /// code and the detail of its notes but the one on mounting them.
+    type Imported = (Vec<(String, bool)>, Vec<(String, String)>);
+
+    /// What comes of the folders of a VirtualBox machine beside `machines`. The machine made of the
+    /// plan passes the guard, its disk copied or used where it is, and its drive opens.
+    fn imported(home: &Home, iso: &str, folders: &[(&str, bool)], machines: &[Machine]) -> Imported {
+        let dirs = home.dirs();
+        let plan = plan(home, iso, folders, machines);
+        for disks in [&[][..], &["disks/b.qcow2"]] {
+            let new = home.machine("ubuntu", disks, &plan.folders);
+            let all = [machines, std::slice::from_ref(&new)].concat();
+            assert_eq!(machine(&new, &all, &dirs), Ok(()), "{folders:?}");
+            image(plan.cds[0].as_ref().unwrap(), &written(&all)).unwrap();
+        }
+        let short = |text: &str| text.replace(&format!("{}/", home.0.display()), "").replace(&home.0.display().to_string(), "~");
+        let notes = plan.notes.iter().filter(|note| note.code != vbox::NOTE_FOLDERS_MOUNT);
+        (
+            plan.folders.iter().map(|folder| (short(&folder.path.display().to_string()), folder.read_only)).collect(),
+            notes.map(|note| (note.code.clone(), short(&note.detail))).collect(),
+        )
+    }
+
+    #[test]
+    fn a_folder_no_guest_may_write_in_is_imported_read_only() {
+        let home = Home::new("import");
+        let iso = "share/a.iso";
+        let ro = |detail: &str| (vbox::NOTE_FOLDER_READ_ONLY.to_owned(), detail.to_owned());
+        let folder = |path: &str, read_only: bool| (path.to_owned(), read_only);
+        // One nothing lies in comes as it is.
+        assert_eq!(imported(&home, iso, &[("share", true)], &[]), (vec![folder("share", false)], vec![]));
+        // The user's home, with QVirt's machines in it; closed in VirtualBox, it needs no note.
+        assert_eq!(imported(&home, iso, &[("", true)], &[]), (vec![folder("", true)], vec![ro("\n.qvirt")]));
+        assert_eq!(imported(&home, iso, &[("", false)], &[]), (vec![folder("", true)], vec![]));
+        // The machine's own disk in it, which is used where it is or copied.
+        assert_eq!(imported(&home, iso, &[("disks", true)], &[]), (vec![folder("disks", true)], vec![ro("disks\ndisks/b.qcow2")]));
+        // One in the other, in any order: the inner one stays open.
+        for folders in [[("share", true), ("share/sub", true)], [("share/sub", true), ("share", true)]] {
+            let (came, notes) = imported(&home, iso, &folders, &[]);
+            assert_eq!(notes, [ro("share\nshare/sub")]);
+            assert!(came.contains(&folder("share", true)) && came.contains(&folder("share/sub", false)), "{came:?}");
+        }
+        // Another machine's disk or folder in it.
+        let other = home.machine("debian", &["share/a.qcow2"], &[]);
+        assert_eq!(imported(&home, iso, &[("share", true)], &[other]).1, [ro("share\nshare/a.qcow2")]);
+        // An image a drive reads through a link in it, which would not open.
+        symlink(home.0.join("secret"), home.0.join("share/link.iso")).unwrap();
+        assert_eq!(imported(&home, "share/link.iso", &[("share", true)], &[]).1, [ro("share\nshare/link.iso")]);
+    }
+
+    #[test]
+    fn a_folder_a_guest_can_replace_is_not_imported() {
+        let home = Home::new("import-left");
+        let left = (vbox::NOTE_FOLDER_REPLACEABLE.to_owned(), "share/sub\ndebian".to_owned());
+        let debian = home.machine("debian", &[], &[home.folder("share", false)]);
+        for writable in [true, false] {
+            let (came, notes) = imported(&home, "secret", &[("share/sub", writable), ("disks", false)], std::slice::from_ref(&debian));
+            assert_eq!((came, notes), (vec![("disks".to_owned(), true)], vec![left.clone()]));
+        }
+        // The one the other guest writes in itself comes, for writing too.
+        assert_eq!(imported(&home, "secret", &[("share", true)], &[debian]), (vec![("share".to_owned(), false)], vec![]));
     }
 
     #[test]
