@@ -38,12 +38,32 @@ fn subject(caller: &str) -> (&'static str, HashMap<&'static str, Variant<'_>>) {
     ("system-bus-name", HashMap::from([("name", Variant::from(caller))]))
 }
 
+/// What the policy's message names and an administrator's rule may go by.
+struct Details {
+    device: String,
+    id: String,
+    port: String,
+}
+
+impl Details {
+    fn of(device: &Device) -> Self {
+        let id = format!("{:04x}:{:04x}", device.vendor, device.product);
+        let name = if device.name.is_empty() { &id } else { &device.name };
+        Self { device: name.clone(), port: device.port.to_string(), id }
+    }
+
+    fn map(&self) -> HashMap<&str, &str> {
+        HashMap::from([("device", self.device.as_str()), ("id", self.id.as_str()), ("port", self.port.as_str())])
+    }
+}
+
 /// Refuses a caller polkit would not even ask for, one outside the active session among them.
 /// Nothing is opened for it.
-pub async fn may_ask(bus: &Connection, caller: &str) -> Result<(), Refusal> {
+pub async fn may_ask(bus: &Connection, caller: &str, device: &Device) -> Result<(), Refusal> {
     let authority = AuthorityProxy::new(bus).await?;
+    let details = Details::of(device);
     let (allowed, challenge, _) =
-        authority.check_authorization(&subject(caller), ACTION, &HashMap::new(), DO_NOT_ASK, "").await?;
+        authority.check_authorization(&subject(caller), ACTION, &details.map(), DO_NOT_ASK, "").await?;
     if allowed || challenge {
         return Ok(());
     }
@@ -54,12 +74,8 @@ pub async fn may_ask(bus: &Connection, caller: &str) -> Result<(), Refusal> {
 /// password window is closed, or `left` is done: the window goes away then.
 pub async fn ask(bus: &Connection, caller: &str, device: &Device, left: impl Future<Output = ()>) -> Result<(), Refusal> {
     let authority = AuthorityProxy::new(bus).await?;
-    let id = format!("{:04x}:{:04x}", device.vendor, device.product);
-    let port = device.port.to_string();
-    let name = if device.name.is_empty() { &id } else { &device.name };
-    // The policy's message names the device by `device` and `id`.
-    let details = HashMap::from([("device", name.as_str()), ("id", id.as_str()), ("port", port.as_str())]);
-    let subject = subject(caller);
+    let (subject, details) = (subject(caller), Details::of(device));
+    let details = details.map();
     // One question of a caller at a time, so its name tells the question.
     let check = authority.check_authorization(&subject, ACTION, &details, ASK, caller);
     let (allowed, challenge, _) = tokio::select! {

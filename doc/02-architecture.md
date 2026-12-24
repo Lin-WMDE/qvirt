@@ -1114,34 +1114,51 @@ made of it alone. `Helper::open`:
 1. The caller is the sender's unique name, which the bus vouches for. One question of a caller at a
    time, 16 of all callers.
 2. `polkit::may_ask`: whom polkit would not even ask for, a caller from ssh among them, is refused
-   before anything is opened.
+   before anything is opened. polkit is told of the device what the question tells it, so a rule of
+   the administrator may go by it: `device`, `id` and `port`.
 3. `take::open`: `Host::open` opens the node, checks that it is the character device of the bus and
    the number sysfs names, and compares the vendor and the product in the device's own descriptor.
    The descriptor is of that very device and dead once it is unplugged, so what the user is asked
    about is what is given, also when another device takes the port meanwhile.
-4. Refusals, before a password is asked for: a hub, a device a program holds (the driver `usbfs`), a
-   disk the host uses.
+4. Refusals, before a password is asked for: a hub, a device a program holds (the driver `usbfs`) or
+   a machine has (`Given`), a disk the host uses.
 5. `polkit::ask`: the action `fun.wmde.QVirt.usb`, `auth_admin`. The window names the device by what
-   it says of itself, cut to 60 characters, letters, digits and plain punctuation (`plain`), and by
-   vendor and product. The machine is not named: only the caller would say which.
+   it says of itself, cut to 60 characters, letters, digits and plain punctuation (`plain`), by vendor
+   and product and by the port, which tells two alike apart. The machine is not named: only the
+   caller would say which.
 6. `Opened::take`: the checks of steps 3 and 4 again, for the window may have been open for minutes,
-   and the disks go off the host.
+   and the host's drivers go off the device. `Taken` puts them back if the caller left meanwhile or
+   one of them did not go: closing the descriptor puts none back.
 
 **Whether the host uses a disk the kernel says.** `claim` opens the whole disk with `O_EXCL`. The
 kernel answers `EBUSY` while a file system, swap, LUKS, LVM or md has the disk or a partition of it,
 in whichever mount namespace. A disk that is just being set up or taken down (`ENXIO`, no node), as
-after a QEMU that let go of the device, is waited for, 3 s at most. While the helper holds the claim nobody else can have the disk, and
-under the claim it takes the host's driver off the interface (`detach_driver`): the disk is gone
-before the descriptor is given, and there is no moment in which both the host and a guest have it.
-Only the interfaces of a disk are treated so, one without a disk yet included; the drivers of the
-others QEMU takes off itself. QEMU puts all of them back at `device_del` and at its end, for it
-marks an interface found without a driver as detached (`usb_host_detach_kernel`).
+after a QEMU that let go of the device, is waited for, 3 s at most, and so is one that came while the
+others were opened. While the helper holds the claims nobody else can have the disks, and under them
+it takes the host's drivers off the interfaces (`detach_driver`): the disks are gone before the
+descriptor is given, and there is no moment in which both the host and a guest have one. This is
+done to every interface, as not every disk tells that it is one: a card reader may have none until a
+card is in it, or a class of its own. QEMU puts the drivers back at `device_del` and at its end, for
+it marks an interface found without a driver as detached (`usb_host_detach_kernel`).
+
+What `O_EXCL` does not see is a program that has the disk open without a claim: a loop device over
+it, a QEMU with it as a raw disk, a running `dd`. The disk is unplugged from under it, as by hand.
+
+**A device given looks free.** QEMU claims its interfaces when the guest sets the device up, and a
+guest without a driver for USB never does. The helper does not claim them for it: `usbfs` cannot
+stand a reset of the device, so with one the kernel would let go of the claim and give the disk back
+to the host. So the helper keeps what it gave (`Given`), each device as it was before, and refuses it
+with `Held` until the host's drivers are back (`is_away`) or it is unplugged. Of a device the host had
+no driver for nothing tells, and it is given again. `detach_driver` takes no interface from another
+program: `USBDEVFS_DISCONNECT_CLAIM` with `EXCEPT_DRIVER`, which also claims it, and the claim is
+let go of at once.
 
 **The password is asked for once** per caller, port, vendor and product (`Grant`), for as long as the
-caller is on the bus: for qvirtd that is until the end of the session. `auth_admin_keep` is not used,
+caller is on the bus: for qvirtd that is until the end of the session, or on past it when the user's
+services linger (`loginctl enable-linger`). `auth_admin_keep` is not used,
 for it allows the action, any device, for some minutes. When the caller leaves the bus its grants
 are forgotten and an open window is closed. The service ends 10 s after its last caller left
-(`LINGER`).
+(`LINGER`), but not while a device is away: a machine outlives its qvirtd.
 
 The errors have names of their own under `fun.wmde.QVirtUsb.Error` (`take::Refusal`): `Invalid`,
 `Gone`, `Hub`, `Held`, `InUse`, `Denied`, `NobodyToAsk`, `Failed`.
@@ -1158,8 +1175,9 @@ device: the one of its kind in the port it was in last, then, for those that mov
 the kind in order.
 
 `Shared::connect_usb` connects one device at a time for all machines (`Devices::turn`): there is one
-password window at a time, and no two machines go after one device. The kernel would let them:
-two QEMU take the same device without an error. It goes for a device when the user asks
+password window at a time, and no two machines go after one device. The kernel would let them, two
+QEMU take the same device without an error, and the helper refuses only what it can tell is away. It
+goes for a device when the user asks
 (`AttachUsb`), when a machine starts or is taken over and when something is plugged in
 (`settle_usb`):
 
@@ -1171,7 +1189,8 @@ two QEMU take the same device without an error. It goes for a device when the us
    mount, or what is in use, stays, and that is a refusal by its path. The host may mount the disk
    behind the password window, or be at it when a QEMU has just let go of the device, so a refusal
    for a disk in use is tried again, four times in all and 300 ms apart (`ATTEMPTS`), with the disks
-   read anew; the helper asks no second password. If the machine does not get the disk after all,
+   read anew; the helper asks no second password. If it gave another device, plugged into the port
+   meanwhile, that one goes back to the host. If the machine does not get the disk after all,
    the file systems are mounted back; a daemon stopped meanwhile leaves them unmounted.
 3. The lock of the machine is waited for (`Shared::wait`), not refused as `hold` does: the window may
    have been open for minutes, and a save may go on.

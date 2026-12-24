@@ -7,7 +7,8 @@ Type=dbus
 BusName=fun.wmde.QVirtUsb
 ExecStart=/usr/lib/qvirt/qvirt-usb
 
-# Root, for it owns the nodes of the devices, and nothing else of root's.
+# Root, for it owns the nodes of the devices. No capabilities, but for polkit and the other
+# services it is root all the same.
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 # Of the disks it reads nothing: opening one tells whether the host uses it. The disks of USB

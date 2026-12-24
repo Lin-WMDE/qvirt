@@ -5,13 +5,14 @@
   <vendor>QVirt</vendor>
   <vendor_url>https://github.com/Lin-WMDE/qvirt</vendor_url>
   <icon_name>fun.wmde.QVirt</icon_name>
-  <!-- $(device) is what the device says of itself, $(id) its vendor and product. Not
-       auth_admin_keep: that would allow any device for minutes, not the one the window names. -->
+  <!-- $(device) is what the device says of itself, $(id) its vendor and product,
+       $(port) where it is plugged in, which tells two alike apart. Not auth_admin_keep: that
+       would allow any device for minutes, not the one the window names. -->
   <action id="fun.wmde.QVirt.usb">
     <description>Give a USB device to a virtual machine</description>
     <description xml:lang="uk">Віддати USB-пристрій віртуальній машині</description>
-    <message>Authentication is required to give the USB device $(device) ($(id)) to a virtual machine</message>
-    <message xml:lang="uk">Щоб віддати USB-пристрій $(device) ($(id)) віртуальній машині, потрібна автентифікація</message>
+    <message>Authentication is required to give the USB device $(device) ($(id), port $(port)) to a virtual machine</message>
+    <message xml:lang="uk">Щоб віддати USB-пристрій $(device) ($(id), порт $(port)) віртуальній машині, потрібна автентифікація</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

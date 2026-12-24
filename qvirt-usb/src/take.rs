@@ -5,10 +5,11 @@
 
 use std::io;
 use std::os::fd::OwnedFd;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use qvirt_usb::usbfs::{attach_driver, detach_driver};
-use qvirt_usb::{Device, Disk, Host, Port};
+use qvirt_usb::{Device, Disk, Host, Interface, Port};
 use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 
@@ -28,7 +29,7 @@ pub enum Refusal {
     Gone(String),
     /// A hub: whatever is behind it would go too.
     Hub(String),
-    /// Another program holds it, another user's machine among them.
+    /// Another program holds it, or a machine has it, another user's among them.
     Held(String),
     /// The host uses a disk of it: a mounted file system, swap, an open LUKS, LVM or md volume.
     InUse(String),
@@ -39,47 +40,130 @@ pub enum Refusal {
     Failed(String),
 }
 
+/// What was given away and the host has not got back, each device as it was before.
+///
+/// Until its guest sets the device up, QEMU has none of its interfaces, and nothing in sysfs tells
+/// such a device from one nobody uses.
+#[derive(Clone, Default)]
+pub struct Given(Arc<Mutex<Vec<Device>>>);
+
+impl Given {
+    /// Whether nothing is away.
+    pub fn is_empty(&self, host: &Host) -> bool {
+        self.check(host).is_empty()
+    }
+
+    /// Forgets what the host has back or was unplugged. The lock is held while a device is looked
+    /// at and while it is taken: seen before and judged after, it would count as back.
+    fn check(&self, host: &Host) -> MutexGuard<'_, Vec<Device>> {
+        let mut given = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        given.retain(|before| match host.device(&before.port) {
+            Ok(now) => now.is_same(before) && is_away(before, &now),
+            // It changes as it is read.
+            Err(_) => host.devices.join(before.port.to_string()).exists(),
+        });
+        given
+    }
+
+    /// The device as it is now, unless it is one never given or given already.
+    fn look(&self, host: &Host, device: &Device) -> Result<(MutexGuard<'_, Vec<Device>>, Device), Refusal> {
+        let port = &device.port;
+        let given = self.check(host);
+        let now = host.device(port).map_err(|error| lost(port, &error))?;
+        if !now.is_same(device) {
+            return Err(Refusal::Gone(format!("another device was plugged into {port} meanwhile")));
+        }
+        refuse(&now)?;
+        if given.iter().any(|before| before.is_same(&now)) {
+            return Err(Refusal::Held(format!(
+                "a machine has the device in {port}, or had it and the host did not get it back: plug it in anew then"
+            )));
+        }
+        Ok((given, now))
+    }
+}
+
+/// Whether the host still lacks the device it had as `before`: a driver of it is not back. Of one
+/// the host had no driver for nothing tells.
+fn is_away(before: &Device, now: &Device) -> bool {
+    let mut drivers = before.interfaces.iter().filter(|was| was.has_driver()).peekable();
+    if drivers.peek().is_some() && now.configuration != before.configuration {
+        // The guest chose another, whose interfaces are other ones.
+        return !now.interfaces.iter().any(Interface::has_driver);
+    }
+    !drivers.all(|was| now.interfaces.iter().any(|is| is.number == was.number && is.has_driver()))
+}
+
 /// A device opened, not yet given: the host still has it.
 pub struct Opened {
     host: Host,
+    given: Given,
     pub device: Device,
     descriptor: OwnedFd,
 }
 
 /// Opens the device in `port` and tells right away if it cannot be given: nobody is asked for a
 /// password for nothing.
-pub fn open(host: Host, port: &Port) -> Result<Opened, Refusal> {
+pub fn open(host: Host, given: Given, port: &Port) -> Result<Opened, Refusal> {
     let (device, descriptor) = host.open(port).map_err(|error| lost(port, &error))?;
-    claim_disks(&host, &device)?;
-    Ok(Opened { host, device, descriptor })
+    drop(claim_disks(&host, &given, &device)?);
+    Ok(Opened { host, given, device, descriptor })
 }
 
 impl Opened {
-    /// Takes the device from the host and gives its descriptor. The password window may have been
-    /// open for minutes, so nothing seen before it counts.
+    /// Takes the device from the host. The password window may have been open for minutes, so
+    /// nothing seen before it counts.
     ///
     /// A disk of the device is claimed first: while the claim is held the kernel lets nobody mount
-    /// it or a partition of it. Then the host's driver goes, and the disk with it. So there is no
+    /// it or a partition of it. Then the host's drivers go, and the disk with them. So there is no
     /// moment in which the disk is both the host's and the machine's.
-    pub fn take(self) -> Result<OwnedFd, Refusal> {
-        let port = &self.device.port;
-        let (now, claims) = claim_disks(&self.host, &self.device)?;
-        let mut detached = Vec::new();
-        // QEMU takes the other interfaces' drivers off itself. It puts these ones back as well: it
-        // marks an interface it found without a driver for that.
-        for interface in now.interfaces.iter().filter(|interface| interface.is_storage()) {
-            detached.push(interface.number);
-            if let Err(error) = detach_driver(&self.descriptor, interface.number) {
-                for number in detached {
-                    if let Err(error) = attach_driver(&self.descriptor, number) {
-                        tracing::warn!("{port}: the driver of interface {number} is not back: {error}");
-                    }
-                }
-                return Err(lost(port, &error.into()));
-            }
+    pub fn take(self) -> Result<Taken, Refusal> {
+        let (mut given, now, claims) = claim_disks(&self.host, &self.given, &self.device)?;
+        let port = &now.port;
+        let mut taken = Taken { port: port.clone(), descriptor: Some(self.descriptor), interfaces: Vec::new() };
+        // Of every interface: a card reader may show no disk until a card is in it, and a disk may
+        // say it is something else. QEMU puts them back: it marks an interface it found without a
+        // driver for that.
+        for interface in &now.interfaces {
+            taken.detach(interface.number).map_err(|error| match error {
+                Errno::BUSY => held(port),
+                error => lost(port, &error.into()),
+            })?;
         }
         drop(claims);
-        Ok(self.descriptor)
+        given.push(now);
+        Ok(taken)
+    }
+}
+
+/// A device that is off the host. It goes back unless [`Taken::give`] gives it away: closing its
+/// descriptor puts no driver back.
+pub struct Taken {
+    port: Port,
+    descriptor: Option<OwnedFd>,
+    interfaces: Vec<u8>,
+}
+
+impl Taken {
+    fn detach(&mut self, interface: u8) -> Result<(), Errno> {
+        self.interfaces.push(interface);
+        self.descriptor.as_ref().map_or(Ok(()), |descriptor| detach_driver(descriptor, interface))
+    }
+
+    /// The descriptor; there is one until this takes it.
+    pub fn give(mut self) -> Option<OwnedFd> {
+        self.descriptor.take()
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        let Some(descriptor) = &self.descriptor else { return };
+        for &number in &self.interfaces {
+            if let Err(error) = attach_driver(descriptor, number) {
+                tracing::warn!("{}: the driver of interface {number} is not back: {error}", self.port);
+            }
+        }
     }
 }
 
@@ -90,30 +174,36 @@ fn refuse(device: &Device) -> Result<(), Refusal> {
         return Err(Refusal::Hub(format!("{port} is a hub: give the machine a device plugged into it")));
     }
     if device.is_held() {
-        return Err(Refusal::Held(format!("another program holds the device in {port}")));
+        return Err(held(port));
     }
     Ok(())
 }
 
-/// Looks at the device anew, refuses what is never given and claims every disk of it until the
+fn held(port: &Port) -> Refusal {
+    Refusal::Held(format!("another program holds the device in {port}"))
+}
+
+/// The lock of [`Given`], the device as it is now and a claim on every disk of it.
+type Claimed<'a> = (MutexGuard<'a, Vec<Device>>, Device, Vec<OwnedFd>);
+
+/// Looks at the device anew, refuses what is not given and claims every disk of it until the
 /// claims are dropped. The host needs a moment for a disk that comes or goes, as when a QEMU has
-/// just let go of the device: it is waited for.
-fn claim_disks(host: &Host, device: &Device) -> Result<(Device, Vec<OwnedFd>), Refusal> {
-    let port = &device.port;
+/// just let go of the device: it is waited for. So is one that came while the others were opened,
+/// which may take a disk long.
+fn claim_disks<'a>(host: &Host, given: &'a Given, device: &Device) -> Result<Claimed<'a>, Refusal> {
+    let disks = |device: &Device| -> Vec<Disk> { device.interfaces.iter().flat_map(|interface| interface.disks.clone()).collect() };
     for _ in 0..LOOKS {
-        let now = host.device(port).map_err(|error| lost(port, &error))?;
-        if !now.is_same(device) {
-            return Err(Refusal::Gone(format!("another device was plugged into {port} meanwhile")));
-        }
-        refuse(&now)?;
-        let disks = now.interfaces.iter().flat_map(|interface| &interface.disks);
-        let claims: Option<Vec<OwnedFd>> = disks.map(|disk| claim(host, disk)).collect::<Result<_, _>>()?;
+        let seen = disks(&given.look(host, device)?.1);
+        let claims: Option<Vec<OwnedFd>> = seen.iter().map(|disk| claim(host, disk)).collect::<Result<_, _>>()?;
         if let Some(claims) = claims {
-            return Ok((now, claims));
+            let (given, now) = given.look(host, device)?;
+            if disks(&now) == seen {
+                return Ok((given, now, claims));
+            }
         }
         std::thread::sleep(PAUSE);
     }
-    Err(Refusal::Failed(format!("the host does not get done with a disk of the device in {port}")))
+    Err(Refusal::Failed(format!("the host does not get done with a disk of the device in {}", device.port)))
 }
 
 /// Opens the whole disk with `O_EXCL`, which the kernel refuses while anything in it has the disk
@@ -138,7 +228,7 @@ fn claim(host: &Host, disk: &Disk) -> Result<Option<OwnedFd>, Refusal> {
 }
 
 /// A device that cannot be opened or read: mostly it is not there any more.
-fn lost(port: &Port, error: &io::Error) -> Refusal {
+pub fn lost(port: &Port, error: &io::Error) -> Refusal {
     if matches!(Errno::from_io_error(error), Some(Errno::NOENT | Errno::NODEV | Errno::NXIO)) {
         return Refusal::Gone(format!("there is no device in {port} any more"));
     }
@@ -149,7 +239,7 @@ fn lost(port: &Port, error: &io::Error) -> Refusal {
 mod tests {
     use qvirt_usb::{Device, Disk, Host, Interface};
 
-    use super::{Refusal, claim, refuse};
+    use super::{Refusal, claim, is_away, refuse};
 
     fn device(class: u8, driver: &str) -> Device {
         let interface = Interface { number: 0, class: 8, protocol: 0x50, driver: Some(driver.to_owned()), disks: Vec::new() };
@@ -162,6 +252,7 @@ mod tests {
             name: String::new(),
             class,
             speed: 480,
+            configuration: Some(1),
             interfaces: vec![interface],
         }
     }
@@ -171,6 +262,34 @@ mod tests {
         assert!(refuse(&device(0, "usb-storage")).is_ok());
         assert!(matches!(refuse(&device(9, "hub")), Err(Refusal::Hub(_))));
         assert!(matches!(refuse(&device(0, "usbfs")), Err(Refusal::Held(_))));
+    }
+
+    #[test]
+    fn a_device_is_away_until_its_drivers_are_back() {
+        let with = |configuration, drivers: &[Option<&str>]| {
+            let mut device = device(0, "usb-storage");
+            let interface = device.interfaces.remove(0);
+            device.configuration = configuration;
+            device.interfaces = drivers
+                .iter()
+                .zip(0..)
+                .map(|(driver, number)| Interface { number, driver: driver.map(str::to_owned), ..interface.clone() })
+                .collect();
+            device
+        };
+        let before = with(Some(1), &[Some("usb-storage"), None, Some("usbhid")]);
+        // The guest has not set it up, has set it up, and QEMU puts one driver back after another.
+        assert!(is_away(&before, &with(Some(1), &[None, None, None])));
+        assert!(is_away(&before, &with(Some(1), &[Some("usbfs"), Some("usbfs"), Some("usbfs")])));
+        assert!(is_away(&before, &with(Some(1), &[Some("usb-storage"), None, None])));
+        assert!(!is_away(&before, &before));
+        // The guest took the configuration away, or chose another.
+        assert!(is_away(&before, &with(None, &[])));
+        assert!(is_away(&before, &with(Some(2), &[None])));
+        assert!(!is_away(&before, &with(Some(2), &[None, Some("cdc_ether")])));
+        // The host had no driver for it.
+        assert!(!is_away(&with(Some(1), &[None]), &with(Some(1), &[None])));
+        assert!(!is_away(&with(Some(1), &[None]), &with(Some(2), &[None])));
     }
 
     #[test]
