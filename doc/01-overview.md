@@ -979,8 +979,9 @@ in a tooltip on top:
 
 All disks of the machine are one icon, all CD drives except the drivers drive are another, all
 network cards one more. The icon whose device was busy between the two latest reads - a drive
-served a request, a packet passed a card - lights in the accent color of the theme
-(`accent_color`), the others are in the default icon color. While there is no answer, there are no
+served a request, a packet passed a card - lights in the color of accent text of the theme
+(`accent_text_color`; `accent_color` is darker than an idle icon on the dark theme), the others
+are in the default icon color. While there is no answer, there are no
 indicators; a machine without a card has none for the network.
 
 The right button on the network's icon opens a menu of the cables, the same items as in "Пристрої"

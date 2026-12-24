@@ -10,8 +10,8 @@
 //!   The registers of the card would tell too, but reading them is not safe: the guest may move
 //!   them, and what is at their old address then may change by being read.
 //!
-//! The filter copies every packet, which a card at a gigabit pays with a tenth of a processor, so it
-//! is there only while somebody looks, and under dense traffic on only for a moment of each look.
+//! The filter copies every packet, which takes a quarter of a busy card's speed, so it is there only
+//! while somebody looks, and under dense traffic on only for a moment of each look.
 
 use std::sync::Arc;
 use std::time::Duration;

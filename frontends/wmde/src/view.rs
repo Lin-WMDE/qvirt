@@ -1362,9 +1362,10 @@ impl App {
 }
 
 impl App {
-    /// The lights of the machine's devices, `qvirt_ui::lights`: the icon in the accent colour while
-    /// the device is busy, in the text colour when idle; its name in a tooltip. The right button
-    /// on the network's opens the menu of the cables.
+    /// The lights of the machine's devices, `qvirt_ui::lights`: the icon in the text colour when
+    /// idle, in the colour of accent text, which stands out on a dark theme too, while the device
+    /// is busy; its name in a tooltip. The right button on the network's opens the menu of the
+    /// cables.
     fn lights(&self, console: &Console, screen: Target) -> Element<'static, Message> {
         use cosmic::widget::menu;
         use qvirt_ui::screen_menu;
@@ -1379,7 +1380,7 @@ impl App {
             let mut icon = widget::icon::from_name(light.icon).size(LINE_ICON).icon();
             if light.busy {
                 icon = icon.class(cosmic::theme::Svg::custom(|theme| widget::svg::Style {
-                    color: Some(theme.cosmic().accent_color().into()),
+                    color: Some(theme.cosmic().accent_text_color().into()),
                 }));
             }
             let named = widget::tooltip(icon, widget::text::body(light.name), widget::tooltip::Position::Top);
