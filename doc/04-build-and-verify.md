@@ -585,7 +585,7 @@ needed; the path to it below is `$ISO`.
 26. Indicators. A running machine on the "Екран" page: under the frame to the left of
     "Ctrl+Alt+Del" the icons of the disk and the CD drive, for a machine with `drivers` one more
     CD icon; the tooltips "Диск", "Привід CD/DVD", "Диск драйверів". While the guest boots and
-    while files are copied the disk icon blinks in the accent color, for an idle machine all icons
+    while files are copied the disk icon blinks in the color of accent text, for an idle machine all icons
     are the ordinary color. The detached screen window shows the same icons in the row under the
     frame.
     The network's icon follows them, "Мережа": `ping 10.0.2.2` in the guest blinks it, once a second,
