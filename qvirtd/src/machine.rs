@@ -10,6 +10,7 @@ use qvirt_lib::folder::Folder;
 use qvirt_lib::hardware::{Arch, Board, Hardware};
 use qvirt_lib::network::{Mode, Network};
 use qvirt_lib::storage::{Cd, Disk};
+use qvirt_lib::usb::Remembered;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub const CONFIG: &str = "machine.toml";
@@ -38,6 +39,8 @@ pub const EFIVARS: &str = "efivars.qcow2";
 pub const SAVED_STATE: &str = "state.sav";
 /// The guest's screen as a saved machine left it, in PNG.
 pub const SCREENSHOT: &str = "screen.png";
+/// The guest's USB ports that had a device of the host when the state was saved, beside it.
+pub const SAVED_USB: &str = "state.usb";
 /// The directory swtpm keeps a machine's TPM in.
 pub const TPM_STATE: &str = "tpm";
 
@@ -90,6 +93,10 @@ pub struct Machine {
     /// The shared folders in order, `[[folder]]`. A machine without one writes none.
     #[serde(rename = "folder", skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<Folder>,
+    /// The USB devices of the host the machine is given, `[[usb]]`. A machine without one writes
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usb: Vec<Remembered>,
     /// The UEFI code; none for a BIOS machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub firmware: Option<Firmware>,
@@ -130,6 +137,8 @@ struct MachineFile {
     networks: Vec<Network>,
     #[serde(rename = "folder", default)]
     folders: Vec<Folder>,
+    #[serde(default)]
+    usb: Vec<Remembered>,
     firmware: Option<Firmware>,
 }
 
@@ -169,6 +178,7 @@ impl TryFrom<MachineFile> for Machine {
             screen: file.screen,
             networks: file.networks,
             folders: file.folders,
+            usb: file.usb,
             firmware: file.firmware,
         })
     }
@@ -513,6 +523,7 @@ pub mod tests {
     use qvirt_lib::folder::Folder;
     use qvirt_lib::hardware::{DiskBus, Firmware as Boot, Hardware, Nic};
     use qvirt_lib::storage::{Cd, Disk, Format};
+    use qvirt_lib::usb::Remembered;
 
     use super::{CONFIG, Dirs, Firmware, Machine, new_disk_file, valid_name};
 
@@ -534,6 +545,7 @@ pub mod tests {
             screen: super::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             folders: Vec::new(),
+            usb: Vec::new(),
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
@@ -551,6 +563,17 @@ pub mod tests {
         assert!(text.contains("[[folder]]\npath = \"/home/u/Docs\"\ntag = \"docs\"\n"), "{text}");
         assert_eq!(text.matches("read_only").count(), 1, "{text}");
         assert_eq!(Machine::from_toml(&text).unwrap(), shared);
+    }
+
+    #[test]
+    fn usb_devices_are_tables_of_their_own() {
+        assert!(!machine(None).to_toml().unwrap().contains("usb]"));
+        let entry = |name: &str| Remembered { vendor: "8564".into(), product: "4000".into(), name: name.into(), port: "1-6.3".into() };
+        let given = Machine { usb: vec![entry("Stick"), entry("")], ..machine(None) };
+        let text = given.to_toml().unwrap();
+        assert!(text.contains("[[usb]]\nvendor = \"8564\"\nproduct = \"4000\"\nname = \"Stick\"\nport = \"1-6.3\"\n"), "{text}");
+        assert_eq!(text.matches("name = \"\"").count(), 0, "{text}");
+        assert_eq!(Machine::from_toml(&text).unwrap(), given);
     }
 
     #[test]

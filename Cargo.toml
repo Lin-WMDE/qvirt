@@ -17,6 +17,7 @@ license = "GPL-3.0-only"
 
 [workspace.dependencies]
 qvirt-lib = { path = "qvirt-lib" }
+qvirt-usb = { path = "qvirt-usb" }
 # The versions the rest of the stack already resolves to, so the shared target cache is reused.
 zbus = { version = "6.2.1", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "macros"] }

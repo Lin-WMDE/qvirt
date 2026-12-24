@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Which machine has which USB device of the host, see `crate::usb` for how one gets there.
+//!
+//! A machine is given the devices of its `[[usb]]` whenever they are plugged in: when it starts,
+//! when the daemon takes it over and when a device comes. One device is connected at a time, so
+//! there is one password window at a time and no two machines go after one device.
+
+use std::collections::HashMap;
+use std::os::fd::OwnedFd;
+use std::sync::{Arc, MutexGuard, PoisonError};
+
+use qvirt_lib::usb::{HostDevice, LinkState, MachineDevice, guest_ports};
+use qvirt_usb::Device;
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use zbus::fdo;
+use zbus::object_server::SignalEmitter;
+
+use super::{Manager, OBJECT_PATH, Shared, UNIT_END_TIMEOUT, failed};
+use crate::machine::Machine;
+use crate::qmp::Qmp;
+use crate::unit;
+use crate::usb::{self, Watch, Way, Who};
+
+const TAKEN_AWAY: &str = "the device was taken away from the machine meanwhile";
+
+/// A device in a machine.
+struct Link {
+    who: Who,
+    /// The daemon's copy of what QEMU was given, to let the host have the device back if QEMU does
+    /// not. None for one a daemon before this one gave.
+    descriptor: Option<OwnedFd>,
+}
+
+/// The device being connected: there is one at a time.
+struct Connecting {
+    uuid: String,
+    device: Device,
+    /// The user took it away from the machine meanwhile.
+    dropped: bool,
+}
+
+/// A device a machine does not get until it is plugged in anew or asked for by the user.
+struct Failure {
+    who: Who,
+    reason: String,
+}
+
+#[derive(Default)]
+struct State {
+    /// By the machine's uuid.
+    links: HashMap<String, Vec<Link>>,
+    failures: HashMap<String, Vec<Failure>>,
+    connecting: Option<Connecting>,
+}
+
+/// The USB devices of the host the machines have.
+#[derive(Default)]
+pub struct Devices {
+    way: Way,
+    /// Held while a device is connected, a password window and all.
+    turn: Mutex<()>,
+    state: std::sync::Mutex<State>,
+}
+
+impl Devices {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The uuid of the machine that has the device.
+    fn holder(&self, who: &Who) -> Option<String> {
+        let state = self.state();
+        state.links.iter().find(|(_, links)| links.iter().any(|link| link.who == *who)).map(|(uuid, _)| uuid.clone())
+    }
+
+    fn fail(&self, uuid: &str, who: Who, reason: String) {
+        let mut state = self.state();
+        let failures = state.failures.entry(uuid.to_owned()).or_default();
+        failures.retain(|failure| failure.who != who);
+        failures.push(Failure { who, reason });
+    }
+
+    fn has_failed(&self, uuid: &str, who: &Who) -> bool {
+        self.state().failures.get(uuid).is_some_and(|failures| failures.iter().any(|failure| failure.who == *who))
+    }
+
+    fn forgive(&self, uuid: &str, who: &Who) {
+        if let Some(failures) = self.state().failures.get_mut(uuid) {
+            failures.retain(|failure| failure.who != *who);
+        }
+    }
+
+    /// The device being connected to the machine.
+    fn connecting_to(&self, uuid: &str) -> Option<Device> {
+        self.state().connecting.as_ref().filter(|connecting| connecting.uuid == uuid && !connecting.dropped).map(|connecting| connecting.device.clone())
+    }
+
+    /// Notes that the device being connected is to stay out; whether it was that one.
+    fn drop_connecting(&self, uuid: &str, port: &str, id: &str) -> bool {
+        let mut state = self.state();
+        let connecting = state.connecting.as_mut();
+        let one = connecting.filter(|one| one.uuid == uuid && one.device.port.to_string() == port && usb::id(&one.device) == id);
+        one.map(|one| one.dropped = true).is_some()
+    }
+
+    fn cut(&self, uuid: &str, who: &Who) -> Option<Link> {
+        let mut state = self.state();
+        let links = state.links.get_mut(uuid)?;
+        let index = links.iter().position(|link| link.who == *who)?;
+        Some(links.remove(index))
+    }
+
+    async fn back(&self, link: Link) {
+        if let Some(descriptor) = link.descriptor {
+            self.way.give_back(link.who, descriptor).await;
+        }
+    }
+}
+
+/// Why a machine cannot be given a device at all.
+fn has_room(machine: &Machine) -> Result<(), String> {
+    match guest_ports(&machine.hardware).len() {
+        0 => Err("a Raspberry Pi board is not given USB devices of the host".to_owned()),
+        room if machine.usb.len() >= room => {
+            Err(format!("the machine has room for {room} USB devices of the host and has them: take one away first"))
+        }
+        _ => Ok(()),
+    }
+}
+
+impl Shared {
+    /// Every device of the host but its hubs.
+    pub(super) async fn host_usb(&self) -> fdo::Result<Vec<HostDevice>> {
+        let devices = self.usb.way.devices().await.map_err(failed)?;
+        let listed = devices.iter().map(|device| {
+            let machine = self.usb.holder(&Who::of(device)).unwrap_or_default();
+            HostDevice {
+                port: device.port.to_string(),
+                id: usb::id(device),
+                name: device.name.clone(),
+                kind: usb::kind(device).as_str().to_owned(),
+                mounted: usb::mounted(device),
+                held: machine.is_empty() && device.is_held(),
+                machine,
+            }
+        });
+        Ok(listed.collect())
+    }
+
+    /// The devices the machine is given, and how each stands.
+    pub(super) async fn machine_usb(&self, machine: &Machine) -> fdo::Result<Vec<MachineDevice>> {
+        if machine.usb.is_empty() && self.usb.connecting_to(&machine.uuid).is_none() {
+            return Ok(Vec::new());
+        }
+        let runs = self.running.lock().await.contains_key(&machine.uuid);
+        let devices = self.usb.way.devices().await.map_err(failed)?;
+        let found = usb::find(&machine.usb, &devices);
+        let state = self.usb.state();
+        let links = state.links.get(&machine.uuid).map_or(&[][..], Vec::as_slice);
+        let failures = state.failures.get(&machine.uuid).map_or(&[][..], Vec::as_slice);
+        let connecting = state.connecting.as_ref().filter(|connecting| connecting.uuid == machine.uuid && !connecting.dropped);
+        let connecting = connecting.map(|connecting| &connecting.device);
+        let listed = machine.usb.iter().zip(found).map(|(entry, index)| {
+            let device = index.map(|index| &devices[index]);
+            let who = device.map(Who::of);
+            let failure = failures.iter().find(|failure| Some(&failure.who) == who.as_ref());
+            let connecting = connecting.is_some_and(|connecting| Some(Who::of(connecting)) == who);
+            let now = match &who {
+                None => LinkState::Absent,
+                Some(who) if links.iter().any(|link| link.who == *who) => LinkState::Connected,
+                Some(_) if connecting => LinkState::Connecting,
+                Some(_) if runs && failure.is_some() => LinkState::Failed,
+                Some(_) => LinkState::Ready,
+            };
+            MachineDevice {
+                port: device.map_or_else(|| entry.port.clone(), |device| device.port.to_string()),
+                id: entry.id(),
+                name: device.map(|device| device.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| entry.name.clone()),
+                state: now.as_str().to_owned(),
+                reason: failure.filter(|_| now == LinkState::Failed).map(|failure| failure.reason.clone()).unwrap_or_default(),
+            }
+        });
+        let mut listed: Vec<MachineDevice> = listed.collect();
+        // One given for the first time is not among the machine's until the guest has it.
+        if let Some(device) = connecting.filter(|device| !listed.iter().any(|entry| entry.port == device.port.to_string())) {
+            listed.push(MachineDevice {
+                port: device.port.to_string(),
+                id: usb::id(device),
+                name: device.name.clone(),
+                state: LinkState::Connecting.as_str().to_owned(),
+                reason: String::new(),
+            });
+        }
+        Ok(listed)
+    }
+
+    /// `AttachUsb`.
+    pub(super) async fn attach_usb(self: &Arc<Self>, uuid: &str, port: &str) -> Result<(), String> {
+        let devices = self.usb.way.devices().await?;
+        let device = devices.iter().find(|device| device.port.to_string() == port);
+        let device = device.ok_or_else(|| format!("there is no USB device in the host's port {port}"))?;
+        let machine = self.dirs.load(uuid)?;
+        if entry_of(&machine, &devices, device).is_none() {
+            has_room(&machine)?;
+        }
+        if self.running.lock().await.contains_key(uuid) {
+            self.connect_usb(uuid, device, true).await?;
+        }
+        self.remember_usb(uuid, &devices, device, true).await
+    }
+
+    /// `DetachUsb`: forgets the device first, so that nothing connects it again meanwhile. One
+    /// that is being connected stays out when the password window is through.
+    pub(super) async fn detach_usb(&self, uuid: &str, port: &str, id: &str) -> Result<(), String> {
+        let devices = self.usb.way.devices().await?;
+        let dropped = self.usb.drop_connecting(uuid, port, id);
+        let who = {
+            let _creating = self.creating.lock().await;
+            let mut machine = self.dirs.load(uuid)?;
+            let found = usb::find(&machine.usb, &devices);
+            let mut entries = machine.usb.iter().zip(&found);
+            let index = entries.position(|(entry, index)| {
+                // As `machine_usb` tells it: where it is now, and where it was if it is nowhere.
+                let place = index.map_or_else(|| entry.port.clone(), |index| devices[index].port.to_string());
+                entry.id() == id && place == port
+            });
+            let Some(index) = index else {
+                if dropped {
+                    self.emit_usb().await;
+                    return Ok(());
+                }
+                return Err(format!("the machine is not given a USB device {id} in port {port}"));
+            };
+            machine.usb.remove(index);
+            self.dirs.save(&machine)?;
+            tracing::info!("USB device {id} in {port} is no more given to machine {}", machine.name);
+            found[index].map(|index| Who::of(&devices[index]))
+        };
+        let cut = match &who {
+            Some(who) => {
+                self.usb.forgive(uuid, who);
+                self.disconnect_usb(uuid, who).await
+            }
+            None => Ok(()),
+        };
+        self.emit_usb().await;
+        cut
+    }
+
+    /// Takes a device out of the machine's guest, if it is there; the host has it again.
+    async fn disconnect_usb(&self, uuid: &str, who: &Who) -> Result<(), String> {
+        let _busy = self.wait(uuid).await;
+        let Some(link) = self.usb.cut(uuid, who) else { return Ok(()) };
+        let qmp = self.running.lock().await.get(uuid).map(|live| live.qmp.clone());
+        let unplugged = match qmp {
+            Some(qmp) => usb::unplug(&qmp, who).await,
+            None => Ok(()),
+        };
+        self.usb.back(link).await;
+        unplugged
+    }
+
+    /// Connects a device to a machine that runs. `asked`: the user asked for it now, so a failure
+    /// before does not count. Returns whether the guest has the device: one that failed before
+    /// stays out without a word.
+    async fn connect_usb(&self, uuid: &str, device: &Device, asked: bool) -> Result<bool, String> {
+        let _turn = self.usb.turn.lock().await;
+        let who = Who::of(device);
+        match self.usb.holder(&who) {
+            Some(holder) if holder == uuid => return Ok(true),
+            Some(_) if !asked && self.usb.has_failed(uuid, &who) => return Ok(false),
+            Some(holder) => {
+                let name = self.dirs.load(&holder).map_or(holder, |machine| machine.name);
+                let reason = format!("the machine {name} has the device");
+                self.usb.fail(uuid, who, reason.clone());
+                return Err(reason);
+            }
+            None => {}
+        }
+        if !asked && self.usb.has_failed(uuid, &who) {
+            return Ok(false);
+        }
+        self.usb.state().connecting = Some(Connecting { uuid: uuid.to_owned(), device: device.clone(), dropped: false });
+        self.emit_usb().await;
+        let mut connected = self.hand_over(uuid, device, &who).await;
+        let dropped = self.usb.state().connecting.take().is_some_and(|connecting| connecting.dropped);
+        if dropped && connected.is_ok() {
+            connected = self.disconnect_usb(uuid, &who).await.and_then(|()| Err(TAKEN_AWAY.to_owned()));
+        }
+        match &connected {
+            Ok(()) => self.usb.forgive(uuid, &who),
+            Err(reason) => self.usb.fail(uuid, who, reason.clone()),
+        }
+        self.emit_usb().await;
+        connected.map(|()| true)
+    }
+
+    async fn hand_over(&self, uuid: &str, device: &Device, who: &Who) -> Result<(), String> {
+        // Nobody is asked for a password for nothing.
+        free_port(&self.dirs.load(uuid)?, &*self.monitor(uuid).await?).await?;
+        let descriptor = self.usb.way.take(device).await?;
+        // The password window may have been open for long: whatever goes on with the machine now is
+        // waited for, and the machine is what it is after that.
+        let _busy = self.wait(uuid).await;
+        let plugged = async {
+            if self.usb.state().connecting.as_ref().is_some_and(|connecting| connecting.dropped) {
+                return Err(TAKEN_AWAY.to_owned());
+            }
+            let machine = self.dirs.load(uuid)?;
+            let qmp = self.monitor(uuid).await?;
+            let port = free_port(&machine, &qmp).await?;
+            usb::plug(&qmp, who, port, &descriptor).await.map_err(|error| too_fast(&machine, device, error))?;
+            Ok((machine, qmp))
+        };
+        let (machine, qmp) = match plugged.await {
+            Ok(done) => done,
+            Err(error) => {
+                self.usb.way.give_back(who.clone(), descriptor).await;
+                return Err(error);
+            }
+        };
+        let running = self.running.lock().await;
+        if !running.get(uuid).is_some_and(|live| Arc::ptr_eq(&live.qmp, &qmp)) {
+            drop(running);
+            self.usb.way.give_back(who.clone(), descriptor).await;
+            return Err("the machine was turned off meanwhile".to_owned());
+        }
+        // Under the lock of `running`: the machine's end finds the link.
+        let link = Link { who: who.clone(), descriptor: Some(descriptor) };
+        self.usb.state().links.entry(uuid.to_owned()).or_default().push(link);
+        tracing::info!("USB device {} in {} is given to machine {}", usb::id(device), device.port, machine.name);
+        Ok(())
+    }
+
+    /// Writes where a device the machine is given is now, and with `new` also one it was not given
+    /// before.
+    async fn remember_usb(&self, uuid: &str, devices: &[Device], device: &Device, new: bool) -> Result<(), String> {
+        let _creating = self.creating.lock().await;
+        let mut machine = self.dirs.load(uuid)?;
+        let entry = usb::remembered(device);
+        match entry_of(&machine, devices, device) {
+            Some(index) if machine.usb[index] == entry => return Ok(()),
+            Some(index) => machine.usb[index] = entry,
+            None if !new => return Ok(()),
+            None => {
+                has_room(&machine)?;
+                machine.usb.push(entry);
+            }
+        }
+        self.dirs.save(&machine)?;
+        self.emit_usb().await;
+        Ok(())
+    }
+
+    /// Gives a machine that runs what it is to have of what is plugged in, and takes out of its
+    /// guest what is plugged in no more.
+    pub(super) async fn settle_usb(self: Arc<Self>, uuid: String) {
+        let devices = match self.usb.way.devices().await {
+            Ok(devices) => devices,
+            Err(error) => return tracing::warn!("{error}"),
+        };
+        let gone: Vec<Who> = {
+            let state = self.usb.state();
+            let links = state.links.get(&uuid).into_iter().flatten();
+            links.map(|link| link.who.clone()).filter(|who| !devices.iter().any(|device| Who::of(device) == *who)).collect()
+        };
+        for who in gone {
+            tracing::info!("the USB device in {} was unplugged from under {uuid}", who.port);
+            if let Err(error) = self.disconnect_usb(&uuid, &who).await {
+                tracing::warn!("the USB device of {} stays in the guest: {error}", who.port);
+            }
+        }
+        let Ok(machine) = self.dirs.load(&uuid) else { return };
+        for index in usb::find(&machine.usb, &devices).into_iter().flatten() {
+            let device = &devices[index];
+            let connected = match self.connect_usb(&uuid, device, false).await {
+                Ok(true) => self.remember_usb(&uuid, &devices, device, false).await,
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = connected {
+                tracing::warn!("the USB device in {} is not given to machine {}: {error}", device.port, machine.name);
+            }
+        }
+        self.emit_usb().await;
+    }
+
+    /// Finds in a QEMU the daemon takes over what a daemon before it put there.
+    pub(super) async fn adopt_usb(&self, uuid: &str, qmp: &Qmp) {
+        match usb::in_qemu(qmp).await {
+            Ok(devices) => {
+                let links = devices.into_iter().map(|(who, _)| Link { who, descriptor: None }).collect();
+                self.usb.state().links.insert(uuid.to_owned(), links);
+            }
+            Err(error) => tracing::warn!("the USB devices of {uuid} are not known: {error}"),
+        }
+    }
+
+    /// Lets the host have back what a machine had whose QEMU is ending. QEMU does so itself, but
+    /// one that was killed does not.
+    pub(super) fn end_usb(self: &Arc<Self>, uuid: &str) {
+        let links = {
+            let mut state = self.usb.state();
+            state.failures.remove(uuid);
+            state.links.remove(uuid).unwrap_or_default()
+        };
+        if links.is_empty() {
+            return;
+        }
+        let (shared, unit) = (self.clone(), unit::name(uuid));
+        tokio::spawn(async move {
+            // The next to connect a device waits until these are back.
+            let _turn = shared.usb.turn.lock().await;
+            if !unit::ended_within(&shared.conn, &unit, UNIT_END_TIMEOUT).await {
+                tracing::warn!("{unit} does not end: its USB devices stay with it");
+                return;
+            }
+            for link in links {
+                shared.usb.back(link).await;
+            }
+            shared.emit_usb().await;
+        });
+    }
+
+    /// Follows what is plugged into the host for as long as the daemon runs.
+    pub(super) async fn watch_usb(self: Arc<Self>) {
+        let watch = match Watch::new("/dev/bus/usb".into()) {
+            Ok(watch) => watch,
+            Err(error) => return tracing::info!("the host's USB devices are not followed: {error}"),
+        };
+        while let Ok(()) = watch.changed().await {
+            if let Ok(devices) = self.usb.way.devices().await {
+                for failures in self.usb.state().failures.values_mut() {
+                    failures.retain(|failure| devices.iter().any(|device| Who::of(device) == failure.who));
+                }
+            }
+            for uuid in self.running.lock().await.keys() {
+                tokio::spawn(self.clone().settle_usb(uuid.clone()));
+            }
+            self.emit_usb().await;
+        }
+        tracing::error!("the host's USB devices are not followed any more");
+    }
+
+    async fn monitor(&self, uuid: &str) -> Result<Arc<Qmp>, String> {
+        let qmp = self.running.lock().await.get(uuid).map(|live| live.qmp.clone());
+        qmp.ok_or_else(|| "the machine is not running".to_owned())
+    }
+
+    /// Holds the machine as `hold` does, after whoever holds it now.
+    async fn wait(&self, uuid: &str) -> OwnedMutexGuard<()> {
+        let lock = self.busy.lock().unwrap_or_else(PoisonError::into_inner).entry(uuid.to_owned()).or_default().clone();
+        lock.lock_owned().await
+    }
+
+    async fn emit_usb(&self) {
+        let sent = match SignalEmitter::new(&self.conn, OBJECT_PATH) {
+            Ok(emitter) => Manager::usb_changed(&emitter).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = sent {
+            tracing::warn!("UsbChanged not sent: {error}");
+        }
+    }
+}
+
+/// The entry of the machine's devices that `device` is.
+fn entry_of(machine: &Machine, devices: &[Device], device: &Device) -> Option<usize> {
+    usb::find(&machine.usb, devices).iter().position(|index| index.is_some_and(|index| devices[index] == *device))
+}
+
+/// The guest's port the next device goes into.
+async fn free_port(machine: &Machine, qmp: &Qmp) -> Result<u8, String> {
+    let taken = usb::in_qemu(qmp).await?;
+    let mut ports = guest_ports(&machine.hardware).iter().copied();
+    let free = ports.find(|port| !taken.iter().any(|(_, other)| other == port));
+    free.ok_or_else(|| "every USB port of the guest that is free for devices of the host has one".to_owned())
+}
+
+/// QEMU says only that the device did not open; on a USB 1.1 controller there is a likely reason.
+fn too_fast(machine: &Machine, device: &Device, error: String) -> String {
+    const FULL_SPEED: u32 = 12;
+    if machine.hardware.usb == qvirt_lib::hardware::Usb::Uhci && device.speed > FULL_SPEED {
+        return format!("{error}: the device is too fast for the machine's USB 1.1 controller");
+    }
+    error
+}

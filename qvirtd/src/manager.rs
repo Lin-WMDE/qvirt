@@ -24,6 +24,7 @@ use qvirt_lib::snapshot::{SnapshotSettings, Snapshots};
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::swap::{self, Written};
+use qvirt_lib::usb::{HostDevice, MachineDevice};
 use qvirt_lib::windows::{GuestFolders, GuestFoldersState};
 use qvirt_lib::{icons, template};
 use qvirt_lib::{
@@ -41,6 +42,8 @@ use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
 use crate::windows::{self, Guest, Ran};
 use crate::{appliance, drivers, firmware, folders, guard, hub, proc, qemu, raspi, snapshots, unit, winfsp};
+
+mod usb;
 
 /// How long a starting QEMU gets to open its monitor.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -135,6 +138,7 @@ struct Shared {
     connecting: std::sync::Mutex<HashSet<String>>,
     /// The internal networks whose switch runs.
     hubs: Mutex<HashSet<String>>,
+    usb: usb::Devices,
 }
 
 impl Manager {
@@ -153,8 +157,14 @@ impl Manager {
                 winfsp: Mutex::new(()),
                 connecting: std::sync::Mutex::default(),
                 hubs: Mutex::new(HashSet::new()),
+                usb: usb::Devices::default(),
             }),
         }
+    }
+
+    /// Follows the USB devices of the host from now on.
+    pub fn watch_usb(&self) {
+        tokio::spawn(self.shared.clone().watch_usb());
     }
 
     /// Takes over machines started before this daemon: every one whose monitor answers.
@@ -411,6 +421,7 @@ impl Shared {
                 Err(error) => tracing::error!("cannot remove {}: {error}", saved.display()),
             }
         }
+        self.adopt_usb(&uuid, &qmp).await;
         let events = qmp.events();
         self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default(), input: Arc::default(), lost_folders: BTreeSet::new() });
         if let Some(events) = events {
@@ -430,10 +441,12 @@ impl Shared {
             let mut running = shared.running.lock().await;
             if running.get(&watched).is_some_and(|held| Arc::ptr_eq(&held.qmp, &qmp)) {
                 running.remove(&watched);
+                shared.end_usb(&watched);
             }
             drop(running);
             shared.emit_state(&watched, shared.at_rest(&watched)).await;
         });
+        tokio::spawn(self.clone().settle_usb(uuid.clone()));
         self.emit_state(&uuid, if paused { State::Paused } else { State::Running }).await;
     }
 
@@ -1509,6 +1522,7 @@ impl Manager {
             screen: crate::machine::ScreenUse::default(),
             networks,
             folders: plan.folders.clone(),
+            usb: Vec::new(),
             firmware: uefi.as_ref().map(|uefi| Firmware { code: uefi.code.clone(), code_format: uefi.code_format.clone() }),
         };
         machines.push(machine.clone());
@@ -1698,6 +1712,7 @@ impl Manager {
             screen: crate::machine::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             folders: Vec::new(),
+            usb: Vec::new(),
             firmware: uefi.as_ref().map(|uefi| Firmware {
                 code: uefi.code.clone(),
                 code_format: uefi.code_format.clone(),
@@ -1787,7 +1802,7 @@ impl Manager {
         if saved.is_file() {
             std::fs::remove_file(&saved)
                 .map_err(|error| failed(format!("cannot remove {}: {error}", saved.display())))?;
-            remove_screenshot(&self.shared.dirs.screenshot(&uuid));
+            remove_beside_state(&self.shared.dirs, &uuid);
             tracing::warn!("{} removed: the machine goes on from it", saved.display());
         }
         qmp.execute("cont", None).await.map_err(failed)?;
@@ -1809,6 +1824,7 @@ impl Manager {
         dump_screen(&qmp, &screenshot, &machine.name).await;
         let written = async {
             write_state(&qmp, &part).await?;
+            crate::usb::note_ports(&qmp, &self.shared.dirs.machine(&uuid)).await.map_err(failed)?;
             let (part, saved) = (part.clone(), saved.clone());
             let renamed = snapshots::blocking(move || {
                 // First: after a power cut the name must not lead to less than the whole state.
@@ -1819,7 +1835,7 @@ impl Manager {
         };
         if let Err(error) = written.await {
             let _ = std::fs::remove_file(&part);
-            let _ = std::fs::remove_file(&screenshot);
+            remove_beside_state(&self.shared.dirs, &uuid);
             if !paused {
                 let _ = qmp.execute("cont", None).await;
             }
@@ -1845,7 +1861,7 @@ impl Manager {
         }
         std::fs::remove_file(&saved)
             .map_err(|error| failed(format!("cannot remove {}: {error}", saved.display())))?;
-        remove_screenshot(&self.shared.dirs.screenshot(&uuid));
+        remove_beside_state(&self.shared.dirs, &uuid);
         tracing::info!("machine {} discarded its saved state", machine.name);
         self.shared.emit_state(&uuid, State::Stopped).await;
         Ok(())
@@ -1915,6 +1931,24 @@ impl Manager {
             started.map_err(|error| failed(format!("the machine went back to the snapshot, but did not start: {}", said(error))))?;
         }
         Ok(())
+    }
+
+    async fn host_usb(&self) -> fdo::Result<Vec<HostDevice>> {
+        self.shared.host_usb().await
+    }
+
+    async fn machine_usb(&self, uuid: String) -> fdo::Result<Vec<MachineDevice>> {
+        self.shared.machine_usb(&self.load(&uuid)?).await
+    }
+
+    async fn attach_usb(&self, uuid: String, port: String) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        self.shared.attach_usb(&uuid, &port).await.map_err(failed)
+    }
+
+    async fn detach_usb(&self, uuid: String, port: String, id: String) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        self.shared.detach_usb(&uuid, &port, &id).await.map_err(failed)
     }
 
     async fn delete_snapshot(&self, uuid: String, id: String) -> fdo::Result<()> {
@@ -2169,6 +2203,9 @@ impl Manager {
     async fn snapshots_changed(emitter: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
+    async fn usb_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
     async fn drivers_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     /// How far `ImportMachine` of the settings file `path` has copied the disks: `done` bytes of
@@ -2266,6 +2303,7 @@ impl Manager {
             }
             _ => None,
         };
+        let usb_ports = if saved.is_file() { crate::usb::noted_ports(&dir) } else { Vec::new() };
         let host = qemu::Host {
             dir: &dir,
             qmp: &qmp_path,
@@ -2281,6 +2319,7 @@ impl Manager {
             hubs: &dirs.hubs(),
             boot: boot.as_ref(),
             bridge_helper: bridge_helper.as_deref(),
+            usb_ports: &usb_ports,
         };
         let mut argv = vec![which(&qemu::binary(&machine.arch))?.to_string_lossy().into_owned()];
         argv.extend(qemu::args(&machine, &host));
@@ -2346,11 +2385,12 @@ impl Manager {
                 self.shared.stop_units(&machine).await;
                 return Err(failed(format!("cannot remove {}: {error}", saved.display())));
             }
-            remove_screenshot(&dirs.screenshot(&uuid));
+            remove_beside_state(dirs, &uuid);
             // Starting a machine means it runs, whether or not it was paused when saved.
             if let Err(error) = qmp.execute("cont", None).await {
                 tracing::warn!("machine {} restored, but stays paused: {error}", machine.name);
             }
+            crate::usb::remove_stand_ins(&qmp, &usb_ports).await;
             tracing::info!("machine {} restored, kvm {}", machine.name, host.kvm);
         } else {
             if !host.handed.is_empty()
@@ -3406,12 +3446,16 @@ async fn load_state(qmp: &Qmp, saved: &Path) -> fdo::Result<()> {
     wait_migration(qmp).await
 }
 
-/// Removes the screenshot of a machine that is no longer saved; there may be none.
-fn remove_screenshot(path: &Path) {
-    if let Err(error) = std::fs::remove_file(path)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::error!("cannot remove {}: {error}", path.display());
+/// Removes the screenshot and the USB ports of a machine that is no longer saved; there may be
+/// none.
+fn remove_beside_state(dirs: &Dirs, uuid: &str) {
+    for name in [machine::SAVED_USB, machine::SCREENSHOT] {
+        let path = dirs.machine(uuid).join(name);
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!("cannot remove {}: {error}", path.display());
+        }
     }
 }
 
@@ -3746,6 +3790,7 @@ mod tests {
             screen: crate::machine::ScreenUse::default(),
             networks: Vec::new(),
             folders: Vec::new(),
+            usb: Vec::new(),
             firmware: None,
         };
         let (mut a, b) = (machine("a", "0f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"), machine("b", "1f4c6c3e-5b0e-4d64-9d1e-3f6a1d2b7c90"));

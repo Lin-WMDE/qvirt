@@ -23,6 +23,7 @@ mod qmp;
 mod raspi;
 mod snapshots;
 mod unit;
+mod usb;
 mod windows;
 mod winfsp;
 
@@ -64,6 +65,7 @@ async fn serve() -> Result<(), String> {
         .map_err(|error| format!("cannot reach the session bus: {error}"))?;
     let manager = manager::Manager::new(conn.clone(), dirs);
     manager.reattach().await;
+    manager.watch_usb();
     // The object first, the name after it: a caller the name was activated for finds the object.
     conn.object_server()
         .at(OBJECT_PATH, manager)

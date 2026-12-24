@@ -28,6 +28,7 @@ use crate::machine::{self, Dirs, Machine};
 use crate::manager::{dump_screen, run, said, which, write_state};
 use crate::qmp::{self, Qmp};
 use crate::qemu;
+use crate::usb;
 
 /// The list of a machine's snapshots, in the machine's directory.
 const INDEX: &str = "snapshots.toml";
@@ -435,6 +436,7 @@ async fn take_running(images: Images<'_>, machine: &Machine, snapshot: &Snapshot
         // Of all the images or of none.
         qmp.execute_within("transaction", Some(json!({ "actions": actions })), PATIENCE).await?;
         write_state(qmp, &into.join(machine::SAVED_STATE)).await.map_err(said)?;
+        usb::note_ports(qmp, &into).await?;
         // Now, and not before the memory: QEMU waits for what the guest last asked of the TPM.
         let from = images.dir.join(machine::TPM_STATE);
         blocking(move || copy_tpm(&from, &into.join(machine::TPM_STATE))).await
@@ -474,7 +476,7 @@ async fn way(dirs: &Dirs, uuid: &str, id: &str, qemu: Option<Qemu<'_>>) -> Resul
     let snapshot = index.find(id)?.clone();
     let present = dirs.load(uuid)?;
     let then = snapshot.settings(&dir, uuid)?;
-    let machine = Machine { name: present.name, group: present.group, icon: present.icon, ..then };
+    let machine = Machine { name: present.name, group: present.group, icon: present.icon, usb: present.usb, ..then };
     let mut machines = dirs.load_all();
     for this in machines.iter_mut().filter(|other| other.uuid == uuid) {
         this.clone_from(&machine);
@@ -491,7 +493,8 @@ async fn way(dirs: &Dirs, uuid: &str, id: &str, qemu: Option<Qemu<'_>>) -> Resul
 }
 
 /// Goes back to the snapshot `id` of the machine `uuid`, which has no QEMU. The machine keeps the
-/// name, the group and the icon it has now.
+/// name, the group, the icon and the USB devices it has now: which device of the host it is given
+/// the user decides now, not the snapshot.
 ///
 /// # Errors
 ///
@@ -512,7 +515,7 @@ pub async fn restore(dirs: &Dirs, uuid: &str, id: &str) -> Result<(), String> {
         let (from, into) = (snapshot.dir(&dir), dir.clone());
         blocking(move || {
             put_tpm(&from, &into)?;
-            for name in [machine::SAVED_STATE, machine::SCREENSHOT] {
+            for name in [machine::SAVED_STATE, machine::SAVED_USB, machine::SCREENSHOT] {
                 remove(&into.join(name))?;
             }
             copy_state(&from, &into)
@@ -664,9 +667,9 @@ pub async fn blocking(work: impl FnOnce() -> Result<(), String> + Send + 'static
     tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
 }
 
-/// Gives `into` the saved state of `from`, if there is one, and its screen. The state is the same
-/// file under a second name: it is as large as the guest's memory, and nothing writes in it once
-/// it is there. The screen is a copy, as QEMU writes the next one into the same file.
+/// Gives `into` the saved state of `from`, if there is one, its USB ports and its screen. The state
+/// is the same file under a second name: it is as large as the guest's memory, and nothing writes
+/// in it once it is there. The others are copies, as the next save writes into the same files.
 fn copy_state(from: &Path, into: &Path) -> Result<(), String> {
     let saved = from.join(machine::SAVED_STATE);
     if !saved.is_file() {
@@ -677,8 +680,12 @@ fn copy_state(from: &Path, into: &Path) -> Result<(), String> {
     if std::fs::hard_link(&saved, &to).is_err() {
         copy(&saved, &to)?;
     }
-    let screenshot = from.join(machine::SCREENSHOT);
-    if screenshot.is_file() { copy(&screenshot, &into.join(machine::SCREENSHOT)) } else { Ok(()) }
+    for name in [machine::SAVED_USB, machine::SCREENSHOT] {
+        if from.join(name).is_file() {
+            copy(&from.join(name), &into.join(name))?;
+        }
+    }
+    Ok(())
 }
 
 /// Copies the TPM of the directory `from` to `to`, which is not there; a machine may have none.
@@ -752,6 +759,7 @@ mod tests {
     use qvirt_lib::folder::Folder;
     use qvirt_lib::storage::{Disk, Format};
     use qvirt_lib::swap::Written;
+    use qvirt_lib::usb::Remembered;
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -823,12 +831,16 @@ mod tests {
         /// The machine is saved, its memory `memory`.
         fn save_state(&self, memory: &str) {
             std::fs::write(self.dir().join(machine::SAVED_STATE), memory).unwrap();
-            std::fs::write(self.dir().join(machine::SCREENSHOT), memory).unwrap();
+            for name in [machine::SAVED_USB, machine::SCREENSHOT] {
+                std::fs::write(self.dir().join(name), memory).unwrap();
+            }
         }
 
         fn saved(&self) -> Option<String> {
-            let state = std::fs::read_to_string(self.dir().join(machine::SAVED_STATE)).ok();
-            assert_eq!(state, std::fs::read_to_string(self.dir().join(machine::SCREENSHOT)).ok());
+            let read = |name| std::fs::read_to_string(self.dir().join(name)).ok();
+            let state = read(machine::SAVED_STATE);
+            assert_eq!(state, read(machine::SCREENSHOT));
+            assert_eq!(state.is_some(), read(machine::SAVED_USB).is_some());
             state
         }
 
@@ -958,7 +970,7 @@ mod tests {
             } else {
                 Ok(said.lock().unwrap().answer(command, arguments.as_ref()))
             };
-            if !command.starts_with("query") && !command.contains("migrate-set") && !command.contains("capabilities") {
+            if !command.starts_with("query") && !command.contains("migrate-set") && !command.contains("capabilities") && !command.starts_with("qom") {
                 said.lock().unwrap().commands.push(command.to_owned());
             }
             let answer = match answer {
@@ -984,6 +996,8 @@ mod tests {
                     }
                 }
                 "query-migrate" => return self.migration.map_or(json!({}), |status| json!({ "status": status, "error-desc": "No space left on device" })),
+                "qom-list" => return json!([{ "name": "host-1-6-8564-4000-12" }]),
+                "qom-get" => return json!("2"),
                 "query-status" => return json!({ "status": self.status, "running": self.status == "running" }),
                 _ => {}
             }
@@ -1077,7 +1091,8 @@ mod tests {
         // What the machine is called is not what it was then.
         home.write(3);
         assert!(home.holds(3) && !home.holds(1));
-        let now = Machine { name: "renamed".into(), group: "Lab".into(), memory_mib: 4096, ..home.machine.clone() };
+        let stick = Remembered { vendor: "8564".into(), product: "4000".into(), name: "Stick".into(), port: "1-6".into() };
+        let now = Machine { name: "renamed".into(), group: "Lab".into(), memory_mib: 4096, usb: vec![stick], ..home.machine.clone() };
         home.dirs.save(&now).unwrap();
         home.restore(&first).await.unwrap();
         assert!(home.holds(1));
@@ -1093,8 +1108,10 @@ mod tests {
             home.restore(&second).await.unwrap();
             assert!(home.holds(2));
             assert_eq!(home.saved().as_deref(), Some("memory of 2"));
-            // The next state saved, and the next screen, are not the snapshot's.
-            std::fs::write(home.dir().join(machine::SCREENSHOT), "3").unwrap();
+            // The next state saved, and what is beside it, are not the snapshot's.
+            for name in [machine::SAVED_USB, machine::SCREENSHOT] {
+                std::fs::write(home.dir().join(name), "3").unwrap();
+            }
         }
 
         home.delete(&first).await.unwrap();
