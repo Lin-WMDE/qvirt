@@ -169,6 +169,8 @@ struct Actions {
 
 pub struct App {
     window: gtk::ApplicationWindow,
+    /// WMDE's theme draws the window (`load_layer`).
+    layered: bool,
     /// `loading`, `empty` or `machines`.
     body: gtk::Stack,
     list: gtk::ListBox,
@@ -271,7 +273,8 @@ impl App {
         window.set_size_request(WINDOW_MIN.0, WINDOW_MIN.1);
         // On WMDE's theme the strip and the bars of changes stand on its layer one step up, as
         // in the WMDE window, without a line; elsewhere the line parts them from the page.
-        if load_layer(&window) {
+        let layered = load_layer(&window);
+        if layered {
             strip.add_css_class(LAYER_CLASS);
             under_strip.set_visible(false);
             settings_page.bar.on_layer();
@@ -280,6 +283,7 @@ impl App {
 
         let app = Rc::new(Self {
             window,
+            layered,
             body,
             list,
             right,
@@ -1127,6 +1131,9 @@ fn entry_margins(content: &gtk::Box) {
 const LAYER_COLOR: &str = "wmde_component_bg_color";
 /// The class of what stands on that layer.
 pub(super) const LAYER_CLASS: &str = "qvirt-layer";
+/// The class of a message's part over its buttons, which stands on the theme's dialog colour, as
+/// libcosmic's dialog does, and leaves the buttons on the window's.
+const MESSAGE_CLASS: &str = "qvirt-message";
 /// The colour of the line WMDE's GTK theme draws under every tab, 1 high.
 const TAB_LINE_COLOR: &str = "wmde_accent_text_color";
 /// The class of the tabs, and the least width of one inside its padding, the one WMDE's GTK theme
@@ -1142,10 +1149,10 @@ pub(super) const SIDEBAR_CLASS: &str = "qvirt-sidebar";
 
 /// Whether the theme names WMDE's layer colour, that is, whether it is WMDE's; if so, the
 /// window's rules for it are loaded: `LAYER_CLASS` on that layer, the tab bar's line on to the
-/// window's edge in the colour of the theme's own under the tabs, and the sidebar lists'
-/// selection across their whole column, as the stack's sidebars have it. On another theme none is
-/// loaded at all, as a colour the theme lacks is an error there: the tabs and the rows are the
-/// theme's own.
+/// window's edge in the colour of the theme's own under the tabs, the sidebar lists' selection
+/// across their whole column, as the stack's sidebars have it, and a message's text on the colour
+/// of a dialog over the band of its buttons. On another theme none is loaded at all, as a colour
+/// the theme lacks is an error there: the tabs, the rows and the messages are the theme's own.
 fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
     // reason: GTK 4.10 has no other way to ask the theme for a colour it names.
     #[allow(deprecated)]
@@ -1163,7 +1170,8 @@ fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
         let css = format!(
             ".{LAYER_CLASS} {{ background-color: @{LAYER_COLOR}; }} \
              .{SIDEBAR_CLASS} > row, .{SIDEBAR_CLASS} > row:selected {{ margin-left: 0; margin-right: 0; border-radius: 0; }} \
-             .{SIDEBAR_CLASS} > row > * {{ margin-left: 6px; margin-right: 6px; }} {tab_line}"
+             .{SIDEBAR_CLASS} > row > * {{ margin-left: 6px; margin-right: 6px; }} \
+             .{MESSAGE_CLASS} {{ background-color: @dialog_bg_color; color: @dialog_fg_color; }} {tab_line}"
         );
         let provider = gtk::CssProvider::new();
         provider.load_from_data(&css);

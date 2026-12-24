@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A message over the main window as the WMDE window draws one (libcosmic's `widget::dialog`): a
-//! title, the text under it, the buttons at the right with the chosen action last. In place of
-//! `gtk::AlertDialog`, which lays its buttons out across the bottom and takes no class for them.
+//! A message over the main window as the WMDE window draws one (libcosmic's `widget::dialog` in a
+//! window of its own): a title, the text under it, the buttons at the right with the chosen action
+//! last, on WMDE's theme in a band of their own. In place of `gtk::AlertDialog`, which lays its
+//! buttons out across the bottom and takes no class for them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,9 +11,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-use qvirt_ui::fl;
-
-use super::{App, ICON, SPACE_L, SPACE_M, SPACE_S, SPACE_XXS, rows};
+use super::{App, ICON, MESSAGE_CLASS, SPACE_L, SPACE_M, SPACE_S, SPACE_XXS, margins, rows};
 
 /// What a message calls once it goes away: whether its chosen action was pressed.
 type Answer = Rc<RefCell<Option<Box<dyn FnOnce(bool)>>>>;
@@ -90,7 +89,6 @@ impl App {
         }
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XXS);
         buttons.set_halign(gtk::Align::End);
-        buttons.set_margin_top(SPACE_L - SPACE_XXS);
         let secondary = secondary.map(gtk::Button::with_label);
         if let Some(secondary) = &secondary {
             buttons.append(secondary);
@@ -98,10 +96,7 @@ impl App {
         buttons.append(&primary);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, SPACE_XXS);
-        content.set_margin_top(SPACE_M);
-        content.set_margin_bottom(SPACE_M);
-        content.set_margin_start(SPACE_M);
-        content.set_margin_end(SPACE_M);
+        margins(&content, SPACE_M, SPACE_M);
         content.set_size_request(MESSAGE_WIDTH - 2 * SPACE_M, -1);
         content.append(&heading);
         content.append(&text);
@@ -109,17 +104,32 @@ impl App {
             control.set_margin_top(SPACE_S - SPACE_XXS);
             content.append(control);
         }
-        content.append(&buttons);
+        // A box around the content's margins, for its colour to run from edge to edge.
+        let upper = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        upper.append(&content);
+        if self.layered {
+            // The buttons stand in a band on the window's own colour, 16 above and below them.
+            upper.add_css_class(MESSAGE_CLASS);
+            margins(&buttons, SPACE_S, SPACE_M);
+        } else {
+            // One colour for both: the buttons are a part of the content, 32 under it.
+            margins(&buttons, SPACE_M, SPACE_M);
+            buttons.set_margin_top(SPACE_L - SPACE_M);
+        }
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        page.append(&upper);
+        page.append(&buttons);
 
         let window = gtk::Window::builder()
-            .title(fl!("app-title"))
             .icon_name(ICON)
             .modal(true)
             .transient_for(&self.window)
             .destroy_with_parent(true)
             .resizable(false)
-            .child(&content)
+            .child(&page)
             .build();
+        // The main window's title, the machine and its state in it, also as they change.
+        self.window.bind_property("title", &window, "title").sync_create().build();
         if let Some(application) = self.window.application() {
             window.set_application(Some(&application));
         }
