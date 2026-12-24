@@ -16,11 +16,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qvirt_lib::folder::{self, FolderInfo, FolderState};
+use qvirt_lib::folder::{self, Folder, FolderInfo, FolderState};
 use qvirt_lib::hardware::{Arch, Board, Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::boot;
-use qvirt_lib::snapshot::Snapshots;
+use qvirt_lib::snapshot::{SnapshotSettings, Snapshots};
 use qvirt_lib::stats::{DriveActivity, MachineStats};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::swap::{self, Written};
@@ -1017,16 +1017,7 @@ impl Manager {
     }
 
     fn machine_networks(&self, uuid: &str) -> fdo::Result<Vec<NetworkInfo>> {
-        let machine = self.load(uuid)?;
-        Ok(machine
-            .networks
-            .iter()
-            .enumerate()
-            .map(|(index, card)| {
-                let capture_file = self.shared.dirs.capture(uuid, index).to_string_lossy().into_owned();
-                NetworkInfo::of(card, uuid, index, machine.hardware.nic, capture_file)
-            })
-            .collect())
+        Ok(network_infos(&self.shared.dirs, &self.load(uuid)?))
     }
 
     async fn machine_storage(&self, uuid: String) -> fdo::Result<Storage> {
@@ -1048,8 +1039,7 @@ impl Manager {
             let state = match &lost {
                 Some(lost) if lost.contains(&index) => FolderState::Lost,
                 Some(_) => FolderState::Shared,
-                None if folders::there(folder).await.is_ok() => FolderState::Ready,
-                None => FolderState::Missing,
+                None => folder_at_rest(folder).await,
             };
             infos.push(FolderInfo::of(folder, state));
         }
@@ -1865,6 +1855,17 @@ impl Manager {
         self.load(uuid)?;
         let dir = self.shared.dirs.machine(uuid);
         Ok(snapshots::Index::load(&dir).map_err(failed)?.info(&dir))
+    }
+
+    async fn snapshot_settings(&self, uuid: String, id: String) -> fdo::Result<SnapshotSettings> {
+        self.load(&uuid)?;
+        let dirs = &self.shared.dirs;
+        let then = snapshots::settings_of(&dirs.machine(&uuid), &uuid, &id).map_err(failed)?;
+        let mut folders = Vec::new();
+        for folder in &then.folders {
+            folders.push(FolderInfo::of(folder, folder_at_rest(folder).await));
+        }
+        Ok(SnapshotSettings { networks: network_infos(dirs, &then), folders })
     }
 
     async fn create_snapshot(&self, uuid: String, name: String) -> fdo::Result<String> {
@@ -3290,6 +3291,20 @@ fn only_media_changes(was: &[Cd], now: &[Cd]) -> Result<(), &'static str> {
     } else {
         Err("stop the machine to add or remove a CD drive, to make one the drivers drive or to change the boot order")
     }
+}
+
+/// The machine's network cards, in order.
+fn network_infos(dirs: &Dirs, machine: &Machine) -> Vec<NetworkInfo> {
+    let info = |(index, card)| {
+        let capture_file = dirs.capture(&machine.uuid, index).to_string_lossy().into_owned();
+        NetworkInfo::of(card, &machine.uuid, index, machine.hardware.nic, capture_file)
+    };
+    machine.networks.iter().enumerate().map(info).collect()
+}
+
+/// How a folder stands that no QEMU has.
+async fn folder_at_rest(folder: &Folder) -> FolderState {
+    if folders::there(folder).await.is_ok() { FolderState::Ready } else { FolderState::Missing }
 }
 
 /// The disk's size for the guest and what it takes on the host, from `qemu-img info`; zeros

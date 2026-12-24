@@ -185,6 +185,11 @@ impl Snapshot {
         dir.join(DIR).join(&self.id)
     }
 
+    /// The machine `uuid` as it was then.
+    fn settings(&self, dir: &Path, uuid: &str) -> Result<Machine, String> {
+        machine::read(&self.dir(dir).join(machine::CONFIG), uuid)
+    }
+
     fn paths(&self, dir: &Path) -> impl Iterator<Item = PathBuf> {
         self.images.iter().map(|image| dir.join(image))
     }
@@ -288,13 +293,21 @@ impl Index {
 /// to one gives the machine its disks and folders again. What cannot be read is logged; going
 /// back to it is refused.
 pub fn settings(dir: &Path, uuid: &str) -> Vec<Machine> {
-    let read = |snapshot: &Snapshot| machine::read(&snapshot.dir(dir).join(machine::CONFIG), uuid);
-    let settings = Index::load(dir).map(|index| index.finished().map(read).collect::<Vec<_>>());
+    let settings = Index::load(dir).map(|index| index.finished().map(|snapshot| snapshot.settings(dir, uuid)).collect::<Vec<_>>());
     settings
         .unwrap_or_else(|error| vec![Err(error)])
         .into_iter()
         .filter_map(|machine| machine.inspect_err(|error| tracing::warn!("snapshot left out: {error}")).ok())
         .collect()
+}
+
+/// The settings the machine `uuid` had in its snapshot `id`.
+///
+/// # Errors
+///
+/// There is no such snapshot, or its settings cannot be read.
+pub fn settings_of(dir: &Path, uuid: &str, id: &str) -> Result<Machine, String> {
+    Index::load(dir)?.find(id)?.settings(dir, uuid)
 }
 
 /// Takes a snapshot of a machine and returns its id. A guest that runs stands while its disks and
@@ -460,7 +473,7 @@ async fn way(dirs: &Dirs, uuid: &str, id: &str, qemu: Option<Qemu<'_>>) -> Resul
     let index = Index::load(&dir)?;
     let snapshot = index.find(id)?.clone();
     let present = dirs.load(uuid)?;
-    let then = machine::read(&snapshot.dir(&dir).join(machine::CONFIG), uuid)?;
+    let then = snapshot.settings(&dir, uuid)?;
     let machine = Machine { name: present.name, group: present.group, icon: present.icon, ..then };
     let mut machines = dirs.load_all();
     for this in machines.iter_mut().filter(|other| other.uuid == uuid) {
@@ -742,7 +755,7 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-    use super::{Images, Index, Qemu, Snapshot, check, create, delete, leave, restore, settings, tags};
+    use super::{Images, Index, Qemu, Snapshot, check, create, delete, leave, restore, settings, settings_of, tags};
     use crate::machine::{self, Dirs, Machine};
     use crate::qmp::Qmp;
 
@@ -1019,6 +1032,33 @@ mod tests {
         index.forget("a");
         assert_eq!(index.current, None);
         assert!(index.finished().all(|snapshot| snapshot.parent.is_none()));
+    }
+
+    #[test]
+    fn the_settings_of_a_snapshot_are_its_own_or_an_error() {
+        let dir = std::env::temp_dir().join(format!("qvirt-snapshots-settings-{}", std::process::id()));
+        let now = machine::tests::machine(None);
+        let then = Machine { folders: vec![Folder { path: "/data".into(), tag: "data".into(), read_only: false }], ..now.clone() };
+        let list = vec![entry("a", None), Snapshot { unfinished: true, ..entry("b", None) }, entry("c", None), entry("d", None)];
+        for snapshot in &list {
+            std::fs::create_dir_all(snapshot.dir(&dir)).unwrap();
+        }
+        let write = |id: usize, text: &str| std::fs::write(list[id].dir(&dir).join(machine::CONFIG), text).unwrap();
+        write(0, &then.to_toml().unwrap());
+        write(1, &then.to_toml().unwrap());
+        write(2, "not a machine");
+        std::fs::write(dir.join(machine::CONFIG), now.to_toml().unwrap()).unwrap();
+        Index { list: list.clone(), ..Index::default() }.save(&dir).unwrap();
+
+        assert_eq!(settings_of(&dir, &now.uuid, "a").unwrap(), then);
+        // One not finished, one there is not, and a way to another file.
+        for id in ["b", "x", "", "../..", "../snapshots/a"] {
+            assert_eq!(settings_of(&dir, &now.uuid, id).unwrap_err(), "the machine has no such snapshot", "{id}");
+        }
+        for id in ["c", "d"] {
+            assert!(settings_of(&dir, &now.uuid, id).unwrap_err().contains(&format!("{id}/machine.toml")), "{id}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
