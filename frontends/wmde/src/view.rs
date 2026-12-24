@@ -265,25 +265,28 @@ impl App {
         } else {
             file_name(&details.firmware)
         };
-        let mut system_lines = vec![(fl!("field-os"), os_name(&details.os))];
+        let mut system_lines = texts(vec![(fl!("field-os"), os_name(&details.os))]);
         // The guest's addresses, from its agent; a guest without one has no line.
         if let Some((_, guest)) = self.guest.info.as_ref().filter(|(of, guest)| *of == machine.uuid && !guest.addresses.is_empty()) {
-            system_lines.push((fl!("field-addresses"), guest.addresses.join(", ")));
+            system_lines.extend(texts(vec![(fl!("field-addresses"), guest.addresses.join(", "))]));
         }
         let board = hardware.board != Board::Generic;
-        system_lines.extend([(fl!("field-cpus"), details.cpus.to_string()), (fl!("field-memory-size"), qvirt_ui::units::size(mib))]);
+        system_lines.extend(texts(vec![
+            (fl!("field-cpus"), details.cpus.to_string()),
+            (fl!("field-memory-size"), qvirt_ui::units::size(mib)),
+        ]));
         if board {
             // A board starts the kernel on its card and has no TPM.
-            system_lines.extend([
+            system_lines.extend(texts(vec![
                 (fl!("field-board"), names::board(hardware.board).to_owned()),
                 (fl!("field-firmware"), fl!("boot-from-card")),
-            ]);
+            ]));
         } else {
-            system_lines.extend([
-                (fl!("field-firmware"), format!("{}, {firmware_file}", names::firmware(hardware.firmware))),
+            system_lines.push((fl!("field-firmware"), breaking(format!("{}, {firmware_file}", names::firmware(hardware.firmware)))));
+            system_lines.extend(texts(vec![
                 (fl!("field-machine-type"), format!("{} {}", details.arch, details.machine_type)),
                 ("TPM 2.0".to_owned(), if details.tpm { fl!("on") } else { fl!("off") }),
-            ]);
+            ]));
         }
         // An image changes here at once, as in a real drive, a running machine's too; a saved
         // machine keeps the ones it was saved with.
@@ -339,7 +342,7 @@ impl App {
             storage_lines.push((line.label, value.into()));
         }
         let groups = widget::column::with_children(vec![
-            facts(fl!("group-system"), texts(system_lines)),
+            facts(fl!("group-system"), system_lines),
             facts(fl!("group-storage"), storage_lines),
             facts(
                 fl!("group-devices"),
