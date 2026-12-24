@@ -73,8 +73,8 @@ The tests need neither the bus nor QEMU; the switch test binds sockets in a temp
 `qvirtd/src/snapshots.rs` make their images with `qemu-img` and `qemu-io`, and those of a running
 machine have them held by `qemu-storage-daemon`, the test answering for the guest; on a host
 without these programs they pass with the line `skipped`. What the graphical frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
-the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the drive
-lights). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
+the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the lights
+under a screen). The WMDE window has no tests of its own now; `just test-window` builds it with its tests. `just test-gtk` runs the GTK
 window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `frontends/gtk/src/icons.rs`).
 
 | Test | Where | What it holds |
@@ -267,7 +267,10 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_numeric_locale_names_the_decimal_sign` | `qvirt-ui/src/units.rs` | `uk_UA.UTF-8` and `de_DE@euro` write a comma, `en_US.UTF-8`, `C` and `POSIX` a point |
 | `a_chosen_language_adds_no_invisible_letters` | `qvirt-ui/src/localize.rs` | no isolation marks around a placeable after a language is chosen, in both languages |
 | `a_number_stays_with_its_unit` | `qvirt-ui/src/localize.rs` | in both languages a size keeps its unit and "read" and "write" their rates by no-break spaces; the only plain space of `disk-rates` is the one after the comma |
-| `a_drive_is_busy_when_its_counts_moved` | `qvirt-ui/src/drives.rs` | `drives_after`: the first reading lights nothing, a shift in `writes` lights the drive, a drive without a previous reading does not light |
+| `a_device_is_busy_when_its_counts_moved` | `qvirt-ui/src/lights.rs` | `devices_after`: the first reading lights nothing, a shift in `writes` lights the drive, a device without a previous reading does not light |
+| `the_network_s_light_shows_the_cables_and_has_their_menu` | `qvirt-ui/src/lights.rs` | `lights`: one cable in is the plain icon, every cable out the disconnected one with another name; the menu only on the network and only with the cards read |
+| `a_card_is_told_by_its_model` | `qvirtd/src/traffic.rs` | `cards`: the card's own model before the machine's, a card of mode `none` left out, a board's cards never virtio; `net_paths` takes `virtio-net` alone |
+| `the_mark_moves_with_a_packet_and_the_filter_goes_when_nobody_looks` | `qvirtd/src/traffic.rs` | `Traffic::look` against a monitor the test answers: the filter's commands and ids; the mark stands without a packet and moves with one of either kind of card; the filter goes after `WATCH` and is back with the next look; a machine without a card gives `None` |
 | `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
 | `forwards_read_as_the_command_line_writes_them` | `qvirt-lib/src/network.rs` | `Forward::parse`: TCP and `127.0.0.1` by default, `hostfwd` and `host_side`, refusal without a port, with a foreign protocol, a zero port or a name instead of an address; `clashes` - the same protocol and port |
 | `a_nat_network_leaves_room_for_the_dhcp_addresses` | `qvirt-lib/src/network.rs` | `parse_net`: N from 8 to 27, host bits zero; `guest_address` is `.15` |
@@ -578,12 +581,22 @@ needed; the path to it below is `$ISO`.
     empty, "Вибрати образ" - with the ISO label again. While the file chooser is open, select
     another machine in the list: the image does not change on either. For a machine with a saved
     state both buttons are gray. "Обладнання" shows the same image after every change.
-26. Drive indicators. A running machine on the "Екран" page: under the frame to the left of
+26. Indicators. A running machine on the "Екран" page: under the frame to the left of
     "Ctrl+Alt+Del" the icons of the disk and the CD drive, for a machine with `drivers` one more
     CD icon; the tooltips "Диск", "Привід CD/DVD", "Диск драйверів". While the guest boots and
     while files are copied the disk icon blinks in the accent color, for an idle machine all icons
     are the ordinary color. The detached screen window shows the same icons in the row under the
     frame.
+    The network's icon follows them, "Мережа": `ping 10.0.2.2` in the guest blinks it, once a second,
+    with a virtio card (`--nic virtio`) and with an e1000e one alike, and while the traffic is
+    recorded too. With an e1000e card `qom-list /objects` on the QMP socket has `traffic0` while a
+    screen is open and has not two seconds after it closed, nor after `qvirtd` restarted meanwhile.
+    The right button on the icon, under the frame of the main window and of the screen window: the
+    menu "Кабель мережі" with a check, and nothing in the guest's
+    `od -An -tx1 -w3 /dev/input/mice`. A click on the item takes the check off, the icon becomes the
+    disconnected one, "Мережа: відʼєднано", and the guest's `carrier` is 0; again - all as it was.
+    With two cards the menu has "Кабель мережі 1" and "Кабель мережі 2", and the icon changes only
+    with both out. A machine without a network has no such icon.
 27. Network on `alpine` and a second machine `alpine2` with the same ISO. `qvirt network alpine` -
     `nat`, `10.0.2.0/24`, guest `10.0.2.15`, MAC `52:54:00:...`, different for the two machines.
     `qvirt set alpine --nat-net 10.0.3.0/24`, start: in the guest `ip link set eth0 up; udhcpc -i

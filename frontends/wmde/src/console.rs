@@ -15,7 +15,7 @@ use cosmic::widget::image;
 use qvirt_lib::display::{Display, Input, button};
 use qvirt_lib::keymap::qnum;
 
-pub use qvirt_ui::drives::{Drive, drives_after};
+pub use qvirt_ui::lights::{Device, devices_after};
 
 
 /// How long the frame's area holds still before the guest is asked to take it.
@@ -33,10 +33,10 @@ pub struct Console {
     previous: Option<image::Handle>,
     /// The pointer is over the guest's frame: buttons go to the guest only then.
     pub pointer_inside: bool,
-    /// The machine's drives as the last `DriveActivity` found them.
-    pub drives: Vec<Drive>,
-    /// A `DriveActivity` for this screen is under way.
-    pub drives_pending: bool,
+    /// The machine's devices as the last `DeviceActivity` found them.
+    pub devices: Vec<Device>,
+    /// A `DeviceActivity` for this screen is under way.
+    pub devices_pending: bool,
     /// Keys the guest has seen pressed and not yet released.
     held: HashSet<u32>,
     /// The machine's CD drives, read for the menu of the screen's own window.
@@ -68,8 +68,8 @@ impl Console {
             image: None,
             previous: None,
             pointer_inside: false,
-            drives: Vec::new(),
-            drives_pending: false,
+            devices: Vec::new(),
+            devices_pending: false,
             held: HashSet::new(),
             cds: Vec::new(),
             networks: Vec::new(),
