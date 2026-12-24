@@ -532,6 +532,7 @@ an x86 machine's command line is the same as before there was ARM.
 | `-name guest=<name>`, `-uuid <uuid>` | the name and uuid of the machine |
 | `-machine <type>[,smm=on][,pflash0=fw-code,pflash1=fw-vars][,memory-backend=mem]` | the type with version from `machine.toml`; `smm=on` for Secure Boot; `pflash` and the firmware nodes only for a machine with `[firmware]`; `memory-backend` only with shared folders |
 | `-global driver=cfi.pflash01,property=secure,value=on` | only for `uefi-secure-boot` |
+| `-global ICH9-LPC.disable_s3=1` | only for a q35 machine: the firmware does not offer the guest S3, as a sleeping guest has no snapshots (section "Snapshots") |
 | `-accel kvm -cpu host[,<Hyper-V flags>]` | with KVM; the flags with `hyperv`, see [05-templates.md](05-templates.md) |
 | `-accel tcg -cpu max` | without KVM, no Hyper-V |
 | `-smp <cpus>`, `-m <memory_mib>M` | processors and memory |
@@ -884,7 +885,8 @@ The state of a machine is saved by a QEMU migration into a file (`SaveState`):
    `query-status` until it is no longer `finish-migrate`: QEMU calls the migration completed a
    moment before it takes a `cont`. Steps 3-5 are `write_state`, and a snapshot of a running machine
    is written by it too.
-6. `state.sav.part` is renamed to `state.sav`: an unfinished file is not taken for a saved machine.
+6. `state.sav.part` is flushed to the disk and renamed to `state.sav`: an unfinished file is not
+   taken for a saved machine, after a power cut either.
 7. `quit`; the QMP break sends `StateChanged` with `saved`.
 
 A refusal at steps 3-6 deletes `.part` and `screen.png` and returns `cont` to a guest that was
@@ -1016,6 +1018,12 @@ leaves the machine paused and the entry `unfinished`; `Resume` goes on, and the 
 the snapshots clears the entry, after a `cont` and a `stop` of its own if nobody resumed the machine
 (`Images::ready`). The guest's clock is set afterwards, as after a pause.
 
+A guest that sleeps (S3, `suspended`) is refused before the entry is written (`awake`): QEMU has no way
+from `postmigrate` to `suspended` and aborts on that `cont`, and what the guest had in memory goes
+with it. The status of a paused guest is `paused` whether it sleeps or not, so it gets `cont`,
+`query-status` and `stop` first. `SaveState` has no such refusal: its QEMU ends without a `cont`,
+and the next one loads a sleeping guest.
+
 **Going back** (`restore`) checks everything first: the settings of the snapshot as `Start` checks
 them, that each disk is there and is no other machine's now, that each image holds the tag. Then
 `going` is written; `qemu-img snapshot -a` in each image; `tpm/`, `state.sav` and `screen.png` of the
@@ -1025,7 +1033,8 @@ short is done again, to the same snapshot or to another one. Until then some of 
 snapshot's and the others are not: `Start`, `UpdateMachine` and `CreateSnapshot` refuse
 (`Index::settled`).
 
-A machine with a QEMU is checked while the guest still runs (`check`), its images through QMP. Then
+A machine with a QEMU is checked while the guest still runs (`check`), its images through QMP, and
+for a snapshot with memory that its shared folders are there, as `Start` will need them. Then
 its QEMU ends as with `PowerOff` (`Shared::end`, up to `QUIT_TIMEOUT`, 60 s: it writes out what its
 disks have not taken yet), and everything is checked again without it. If the snapshot has memory,
 the machine is started (`Manager::start_held`, under the same machine lock).

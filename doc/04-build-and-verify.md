@@ -230,6 +230,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_machine_goes_back_and_on_from_there` | `qvirtd/src/snapshots.rs` | images of `qemu-img`: a stopped and a saved machine's snapshots, going back to each, a second line from the first; the disks, the UEFI variables, the TPM, the memory and the settings are what they were, the name and the group are not; a deleted one is in no image; `leave` clears the given image only |
 | `a_guest_that_runs_stands_for_its_snapshot_and_goes_on` | `qvirtd/src/snapshots.rs` | the QMP commands and their order for a running and a paused guest, each left as it was; `delete` through QEMU, also of one left in `postmigrate`; a read-only disk of it is refused; `restore` has the memory and the disks |
 | `a_guest_goes_on_when_its_snapshot_fails_and_nothing_is_left_of_it` | `qvirtd/src/snapshots.rs` | a failure before and after the memory is written: the guest runs or stands as before, no image and no directory has anything of the snapshot; a QEMU with a saved state and one still writing are refused |
+| `a_guest_that_sleeps_is_refused_and_sleeps_on` | `qvirtd/src/snapshots.rs` | a guest in S3, and one paused in it: `create` is refused with neither `transaction` nor `migrate` sent, the status is what it was, no entry and no tag |
+| `a_guest_does_not_go_back_to_folders_that_are_not_there` | `qvirtd/src/snapshots.rs` | `check` with a shared folder gone: refused by its path for a snapshot with memory, passes for one without |
 | `an_image_in_use_is_refused_before_anything_is_done` | `qvirtd/src/snapshots.rs` | with the given image open in `qemu-io`, `create`, `restore`, `delete` and `leave` are refused by its name and change nothing |
 | `what_cannot_be_gone_back_to_is_said_before_anything_is_done` | `qvirtd/src/snapshots.rs` | an unknown id, a disk that is another machine's now, one not there, one without the tag; an image where a guest writes; a snapshot whose image is gone is deleted |
 | `only_a_machine_of_qcow2_disks_has_snapshots` | `qvirtd/src/snapshots.rs` | a writable raw disk is refused by its number and file, a read-only one is left out; a blank name |
@@ -238,7 +240,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_drive_whose_image_is_handed_over_starts_empty_and_the_guest_waits` | `qvirtd/src/qemu.rs` | with `Host::handed` the drive's device is the same without `drive=`, its image is not in the command line, `-S` is; none with `-incoming`; the other drive keeps its image |
 | `a_drives_descriptors_are_told_from_another_drives` | `qvirtd/src/qmp.rs` | `fdsets`: the sets by `opaque`, `cdrom` apart from `cdrom1`, one without a name is nobody's |
 | `an_arm_machine_is_virt_with_its_own_devices` | `qvirtd/src/qemu.rs` | an `alpine-arm64` machine with TPM: `-machine virt-11.1` with the firmware, `-accel tcg -cpu max`, and the whole device list: `virtio-blk-pci`, `virtio-scsi-pci`, `scsi-cd` on `scsi-id=0`, `virtio-net-pci`, `virtio-gpu-pci`, `qemu-xhci`, `usb-tablet`, `usb-kbd`, `tpm-tis-device`, the agent's channel; without CD drives no `virtio-scsi-pci` |
-| `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
+| `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, S3 off, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
 | `the_drivers_drive_takes_the_place_after_the_cd_drive` | `qvirtd/src/qemu.rs` | the `drivers` CD drive with an image on `ide.2` on SATA, on `ide.1,unit=1` on IDE, without a place on virtio; without a drivers drive there is no image on the command line, even when the file exists |
 | `more_disks_and_cd_drives_come_after_the_first` | `qvirtd/src/qemu.rs` | a second CD drive (`cdrom1`, nodes `cd1-file` and `cd1`), a second qcow2 disk (`disk1`) and a given read-only VDI image (`disk2`, driver `vdi`, `read-only=on` on both nodes) come after the first disk and the first CD drive; a machine on virtio writes no places, a machine on SATA writes `ide.0`...`ide.3`, a disk on virtio takes no place; without disks and CD drives there is neither `drive=` nor `ide-cd` |
 | `a_machine_boots_in_its_own_order` | `qvirtd/src/qemu.rs` | its own order (card, second disk): `-boot strict=on`, `bootindex=1` on the card without `romfile=`, `bootindex=2` on the second disk, the first disk and the CD drive have no `bootindex`; the default order has no `-boot` |
@@ -789,6 +791,9 @@ needed; the path to it below is `$ISO`.
     `systemctl --user kill -s KILL qvirtd` while `--create` writes the memory of a guest with a lot
     of it: the machine is paused, `resume` goes on once QEMU is done, and after the next `--create`
     `snapshots/` has no directory that is not listed.
+    `cat /sys/power/mem_sleep` in a Linux guest has no `deep`, `powercfg /a` in Windows no S3.
+    A guest put to sleep all the same (a write of `0x2400` to the port `0x604`): `--create` is refused,
+    also when it was paused in its sleep, and its QEMU runs on.
     With BIOS on, `efivars.qcow2` stays, and UEFI on again boots with the same variables.
     A board, and a machine with a VDI disk: refused, the disk by its number and file.
     `qvirt delete NAME`: the given image has no snapshot left.

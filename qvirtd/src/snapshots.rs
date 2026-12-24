@@ -22,6 +22,7 @@ use qvirt_lib::{folder, network, storage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::folders;
 use crate::guard;
 use crate::machine::{self, Dirs, Machine};
 use crate::manager::{dump_screen, run, said, which, write_state};
@@ -126,6 +127,23 @@ async fn go_on(qmp: &Qmp, stands: bool) -> Result<(), String> {
     }
     if stands && written {
         qmp.execute("stop", None).await?;
+    }
+    Ok(())
+}
+
+/// Refuses a guest that sleeps (S3): a QEMU that has written a state ends itself when such a guest is
+/// to go on. One that stands does not show its sleep until it runs, so it runs for a moment.
+async fn awake(qmp: &Qmp) -> Result<(), String> {
+    let is = |answer: &Value, status: &str| answer.get("status").and_then(Value::as_str) == Some(status);
+    let mut answer = qmp.execute("query-status", None).await?;
+    if is(&answer, "paused") {
+        qmp.execute("cont", None).await?;
+        let runs = qmp.execute("query-status", None).await;
+        qmp.execute("stop", None).await?;
+        answer = runs?;
+    }
+    if is(&answer, "suspended") {
+        return Err("the guest is asleep, and QEMU cannot go on with a sleeping guest once its memory is written: wake it up first".into());
     }
     Ok(())
 }
@@ -325,6 +343,9 @@ pub async fn create(images: Images<'_>, machine: &Machine, name: &str) -> Result
         // One in use is refused before anything is done.
         images.tags(&image).await?;
     }
+    if let Some(Qemu { qmp, .. }) = images.qemu {
+        awake(qmp).await?;
+    }
     index.sweep(images).await?;
 
     index.list.push(snapshot.clone());
@@ -419,7 +440,17 @@ async fn take_running(images: Images<'_>, machine: &Machine, snapshot: &Snapshot
 ///
 /// The machine could not be what it was then.
 pub async fn check(dirs: &Dirs, uuid: &str, id: &str, qemu: Option<Qemu<'_>>) -> Result<(), String> {
-    way(dirs, uuid, id, qemu).await.map(drop)
+    let (_, snapshot, machine, _) = way(dirs, uuid, id, qemu).await?;
+    // With memory the machine starts again, and virtiofsd needs the folders.
+    if snapshot.dir(&dirs.machine(uuid)).join(machine::SAVED_STATE).is_file() {
+        for folder in &machine.folders {
+            folders::there(folder).await.map_err(|error| {
+                let path = folder.path.display();
+                format!("the snapshot {} cannot be gone back to: the shared folder {path} is missing or cannot be read ({error}), put it back first", snapshot.name)
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// The way back to a snapshot, checked: the list, the snapshot, the machine as it is to be and the
@@ -611,8 +642,12 @@ async fn qemu_img(args: &[&str], image: &Path) -> Result<String, String> {
 }
 
 /// Runs work with files off the daemon's one thread: a saved state is as large as the guest's
-/// memory where it has to be copied.
-async fn blocking(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+/// memory where it has to be copied, and as slow to flush.
+///
+/// # Errors
+///
+/// The work's own.
+pub async fn blocking(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
     tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
 }
 
@@ -670,7 +705,11 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Waits until what was written in a file is on the disk.
-fn sync(path: &Path) -> Result<(), String> {
+///
+/// # Errors
+///
+/// It cannot be opened, or the disk did not take it.
+pub fn sync(path: &Path) -> Result<(), String> {
     std::fs::File::open(path).and_then(|file| file.sync_all()).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
@@ -697,6 +736,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use qvirt_lib::folder::Folder;
     use qvirt_lib::storage::{Disk, Format};
     use qvirt_lib::swap::Written;
     use serde_json::{Value, json};
@@ -822,6 +862,8 @@ mod tests {
     #[derive(Default)]
     struct Said {
         status: String,
+        /// The guest is in S3, which only shows while it runs.
+        asleep: bool,
         /// The commands that change something, in their order.
         commands: Vec<String>,
         /// The answer to `query-migrate` once there was a `migrate`.
@@ -919,7 +961,7 @@ mod tests {
             let file = |pointer: &str| arguments.and_then(|arguments| arguments.pointer(pointer)?.as_str()).unwrap();
             match command {
                 "stop" => self.status = "paused".into(),
-                "cont" => self.status = "running".into(),
+                "cont" => self.status = if self.asleep { "suspended" } else { "running" }.into(),
                 "screendump" => std::fs::write(file("/filename"), "memory of a guest").unwrap(),
                 "migrate" => {
                     std::fs::write(file("/channels/0/addr/filename"), "memory of a guest").unwrap();
@@ -1041,7 +1083,7 @@ mod tests {
         guest.qmp.execute("stop", None).await.unwrap();
         guest.commands();
         guest.create(&home, "paused").await.unwrap();
-        assert_eq!(guest.commands(), "stop screendump transaction migrate cont stop");
+        assert_eq!(guest.commands(), "cont stop stop screendump transaction migrate cont stop");
         assert_eq!(guest.status(), "paused");
         assert_eq!(home.line(), line(&[("off", ""), ("running", "off"), ("paused", "running")], "paused"));
         assert!(guest.tags(&home).await.iter().all(|tags| tags.len() == 3));
@@ -1082,11 +1124,11 @@ mod tests {
         // It did, and then the TPM was not to be copied: QEMU has to take them back first.
         guest.said.lock().unwrap().ends = "completed";
         std::fs::create_dir(home.dir().join("tpm/odd")).unwrap();
-        for (stands, commands) in [(false, "cont blockdev"), (true, "cont stop blockdev")] {
+        for (stands, commands) in [(false, "stop screendump transaction migrate cont blockdev"), (true, "cont stop stop screendump transaction migrate cont stop blockdev")] {
             guest.qmp.execute(if stands { "stop" } else { "cont" }, None).await.unwrap();
             guest.commands();
             assert!(guest.create(&home, "one").await.unwrap_err().contains("tpm/odd"));
-            assert!(guest.commands().starts_with(&format!("stop screendump transaction migrate {commands}")));
+            assert!(guest.commands().starts_with(commands));
             assert_eq!(guest.status(), if stands { "paused" } else { "running" });
             assert!(clean() && guest.tags(&home).await.iter().all(Vec::is_empty));
         }
@@ -1097,6 +1139,41 @@ mod tests {
         guest.said.lock().unwrap().migration = Some("active");
         assert!(guest.create(&home, "one").await.unwrap_err().contains("still writes"));
         assert_eq!(guest.commands(), "");
+    }
+
+    #[tokio::test]
+    async fn a_guest_that_sleeps_is_refused_and_sleeps_on() {
+        let Some(home) = Home::new("sleeps") else { return };
+        let Some(guest) = Guest::new(&home).await else { return };
+        guest.said.lock().unwrap().asleep = true;
+        for (left, status, commands) in [("cont", "suspended", ""), ("stop", "paused", "cont stop")] {
+            guest.qmp.execute(left, None).await.unwrap();
+            guest.commands();
+            let error = guest.create(&home, "one").await.unwrap_err();
+            assert!(error.contains("the guest is asleep"), "{error}");
+            assert_eq!((guest.commands().as_str(), guest.status().as_str()), (commands, status));
+        }
+        assert_eq!(home.index(), Index::default());
+        assert!(guest.tags(&home).await.iter().all(Vec::is_empty));
+    }
+
+    #[tokio::test]
+    async fn a_guest_does_not_go_back_to_folders_that_are_not_there() {
+        let Some(home) = Home::new("folders") else { return };
+        let docs = home.root.join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let folder = Folder { path: docs.clone(), tag: "docs".into(), read_only: false };
+        home.dirs.save(&Machine { folders: vec![folder], ..home.machine.clone() }).unwrap();
+        let off = home.create("off").await.unwrap();
+        home.save_state("memory");
+        let saved = home.create("saved").await.unwrap();
+        let check = async |id: &str| check(&home.dirs, &home.machine.uuid, id, None).await;
+        check(&saved).await.unwrap();
+        std::fs::remove_dir(&docs).unwrap();
+        let error = check(&saved).await.unwrap_err();
+        assert!(error.contains("the snapshot saved cannot be gone back to: the shared folder") && error.contains("docs"), "{error}");
+        // Without memory the machine stays off, and the folder may come back until it starts.
+        check(&off).await.unwrap();
     }
 
     #[tokio::test]

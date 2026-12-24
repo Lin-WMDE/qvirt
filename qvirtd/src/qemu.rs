@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use qvirt_lib::hardware::{Arch, Board, Clock, DiskBus, Firmware, Nic, Usb, Video};
+use qvirt_lib::hardware::{Arch, Board, Chipset, Clock, DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::network::{Mode, Network, parse_remote};
 use qvirt_lib::boot::{self, BootDevice};
 use qvirt_lib::storage::{self, Cd, Format, Place};
@@ -94,6 +94,10 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     push(&["-machine", &machine_option]);
     if secure_boot {
         push(&["-global", "driver=cfi.pflash01,property=secure,value=on"]);
+    }
+    if hardware.chipset() == Chipset::Q35 {
+        // The firmware does not offer the guest S3: a sleeping guest has no snapshots.
+        push(&["-global", "ICH9-LPC.disable_s3=1"]);
     }
     if host.kvm {
         let cpu = if hardware.hyperv {
@@ -594,6 +598,7 @@ mod tests {
         // A foreign architecture runs under TCG whatever the host's KVM.
         let line = args(&arm, &host(false));
         assert_eq!(values(&line, "-machine"), ["virt-11.1,pflash0=fw-code,pflash1=fw-vars"]);
+        assert_eq!(values(&line, "-global"), [""; 0]);
         assert_eq!((values(&line, "-accel"), values(&line, "-cpu")), (vec!["tcg"], vec!["max"]));
         assert_eq!(
             values(&line, "-device"),
@@ -737,7 +742,7 @@ mod tests {
             &host(true),
         );
         assert_eq!(values(&args, "-machine"), ["pc-q35-11.1,smm=on,pflash0=fw-code,pflash1=fw-vars"]);
-        assert_eq!(values(&args, "-global"), ["driver=cfi.pflash01,property=secure,value=on"]);
+        assert_eq!(values(&args, "-global"), ["driver=cfi.pflash01,property=secure,value=on", "ICH9-LPC.disable_s3=1"]);
         assert!(values(&args, "-cpu")[0].starts_with("host,hv-relaxed,"));
         assert_eq!(values(&args, "-rtc"), ["base=localtime"]);
         assert_eq!(
@@ -888,6 +893,7 @@ mod tests {
     fn windows_xp_gets_an_i440fx_machine_with_ide() {
         let args = args(&from_template("windowsxp", "pc-i440fx-11.1", None), &host(true));
         assert_eq!(values(&args, "-machine"), ["pc-i440fx-11.1"]);
+        assert_eq!(values(&args, "-global"), [""; 0]);
         assert_eq!(values(&args, "-cpu"), ["host"]);
         assert_eq!(
             values(&args, "-device"),

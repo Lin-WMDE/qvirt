@@ -1820,8 +1820,13 @@ impl Manager {
         dump_screen(&qmp, &screenshot, &machine.name).await;
         let written = async {
             write_state(&qmp, &part).await?;
-            std::fs::rename(&part, &saved)
-                .map_err(|error| failed(format!("cannot rename {}: {error}", part.display())))
+            let (part, saved) = (part.clone(), saved.clone());
+            let renamed = snapshots::blocking(move || {
+                // First: after a power cut the name must not lead to less than the whole state.
+                snapshots::sync(&part)?;
+                std::fs::rename(&part, &saved).map_err(|error| format!("cannot rename {}: {error}", part.display()))
+            });
+            renamed.await.map_err(failed)
         };
         if let Err(error) = written.await {
             let _ = std::fs::remove_file(&part);
