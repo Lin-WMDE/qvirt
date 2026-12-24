@@ -232,7 +232,7 @@ impl Guest for AgentGuest<'_> {
             wait = (wait * 2).min(PROGRAM_POLL.1);
             let status = {
                 let (_guard, mut agent) = self.agent().await?;
-                exec_status(&mut agent, pid, PROGRAM_ANSWER).await?
+                agent.program(pid, PROGRAM_ANSWER).await?
             };
             if status.exited {
                 return Ok(Ran { code: status.exit_code, output: String::from_utf8_lossy(&status.stdout).into_owned() });
@@ -2154,7 +2154,7 @@ impl Manager {
         self.load(&uuid)?;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
-        exec_status(&mut agent, pid, qga::DATA_TIMEOUT).await.map_err(failed)
+        agent.program(pid, qga::DATA_TIMEOUT).await.map_err(failed)
     }
 
     async fn guest_read_file(&self, uuid: String, path: String, offset: u64, length: u32) -> fdo::Result<(Vec<u8>, bool)> {
@@ -3265,12 +3265,6 @@ fn pointer_axis(point: u32, size: u32) -> u32 {
 async fn exec(agent: &mut Agent, arguments: serde_json::Value, timeout: Duration) -> Result<i64, String> {
     let answer = agent.request("guest-exec", Some(arguments), qga::MAX_LINE, timeout).await?;
     answer.get("pid").and_then(serde_json::Value::as_i64).ok_or_else(|| "the guest agent gave no process id".to_owned())
-}
-
-/// How the program `pid` stands in the guest.
-async fn exec_status(agent: &mut Agent, pid: i64, timeout: Duration) -> Result<GuestExecStatus, String> {
-    let answer = agent.request("guest-exec-status", Some(json!({ "pid": pid })), qga::STATUS_MAX_LINE, timeout).await?;
-    qga::exec_status(&answer)
 }
 
 /// Opens a file in the guest; the agent's handle to it.
