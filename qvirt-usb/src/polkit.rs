@@ -82,7 +82,7 @@ pub async fn ask(bus: &Connection, caller: &str, device: &Device, left: impl Fut
         answer = check => answer?,
         () = left => {
             if let Err(error) = authority.cancel_check_authorization(caller).await {
-                tracing::warn!("the password window of {caller} stays: {error}");
+                tracing::warn!("polkit did not take back the question about {caller}: {error}");
             }
             return Err(Refusal::Denied("whoever asked for the device is gone".to_owned()));
         }

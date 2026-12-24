@@ -1160,6 +1160,17 @@ for it allows the action, any device, for some minutes. When the caller leaves t
 are forgotten and an open window is closed. The service ends 10 s after its last caller left
 (`LINGER`), but not while a device is away: a machine outlives its qvirtd.
 
+**The group `qvirt-usb` is asked no password.** The package makes it (`res/qvirt-usb.sysusers`) and
+puts nobody into it; the administrator does: `sudo usermod -aG qvirt-usb $USER`. The rule
+`res/fun.wmde.QVirt.rules` answers yes for the action `fun.wmde.QVirt.usb` alone, to a member in the
+active session at the computer, and is silent otherwise: a member who came by ssh is refused as
+anybody else. Everything the helper checks it checks for members too. The price is that any program
+of a member takes any USB device that no one uses, the keyboard included, without a question.
+
+qvirtd has the groups its user's systemd manager was started with, so a new member is asked until
+that manager starts anew. It outlives a logout by some seconds, and by far with lingering on: logging
+in again at once is not enough, restarting the computer is.
+
 The errors have names of their own under `fun.wmde.QVirtUsb.Error` (`take::Refusal`): `Invalid`,
 `Gone`, `Hub`, `Held`, `InUse`, `Denied`, `NobodyToAsk`, `Failed`.
 

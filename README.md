@@ -46,6 +46,12 @@ https://github.com/winfsp/winfsp, licensed under the GPLv3.
 
 A USB device of the host given to a machine is remembered and connected whenever it is plugged in.
 The system asks for an administrator's password, once per device and session.
+Members of the group `qvirt-usb`, which is empty after the installation, are not asked:
+
+    sudo usermod -aG qvirt-usb $USER
+
+It counts once the computer is restarted. Any program of such a user can then take any USB device
+that is not in use, the keyboard included, without a question.
 
 MCP server: `qvirt-mcp`, for an AI assistant's MCP client to start. It speaks MCP on stdin and
 stdout and is one more client of the daemon. Without options the assistant sees the machines,

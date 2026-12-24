@@ -127,6 +127,8 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `res/fun.wmde.QVirtUsb.service` | `/usr/share/dbus-1/system-services/` | its activation: `SystemdService=qvirt-usb.service` |
 | `res/fun.wmde.QVirtUsb.conf` | `/usr/share/dbus-1/system.d/` | only root owns the name, anyone may call it |
 | `res/fun.wmde.QVirt.policy` | `/usr/share/polkit-1/actions/` | the action `fun.wmde.QVirt.usb` and the text of the password window |
+| `res/fun.wmde.QVirt.rules` | `/usr/share/polkit-1/rules.d/` | the action without a password for the group `qvirt-usb` |
+| `res/qvirt-usb.sysusers` | `/usr/lib/sysusers.d/qvirt-usb.conf` | the group `qvirt-usb`, with nobody in it |
 | `res/fun.wmde.QVirt.desktop` | `/usr/share/applications/` | window desktop entry |
 | `frontends/gtk/res/fun.wmde.QVirt.Gtk.desktop` | `/usr/share/applications/` | GTK window desktop entry |
 | `res/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg` | `/usr/share/icons/hicolor/scalable/apps/` | the application icon, of the package `qvirt`: every window wears it |

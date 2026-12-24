@@ -1,0 +1,8 @@
+// Members of the group qvirt-usb give USB devices of the host to a machine without a password, in
+// the active session at this computer only. The group is empty until the administrator adds
+// somebody. For all others this says nothing, and the action's policy holds.
+polkit.addRule(function(action, subject) {
+    if (action.id == "fun.wmde.QVirt.usb" && subject.isInGroup("qvirt-usb") && subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

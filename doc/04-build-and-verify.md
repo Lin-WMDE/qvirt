@@ -27,7 +27,7 @@ equals the version in the root `Cargo.toml`.
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
-| `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, `qvirt-usb` with its system unit, activation, bus and polkit files, the application icon |
+| `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, `qvirt-usb` with its system unit, activation, bus and polkit files and its group, the application icon |
 | `install-ice` | `wmde-qvirt`, the desktop entry |
 | `install-gtk` | `qvirt-gtk`, its desktop entry |
 | `clean` | `cargo clean` in every workspace |
@@ -39,7 +39,7 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, t
 
 | Package | Files |
 |---|---|
-| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/lib/qvirt/qvirt-usb`, `usr/lib/systemd/system/qvirt-usb.service`, `usr/share/dbus-1/system-services/fun.wmde.QVirtUsb.service`, `usr/share/dbus-1/system.d/fun.wmde.QVirtUsb.conf`, `usr/share/polkit-1/actions/fun.wmde.QVirt.policy`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
+| `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/lib/qvirt/qvirt-usb`, `usr/lib/systemd/system/qvirt-usb.service`, `usr/share/dbus-1/system-services/fun.wmde.QVirtUsb.service`, `usr/share/dbus-1/system.d/fun.wmde.QVirtUsb.conf`, `usr/share/polkit-1/actions/fun.wmde.QVirt.policy`, `usr/share/polkit-1/rules.d/fun.wmde.QVirt.rules`, `usr/lib/sysusers.d/qvirt-usb.conf`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
 | `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop` |
 | `qvirt-gtk` | `usr/bin/qvirt-gtk`, `usr/share/applications/fun.wmde.QVirt.Gtk.desktop` |
 
@@ -322,7 +322,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_node_that_is_not_the_disk_is_no_claim` | `qvirt-usb/src/take.rs` | `claim`: a node that is no disk is refused, one that is not there is to be looked at again |
 | `a_password_is_for_one_device_in_one_port_of_one_caller` | `qvirt-usb/src/main.rs` | `Grant` and `Callers`: another port, product or caller has none, a caller that left is forgotten |
 | `a_caller_has_one_question_at_a_time` | `qvirt-usb/src/main.rs` | `Callers::question`: one per caller, 16 in all |
-| `what_is_installed_names_the_service_as_it_is` | `qvirt-usb/src/main.rs` | the unit, the activation, bus and polkit files name what the program has |
+| `what_is_installed_names_the_service_as_it_is` | `qvirt-usb/src/main.rs` | the unit, the activation, bus and polkit files name what the program has; the rule without a password is of this action, the group `qvirt-usb`, the local and active session, and the group is made empty |
 | `devices_cross_the_bus_as_documented` | `qvirt-lib/src/usb.rs` | the signatures of `HostDevice` and `MachineDevice`, the strings of the states and kinds |
 | `a_guest_has_the_ports_its_own_devices_leave` | `qvirt-lib/src/usb.rs` | `guest_ports`: x86, ARM, USB 1.1, a board |
 | `a_device_is_known_again_by_its_id_in_qemu` | `qvirtd/src/usb.rs` | `Who` to an id and back; ids of other devices are none |
@@ -857,6 +857,16 @@ needed; the path to it below is `$ISO`.
     `systemctl --user restart qvirtd`: `qvirt usb NAME` says `connected`, `--detach` works.
     `systemctl --user kill -s KILL qvirt-<uuid>`: the host has the disk again.
     From ssh `qvirt usb NAME --attach PORT` of a stopped machine is remembered.
+    What was given is refused to others. `echo 0 > authorized_default` of the guest's root hubs keeps
+    it from setting the stick up; attached so, and after `USBDEVFS_RESET` in the guest too, the host
+    has no driver on the stick and a second `Open` of the helper answers `Held`. Set up in the guest,
+    with a reset after it: the guest reads on, the host has no disk, `Open` is refused. A caller of
+    `Open` killed at any moment before the answer: the host's driver is on the stick. Storage without
+    a disk (`echo 1 > /sys/block/sdX/device/delete`), a reader without a card (`g_mass_storage` without
+    `file`) and a keyboard (`--input`) are given and come back. `save` or `kill` and `start` at once,
+    and `start` after QEMU was killed, many times in a row: the guest has the stick each time.
+    The group: outside it the password window comes; `usermod -aG qvirt-usb USER` and a restart of the
+    computer, then none comes; `Open` from ssh is refused to a member too. Take the user out again.
 42. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens

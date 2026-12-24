@@ -235,6 +235,9 @@ mod tests {
 
     use super::{Callers, Grant, Helper};
 
+    /// Whose members polkit asks no password of.
+    const GROUP: &str = "qvirt-usb";
+
     fn grant(port: &str, product: u16) -> Grant {
         Grant { port: port.parse().unwrap(), vendor: 0x8564, product }
     }
@@ -285,5 +288,14 @@ mod tests {
         assert!(bus.contains(&format!("<allow own=\"{BUS_NAME}\"/>")) && bus.contains(&format!("send_interface=\"{BUS_NAME}\"")));
         let policy = include_str!("../../res/fun.wmde.QVirt.policy");
         assert!(policy.contains(&format!("<action id=\"{}\">", crate::polkit::ACTION)));
+        // Without a password: this action only, this group only, at the computer only.
+        let rule = include_str!("../../res/fun.wmde.QVirt.rules");
+        let condition = format!(
+            "if (action.id == \"{}\" && subject.isInGroup(\"{GROUP}\") && subject.local && subject.active) {{",
+            crate::polkit::ACTION
+        );
+        assert!(rule.contains(&condition) && rule.matches("polkit.Result").count() == 1);
+        let group = include_str!("../../res/qvirt-usb.sysusers");
+        assert_eq!(group.lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>(), [format!("g {GROUP} - -")]);
     }
 }

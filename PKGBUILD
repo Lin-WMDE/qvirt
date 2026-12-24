@@ -86,8 +86,8 @@ package_qvirt() {
            'qemu-system-aarch64' 'edk2-aarch64' 'qemu-hw-display-virtio-gpu-pci')
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/qvirtd, /usr/bin/qvirt, /usr/bin/qvirt-mcp, the D-Bus activation file, the
-  # user unit, /usr/lib/qvirt/qvirt-usb with its system unit, bus and polkit files, and the
-  # application icon, which every window of QVirt wears
+  # user unit, /usr/lib/qvirt/qvirt-usb with its system unit, bus and polkit files and its group,
+  # which systemd's hook makes, and the application icon, which every window of QVirt wears
   just rootdir="$pkgdir" prefix=/usr install-qvirt
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
