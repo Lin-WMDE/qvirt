@@ -590,8 +590,10 @@ needed; the path to it below is `$ISO`.
     frame.
     The network's icon follows them, "Мережа": `ping 10.0.2.2` in the guest blinks it, once a second,
     with a virtio card (`--nic virtio`) and with an e1000e one alike, and while the traffic is
-    recorded too; `ping -f` keeps it lit, and it goes out with the end of the traffic. With an e1000e card `qom-list /objects` on the QMP socket has `traffic0` while a
-    screen is open and has not two seconds after it closed, nor after `qvirtd` restarted meanwhile.
+    recorded too; `ping -f` keeps it lit, and it goes out with the end of the traffic. On a bridge
+    the network's broadcasts blink it with a quiet guest too. With an e1000e card
+    `qom-list /objects` on the QMP socket has `traffic0` while a screen is open and has not two
+    seconds after it closed, nor after `qvirtd` restarted meanwhile.
     The right button on the icon, under the frame of the main window and of the screen window: the
     menu "Кабель мережі" with a check, and nothing in the guest's
     `od -An -tx1 -w3 /dev/input/mice`. A click on the item takes the check off, the icon becomes the

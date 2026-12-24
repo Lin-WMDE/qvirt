@@ -694,6 +694,11 @@ bridge, and when the ACL file does not allow it (with the line to add); an ACL f
 cannot read is left to the helper, which reads it as root and refuses with "access denied by acl
 file".
 
+The tap device is put on the bridge once, at the machine's start. When the bridge is taken apart
+under a running machine, the tap stays without one, and a new bridge of the same name does not take
+it: the guest's cable looks connected and no packet passes. A reset of the guest changes nothing;
+the machine turned off and started again gets a new tap on the new bridge.
+
 The default MAC address (`network::default_mac`) is the QEMU prefix `52:54:00` and three bytes of
 FNV-1a of the machine uuid: constant for a machine, different for different machines. A card always
 gets `mac=`, including for a machine without `[network]`. For the other cards the default address
@@ -748,7 +753,9 @@ so `Traffic::look` (`qvirtd/src/traffic.rs`) tells it in one of two ways, by the
 | any other, the USB cards of a board too | a `filter-mirror` on the card's `netdev` writes a copy of every packet into a character device `ringbuf` of one byte; `ringbuf-read` takes the byte, and a byte there is a packet since the look before | a copy of every packet while the filter is on |
 
 Both make one number per machine that moves with a packet and counts nothing; it is kept by the
-daemon, so two front ends that look at one machine both see it move.
+daemon, so two front ends that look at one machine both see it move. A packet to the card is one
+too, whoever sent it: on a bridge the broadcasts of the host's network light the icon every now and
+then though the guest is quiet.
 
 - **The registers of a card are not read.** An emulated card counts packets in them, but the guest
   may move the registers at any time, and a read of the old address then reaches another device,
