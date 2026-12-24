@@ -1861,11 +1861,7 @@ impl Manager {
         self.load(&uuid)?;
         let dirs = &self.shared.dirs;
         let then = snapshots::settings_of(&dirs.machine(&uuid), &uuid, &id).map_err(failed)?;
-        let mut folders = Vec::new();
-        for folder in &then.folders {
-            folders.push(FolderInfo::of(folder, folder_at_rest(folder).await));
-        }
-        Ok(SnapshotSettings { networks: network_infos(dirs, &then), folders })
+        Ok(snapshot_info(dirs, &then).await)
     }
 
     async fn create_snapshot(&self, uuid: String, name: String) -> fdo::Result<String> {
@@ -3302,6 +3298,19 @@ fn network_infos(dirs: &Dirs, machine: &Machine) -> Vec<NetworkInfo> {
     machine.networks.iter().enumerate().map(info).collect()
 }
 
+/// What `SnapshotSettings` tells of the machine as a snapshot has it. The disks go without their
+/// sizes: qemu-img is not run, and an image in use is no hindrance.
+async fn snapshot_info(dirs: &Dirs, then: &Machine) -> SnapshotSettings {
+    let mut folders = Vec::new();
+    for folder in &then.folders {
+        folders.push(FolderInfo::of(folder, folder_at_rest(folder).await));
+    }
+    let dir = dirs.machine(&then.uuid);
+    let disk = |(index, disk)| DiskInfo::of(disk, index, &then.hardware, &dir, (0, 0));
+    let storage = Storage { disks: then.disks.iter().enumerate().map(disk).collect(), cds: then.cds.iter().map(CdInfo::of).collect() };
+    SnapshotSettings { networks: network_infos(dirs, then), folders, storage }
+}
+
 /// How a folder stands that no QEMU has.
 async fn folder_at_rest(folder: &Folder) -> FolderState {
     if folders::there(folder).await.is_ok() { FolderState::Ready } else { FolderState::Missing }
@@ -3571,7 +3580,7 @@ mod tests {
     use qvirt_lib::{MachineChanges, State};
     use serde_json::json;
 
-    use super::{allowed, chord_time, follow_machine_model, icon_of, image_of, key_numbers, only_media_changes, png_size, pointer_axis};
+    use super::{allowed, chord_time, follow_machine_model, icon_of, image_of, key_numbers, only_media_changes, png_size, pointer_axis, snapshot_info};
 
     #[test]
     fn an_icon_off_the_list_gives_way_to_the_template_s() {
@@ -3687,6 +3696,32 @@ mod tests {
         );
         // A directory not made yet is measured on the file system it would be made on.
         assert!(super::free_space(std::path::Path::new("/nonexistent/qvirt/machines")) > 0);
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_tells_what_the_machine_has_again_without_its_images() {
+        use qvirt_lib::folder::Folder;
+        use qvirt_lib::network::Mode;
+        use qvirt_lib::storage::Disk;
+        use crate::machine::{Dirs, Machine};
+        let root = std::path::PathBuf::from("/nowhere");
+        let dirs = Dirs { machines: root.join("machines"), runtime: root.join("run"), drivers: root.join("drivers") };
+        let given = Disk { file: "/data/given.qcow2".into(), read_only: true, ..Disk::first() };
+        let then = Machine {
+            disks: vec![Disk::first(), given],
+            cds: vec![Cd { iso: Some("/data/tools.iso".into()), ..Cd::default() }, Cd { drivers: true, ..Cd::default() }],
+            networks: vec![Network { mode: Mode::Bridge, bridge: "br0".into(), ..Network::default() }],
+            folders: vec![Folder { path: "/data/none".into(), tag: "data".into(), read_only: false }],
+            ..crate::machine::tests::machine(None)
+        };
+        let told = snapshot_info(&dirs, &then).await;
+        let disks: Vec<_> = told.storage.disks.iter().map(|disk| (disk.file.clone(), disk.read_only, disk.own, disk.size, disk.used)).collect();
+        let own = dirs.machine(&then.uuid).join("disk.qcow2").to_string_lossy().into_owned();
+        assert_eq!(disks, [(own, false, true, 0, 0), ("/data/given.qcow2".into(), true, false, 0, 0)]);
+        let cds: Vec<_> = told.storage.cds.iter().map(|cd| (cd.iso.as_str(), cd.drivers)).collect();
+        assert_eq!(cds, [("/data/tools.iso", false), ("", true)]);
+        assert_eq!((told.networks[0].mode.as_str(), told.networks[0].bridge.as_str()), ("bridge", "br0"));
+        assert_eq!((told.folders[0].path.as_str(), told.folders[0].read_only, told.folders[0].state.as_str()), ("/data/none", false, "missing"));
     }
 
     #[tokio::test]

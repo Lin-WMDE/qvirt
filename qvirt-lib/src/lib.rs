@@ -489,8 +489,8 @@ pub trait Manager {
     /// The machine's snapshots, see [`snapshot::Snapshots`].
     fn machine_snapshots(&self, uuid: &str) -> zbus::Result<snapshot::Snapshots>;
 
-    /// The cards and the shared folders the machine has again once it goes back to the snapshot
-    /// `id`, see [`snapshot::SnapshotSettings`].
+    /// The cards, the shared folders, the disks and the CD drives the machine has again once it
+    /// goes back to the snapshot `id`, see [`snapshot::SnapshotSettings`].
     fn snapshot_settings(&self, uuid: &str, id: &str) -> zbus::Result<snapshot::SnapshotSettings>;
 
     /// Takes a snapshot of a machine, in the state it is in, and returns the snapshot's id. `name`
