@@ -196,9 +196,10 @@ to be free stays free until the write, and `SetGroup` does not write a file over
 5. Images in drives. A machine without QEMU - only a write to `machine.toml`. A machine with QEMU -
    QMP for every drive except the drivers drive whose image changed (`change_medium`, `id` is
    `qemu::cd_id`): image set - `blockdev-change-medium` (`id`, `filename`, `format` = `raw`,
-   `read-only-mode` = `read-only`), one of a folder a guest writes in by its descriptor (section
-   "What a guest can replace"); image removed - `eject` (`id`, `force` = true: the guest may
-   keep the tray locked, the drive becomes empty anyway).
+   `read-only-mode` = `read-only`, `force` = true), one of a folder a guest writes in by its
+   descriptor (section "What a guest can replace"); image removed - `eject` (`id`, `force` =
+   true). `force` in both: the guest keeps the tray locked while the disc is mounted, and QEMU
+   would refuse.
 6. Network: live changes, section "Network" below.
 7. `Dirs::save`, the `info` line `machine <name> changed`; for a machine with a drivers drive -
    `Shared::fetch_drivers`; `MachinesChanged`.
@@ -373,7 +374,7 @@ so what the guest leaves under the name later changes nothing:
    `RESOLVE_NO_MAGICLINKS`: a link inside the folder is a refusal. `O_NONBLOCK`, so that a FIFO does
    not hold the daemon, and only a regular file passes.
 2. QMP `add-fd` with the drive's id as `opaque`, then `blockdev-change-medium` with `filename` =
-   `/dev/fdset/<N>`, `format` = `raw`.
+   `/dev/fdset/<N>`, `format` = `raw`, `force` = true.
 3. `query-fdsets` and `remove-fd` for the drive's other descriptors (`qmp::fdsets`), after an
    `eject` too: QEMU keeps one it is given until it is told.
 

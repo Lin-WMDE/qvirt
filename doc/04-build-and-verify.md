@@ -464,6 +464,8 @@ needed; the path to it below is `$ISO`.
     "No medium found", the `[[cd]]` table is gone from `machine.toml`; `qvirt set alpine2 --iso
     "$ISO"` - the first read gives an I/O error (the guest learns of the media change), the next
     ones read, `machine.toml` has `[[cd]]` with `iso` again.
+    With the disc mounted in the guest, which locks the tray, another image goes in over it all the
+    same, and after a new `mount` the guest reads the new one.
     `qvirt set alpine2 --name alpine3 --icon windows` passes with the machine running, the window
     list (icon and name) and the title change by themselves. `qvirt save alpine3`: `--name`
     passes, `--eject` and `--cpus` refuse (`the machine has a saved state ...`);

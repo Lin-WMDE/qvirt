@@ -3095,15 +3095,15 @@ async fn insert_image(qmp: &Qmp, id: &str, medium: Medium<'_>) -> Result<(), Str
             (Some(set), Some(format!("/dev/fdset/{set}")))
         }
     };
+    // `force`: the guest holds the tray locked while the disc is mounted, and the image goes all the same.
     let changed = match filename {
         Some(filename) => {
             qmp.execute(
                 "blockdev-change-medium",
-                Some(json!({ "id": id, "filename": filename, "format": "raw", "read-only-mode": "read-only" })),
+                Some(json!({ "id": id, "filename": filename, "format": "raw", "read-only-mode": "read-only", "force": true })),
             )
             .await
         }
-        // The guest may hold the tray locked; the drive is emptied all the same.
         None => qmp.execute("eject", Some(json!({ "id": id, "force": true }))).await,
     };
     let unread = match &changed {
