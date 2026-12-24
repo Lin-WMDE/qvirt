@@ -261,7 +261,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `shared_folders_come_and_go_in_the_fields` | `qvirt-ui/src/settings.rs` | a new folder is named after its directory, free of the other names, and renamed with another directory until its name is typed; the machine's own keeps its name; equal and impossible names give `Invalid::Folder`; the state is known only for the machine's directory and follows it under edited fields; no more than `MAX_FOLDERS` |
 | `a_shared_folder_tells_what_is_wrong_and_what_to_do` | `qvirt-ui/src/text.rs` | the Overview's lines: numbered when there are several, read-only, `missing` and `lost` as a problem; the commands of a Linux guest, none for a Windows one or an impossible name; `windows_folder`: the drive or what is wrong, the button only in the states that take it; the dialog's text only with a `lost` folder |
 | `a_page_asks_until_the_folders_are_drives` | `qvirt-ui/src/guest_folders.rs` | `Watch`: a machine that does not run is not asked; one question at a time, the next after a wait; a connected guest is asked again only on a signal |
-| `a_change_under_a_question_asks_again` | `qvirt-ui/src/guest_folders.rs` | a signal under a question is kept for its answer; an answer about another machine is dropped |
+| `a_change_under_a_question_asks_again` | `qvirt-ui/src/guest_folders.rs` | a signal under a question is kept for its answer; `connecting` is asked about again after a wait; an answer about another machine is dropped |
 | `the_guest_is_believed_before_the_template` | `qvirt-ui/src/guest_folders.rs` | `is_windows` by the answer; the button is off while the folders are being connected |
 | `the_network_sends_what_differs_and_checks_it` | `qvirt-ui/src/settings.rs` | the card form: a new rule without ports gives `Invalid::Network`; a rule and the cable go into `networks` as a whole list; a second rule on a port is rejected; an internal network without a name is rejected, with a name the mode, name, model and MAC address go as typed |
 | `without_kvm_and_without_an_iso` | `qvirtd/src/qemu.rs` | without KVM - `tcg` and `-cpu max`; without an ISO the CD drive `ide-cd,id=cdrom,bootindex=2` exists and is empty, the nodes `cd-file` and `drive=cd` are absent |
@@ -750,6 +750,8 @@ needed; the path to it below is `$ISO`.
     another added: after the start the one that stayed has its letter, the button drops the first
     and connects the second. `save` and `start` keep the drives and a program that writes there.
     `systemctl --user kill -s KILL qvirtd` in the middle of the first press: the next one ends it.
+    The same under `qvirt folders NAME --connect` with the page open: it leaves "Папки
+    підключаються" by itself.
 40. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens

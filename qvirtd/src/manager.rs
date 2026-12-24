@@ -1013,7 +1013,7 @@ impl Manager {
             Some(false) => return Err(failed("the guest is not Windows: it mounts the folders itself")),
             Some(true) => {}
         }
-        // Not before the refusals: whoever is told `connecting` waits for the signal of its end.
+        // Not before the refusals: they have no signal, and `connecting` is to end with one.
         let held = self.shared.hold_connecting(&uuid).ok_or_else(already)?;
         self.shared.emit_guest_folders(&uuid).await;
         let guest = AgentGuest { shared: &self.shared, uuid: &uuid };
