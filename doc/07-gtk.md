@@ -96,13 +96,14 @@ folder's page its state and the card for the guest, whose commands carry the nam
 alone (`follow_folder_states`); the agent's
 answer sets the agent's line of Settings. A page built anew keeps where its scroll was.
 
-The card for a Windows guest is built once and then follows the answers of `GuestFolders`, so that
-one every five seconds takes neither the focus nor a selected text. `Watch` is told which page is
-shown by every change of the section, the device, the machine or its state (`watch_guest_folders`)
-and says when to ask. `ConnectFolders` answers in minutes: it is no call under way, so nothing waits
-for it, on the page or elsewhere, and the daemon goes on when the window is closed. What it returns
-is an answer for `Watch` too, so a slow guest is not asked again first; its refusal is the error
-message, whatever the window shows then.
+The card for a Windows guest is built once and then follows the answers of `GuestFolders`, and the
+one for a Linux guest, which is asked too while its agent is silent, is built anew only when its
+commands or who writes the folder change: an answer every five seconds takes neither the focus nor a
+selected text. `Watch` is told which page is shown by every change of the section, the device, the
+machine or its state (`watch_guest_folders`) and says when to ask. `ConnectFolders` answers in
+minutes: it is no call under way, so nothing waits for it, on the page or elsewhere, and the daemon
+goes on when the window is closed. What it returns is an answer for `Watch` too, so a slow guest is
+not asked again first; its refusal is the error message, whatever the window shows then.
 
 An answer goes to what asked for it: Apply's to the form of its machine, a file chosen in Hardware
 to the form it was chosen for, Create's and Import's to their own dialog. A machine is made
@@ -236,7 +237,11 @@ to a corner and back, and the window takes it for a leave and loses the click.
    being connected, and the window works on: another section, another machine, the screen; with the
    window closed and opened anew the page still says so. At the end every folder's page names its
    drive, and pressed again changes nothing. A refusal is the error message in full, and the page
-   goes back to how the folders stand.
+   goes back to how the folders stand. The folders being connected by `qvirt folders NAME --connect`
+   and `qvirtd` killed meanwhile (`systemctl --user kill -s KILL qvirtd`), the page leaves "Папки
+   підключаються" by itself.
+   With a running Linux guest that has no `qemu-guest-agent`, a command selected on the folder's page
+   is still selected 15 seconds later, and the focus put on "Копіювати" is still there.
 9. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
    Escape and the message's own close each end the program, with a screen in a window of its own
    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the

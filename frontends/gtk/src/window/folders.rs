@@ -34,6 +34,9 @@ pub(super) struct FolderPage {
     pub(super) guest: gtk::Box,
     /// The card in `guest` while it is a Windows guest's.
     windows: Option<WindowsCard>,
+    /// What the card in `guest` says while it is a Linux one's: the commands, and who writes the
+    /// folder. It is built anew only when that changes, for the texts in it are there to be selected.
+    linux: Option<(Vec<(String, String)>, String)>,
 }
 
 impl App {
@@ -98,7 +101,7 @@ impl App {
         card.add_widget(&lines);
 
         let guest = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        *self.hardware_page.folder.borrow_mut() = Some(FolderPage { state, guest, windows: None });
+        *self.hardware_page.folder.borrow_mut() = Some(FolderPage { state, guest, windows: None, linux: None });
         vec![card]
     }
 
@@ -120,13 +123,17 @@ impl App {
 
         let os = model.selected_machine().map(|machine| machine.os.as_str()).unwrap_or_default();
         let windows = model.guest_folders.is_windows(os);
-        if !windows || page.windows.is_none() {
+        let linux = (!windows).then(|| (text::folder_commands(os, &folder.tag), text::folder_access(folder.read_only)));
+        if windows != page.windows.is_some() || linux != page.linux {
             while let Some(child) = page.guest.first_child() {
                 page.guest.remove(&child);
             }
             page.windows = None;
+            page.linux.clone_from(&linux);
+        } else if !windows {
+            return;
         }
-        if windows {
+        let Some((commands, access)) = linux else {
             let card = page.windows.get_or_insert_with(|| {
                 let card = self.windows_card();
                 page.guest.append(&card.card.root);
@@ -135,8 +142,7 @@ impl App {
             card.sync(&text::windows_folder(model.guest_folders.answer(), &folder.tag));
             page.guest.set_visible(true);
             return;
-        }
-        let commands = text::folder_commands(os, &folder.tag);
+        };
         page.guest.set_visible(!commands.is_empty());
         if commands.is_empty() {
             return;
@@ -163,7 +169,7 @@ impl App {
             line.append(&copy);
             card.add_widget(&line);
         }
-        card.add_widget(&gtk::Label::builder().label(text::folder_access(folder.read_only)).xalign(0.0).wrap(true).build());
+        card.add_widget(&gtk::Label::builder().label(access).xalign(0.0).wrap(true).build());
         page.guest.append(&card.root);
     }
 
