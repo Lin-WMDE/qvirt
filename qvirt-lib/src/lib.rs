@@ -28,6 +28,7 @@ pub mod storage;
 pub mod swap;
 pub mod template;
 pub mod vbox;
+pub mod windows;
 
 #[cfg(feature = "display")]
 pub mod display;
@@ -425,6 +426,17 @@ pub trait Manager {
     /// The machine's shared folders in order, and how each stands, see [`folder::FolderInfo`].
     fn machine_folders(&self, uuid: &str) -> zbus::Result<Vec<folder::FolderInfo>>;
 
+    /// How the shared folders of a machine stand in its guest, if that is Windows, see
+    /// [`windows::GuestFolders`]. It asks the guest, which takes a second or a few.
+    fn guest_folders(&self, uuid: &str) -> zbus::Result<windows::GuestFolders>;
+
+    /// Gives every shared folder of a running machine a drive in its Windows guest, by the guest
+    /// agent: installs `WinFsp` there unless it is installed and makes the services the drives come
+    /// from, those of folders the machine no longer has going. It ends when the drives are there,
+    /// which with `WinFsp` to download and install takes a minute or a few. Done over, it goes on
+    /// where it was broken off; the folders of a machine that change are connected by it anew.
+    fn connect_folders(&self, uuid: &str) -> zbus::Result<windows::GuestFolders>;
+
     /// The requests the drives of a running or paused machine served, see
     /// [`stats::DriveActivity`]: its disks together, its CD drives together and its drivers
     /// drive if it has one.
@@ -536,6 +548,10 @@ pub trait Manager {
     /// folders' other states follow from the machine's.
     #[zbus(signal)]
     fn folders_changed(&self, uuid: &str) -> zbus::Result<()>;
+
+    /// [`ManagerProxy::connect_folders`] of the machine began or ended, whoever asked for it.
+    #[zbus(signal)]
+    fn guest_folders_changed(&self, uuid: &str) -> zbus::Result<()>;
 
     /// The virtio-win image's state or download progress changed; at most once a second.
     #[zbus(signal)]

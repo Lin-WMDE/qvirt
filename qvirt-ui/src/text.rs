@@ -12,6 +12,7 @@ use qvirt_lib::hardware::{DiskBus, Nic};
 use qvirt_lib::network::Mode;
 use qvirt_lib::storage::DiskInfo;
 use qvirt_lib::template;
+use qvirt_lib::windows::{GuestFolders, GuestFoldersState};
 use qvirt_lib::{DriversStatus, MachineInfo, State};
 
 use crate::settings::{Device, NewDevice, SettingsForm};
@@ -195,6 +196,45 @@ pub fn folder_commands(os: &str, tag: &str) -> Vec<(String, String)> {
     vec![(fl!("folder-command"), folder::mount_command(tag)), (fl!("folder-fstab"), folder::fstab_line(tag))]
 }
 
+/// What a folder's page says under `group-folder-windows` for a guest that is Windows
+/// ([`qvirt_lib::windows::is_windows`]), in place of [`folder_commands`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsFolder {
+    /// The folder's drive there, or why it has none and what to do.
+    pub line: String,
+    /// The line is about something the user is to put right.
+    pub problem: bool,
+    /// The button `folders-connect` does something: `ConnectFolders`.
+    pub connect: bool,
+}
+
+/// How the folder `tag` stands in a Windows guest, by the answer to `GuestFolders` or its error in
+/// words; `None` is an answer that has not come yet. A machine that does not run or is paused need
+/// not be asked: its state is [`GuestFoldersState::Off`].
+#[must_use]
+pub fn windows_folder(answer: Option<&Result<GuestFolders, String>>, tag: &str) -> WindowsFolder {
+    let guest = match answer {
+        None => None,
+        Some(Ok(guest)) => Some(guest),
+        Some(Err(error)) => return WindowsFolder { line: error.clone(), problem: true, connect: true },
+    };
+    let state = guest.and_then(GuestFolders::state);
+    let drive = guest.and_then(|guest| guest.drive(tag.trim()));
+    let (line, problem) = match state {
+        None => (fl!("folder-windows-asking"), false),
+        Some(GuestFoldersState::Off | GuestFoldersState::Other) => (fl!("folder-windows-off"), false),
+        Some(GuestFoldersState::Silent) => (fl!("folder-windows-silent"), true),
+        Some(GuestFoldersState::NoTools) => (fl!("folder-windows-no-tools"), true),
+        Some(GuestFoldersState::Connecting) => (fl!("folder-windows-connecting"), false),
+        Some(GuestFoldersState::Restart) => (fl!("folder-windows-restart"), true),
+        Some(GuestFoldersState::Unconnected | GuestFoldersState::Connected) => match drive {
+            Some(drive) if drive.connected => (fl!("folder-windows-drive", drive = drive.drive.clone()), false),
+            _ => (fl!("folder-windows-none"), true),
+        },
+    };
+    WindowsFolder { line, problem, connect: state.is_some_and(GuestFoldersState::takes_connect) }
+}
+
 /// The text of the dialog on `FoldersChanged`, under the title `folder-lost-title`: which folders
 /// of the machine `name` are lost and what to do. None while none is.
 #[must_use]
@@ -350,7 +390,9 @@ pub fn device_detail(settings: &SettingsForm, device: Device, drivers: Option<&D
 mod tests {
     use qvirt_lib::folder::{FolderInfo, FolderState};
 
-    use super::{folder_commands, folder_lines, folders_lost};
+    use qvirt_lib::windows::{FolderDrive, GuestFolders, GuestFoldersState};
+
+    use super::{folder_commands, folder_lines, folders_lost, windows_folder};
 
     #[test]
     fn a_shared_folder_tells_what_is_wrong_and_what_to_do() {
@@ -366,6 +408,21 @@ mod tests {
         assert_eq!(commands[0].1, qvirt_lib::folder::mount_command("docs"));
         assert_eq!(commands[1].1, qvirt_lib::folder::fstab_line("docs"));
         assert!(folder_commands("windows11", "docs").is_empty() && folder_commands("linux", "my docs").is_empty());
+        // The page of a Windows guest: only one that can do it offers to connect.
+        let drives = vec![FolderDrive { tag: "docs".into(), drive: "Z:".into(), connected: true }, FolderDrive { tag: "music".into(), drive: "Y:".into(), connected: false }];
+        let guest = |state| Ok(GuestFolders::of(state, drives.clone()));
+        let unconnected = guest(GuestFoldersState::Unconnected);
+        let docs = windows_folder(Some(&unconnected), " docs ");
+        assert!(docs.line.contains("Z:") && !docs.problem && docs.connect);
+        let music = windows_folder(Some(&unconnected), "music");
+        assert!(music.problem && music.connect && music == windows_folder(Some(&unconnected), "new"));
+        assert!(!windows_folder(None, "docs").connect);
+        let broken = windows_folder(Some(&Err("Windows did not list its drives".into())), "docs");
+        assert!(broken.problem && broken.connect && broken.line.contains("drives"));
+        for state in GuestFoldersState::ALL {
+            let page = windows_folder(Some(&guest(*state)), "docs");
+            assert_eq!(page.connect, state.takes_connect(), "{state:?}");
+        }
         // The dialog names the lost folder alone.
         let text = folders_lost("alpine", &folders).unwrap();
         assert!(text.contains("alpine") && text.contains("music") && !text.contains("docs"), "{text}");
