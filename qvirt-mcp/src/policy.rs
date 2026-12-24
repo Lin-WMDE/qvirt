@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::group;
 use qvirt_lib::network::{Mode, NetworkInfo};
+use qvirt_lib::storage::{DiskInfo, Storage};
 use qvirt_lib::swap::{Through, Written, through};
 use qvirt_lib::vbox::ImportPlan;
 
@@ -22,8 +23,8 @@ saves them.
 Options:
   --guest          also work inside the guests: keys, text and clicks, and commands and files
                    by the guest agent
-  --manage         also create, change and delete machines and change the images in their CD
-                   drives
+  --manage         also create, change and delete machines, change the images in their CD
+                   drives, and take, go back to and delete their snapshots
   --allow-dir DIR  with --manage: a directory whose files a machine may get - ISO and system
                    images, a VirtualBox machine or an appliance to import, folders shared
                    for reading; none without it. May be given more than once
@@ -47,7 +48,7 @@ pub enum Command {
 pub struct Policy {
     /// `--guest`: input, commands and files inside the guests.
     pub guest: bool,
-    /// `--manage`: creating, changing and deleting machines.
+    /// `--manage`: creating, changing and deleting machines and their snapshots.
     pub manage: bool,
     /// `--group`, in the form [`group::normalize`] gives it; `Some("")` is no group.
     pub group: Option<String>,
@@ -165,7 +166,7 @@ impl Policy {
     /// the refusal.
     fn of_the_host(&self, path: &str, what: &str, fits: fn(&Path) -> bool) -> Result<PathBuf, String> {
         if self.allow_dirs.is_empty() {
-            return Err("this server gives machines no file of the host: it was started without --allow-dir".into());
+            return Err(format!("this server gives machines no file of the host, {path} neither: it was started without --allow-dir"));
         }
         if !Path::new(path).is_absolute() {
             return Err(format!("give an absolute path, not {path}"));
@@ -234,7 +235,8 @@ impl Policy {
                 }
                 if !folder.read_only {
                     return Err(format!(
-                        "shared folder {number}: a guest that writes in a folder can change and delete everything there; share it with read_only true, or open it for writing in QVirt itself"
+                        "shared folder {number}: a guest that writes in {} can change and delete everything there; share it with read_only true, or open it for writing in QVirt itself",
+                        folder.path
                     ));
                 }
                 let numbered = |error| format!("shared folder {number}: {error}");
@@ -244,6 +246,73 @@ impl Policy {
             })
             .collect()
     }
+
+    /// Checks going back to a snapshot, which gives a machine that has `now` what it had `then`:
+    /// the assistant opens nothing by it that it could not open by changing the machine, and gives
+    /// the machine no file it could not give. The user may have closed the one and taken the other
+    /// away since the snapshot was taken. `group_networks` is what [`check_internal`] takes,
+    /// `written` what [`check_unwritten`] takes.
+    ///
+    /// # Errors
+    ///
+    /// Everything [`check_cards`], [`check_internal`], [`Self::folders`] and [`Self::storage`]
+    /// refuse of `then`.
+    pub fn going_back(
+        &self,
+        now: &Settings,
+        then: &Settings,
+        group_networks: Option<&[String]>,
+        written: &[Written],
+    ) -> Result<(), String> {
+        let refused = [
+            check_cards(&now.cards, &then.cards),
+            check_internal(&then.cards, group_networks),
+            self.folders(&now.folders, then.folders.clone(), written).map(drop),
+        ];
+        let mut refused: Vec<String> = refused.into_iter().filter_map(Result::err).collect();
+        refused.extend(self.storage(&now.storage, &then.storage, written));
+        if refused.is_empty() { Ok(()) } else { Err(refused.join("; ")) }
+    }
+
+    /// Why the disks and the CD images of `then` may not come back to a machine that has `now`,
+    /// one reason for each. The disks QVirt made come back, and so does an image the machine has
+    /// now, but a disk the guest does not write now does not come back for writing: that also
+    /// takes the image itself back to the snapshot. Another image comes back when it is one this
+    /// server gives: a disk for reading only as [`Self::host_file`], an ISO as [`Self::host_iso`].
+    fn storage(&self, now: &Storage, then: &Storage, written: &[Written]) -> Vec<String> {
+        let disk = |disk: &DiskInfo| {
+            if disk.own || now.disks.iter().any(|known| known.file == disk.file && (disk.read_only || !known.read_only)) {
+                Ok(())
+            } else if disk.read_only {
+                self.host_file(&disk.file, written).map(drop)
+            } else {
+                Err(format!(
+                    "the guest does not write {} now; it would again, and what was written there since the snapshot would be lost",
+                    disk.file
+                ))
+            }
+        };
+        let iso = |iso: &str| {
+            if iso.is_empty() || now.cds.iter().any(|known| known.iso == iso) {
+                Ok(())
+            } else {
+                self.host_iso(iso, written).map(drop)
+            }
+        };
+        let numbered = |what, index, checked: Result<(), String>| checked.err().map(|error| format!("{what} {}: {error}", index + 1));
+        let disks = then.disks.iter().enumerate().filter_map(|(index, info)| numbered("disk", index, disk(info)));
+        let cds = then.cds.iter().enumerate().filter_map(|(index, cd)| numbered("CD drive", index, iso(&cd.iso)));
+        disks.chain(cds).collect()
+    }
+}
+
+/// What opens the host or the machine, its network cards and its shared folders, and the images
+/// it has, its disks and those in its CD drives.
+#[derive(Clone, Debug, Default)]
+pub struct Settings {
+    pub cards: Vec<NetworkInfo>,
+    pub folders: Vec<FolderInfo>,
+    pub storage: Storage,
 }
 
 /// Refuses a file or a folder of the host that a guest can replace: `path` goes through one of
@@ -280,8 +349,8 @@ pub fn check_cards(before: &[NetworkInfo], after: &[NetworkInfo]) -> Result<(), 
         for forward in &card.forwards {
             if forward.host_addr != FORWARD_ADDR && !before.iter().any(|known| known.forwards.contains(forward)) {
                 return Err(format!(
-                    "card {number}: a new forward listens on {FORWARD_ADDR} only, not on {}",
-                    forward.host_addr
+                    "card {number}: a new forward listens on {FORWARD_ADDR} only, not on {} (port {})",
+                    forward.host_addr, forward.host_port
                 ));
             }
         }
@@ -334,10 +403,11 @@ mod tests {
 
     use qvirt_lib::folder::FolderInfo;
     use qvirt_lib::network::{Forward, NetworkInfo};
+    use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
     use qvirt_lib::swap::Written;
     use qvirt_lib::vbox::ImportPlan;
 
-    use super::{Command, FORWARD_ADDR, Policy, check_cards, check_internal, parse, through};
+    use super::{Command, FORWARD_ADDR, Policy, Settings, check_cards, check_internal, parse, through};
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -644,6 +714,112 @@ mod tests {
         assert!(check_cards(&[card("nat", &[])], std::slice::from_ref(&bridged)).is_err());
         let other = NetworkInfo { bridge: "br1".into(), ..bridged.clone() };
         assert!(check_cards(&[bridged], &[other]).is_err());
+    }
+
+    #[test]
+    fn going_back_opens_nothing_the_user_closed() {
+        let folder = |read_only| FolderInfo { path: "/home/u/work".into(), tag: "work".into(), read_only, ..FolderInfo::default() };
+        let settings = |cards: &[NetworkInfo], folders: &[FolderInfo]| Settings {
+            cards: cards.to_vec(),
+            folders: folders.to_vec(),
+            ..Settings::default()
+        };
+        let policy = Policy { manage: true, ..Policy::default() };
+        let open = settings(&[card("nat", &[("0.0.0.0", 2222)])], &[folder(false)]);
+        let closed = settings(&[card("nat", &[])], &[folder(true)]);
+
+        // What the machine has now comes back, and so does less.
+        assert_eq!(policy.going_back(&open, &open, None, &[]), Ok(()));
+        assert_eq!(policy.going_back(&open, &closed, None, &[]), Ok(()));
+        assert_eq!(policy.going_back(&closed, &settings(&[card("nat", &[(FORWARD_ADDR, 2222)])], &[]), None, &[]), Ok(()));
+        // All of what it would open is named.
+        let error = policy.going_back(&closed, &open, None, &[]).unwrap_err();
+        for part in ["card 1: ", "0.0.0.0 (port 2222)", "shared folder 1: ", "/home/u/work"] {
+            assert!(error.contains(part), "{part} is not in: {error}");
+        }
+        let (tunnel, bridge) = (settings(&[card("tunnel", &[])], &[]), settings(&[card("bridge", &[])], &[]));
+        assert!(policy.going_back(&closed, &tunnel, None, &[]).unwrap_err().contains("a tunnel listens"));
+        assert!(policy.going_back(&closed, &bridge, None, &[]).unwrap_err().contains("a bridge puts"));
+        assert_eq!(policy.going_back(&tunnel, &tunnel, None, &[]), Ok(()));
+        assert_eq!(policy.going_back(&bridge, &bridge, None, &[]), Ok(()));
+        // A folder no longer shared is a new one, for reading too.
+        let bare = settings(&[], &[]);
+        assert!(policy.going_back(&bare, &settings(&[], &[folder(true)]), None, &[]).unwrap_err().contains("/home/u/work"));
+        // A network of another group.
+        let corp = settings(&[NetworkInfo { internal: "corp".into(), ..card("internal", &[]) }], &[]);
+        assert_eq!(policy.going_back(&closed, &corp, None, &[]), Ok(()));
+        assert!(policy.going_back(&closed, &corp, Some(&["lab".to_owned()]), &[]).unwrap_err().contains("'corp'"));
+    }
+
+    #[test]
+    fn going_back_brings_no_image_the_user_took_away() {
+        let root = Scratch::new("back");
+        let allowed = root.0.join("isos");
+        std::fs::create_dir_all(allowed.join("open")).unwrap();
+        for file in [allowed.join("in.qcow2"), allowed.join("in.iso"), allowed.join("open/c.iso"), root.0.join("out.qcow2")] {
+            std::fs::write(file, b"image").unwrap();
+        }
+        std::os::unix::fs::symlink(root.0.join("out.qcow2"), allowed.join("link.qcow2")).unwrap();
+        std::os::unix::fs::symlink(allowed.join("in.iso"), allowed.join("open/chosen.iso")).unwrap();
+        let (inside, outside) = (text(allowed.join("in.qcow2")), text(root.0.join("out.qcow2")));
+        let (iso, gone) = (text(allowed.join("in.iso")), text(root.0.join("gone.iso")));
+        let disk = |file: &str, read_only| DiskInfo { file: file.into(), read_only, ..DiskInfo::default() };
+        let own = |read_only| DiskInfo { own: true, ..disk("/machines/1/disk.qcow2", read_only) };
+        let cd = |iso: &str| CdInfo { iso: iso.into(), ..CdInfo::default() };
+        let settings = |disks: &[DiskInfo], cds: &[CdInfo]| Settings {
+            storage: Storage { disks: disks.to_vec(), cds: cds.to_vec() },
+            ..Settings::default()
+        };
+        let policy = Policy { manage: true, allow_dirs: vec![allowed.clone()], ..Policy::default() };
+        let bare = settings(&[own(false)], &[cd("")]);
+        let back = |now: &Settings, then: &Settings| policy.going_back(now, then, None, &[]);
+
+        // QVirt's own disks come back whatever the machine has of them now, and so does the
+        // drivers drive.
+        let drivers = CdInfo { drivers: true, ..CdInfo::default() };
+        assert_eq!(back(&settings(&[own(true)], &[]), &settings(&[own(false), own(false)], &[drivers])), Ok(()));
+        // What the machine has now comes back wherever it lies, an ISO into another drive too, and
+        // a disk the guest writes now also for reading only.
+        let full = settings(&[own(false), disk(&outside, false)], &[cd(&gone), cd("")]);
+        assert_eq!(back(&full, &full), Ok(()));
+        assert_eq!(back(&full, &settings(&[disk(&outside, true)], &[cd(""), cd(&gone)])), Ok(()));
+        let read = settings(&[disk(&outside, true)], &[]);
+        assert_eq!(back(&read, &read), Ok(()));
+
+        // For writing nothing else comes back: not a disk that is only read now, nor one the
+        // machine does not have, inside --allow-dir too.
+        for (now, file) in [(&read, &outside), (&bare, &outside), (&bare, &inside)] {
+            let error = back(now, &settings(&[own(false), disk(file, false)], &[])).unwrap_err();
+            assert!(error.starts_with(&format!("disk 2: the guest does not write {file} now")), "{error}");
+        }
+        // For reading, what this server gives.
+        assert_eq!(back(&bare, &settings(&[disk(&inside, true)], &[cd(&iso)])), Ok(()));
+        let link = text(allowed.join("link.qcow2"));
+        for file in [&outside, &link] {
+            assert_eq!(
+                back(&bare, &settings(&[disk(file, true)], &[])).unwrap_err(),
+                format!("disk 1: {file} is no file in the directories this server takes files from (--allow-dir)")
+            );
+        }
+        let closed = Policy { manage: true, ..Policy::default() };
+        assert!(closed.going_back(&bare, &settings(&[], &[cd(&iso)]), None, &[]).unwrap_err().contains("without --allow-dir"));
+        // An ISO may lie where a guest writes, a disk may not, and no link of the guest leads to one.
+        let open = written(allowed.join("open"));
+        let (lies, chosen) = (text(allowed.join("open/c.iso")), text(allowed.join("open/chosen.iso")));
+        let there = |then: &Settings| policy.going_back(&bare, then, None, &open);
+        assert_eq!(there(&settings(&[], &[cd(&lies)])), Ok(()));
+        assert!(there(&settings(&[], &[cd(&chosen)])).unwrap_err().starts_with("CD drive 1: "));
+        assert!(there(&settings(&[disk(&lies, true)], &[])).unwrap_err().contains("leads through a shared folder"));
+
+        // Each is named, with what else is refused.
+        let then = Settings {
+            cards: vec![card("bridge", &[])],
+            ..settings(&[own(false), disk(&outside, false), disk(&outside, true)], &[cd(""), cd(&gone)])
+        };
+        let error = back(&bare, &then).unwrap_err();
+        for part in ["card 1: ", "; disk 2: ", "; disk 3: ", "; CD drive 2: ", outside.as_str(), gone.as_str()] {
+            assert!(error.contains(part), "{part} is not in: {error}");
+        }
     }
 
     #[test]

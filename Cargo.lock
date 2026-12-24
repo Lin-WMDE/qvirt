@@ -801,6 +801,7 @@ name = "qvirt-mcp"
 version = "1.12.1"
 dependencies = [
  "base64",
+ "jiff",
  "qvirt-lib",
  "rmcp",
  "schemars",

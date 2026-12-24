@@ -232,7 +232,7 @@ impl App {
         }
         self.release_keyboard();
         let app = Rc::clone(self);
-        let text = self.message(&fl!("folder-lost-title"), lost, (&fl!("ok"), Kind::Standard), None, move |_| {
+        let text = self.message(&fl!("folder-lost-title"), lost, (&fl!("ok"), Kind::Suggested), None, move |_| {
             app.model.borrow_mut().dialogs.folders_lost = None;
         });
         self.model.borrow_mut().dialogs.folders_lost = Some((uuid, text));
