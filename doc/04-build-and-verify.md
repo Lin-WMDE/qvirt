@@ -318,6 +318,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `screen_keys_clicks_and_the_guest_s_programs_and_files` | `qvirt-cli/src/main.rs` | `screenshot`, `keys` (chords parsed, an unknown key and no chord are errors), `type` (the text as chords, a character with no key is an error), `click` with `--double` and `--button`, `exec` with `--timeout` and the program's own `--help`, `exec --help` is help, `cat` and `put`, an extra argument is an error |
 | `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
 | `move_takes_a_name_and_a_group` | `qvirt-cli/src/main.rs` | `move` takes a name and a group; without a group it is a parse error |
+| `nobody_reading_is_no_error` | `qvirt-cli/tests/output.rs` | the built `qvirt` with its output in a pipe nobody reads ends with 0 and says nothing; with its errors in one, a wrong command still ends with 2 |
+| `a_full_disk_is_told` | `qvirt-cli/tests/output.rs` | with the output in `/dev/full` it says so in one line and ends with 1 |
 | `snapshots_are_listed_taken_gone_back_to_and_deleted` | `qvirt-cli/src/main.rs` | `snapshots NAME` with no option and with each of the three; an option without a name, a foreign one and two names are errors |
 | `the_snapshots_print_in_the_zone_of_the_user` | `qvirt-cli/src/main.rs` | `snapshot_list`: the blocks, the time in a given zone, the parent, the one the machine goes on from, the line of a going back that did not finish |
 | `bad_input_is_a_usage_error` | `qvirt-cli/src/main.rs` | an empty call, a non-numeric value, a foreign option and command are a parse error; `--help` and `-h` after a command give help; `create` with an option in place of the name is an error |
@@ -754,7 +756,7 @@ needed; the path to it below is `$ISO`.
     is noted, and so says the import window. One with the home directory for writing: the plan and
     the window say it comes read-only and why, and the machine imported has it so, with `--link` too.
     The window: "Огляд" has a line for each folder, and one with a path of 130 characters breaks and
-    leaves the screen its width; the folder's page copies the command and the line of `/etc/fstab`,
+    leaves the screen its width, as do a disk and an ISO with a name of 90 characters without a space; the folder's page copies the command and the line of `/etc/fstab`,
     a Windows guest has neither; a wrong name closes "Застосувати" and the bar says why; a lost
     folder opens the dialog "Спільну папку втрачено".
     What a guest can replace, with a folder shared for writing. Refused by the texts of
