@@ -241,7 +241,8 @@ to a corner and back, and the window takes it for a leave and loses the click.
    and `qvirtd` killed meanwhile (`systemctl --user kill -s KILL qvirtd`), the page leaves "Папки
    підключаються" by itself.
    With a running Linux guest that has no `qemu-guest-agent`, a command selected on the folder's page
-   is still selected 15 seconds later, and the focus put on "Копіювати" is still there.
+   is still selected 15 seconds later, and the focus put on "Копіювати" is still there: GTK hides its
+   frame after a few seconds, but Tab goes on from it.
 9. Outdated build: with a daemon of another build "QVirt оновлено" opens over the window. "Закрити",
    Escape and the message's own close each end the program, with a screen in a window of its own
    too (no `qvirt-gtk` process is left), and a running machine runs on; "Перезапустити" opens the
