@@ -204,9 +204,9 @@ impl Way {
 
     /// Takes the device from the host. The user is asked for a password unless they may open it
     /// themselves or gave one for it already.
-    pub async fn take(&self, device: &Device) -> Result<OwnedFd, String> {
+    pub async fn take(&self, device: &Device) -> Result<OwnedFd, Refusal> {
         if device.is_held() {
-            return Err("another program holds the device".to_owned());
+            return Err("another program holds the device".to_owned().into());
         }
         // Of a disk the host has to let go first, which the helper sees to.
         if !device.is_storage() {
@@ -222,27 +222,28 @@ impl Way {
         let helper = HelperProxy::new(system).await.map_err(|error| error.to_string())?;
         let port = device.port.to_string();
         let mut unmounted = Vec::new();
-        let mut refusal = String::new();
+        let mut refusal = Refusal::Other(String::new());
         for attempt in 0..ATTEMPTS {
             if attempt > 0 {
                 tokio::time::sleep(SETTLE).await;
             }
             // Its disks are not what they were: the host sets them up anew after a QEMU.
             let Some(now) = self.now(device).await else {
-                GONE.clone_into(&mut refusal);
+                refusal = GONE.to_owned().into();
                 break;
             };
             if let Err(error) = unmount(system, &now, &mut unmounted).await {
-                refusal = error;
+                refusal = error.into();
                 continue;
             }
             match helper.open(&port).await {
                 // The helper knows ports only, and gave what is there now.
                 Ok(descriptor) if self.now(device).await.is_some() => return Ok(descriptor.into()),
-                Ok(_) => GONE.clone_into(&mut refusal),
+                Ok(_) => refusal = GONE.to_owned().into(),
                 Err(error) => {
-                    refusal = qvirt_lib::describe(&error);
-                    if is_in_use(&error) {
+                    let reason = qvirt_lib::describe(&error);
+                    refusal = if is(&error, "Denied") { Refusal::User(reason) } else { reason.into() };
+                    if is(&error, "InUse") {
                         continue;
                     }
                 }
@@ -287,8 +288,30 @@ impl Way {
     }
 }
 
-fn is_in_use(error: &zbus::Error) -> bool {
-    matches!(error, zbus::Error::MethodError(name, _, _) if name.as_str() == "fun.wmde.QVirtUsb.Error.InUse")
+/// Whether the helper refused with the error `kind`.
+fn is(error: &zbus::Error, kind: &str) -> bool {
+    matches!(error, zbus::Error::MethodError(name, _, _) if name.strip_prefix("fun.wmde.QVirtUsb.Error.") == Some(kind))
+}
+
+/// Why a machine was not given a device.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// The user's own doing: no password was given, or the device was taken away meanwhile.
+    User(String),
+    Other(String),
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::User(reason) | Self::Other(reason)) = self;
+        f.write_str(reason)
+    }
 }
 
 /// The options of a call to udisks2 that asks the user nothing: what they did not mount is not
@@ -437,6 +460,28 @@ impl Watch {
         tokio::time::sleep(SETTLE).await;
         while rustix::io::read(&self.events, &mut buffer).is_ok_and(|read| read > 0) {}
         self.look()
+    }
+}
+
+/// What is mounted on the host. A disk is mounted a while after it is plugged in, with no word of
+/// it from [`Watch`].
+pub struct Mounts(AsyncFd<std::fs::File>);
+
+impl Mounts {
+    /// # Errors
+    ///
+    /// The kernel gives no mounts to follow.
+    pub fn new() -> io::Result<Self> {
+        let mounts = std::fs::File::open("/proc/self/mountinfo")?;
+        // SAFETY: as in `Watch::new`. The kernel tells of a change of this file as of something
+        // urgent to read.
+        Ok(Self(unsafe { AsyncFd::register_with_interest(mounts, Interest::PRIORITY) }?))
+    }
+
+    /// Waits for the next change.
+    pub async fn changed(&self) -> io::Result<()> {
+        self.0.ready(Interest::PRIORITY).await?.clear_ready();
+        Ok(())
     }
 }
 

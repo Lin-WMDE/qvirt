@@ -41,7 +41,7 @@ use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::storage::Storage;
 use qvirt_lib::windows::{GuestFolders, WINFSP_LINK};
-use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
+use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe, is_by_user};
 
 use crate::console::Console;
 use crate::create::Form;
@@ -623,13 +623,14 @@ impl App {
     }
 
     /// Gives the machine a USB device or takes one away. The buttons do not wait for it: a
-    /// password window may stand meanwhile.
+    /// password window may stand meanwhile. Whoever closes that one is not told of it.
     fn change_usb(&self, uuid: String, request: usb::Request) -> Task<Message> {
         let change = move |manager: ManagerProxy<'static>| async move {
-            match request {
+            let changed = match request {
                 usb::Request::Attach { port } => manager.attach_usb(&uuid, &port).await,
                 usb::Request::Detach { port, id } => manager.detach_usb(&uuid, &port, &id).await,
-            }
+            };
+            if changed.as_ref().is_err_and(is_by_user) { Ok(()) } else { changed }
         };
         self.call(change, Message::UsbDone)
     }

@@ -1192,7 +1192,8 @@ stays out (`Connecting::dropped`).
 
 `Watch` is an inotify watch of `/dev/bus/usb` and the directory of every bus. 300 ms after a change
 the devices are read again: an unplugged one is taken out of QEMU, which has no event for it and
-keeps the object, and a new one is connected.
+keeps the object, and a new one is connected. `Mounts` waits for changes of `/proc/self/mountinfo`
+(`EPOLLPRI`): a disk is mounted a while after it is plugged in, and `UsbChanged` is sent again then.
 
 **Going back to the host.** QEMU puts the host's drivers back at `device_del` and at its end; one
 that was killed does not, and a disk stays without a driver until it is plugged in again. The daemon
