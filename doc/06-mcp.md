@@ -43,7 +43,10 @@ without its value, `--group` twice, a group name with a control character or lon
 canonical (`std::fs::canonicalize`), the group through `group::normalize`.
 
 The log goes to stderr, stdout carries the protocol: `warn` by default, `RUST_LOG` overrides,
-without colours. Without a session bus the program ends with exit code 1 before the session.
+without colours. Without a session bus the program ends with exit code 1 before the session. What it
+says as it ends goes through `tell` (`qvirt-mcp/src/main.rs`): a reader that has gone, as a client
+that ended first, changes nothing, and what cannot be written for another reason is exit code 1.
+A log nobody reads does not end the session either (`log_internal_errors` off).
 
 ## Tools
 
@@ -257,6 +260,8 @@ temporary directory.
 | `each_level_lists_its_own_tools_and_no_other` | `qvirt-mcp/src/server.rs` | the names of `tools` for each of the four combinations of `--guest` and `--manage` |
 | `import_machine_copies_unless_told_to_link` | `qvirt-mcp/src/server.rs` | `link` and `dry_run` false when left out; a key the tool has not, `sources`, is refused |
 | `update_machine_takes_the_guest_agent_switches` | `qvirt-mcp/src/server.rs` | `sync_time` and `agent_shutdown` reach `UpdateArgs`; a misspelt key is refused |
+| `nobody_reading_is_no_error` | `qvirt-mcp/tests/output.rs` | the built `qvirt-mcp` with its output in a pipe nobody reads ends with 0 and says nothing; with its errors in one, a wrong option still ends with 2 and no session bus with 1 |
+| `a_full_disk_is_told` | `qvirt-mcp/tests/output.rs` | with the output in `/dev/full` it says so and ends with 1 |
 | `every_tool_says_whether_it_reads_or_destroys` | `qvirt-mcp/src/server.rs` | every tool has annotations, `openWorldHint` false, a reading tool no `destructiveHint`, every other one a `destructiveHint` |
 
 ## Verification on the VM
