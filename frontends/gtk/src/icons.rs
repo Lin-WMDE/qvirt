@@ -39,7 +39,8 @@ mod tests {
     fn every_icon_the_window_draws_is_its_own() {
         let devices = [Device::Memory, Device::Cpus, Device::Disk(0), Device::Cd(0), Device::Network(0), Device::Folder(0), Device::Video, Device::Usb, Device::Tpm];
         let machines = qvirt_lib::icons::ICONS.iter().map(|icon| icon.name);
-        // The names the window's code gives by hand: the strip, the line tools, the drive lights.
+        // The names the window's code gives by hand: the strip, the line tools, the lights
+        // under a screen.
         let by_hand = [
             "list-add-symbolic",
             "document-import-symbolic",
@@ -56,6 +57,8 @@ mod tests {
             "go-up-symbolic",
             "go-down-symbolic",
             "drive-harddisk-symbolic",
+            "network-wired-symbolic",
+            "network-wired-disconnected-symbolic",
         ];
         let missing: Vec<&str> = devices
             .into_iter()

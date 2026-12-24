@@ -10,9 +10,9 @@ types, the group order, the display client and the key tables.
   the New dialog and the other dialogs are those of the WMDE window ([01-overview.md](01-overview.md),
   "Window"; [02-architecture.md](02-architecture.md), "The screen in the WMDE window"). What both
   windows say and decide is `qvirt-ui`'s: the strings, the names, sizes, the fields of the New
-  dialog and of Settings and Hardware and their checks, the drive lights. This chapter says how GTK
-  draws them, and where it differs because of the toolkit. A change to the window goes to both
-  windows ([03-rules.md](03-rules.md)).
+  dialog and of Settings and Hardware and their checks, the lights under a screen. This chapter
+  says how GTK draws them, and where it differs because of the toolkit. A change to the window goes
+  to both windows ([03-rules.md](03-rules.md)).
 - **GTK 4 alone, without libadwaita.** The toolkit is gtk4-rs (`gtk4` 0.11 with the feature
   `v4_10`: GTK 4.10 or newer). The window follows the desktop's GTK 4 theme; under X11 its title
   bar is the window manager's, under Wayland GTK's own. A desktop whose theme is GTK 3 only, as
@@ -39,8 +39,8 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/load.rs` | `LoadLine`: a line of the Overview's load, the name, graph and value in one line or, in a narrow column, the graph under the other two |
 | `frontends/gtk/src/window/overview.rs` | the Overview: details, lists, the ISO buttons, the screen in small, the load (`Monitor`), the guest agent (`Guest`), the drivers image, the file chooser |
 | `frontends/gtk/src/sheet.rs` | `Sheet`: the body of New and Import, of a set size, lower on a low desktop |
-| `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, drive lights, the keyboard grab, a screen window's icon, app id and desktop entry |
-| `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine (Reset among them), its drives, hardware and cards read for them, a card's cable switched by sending every card with that one's `link` the other way; the guest's screen following the window (`fit_windows`), the machine's choice `fit_screen`, on unless the machine says otherwise, which the switch sends to the daemon |
+| `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, the lights, the keyboard grab, a screen window's icon, app id and desktop entry |
+| `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine (Reset among them), its drives, hardware and cards read for them, a card's cable switched by sending every card with that one's `link` the other way (`turn_cable`); the menu of the cables on the network's light (`open_cables`); the guest's screen following the window (`fit_windows`), the machine's choice `fit_screen`, on unless the machine says otherwise, which the switch sends to the daemon |
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
 | `frontends/gtk/src/window/folders.rs` | shared folders: a folder's page in Hardware (`folder_cards`, `FolderPage`), how the folders stand under fields being edited (`follow_folder_states`), the message of a lost one (`folders_changed`, `close_folders_lost`) |
@@ -51,7 +51,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, a lost shared folder, the outdated build's restart or close; with a control under its text (`message_with`), the questions about snapshots |
 | `frontends/gtk/src/window/import.rs` | Import of a machine: the chooser of a `.vbox`, `.ova` or `.ovf` (`qvirt_ui::import::PATTERNS`), `InspectImport`, the dialog on `qvirt_ui::import::ImportForm` (the switch to use the disks as they are only for a `.vbox`, `can_link`; for an appliance the line under the fields is only what the copy takes), `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link; for an appliance it counts the check of the sums too) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
-| `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `DriveLights` |
+| `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `Lights`, the row of the lights under a screen with the menu it opens |
 | `frontends/gtk/src/graph.rs` | the load graph |
 | `frontends/gtk/src/daemon.rs` | the bus runtime: `run`, `call`, `connect`, `changes` |
 | `frontends/gtk/src/icons.rs`, `frontends/gtk/build.rs` | the window's own icons: the resource, the list of names `BUNDLED`, `icons::name` |
@@ -78,8 +78,8 @@ types, the group order, the display client and the key tables.
 | the screen window's `menu::bar` | a `gtk::PopoverMenuBar` over a `gio::Menu`: an item is an action `screen.a<n>` of the window's action group, stateful for a check; a divider ends a section; an underscore of a label is doubled, as a menu model takes one for a mnemonic. The bar is built anew only when its menus change: with the list, a call under way, full screen, the fit switch, the drives and the USB devices read. The bar and its menus are drawn by the GTK theme, as every other widget. "На весь екран" is checked after the window's own state (`fullscreened`), so it is right after the window manager leaves full screen too; the WMDE window keeps a flag of its own, as iced tells no such change |
 | the guest's screen following the window | the screen view's logical size, as the WMDE window gives it (a guest at its own 100% would be small on the host's physical pixels), through `qvirt_ui::screen_menu::guest_size` at scale 1, sent with the frames' tick once it has held still for half a second, never the same size twice |
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
-| the icons of the WMDE theme | the same icons, the window's own (`icons`); a name it carries none for, such as a machine's icon of another set, goes to the theme, and there no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): a button without its icon shows its name, a machine's icon falls back to `computer`, a device's icon or a drive's light stays empty (`theme_image`) |
-| the accent colour of a busy drive's light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
+| the icons of the WMDE theme | the same icons, the window's own (`icons`); a name it carries none for, such as a machine's icon of another set, goes to the theme, and there no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): a button without its icon shows its name, a machine's icon falls back to `computer`, a device's icon or a light stays empty (`theme_image`) |
+| the accent colour of a busy light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
 | `warning_text_color` of a shared folder's or a USB device's trouble | `@warning_color`, which every GTK theme names, by the class `WARNING_CLASS` (`load_style`) |
 | `monotext` of a shared folder's commands | GTK's style class `monospace` |
 | the link under WinFsp's notice | a link in a `gtk::Label`, which stands in line with the notice and wraps, as a `gtk::LinkButton` would not |
@@ -163,7 +163,8 @@ meanwhile, it is a `warn` line in the journal alone, as is the error when the li
 | What | How |
 |---|---|
 | Frames | one timer of 33 ms takes `Display::take_frame` of every open screen into a `gdk::MemoryTexture` (`R8g8b8a8`) on the frame's own bytes; the last one stays in `Console::texture`, so a screen that moves between the page and its window shows it at once. The Overview's screen in small draws the selected machine's |
-| Drive lights | another timer of 250 ms asks `DriveActivity` of every open screen with no question under way; `qvirt_ui::drives::drives_after` lights them |
+| Lights | another timer of 250 ms asks `DeviceActivity` of every open screen with no question under way; `qvirt_ui::lights::devices_after` says which device was busy and `lights` gives the icons and the names, `Lights` draws them. A light that turns busy or idle keeps its widget and changes its colour alone (`BUSY_CLASS`), so that its tooltip opens over a light that blinks; the row is built anew when an icon or a name changes |
+| Menu of the cables | the right button on the network's light opens `qvirt_ui::screen_menu::cables` as a `gtk::PopoverMenu` of the row at the pointer. The cards are the selected machine's under the embedded screen, read with every opening of "Екран" and every reading of the list, and the window's own (`WindowMenu`) under a screen window, which starts with the main window's. The menu takes the keyboard, so under the embedded screen the grab ends as it opens. Closed, it gives the focus back to what had it: GTK would leave it on "Ctrl+Alt+Del" beside the light. GTK gives a menu the height its scrollbar needs, more than one line of it; the menu has no scrollbar |
 | Drawing | `ScreenView` fills itself black and draws the texture with `append_scaled_texture`, linear: as large as fits with its proportions kept, centered (`screen::fit`) |
 | Pointer | `gtk::EventControllerMotion` on the screen: a point over the frame goes to the guest as `MouseMove` in frame pixels (`ScreenView::to_guest`) and sets `Console::pointer_inside`; a point off the frame or leaving the screen clears it |
 | Buttons | `gtk::EventControllerLegacy`: GDK buttons 1, 2, 3 are `LEFT`, `MIDDLE`, `RIGHT`, and reach the guest only while the pointer is over the frame |
@@ -186,8 +187,8 @@ window; in a screen window F11 is the guest's. GDK's hardware key
 code is the Linux input code plus 8 under X11 and Wayland alike (`screen::evdev`); the number QEMU
 takes is `keymap::qnum_of_evdev` of it, and a key without a number is dropped with a `debug` line.
 The right Ctrl gives the keyboard back as in the WMDE window, and so do the window losing the
-focus, a change of section or machine, and the screen closing (`App::release_keyboard`, which also
-calls `restore_system_shortcuts`).
+focus, a change of section or machine, the menu of the network's light opening, and the screen
+closing (`App::release_keyboard`, which also calls `restore_system_shortcuts`).
 
 ## Load graph
 
@@ -223,8 +224,8 @@ to a corner and back, and the window takes it for a leave and loses the click.
    Under X11, Alt+F4 with the keyboard grabbed leaves the window open, without the grab it closes
    it.
 2. Icons: on an icon theme other than WMDE's (Adwaita, MATE's `mate`) the strip, the device rows
-   (Memory and Processors among them), the drive lights and the machines' icons show the same
-   icons as the WMDE window, the symbolic ones in the theme's text colour.
+   (Memory and Processors among them), the lights under a screen and the machines' icons show the
+   same icons as the WMDE window, the symbolic ones in the theme's text colour.
 3. Strip: narrowed to the window's minimum width, no button of the strip is cut by the right edge:
    the strip is icons, "Видалити" too, each with its name in a tooltip on hover and doing what the
    named button does; widened, the names are back.
@@ -302,3 +303,11 @@ to a corner and back, and the window takes it for a leave and loses the click.
     closed without a password brings no message, and the device is offered again. With another
     controller chosen on the page and not applied, and the page scrolled down, a stick plugged in and
     pulled out comes and goes in "Вставлені в хост", and the scroll and the choice stay.
+14. The network's light: under the embedded screen and in a screen window the light blinks while the
+    guest loads something, and the pointer held over it shows "Мережа". The right button on it opens
+    "Кабель мережі" with a check, as high as its one line, and the guest gets nothing of the click;
+    chosen, it puts the crossed icon there with "Мережа: відʼєднано" in the tooltip, and the same line
+    of "Пристрої" loses its check; chosen again, both are back. With two cards the menu has two
+    lines, and one cable in is the plain icon. On a drive's light the right button opens nothing.
+    With the keyboard grabbed by the embedded screen the menu ends the grab; Escape closes it, and
+    Enter pressed then does not press "Ctrl+Alt+Del".

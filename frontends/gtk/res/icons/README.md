@@ -71,6 +71,7 @@ and licenses (public domain for the Alpine and Armbian logos, CC0 1.0 for Tux) a
 | `media-playback-pause-symbolic` | `symbolic/actions/media-playback-pause-symbolic.svg` |
 | `media-playback-start-symbolic` | `symbolic/actions/media-playback-start-symbolic.svg` |
 | `network-server` | `scalable/places/network-server.svg` |
+| `network-wired-disconnected-symbolic` | `symbolic/status/network-wired-disconnected-symbolic.svg` |
 | `network-wired-symbolic` | `symbolic/devices/network-wired-symbolic.svg` |
 | `network-workgroup` | `scalable/apps/network-workgroup.svg` |
 | `printer` | `scalable/apps/printer.svg` |

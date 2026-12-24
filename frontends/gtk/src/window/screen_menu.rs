@@ -3,7 +3,8 @@
 //! The menu bar of a screen in a window of its own, as in the WMDE window: qvirt-ui's
 //! `screen_menu` drawn as a `gtk::PopoverMenuBar` over a `gio::Menu`, each item an action of the
 //! window's group `screen`, carried out on the window's machine, whichever is selected in the
-//! list. And the guest's screen following the window's size (QEMU's `SetUIInfo`).
+//! list. The menu of the network's light under a screen, wherever it is, has its cables alone.
+//! And the guest's screen following the window's size (QEMU's `SetUIInfo`).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -16,14 +17,14 @@ use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::CdInfo;
 use qvirt_lib::{MachineChanges, MachineInfo, describe};
 use qvirt_ui::fl;
-use qvirt_ui::screen_menu::{Action, Fit, Item, Menu, ScreenMenu, fit_supported, guest_size};
+use qvirt_ui::screen_menu::{Action, Fit, Item, Menu, ScreenMenu, cables, fit_supported, guest_size};
 
 use super::App;
 use super::overview::choose_file_for;
 use super::screens::Target;
 use crate::daemon;
 
-/// The group the menu's actions are in, on the screen window.
+/// The group the menu's actions are in, on the screen window or on the row of the lights.
 const GROUP: &str = "screen";
 /// How long the frame's area holds still before the guest is asked to take it: a window being
 /// dragged would otherwise flood the guest with modes.
@@ -50,6 +51,17 @@ pub(super) struct WindowMenu {
     fit_pending: Option<(GuestSize, Instant)>,
 }
 
+impl WindowMenu {
+    pub(super) fn new(networks: Vec<NetworkInfo>) -> Self {
+        Self { networks, ..Self::default() }
+    }
+
+    /// Whether the cable of each card is in.
+    pub(super) fn cables(&self) -> Vec<bool> {
+        self.networks.iter().map(|card| card.link).collect()
+    }
+}
+
 impl App {
     /// The menu bar of every screen window anew from what it depends on, where that changed.
     pub(super) fn sync_window_menus(self: &Rc<Self>) {
@@ -62,7 +74,7 @@ impl App {
                 (true, true) => Fit::On,
                 (true, false) => Fit::Off,
             };
-            let cables: Vec<bool> = window.menu.networks.iter().map(|card| card.link).collect();
+            let cables = window.menu.cables();
             let usb = model.usb.get(&window.console.uuid).and_then(|read| read.devices.as_ref());
             let menu = ScreenMenu { state, busy: model.busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds, cables: &cables, usb };
             let menus = menu.menus();
@@ -78,7 +90,7 @@ impl App {
             let model = gio::Menu::new();
             let mut count = 0;
             for menu in &menus {
-                model.append_submenu(Some(&mnemonic_free(&menu.title)), &self.menu_model(key, &menu.items, &group, &mut count));
+                model.append_submenu(Some(&mnemonic_free(&menu.title)), &self.menu_model(Target::Window(key), &menu.items, &group, &mut count));
             }
             window.insert_action_group(GROUP, Some(&group));
             bar.set_menu_model(Some(&model));
@@ -87,7 +99,7 @@ impl App {
 
     /// `items` as a menu model, its actions added to `group` as `a<count>`; a divider ends a
     /// section, as a menu model draws one between sections.
-    fn menu_model(self: &Rc<Self>, key: u32, items: &[Item], group: &gio::SimpleActionGroup, count: &mut usize) -> gio::Menu {
+    fn menu_model(self: &Rc<Self>, target: Target, items: &[Item], group: &gio::SimpleActionGroup, count: &mut usize) -> gio::Menu {
         let model = gio::Menu::new();
         let mut section = gio::Menu::new();
         for item in items {
@@ -97,7 +109,7 @@ impl App {
                     section = gio::Menu::new();
                 }
                 Item::Folder { label, items } => {
-                    section.append_submenu(Some(&mnemonic_free(label)), &self.menu_model(key, items, group, count));
+                    section.append_submenu(Some(&mnemonic_free(label)), &self.menu_model(target, items, group, count));
                 }
                 Item::Button { label, action, enabled } | Item::Check { label, action, enabled, .. } => {
                     let name = format!("a{count}");
@@ -110,7 +122,12 @@ impl App {
                     let (weak, action) = (Rc::downgrade(self), *action);
                     simple.connect_activate(move |_, _| {
                         if let Some(app) = weak.upgrade() {
-                            app.screen_menu(key, action);
+                            match (target, action) {
+                                (Target::Window(key), action) => app.screen_menu(key, action),
+                                (Target::Embedded, Action::Cable(index)) => app.turn_cable(target, index),
+                                // The embedded screen has the menu of the cables alone.
+                                (Target::Embedded, _) => {}
+                            }
                         }
                     });
                     group.add_action(&simple);
@@ -157,15 +174,7 @@ impl App {
                     self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await });
                 }
             }
-            Action::Cable(index) => {
-                // Every card as the window read it, this one's cable the other way.
-                let networks = self.windows.borrow().iter().find(|window| window.key == key).map(|window| window.menu.networks.clone());
-                let Some(mut networks) = networks else { return };
-                let Some(card) = networks.get_mut(index) else { return };
-                card.link = !card.link;
-                let changes = MachineChanges { networks: Some(networks), ..MachineChanges::default() };
-                self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await });
-            }
+            Action::Cable(index) => self.turn_cable(Target::Window(key), index),
             Action::Usb(line) => self.choose_usb(uuid, line),
             Action::Keys(keys) => {
                 self.with_console(Target::Window(key), |console| console.chord(&keys.codes()));
@@ -185,6 +194,48 @@ impl App {
                 window.close();
             }
         }
+    }
+
+    /// The machine of the screen `target` and its network cards, as the window read them last.
+    fn cards(&self, target: Target) -> Option<(String, Vec<NetworkInfo>)> {
+        match target {
+            Target::Embedded => {
+                let model = self.model.borrow();
+                Some((model.selected.clone()?, model.networks.clone()?))
+            }
+            Target::Window(key) => {
+                self.windows.borrow().iter().find(|window| window.key == key).map(|window| (window.console.uuid.clone(), window.menu.networks.clone()))
+            }
+        }
+    }
+
+    /// Plugs the cable of card `index` in or pulls it out: every card as the window read it, this
+    /// one's cable the other way.
+    fn turn_cable(self: &Rc<Self>, target: Target, index: usize) {
+        let Some((uuid, mut networks)) = self.cards(target) else { return };
+        let Some(card) = networks.get_mut(index) else { return };
+        card.link = !card.link;
+        let changes = MachineChanges { networks: Some(networks), ..MachineChanges::default() };
+        self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await });
+    }
+
+    /// The menu of the light at this point of the row under the screen `target`, if that light has
+    /// one: the cables, as in the window's own menu.
+    pub(super) fn open_cables(self: &Rc<Self>, target: Target, x: f64, y: f64) {
+        let Some(lights) = self.lights_of(target).filter(|lights| lights.cables_at(x, y)) else { return };
+        let Some((uuid, networks)) = self.cards(target) else { return };
+        let idle = {
+            let model = self.model.borrow();
+            !model.busy && model.machines.iter().any(|machine| machine.uuid == uuid && machine.state().is_some())
+        };
+        // GTK's menu takes the keyboard, under X11 from the grab too, which would not come back.
+        if target == Target::Embedded {
+            self.release_keyboard();
+        }
+        let plugged: Vec<bool> = networks.iter().map(|card| card.link).collect();
+        let group = gio::SimpleActionGroup::new();
+        let model = self.menu_model(target, &cables(&plugged, idle), &group, &mut 0);
+        lights.open_menu(GROUP, &group, &model, x, y);
     }
 
     /// Puts `iso` into CD drive `index` of the machine of the screen window `key`, with the

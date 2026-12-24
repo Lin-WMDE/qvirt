@@ -217,7 +217,7 @@ pub struct App {
     next_window: Cell<u32>,
     /// How many times the USB devices were asked for.
     usb_readings: Cell<u64>,
-    /// The timers of the frames and of the drive lights, while a screen is open.
+    /// The timers of the frames and of the lights, while a screen is open.
     frames: RefCell<Option<glib::SourceId>>,
     activity: RefCell<Option<glib::SourceId>>,
     /// The timer of the load readings, while the Overview shows a machine with a QEMU.
@@ -585,7 +585,8 @@ impl App {
                 self.load_details();
                 self.load_snapshots();
             }
-            Section::Screen => {}
+            // The network's light under the screen has the cables of the cards in its menu.
+            Section::Screen => self.load_details(),
         }
         self.sync_load();
     }
@@ -1191,7 +1192,7 @@ fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
     named
 }
 
-/// The window's own style: a busy drive's light and the load graphs in the theme's selection
+/// The window's own style: a busy device's light and the load graphs in the theme's selection
 /// colour and what is wrong in its warning colour, both of which every GTK theme names; the least
 /// width of a tab; and the window's own icons.
 fn load_style() {
