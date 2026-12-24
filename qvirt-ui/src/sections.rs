@@ -14,11 +14,13 @@ pub enum Section {
     Settings,
     /// The machine's devices, one at a time.
     Hardware,
+    Snapshots,
 }
 
 impl Section {
     /// Left to right.
-    pub const ALL: [Section; 5] = [Section::Overview, Section::Screen, Section::Log, Section::Settings, Section::Hardware];
+    pub const ALL: [Section; 6] =
+        [Section::Overview, Section::Screen, Section::Log, Section::Settings, Section::Hardware, Section::Snapshots];
 
     #[must_use]
     pub fn name(self) -> String {
@@ -28,6 +30,7 @@ impl Section {
             Section::Log => fl!("section-log"),
             Section::Settings => fl!("section-settings"),
             Section::Hardware => fl!("section-hardware"),
+            Section::Snapshots => fl!("section-snapshots"),
         }
     }
 }

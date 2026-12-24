@@ -371,6 +371,7 @@ snapshot-name = Snapshot { $number }
 snapshot-memory = { $date }, with { $size } of memory
 snapshot-off = { $date }, the machine was off
 snapshot-current = The present state goes on from this snapshot
+section-snapshots = Snapshots
 snapshots-empty = No snapshots yet
 snapshot-take = Take a snapshot
 snapshot-restore = Go back

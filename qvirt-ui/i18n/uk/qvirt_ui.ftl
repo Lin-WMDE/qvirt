@@ -372,6 +372,7 @@ snapshot-name = Знімок { $number }
 snapshot-memory = { $date }, з памʼяттю { $size }
 snapshot-off = { $date }, машина вимкнена
 snapshot-current = Поточний стан іде від цього знімка
+section-snapshots = Знімки
 snapshots-empty = Знімків ще немає
 snapshot-take = Створити знімок
 snapshot-restore = Повернутися

@@ -774,10 +774,11 @@ needed; the path to it below is `$ISO`.
     `systemctl --user kill -s KILL qvirtd` in the middle of the first press: the next one ends it.
     The same under `qvirt folders NAME --connect` with the page open: it leaves "Папки
     підключаються" by itself.
-40. Snapshots of a UEFI machine with a TPM and a second disk given from outside its directory. `qvirt snapshots NAME --create one`, start, a file written in the guest
-    on both disks, `save`, `--create two`: `qemu-img snapshot -l` of every image shows two tags that
-    are the ids, `snapshots NAME` one after the other. `--restore one`: `stopped`, the guest has no
-    file; `--restore two`: `saved`, `start` goes on with the program that ran and the file is there.
+40. Snapshots of a UEFI machine with a TPM and a second disk given from outside its directory.
+    `qvirt snapshots NAME --create one`, start, a file written in the guest on both disks, `save`,
+    `--create two`: `qemu-img snapshot -l` of every image shows two tags that are the ids,
+    `snapshots NAME` one after the other. `--restore one`: `stopped`, the guest has no file;
+    `--restore two`: `saved`, `start` goes on with the program that ran and the file is there.
     A processor and a new disk added after `one` are gone after going back to it, the new disk's
     file is not.
     The machine running, with a shared folder mounted and a program that counts in memory:
@@ -791,6 +792,11 @@ needed; the path to it below is `$ISO`.
     With BIOS on, `efivars.qcow2` stays, and UEFI on again boots with the same variables.
     A board, and a machine with a VDI disk: refused, the disk by its number and file.
     `qvirt delete NAME`: the given image has no snapshot left.
+    The page "Знімки": six tabs fit the window at 900x480, at a zoom of 200 % too. "Створити знімок"
+    opens the question with "Знімок N" selected, Enter takes it, a taken name says so. "Повернутися"
+    with the checkbox on leaves one more snapshot; Escape and "Скасувати" change nothing. What
+    `qvirt snapshots` does shows up by itself. A machine with a VDI disk: the button is gray, the
+    reason beside it.
 41. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens

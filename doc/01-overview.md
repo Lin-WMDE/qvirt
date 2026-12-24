@@ -86,7 +86,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DriveActivity`), monotonic clock |
 | `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
 | `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
-| `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
+| `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", `view_snapshots` with `view_snapshot_question` - "Знімки", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
 | `frontends/wmde/src/fit.rs` | `Fit`: the action strip with the names while they fit, as icons when not |
 | `frontends/wmde/src/fields.rs` | the hardware rows of the expert form and "Налаштування" drawn: `item` - one row, `rows` - all in one card, `board_rows` - a board's |
@@ -683,7 +683,7 @@ background, with `snap`.
 | strip under the title bar (`header_strip` -> `App::view_strip`) | actions, see the table below |
 | machine list (`App::view_list`) | its own column modelled on the Files sidebar, in a scroll, of width `wmde_sidebar::WIDTH` = 208 and with the padding `wmde_sidebar::column_padding()`, both shared with Files |
 | page tabs | `tab_bar::horizontal` of the stack above the page, one tab per `Section::ALL` with the label `Section::name`, width by the labels (`Length::Shrink`), the first one right by the rule of the machine list, without a padding. The tab bar's own line under the tabs, 1 px of `accent_text_color`, goes on after them to the right edge of the content, where the pages end too: libcosmic keeps its `border_padding` (7 px, 8 maximized) between the content and the window's border. It is a container of that color 1 px high across the rest of the row, snapped to pixels as the tab bar's line is. The model is `App::tabs`, the active tab is always `App::section`: both a click on a tab (`Message::Tab`) and a jump from a button (`Message::Section`) change both. At startup "Огляд" is open |
-| page | a `space_m` padding on all sides. In "Огляд" and "Налаштування" it is inside the scroll: the scroll bar runs along the padding, not along the panels, the changes bar is edge to edge |
+| page | a `space_m` padding on all sides. In "Огляд", "Налаштування" and "Знімки" it is inside the scroll: the scroll bar runs along the padding, not along the panels, the changes bar is edge to edge |
 | no machines | instead of the whole window, centered `no-machines` and the button `new-machine`, no list |
 | no machine selected | the list, and to the right of it, centered, `choose-machine` |
 
@@ -707,6 +707,7 @@ there is no selected machine or it has disappeared, the first machine of the lis
 | `Section::Log` | `section-log` | "Журнал" |
 | `Section::Settings` | `section-settings` | "Налаштування" |
 | `Section::Hardware` | `section-hardware` | "Обладнання" |
+| `Section::Snapshots` | `section-snapshots` | "Знімки" |
 
 The strip under the title bar consists of `button::text` buttons with an icon on the left and the
 action name in the color of the strip, not the accent (class `Button::Icon`, function `action` in
@@ -758,14 +759,15 @@ embedded screen, stands under an error alert and goes by itself once the machine
 (`App::folders_lost`).
 
 Escape and the closing of a dialog's own window answer the dialog as its Cancel does
-(`App::on_escape`): the error alert and the lost folder's are closed as by their button, the `delete-title` dialog as by
-`cancel`, the `outdated-title` dialog as by `close`, with the program. In a screen window Escape is
+(`App::on_escape`): the error alert and the lost folder's are closed as by their button, the
+`delete-title` dialog and the questions about snapshots as by `cancel`, the `outdated-title` dialog
+as by `close`, with the program. In a screen window Escape is
 the guest's key.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into
-`Message::DriversChanged`, `FoldersChanged` into `Message::FoldersChanged` and `ImportProgress` into
-`Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
+`Message::DriversChanged`, `FoldersChanged` into `Message::FoldersChanged`, `SnapshotsChanged` into
+`Message::SnapshotsChanged` and `ImportProgress` into `Message::ImportProgress`. After the re-read, the open page reloads its data, the screen is checked
 against the machine (`App::sync_screen`), and the screen windows of machines that are no longer
 running are closed.
 
@@ -1139,6 +1141,37 @@ The success of `UpdateMachine` resets the form and re-reads the details: the fie
 the machine again. A refusal of the daemon leaves the fields as they were and shows the dialog
 `error-title`. A re-read of the details (a change of list, a change of page) does not overwrite the
 form while it is `busy` or `dirty`.
+
+### "Знімки"
+
+`MachineSnapshots` with the machine's details, which tell whether it can have a snapshot taken;
+until both answers, `loading`. `SnapshotsChanged` of the selected machine reads the snapshots again.
+What the page says is `qvirt_ui::snapshots::Page`, in a scroll with a `space_m` padding on all sides:
+
+- a row with a line of text and at its right end the button `snapshot-take` "Створити знімок". The
+  line says why no snapshot can be taken (`snapshot-no-board`, `snapshot-no-disk` with the disk's
+  number, file and format), and while a request of this window about the snapshots is in progress,
+  what is being done (`Request::progress`);
+- `snapshot-unfinished` in the warning color, when going back did not finish;
+- a panel with a row per snapshot, the newest on top, or `snapshots-empty` "Знімків ще немає". Under
+  the name (`settings::item::builder` with a description) stand the time in the user's zone, the
+  memory - `snapshot-memory` "24.12.2026 14:31, з памʼяттю 1,2 ГБ" or `snapshot-off` "..., машина
+  вимкнена" - and `snapshot-current` "Поточний стан іде від цього знімка" for the one the machine
+  goes on from. At the end of the row are `snapshot-restore` "Повернутися" and the icon `delete`.
+
+The buttons are gray while a call on a machine is in progress; `snapshot-take` also when the page
+says why, the delete icon for the snapshot a going back to which did not finish. Each opens a
+question (`qvirt_ui::snapshots::Question`, `App::view_snapshot_question`), a dialog with `cancel`:
+
+| Question | Text | Control | Button |
+|---|---|---|---|
+| `snapshot-take-title` "Новий знімок" | of a running machine, that it stops while its memory is written (`snapshot-take-body`) | the name, filled in with `snapshot-name` "Знімок N" of a free N and selected; under it `snapshot-name-taken` or `snapshot-name-long` | `create`, gray for a name that will not do; Enter in the field does the same |
+| `snapshot-restore-title` "Повернутися до знімка ...?" | that the present state will be lost, and of a machine with QEMU, that it restarts from the snapshot or stays off | the checkbox `snapshot-restore-first` "Спершу зробити знімок поточного стану", on; absent for a machine that cannot have a snapshot taken | `snapshot-restore` |
+| `snapshot-delete-title` "Видалити знімок ...?" | that the present state and the other snapshots stay | none | `delete`, destructive |
+
+With the checkbox on, `Request::run` calls `CreateSnapshot` with a free name first, and
+`RestoreSnapshot` only if that succeeded. After going back, the form of "Налаштування" and
+"Обладнання" is filled anew, unsaved edits too: they were edits of a machine that is no more.
 
 ### The import dialog
 
