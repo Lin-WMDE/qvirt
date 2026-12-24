@@ -260,7 +260,6 @@ folder-windows-no-tools = Windows has no guest tools with shared folders. Instal
 folder-windows-connecting = Connecting the folders. The first time it takes a few minutes.
 folder-windows-none = Not connected
 folder-windows-drive = Connected as the drive { $drive }
-folder-windows-restart = Restart Windows, and the folder appears.
 folders-connect = Connect in Windows
 folders-connect-hint = Connects all the shared folders of the machine. After you change the folders, press it again.
 winfsp-installs = The first time WinFsp is installed in Windows, the licence is { $license }.

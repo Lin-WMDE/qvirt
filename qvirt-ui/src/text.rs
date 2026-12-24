@@ -226,7 +226,6 @@ pub fn windows_folder(answer: Option<&Result<GuestFolders, String>>, tag: &str) 
         Some(GuestFoldersState::Silent) => (fl!("folder-windows-silent"), true),
         Some(GuestFoldersState::NoTools) => (fl!("folder-windows-no-tools"), true),
         Some(GuestFoldersState::Connecting) => (fl!("folder-windows-connecting"), false),
-        Some(GuestFoldersState::Restart) => (fl!("folder-windows-restart"), true),
         Some(GuestFoldersState::Unconnected | GuestFoldersState::Connected) => match drive {
             Some(drive) if drive.connected => (fl!("folder-windows-drive", drive = drive.drive.clone()), false),
             _ => (fl!("folder-windows-none"), true),

@@ -283,9 +283,6 @@ where
             start(guest, &name, &folder.tag).await?;
         }
     }
-    if restart {
-        return Ok((GuestFoldersState::Restart, look(guest, folders).await?.1));
-    }
     let deadline = tokio::time::Instant::now() + APPEAR;
     loop {
         let (state, infos) = look(guest, folders).await?;
@@ -294,6 +291,7 @@ where
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(match infos.iter().find(|info| !info.connected) {
+                Some(_) if restart => "WinFsp is installed and wants a restart of Windows: restart it, and the folders appear".to_owned(),
                 Some(missing) => format!(
                     "the folder {} did not become a drive in Windows: the Application log of Windows's Event Viewer says why, the service is {}",
                     missing.tag,
@@ -467,6 +465,8 @@ mod tests {
         no_tools: bool,
         /// How `msiexec` ends.
         msiexec: i64,
+        /// Services start and end at once.
+        idle: bool,
         /// Drives of others.
         others: Vec<char>,
         /// The letters the user keeps for the network.
@@ -579,7 +579,7 @@ mod tests {
                 ("sc.exe", ["start", name]) => {
                     assert!(held.winfsp);
                     let service = held.services.get_mut(*name).unwrap();
-                    service.runs = Some(service.command.clone());
+                    service.runs = (!self.idle).then(|| service.command.clone());
                     ran(0, "")
                 }
                 ("sc.exe", ["stop", name]) => {
@@ -688,7 +688,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn what_windows_refuses_is_told() {
         let docs = folders(&["docs"]);
         let bare = Windows { no_tools: true, ..pc() };
@@ -700,6 +700,9 @@ mod tests {
         assert!(connect(&bad, &docs, installer()).await.unwrap_err().contains("1603"));
         assert!(bad.held.lock().unwrap().files.is_empty(), "the installer goes after a failure too");
         let restart = Windows { msiexec: 3010, ..pc() };
-        assert_eq!(connect(&restart, &docs, installer()).await.unwrap().0, GuestFoldersState::Restart);
+        assert_eq!(connect(&restart, &docs, installer()).await.unwrap().0, GuestFoldersState::Connected);
+        // Nothing starts before the restart it asks for.
+        let restart = Windows { msiexec: 3010, idle: true, ..pc() };
+        assert!(connect(&restart, &docs, installer()).await.unwrap_err().contains("restart of Windows"));
     }
 }

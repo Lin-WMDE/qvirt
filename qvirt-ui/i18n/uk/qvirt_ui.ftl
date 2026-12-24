@@ -260,7 +260,6 @@ folder-windows-no-tools = У Windows немає гостьових інстру�
 folder-windows-connecting = Папки підключаються. Перший раз це триває кілька хвилин.
 folder-windows-none = Не підключена
 folder-windows-drive = Підключена як диск { $drive }
-folder-windows-restart = Перезапустіть Windows, і папка зʼявиться.
 folders-connect = Підключити у Windows
 folders-connect-hint = Підключає всі спільні папки машини. Після зміни папок натисніть ще раз.
 winfsp-installs = Перший раз у Windows встановлюється WinFsp, ліцензія { $license }.
