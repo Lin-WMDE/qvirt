@@ -61,7 +61,7 @@ one of 7.1 (settings 1.20), which moved them into `Machine/Platform`; a `Platfor
 | any other attachment (`HostOnlyInterface`, `NATNetwork`, ...) | NAT, noted (`network-mode`); no attachment: NAT with the cable out, noted (`not-attached`) |
 | `Machine@stateFile` | nothing: the machine comes powered off, noted (`saved-state`) |
 | `Snapshot`, `currentSnapshot` | noted (`snapshots`) |
-| `Hardware/SharedFolders/SharedFolder`, up to `MAX_FOLDERS` | the shared folders: `hostPath`, `name` as a tag (`folder::free_tag`: `My docs` is `My-docs`), read-only without `writable="true"`; noted that the guest mounts them anew (`folders-mount`). A directory that is not there or closed to the user stays behind, noted (`folder-missing`): the machine would not start with it. An appliance's folders all stay, noted (`shared-folders`): their paths are the computer's it was exported on, and here would give the guest whatever has the same path |
+| `Hardware/SharedFolders/SharedFolder`, up to `MAX_FOLDERS` | the shared folders: `hostPath`, `name` as a tag (`folder::free_tag`: `My docs` is `My-docs`), read-only without `writable="true"`; noted that the guest mounts them anew (`folders-mount`). A directory that is not there or closed to the user stays behind, noted (`folder-missing`): the machine would not start with it. One for writing may come read-only (`folder-read-only`) and one may stay behind (`folder-replaceable`): "What a guest can replace" below tells which. An appliance's folders all stay, noted (`shared-folders`): their paths are the computer's it was exported on, and here would give the guest whatever has the same path |
 
 What is refused: a file that is not a VirtualBox machine, a machine without a disk, a disk not in
 the machine's own media registry (VirtualBox's global one, of settings older than VirtualBox 4,
@@ -360,6 +360,7 @@ inside it is any directory. So a machine is given no such path. The rule is `swa
 |---|---|
 | `guard::file` | an image given as a disk, `image` of `CreateMachine`, the file to import and its disks, copied or linked; an image a snapshot is taken in or deleted from |
 | `guard::folder` | a shared folder, by the rule; one for writing also must not hold a disk or a shared folder of any machine, now or in a snapshot (`snapshots::settings`: going back gives the machine both again), nor QVirt's directories (`Dirs::own`: `~/.qvirt`, its `machines` and `drivers`, `$XDG_RUNTIME_DIR/qvirt`), nor lie in these |
+| `guard::import` | the shared folders of a machine to import, below |
 | `guard::machine` | both for a whole machine, at `ImportMachine`, before `RestoreSnapshot` does anything and at every `Start`: the folders of the other machines change |
 | `guard::image` | an image of a CD drive, below |
 
@@ -383,6 +384,21 @@ other image goes to QEMU by its path, and its command line is what it was. A sta
 image of one kind loads with the other: it does not hold how the image was opened.
 
 The images in drives keep no folder from being shared for writing.
+
+**The folders of an import.** VirtualBox shares the home directory for writing as it does any other,
+and only VirtualBox could change that before the import. So `guard::import`, called by
+`read_import`, settles what `guard::machine` would refuse, and `InspectImport` shows it:
+
+- a folder in one that another machine's guest writes in stays behind, for writing or not
+  (`folder-replaceable`);
+- one for writing comes read-only (`folder-read-only`) when it holds what `guard::folder` names, the
+  machine's own disk or another of its own folders, or a link through which a CD drive of its own
+  reads its image. Of two folders one in the other the outer one is closed, the inner one stays as
+  it was.
+
+The machine's own disk closes the folder when it is copied too: the plan is shown before `link` is
+chosen, and is what `ImportMachine` makes either way. The user opens the folder for writing
+afterwards, if `guard::folder` then lets it. `guard::machine` is still asked last.
 
 ### Shared folders
 
