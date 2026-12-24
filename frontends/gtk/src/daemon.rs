@@ -69,13 +69,15 @@ pub enum Change {
     GuestFolders(String),
     /// `SnapshotsChanged`: a snapshot of this machine came or went.
     Snapshots(String),
+    /// `UsbChanged`: a USB device came or went, or stands differently with a machine.
+    Usb,
     /// `ImportProgress`: the bytes an import of the settings file `path` has copied of `total`.
     Import { path: String, done: u64, total: u64 },
 }
 
 /// One message per `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged`,
-/// `GuestFoldersChanged`, `SnapshotsChanged` and `ImportProgress` of the daemon, on a connection
-/// of its own. Nothing comes when the subscription failed; the failure goes to the log.
+/// `GuestFoldersChanged`, `SnapshotsChanged`, `UsbChanged` and `ImportProgress` of the daemon, on a
+/// connection of its own. Nothing comes when the subscription failed; the failure goes to the log.
 pub fn changes() -> mpsc::UnboundedReceiver<Change> {
     let (sender, receiver) = mpsc::unbounded_channel();
     RUNTIME.spawn(async move {
@@ -97,13 +99,14 @@ pub fn changes() -> mpsc::UnboundedReceiver<Change> {
                 let change = signal.args().ok().map(|args| Change::Snapshots((*args.uuid()).to_owned()));
                 future::ready(change)
             });
+            let usb = manager.receive_usb_changed().await?.map(|_| Change::Usb);
             let imports = manager.receive_import_progress().await?.filter_map(|signal| {
                 let change = signal.args().ok().map(|args| Change::Import { path: (*args.path()).to_owned(), done: *args.done(), total: *args.total() });
                 future::ready(change)
             });
             let machines = stream::select(states.map(|_| Change::Machines), sets.map(|_| Change::Machines));
             let folders = stream::select(folders, guest_folders);
-            let others = stream::select(drivers.map(|_| Change::Drivers), stream::select(folders, stream::select(snapshots, imports)));
+            let others = stream::select(drivers.map(|_| Change::Drivers), stream::select(folders, stream::select(stream::select(snapshots, usb), imports)));
             Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };
         let (_connection, mut changes) = match subscribed.await {

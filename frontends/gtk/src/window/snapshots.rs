@@ -72,7 +72,7 @@ impl SnapshotsPage {
 }
 
 /// A line of words that wraps, a name or a file in it broken inside where it is longer.
-fn words() -> gtk::Label {
+pub(super) fn words() -> gtk::Label {
     let label = gtk::Label::builder().xalign(0.0).wrap(true).build();
     rows::break_anywhere(&label);
     label

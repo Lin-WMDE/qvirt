@@ -16,8 +16,10 @@ mod screen_menu;
 mod screens;
 mod settings;
 mod snapshots;
+mod usb;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::future::Future;
 use std::os::unix::process::CommandExt;
 use std::rc::Rc;
@@ -46,6 +48,7 @@ use qvirt_ui::settings::{Device, SettingsForm};
 use settings::{Built, SettingsPage};
 use screens::{ConsoleWindow, Screen, ScreenPage};
 use snapshots::{OpenQuestion, SnapshotsPage};
+use usb::UsbRead;
 
 /// The application id: the GTK application on the session bus, the Wayland app id, the X11
 /// window class and the desktop entry's name. Not the WMDE window's `fun.wmde.QVirt`: both may
@@ -124,6 +127,8 @@ struct Model {
     /// The machine whose snapshots the daemon is changing for this window, and what the section
     /// says of it.
     snapshot_progress: Option<(String, String)>,
+    /// The USB devices of the host for the machines shown, by their uuids.
+    usb: HashMap<String, UsbRead>,
     /// The keyboard goes to the guest.
     captured: bool,
     dialogs: Dialogs,
@@ -210,6 +215,8 @@ pub struct App {
     /// The screens in windows of their own, and the key the next one gets.
     windows: RefCell<Vec<ConsoleWindow>>,
     next_window: Cell<u32>,
+    /// How many times the USB devices were asked for.
+    usb_readings: Cell<u64>,
     /// The timers of the frames and of the drive lights, while a screen is open.
     frames: RefCell<Option<glib::SourceId>>,
     activity: RefCell<Option<glib::SourceId>>,
@@ -309,6 +316,7 @@ impl App {
             screen: RefCell::new(Screen::Closed),
             windows: RefCell::new(Vec::new()),
             next_window: Cell::new(0),
+            usb_readings: Cell::new(0),
             frames: RefCell::new(None),
             activity: RefCell::new(None),
             load_timer: RefCell::new(None),
@@ -404,6 +412,7 @@ impl App {
                     daemon::Change::Folders(uuid) => app.folders_changed(uuid),
                     daemon::Change::GuestFolders(uuid) => app.guest_folders_changed(&uuid),
                     daemon::Change::Snapshots(uuid) => app.snapshots_changed(&uuid),
+                    daemon::Change::Usb => app.read_usb(),
                     daemon::Change::Import { path, done, total } => app.import_progress(&path, done, total),
                 }
             }
@@ -473,6 +482,7 @@ impl App {
         // update.
         self.sync_window_menus();
         self.load_window_info();
+        self.read_usb();
     }
 
     /// The list anew from the model, the machine `selected` selected.
@@ -567,6 +577,7 @@ impl App {
             Section::Hardware => {
                 self.load_details();
                 self.load_bridges();
+                self.read_usb();
             }
             Section::Log => self.load_log(),
             // What can have a snapshot taken is told by the machine's hardware and disks.

@@ -21,6 +21,7 @@ use qvirt_ui::{fl, names, text, units};
 use super::folders::FolderPage;
 use super::rows::{self, Card};
 use super::settings::{IntoFn, restore_scroll, state_hint};
+use super::usb::UsbCards;
 use super::{App, SPACE_M, SPACE_S, SPACE_XS, SPACE_XXS, SPACE_XXXS, Section, entry_margins, line_tool, margins, theme_image};
 use crate::daemon;
 
@@ -43,12 +44,14 @@ pub(super) struct HardwarePage {
     list: gtk::ListBox,
     add: gtk::MenuButton,
     remove: gtk::Button,
-    scroll: gtk::ScrolledWindow,
+    pub(super) scroll: gtk::ScrolledWindow,
     details: gtk::Box,
     /// The line under the shown device's name, which follows every edit.
     head_detail: RefCell<Option<gtk::Label>>,
     /// What of a shared folder's page follows it, while one is shown.
     pub(super) folder: RefCell<Option<FolderPage>>,
+    /// The cards of the host's USB devices, while the USB page is shown.
+    pub(super) usb: RefCell<Option<UsbCards>>,
     pub(super) bar: super::settings::ChangesBar,
 }
 
@@ -108,6 +111,7 @@ impl HardwarePage {
             details,
             head_detail: RefCell::default(),
             folder: RefCell::default(),
+            usb: RefCell::default(),
             bar,
         }
     }
@@ -317,6 +321,7 @@ impl App {
             page.details.remove(&child);
         }
         page.folder.take();
+        page.usb.take();
         let device = self.shown_device();
         let (alive, saved) = {
             let model = self.model.borrow();
@@ -357,7 +362,13 @@ impl App {
         if let Some(folder) = page.folder.borrow().as_ref() {
             page.details.append(&folder.guest);
         }
+        if device == Device::Usb {
+            let cards = UsbCards::new();
+            page.details.append(&cards.root);
+            *page.usb.borrow_mut() = Some(cards);
+        }
         self.sync_folder_page();
+        self.sync_usb_cards();
         self.watch_guest_folders();
         restore_scroll(&page.scroll, scrolled);
     }

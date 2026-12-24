@@ -619,6 +619,7 @@ impl App {
         });
         self.sync_window_menus();
         self.load_window_info();
+        self.read_usb();
         *self.screen.borrow_mut() = Screen::Detached(key);
         self.screen_page.view.set_texture(None);
         self.screen_page.lights.show(&[]);

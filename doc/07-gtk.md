@@ -46,6 +46,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/folders.rs` | shared folders: a folder's page in Hardware (`folder_cards`, `FolderPage`), how the folders stand under fields being edited (`follow_folder_states`), the message of a lost one (`folders_changed`, `close_folders_lost`) |
 | `frontends/gtk/src/window/guest_folders.rs` | shared folders in a Windows guest: the card on a folder's page (`WindowsCard`) with WinFsp's notice, `GuestFolders` asked when `qvirt_ui::guest_folders::Watch` says so, `ConnectFolders` |
 | `frontends/gtk/src/window/snapshots.rs` | the Snapshots section on `qvirt_ui::snapshots`: the page (`SnapshotsPage`), the questions over the window (`ask_snapshot`), the calls and what follows them (`change_snapshots`) |
+| `frontends/gtk/src/window/usb.rs` | the USB devices of the host on `qvirt_ui::usb::Devices`: the reading for the machines shown (`read_usb`), the two cards of the page "USB" in Hardware (`UsbCards`, `sync_usb_cards`), `AttachUsb` and `DetachUsb` from there and from a screen window's menu (`choose_usb`, `change_usb`) |
 | `frontends/gtk/src/window/form.rs` | the New dialog |
 | `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, a lost shared folder, the outdated build's restart or close; with a control under its text (`message_with`), the questions about snapshots |
 | `frontends/gtk/src/window/import.rs` | Import of a machine: the chooser of a `.vbox`, `.ova` or `.ovf` (`qvirt_ui::import::PATTERNS`), `InspectImport`, the dialog on `qvirt_ui::import::ImportForm` (the switch to use the disks as they are only for a `.vbox`, `can_link`; for an appliance the line under the fields is only what the copy takes), `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link; for an appliance it counts the check of the sums too) |
@@ -74,12 +75,12 @@ types, the group order, the display client and the key tables.
 | the portal's file chooser | `gtk::FileDialog`, which uses the portal where the desktop has one |
 | a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws. `sheet::Sheet`, the window's child, asks for that height by nature and not as a minimum, so that GTK keeps the window within the desktop's bounds: on a low one the fields scroll over the buttons, which stay at the bottom |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240, in a `gtk::WindowGroup` of its own: a modal message or dialog holds the main window alone, as one of the WMDE window does, and the guest goes on |
-| the screen window's `menu::bar` | a `gtk::PopoverMenuBar` over a `gio::Menu`: an item is an action `screen.a<n>` of the window's action group, stateful for a check; a divider ends a section; an underscore of a label is doubled, as a menu model takes one for a mnemonic. The bar is built anew only when its menus change: with the list, a call under way, full screen, the fit switch, the drives read. The bar and its menus are drawn by the GTK theme, as every other widget. "На весь екран" is checked after the window's own state (`fullscreened`), so it is right after the window manager leaves full screen too; the WMDE window keeps a flag of its own, as iced tells no such change |
+| the screen window's `menu::bar` | a `gtk::PopoverMenuBar` over a `gio::Menu`: an item is an action `screen.a<n>` of the window's action group, stateful for a check; a divider ends a section; an underscore of a label is doubled, as a menu model takes one for a mnemonic. The bar is built anew only when its menus change: with the list, a call under way, full screen, the fit switch, the drives and the USB devices read. The bar and its menus are drawn by the GTK theme, as every other widget. "На весь екран" is checked after the window's own state (`fullscreened`), so it is right after the window manager leaves full screen too; the WMDE window keeps a flag of its own, as iced tells no such change |
 | the guest's screen following the window | the screen view's logical size, as the WMDE window gives it (a guest at its own 100% would be small on the host's physical pixels), through `qvirt_ui::screen_menu::guest_size` at scale 1, sent with the frames' tick once it has held still for half a second, never the same size twice |
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
 | the icons of the WMDE theme | the same icons, the window's own (`icons`); a name it carries none for, such as a machine's icon of another set, goes to the theme, and there no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): a button without its icon shows its name, a machine's icon falls back to `computer`, a device's icon or a drive's light stays empty (`theme_image`) |
 | the accent colour of a busy drive's light and of the graphs | `@theme_selected_bg_color`, which every GTK theme names (`load_style`) |
-| `warning_text_color` of a shared folder's trouble | `@warning_color`, which every GTK theme names, by the class `WARNING_CLASS` (`load_style`) |
+| `warning_text_color` of a shared folder's or a USB device's trouble | `@warning_color`, which every GTK theme names, by the class `WARNING_CLASS` (`load_style`) |
 | `monotext` of a shared folder's commands | GTK's style class `monospace` |
 | the link under WinFsp's notice | a link in a `gtk::Label`, which stands in line with the notice and wraps, as a `gtk::LinkButton` would not |
 | a shared folder's alert, which waits under an error's | a message of its own over the main window, so with an error open there are two, the newer on top. A machine that loses another folder, or another machine that loses one, changes the open message's text; it closes by itself once the list says its machine has no QEMU (`close_folders_lost`) |
@@ -106,6 +107,15 @@ minutes: it is no call under way, so nothing waits for it, on the page or elsewh
 goes on when the window is closed. What it returns is an answer for `Watch` too, so a slow guest is
 not asked again first; its refusal is the error message, whatever the window shows then.
 
+The cards of the host's USB devices stand under the controller's on the page "USB"
+([01-overview.md](01-overview.md), "The page "USB""). They are built anew only when a line of theirs
+changes, and the rest of the page never for them; the scroll stays where it was. The devices are
+read for the selected machine and for those of the screen windows with every reading of the list, on
+opening "Обладнання" or a screen window and on `UsbChanged`; an answer that comes after a later
+reading's is dropped. `AttachUsb` answers once the guest has the device, a password window may stand
+meanwhile: as `ConnectFolders`, it is no call under way and nothing waits for it, and its refusal is
+the error message.
+
 An answer goes to what asked for it: Apply's to the form of its machine, a file chosen in Hardware
 to the form it was chosen for, Create's and Import's to their own dialog. A machine is made
 whether its dialog is still open or not; a refusal whose dialog was closed meanwhile is the error
@@ -128,10 +138,10 @@ is a Tokio runtime of two threads (`qvirt-bus`); `daemon::run` spawns a future o
 awaits the result on the GTK loop (`glib::spawn_future_local`). `daemon::call` is one call to the
 daemon with its refusal through `describe`. `daemon::changes` subscribes on a connection of its own
 to `StateChanged`, `MachinesChanged`, `DriversChanged`, `FoldersChanged`, `GuestFoldersChanged`,
-`SnapshotsChanged` and `ImportProgress` and gives one `Change` per signal through a
+`SnapshotsChanged`, `UsbChanged` and `ImportProgress` and gives one `Change` per signal through a
 `tokio::sync::mpsc` channel: the window lists the machines again, reads the drivers image or the
 shared folders of the machine that lost one, asks how the folders stand in the guest, reads the
-snapshots of "Знімки", or moves the import dialog's bar.
+snapshots of "Знімки" or the USB devices, or moves the import dialog's bar.
 
 The window's state is `App` behind an `Rc` on the main thread. The widgets' closures hold it
 weakly; the window's `close-request` handler holds it strongly, so it lives as long as the window,
@@ -284,3 +294,11 @@ to a corner and back, and the window takes it for a leave and loses the click.
     with "Гаразд" over the panel at 1920x1080 and 200% too: Enter presses it at once, Escape closes
     the message, and the text is selected with the mouse. In a question about a snapshot Tab goes
     from the checkbox to the buttons and round again.
+13. USB devices: the step of [04-build-and-verify.md](04-build-and-verify.md) for the guest and the
+    daemon, and in this window: "Пристрої", "USB" opens beside its menu, and a mouse's or a keyboard's
+    line a menu of its own beside that, with "Хост лишиться без неї" gray over "Підключити до машини".
+    While the password window stands, another section, another machine and the screen work, the page
+    "USB" says that the device is being connected and every "Підключити" is gray; the password window
+    closed without a password gives the error message, and the device is offered again. With another
+    controller chosen on the page and not applied, and the page scrolled down, a stick plugged in and
+    pulled out comes and goes in "Вставлені в хост", and the scroll and the choice stay.
