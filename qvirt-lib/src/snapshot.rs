@@ -7,8 +7,10 @@
 use serde::{Deserialize, Serialize};
 use zbus::Type;
 
+use crate::folder::FolderInfo;
 use crate::hardware::{Board, Hardware};
-use crate::storage::Format;
+use crate::network::NetworkInfo;
+use crate::storage::{Format, Storage};
 
 /// One snapshot on the bus: `(sssxt)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -50,6 +52,20 @@ impl Snapshots {
     }
 }
 
+/// What `SnapshotSettings` returns, `(a(sssa(ssqq)sqssbbsys)a(ssbs)(a(sssbttby)a(sby)))`:
+/// what the machine opens to its guest and to the network once it goes back to the snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SnapshotSettings {
+    /// The cards, as `MachineNetworks` returns the present ones.
+    pub networks: Vec<NetworkInfo>,
+    /// The shared folders, as `MachineFolders` does for a machine without QEMU: `ready` or
+    /// `missing`.
+    pub folders: Vec<FolderInfo>,
+    /// The disks and the CD drives, as `MachineStorage` returns the present ones, but for
+    /// `size` and `used`, which are 0: no image is opened.
+    pub storage: Storage,
+}
+
 /// Why a machine cannot have a snapshot taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Obstacle {
@@ -73,13 +89,14 @@ pub fn obstacle(hardware: &Hardware, disks: impl IntoIterator<Item = (Format, bo
 mod tests {
     use zbus::zvariant::Type;
 
-    use super::{Obstacle, SnapshotInfo, Snapshots, obstacle};
+    use super::{Obstacle, SnapshotInfo, SnapshotSettings, Snapshots, obstacle};
     use crate::hardware::{Board, Hardware};
     use crate::storage::Format;
 
     #[test]
     fn snapshots_cross_the_bus_as_documented() {
         assert_eq!(Snapshots::SIGNATURE.to_string(), "(ssa(sssxt))");
+        assert_eq!(SnapshotSettings::SIGNATURE.to_string(), "(a(sssa(ssqq)sqssbbsys)a(ssbs)(a(sssbttby)a(sby)))");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::path::Path;
 use qvirt_lib::boot::{BootDevice, Places};
 use qvirt_lib::folder::{self, FolderInfo};
 use qvirt_lib::network::{Forward, Mode, NetworkInfo};
+use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
 use qvirt_lib::template::{self, Family};
 use qvirt_lib::vbox::{self, ImportNote, ImportPlan, NOTE_FOLDER_READ_ONLY, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
@@ -416,6 +417,53 @@ impl Import {
     }
 }
 
+/// A machine's snapshots as `list_snapshots` gives them, by their names: no two of one machine
+/// have the same.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct SnapshotList {
+    /// The snapshot a going back to which did not finish.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfinished_restore: Option<String>,
+    pub snapshots: Vec<Snapshot>,
+}
+
+/// One snapshot of [`SnapshotList`].
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Snapshot {
+    pub name: String,
+    /// When it was taken, in UTC.
+    pub taken: String,
+    /// The snapshot it was taken after.
+    pub after: Option<String>,
+    /// What the guest's memory in it takes on the host; none for a machine that was turned off.
+    pub memory_mib: Option<u64>,
+    /// The machine's present state goes on from this one.
+    pub current: bool,
+}
+
+impl SnapshotList {
+    pub fn of(snapshots: &Snapshots) -> Self {
+        let name = |id: &str| {
+            let known = || snapshots.with_id(id).map_or_else(|| id.to_owned(), |snapshot| snapshot.name.clone());
+            (!id.is_empty()).then(known)
+        };
+        Self {
+            unfinished_restore: name(&snapshots.going),
+            snapshots: snapshots
+                .list
+                .iter()
+                .map(|snapshot| Snapshot {
+                    name: snapshot.name.clone(),
+                    taken: jiff::Timestamp::from_second(snapshot.created).unwrap_or_default().to_string(),
+                    after: name(&snapshot.parent),
+                    memory_mib: (snapshot.memory_bytes > 0).then(|| snapshot.memory_bytes.div_ceil(1 << 20)),
+                    current: snapshot.id == snapshots.current,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The line on `folders`, which the import leaves behind.
 fn left_folders(folders: &[FolderInfo]) -> Option<String> {
     let note = ImportNote { code: NOTE_SHARED_FOLDERS.into(), detail: folders.len().to_string() };
@@ -519,7 +567,7 @@ mod tests {
     use qvirt_lib::folder::{Folder, FolderInfo, FolderState};
     use qvirt_lib::network::{Forward, NetworkInfo};
 
-    use super::{Card, Import, SharedFolder, boot_order, clip, folders, png_size};
+    use super::{Card, Import, SharedFolder, SnapshotList, boot_order, clip, folders, png_size};
 
     #[test]
     fn a_card_goes_back_as_it_came() {
@@ -619,6 +667,32 @@ mod tests {
         assert_eq!(clip(b"0123456789abc", 10), "0123456789\n[3 more bytes not shown]");
         // A character split by the cut goes as a whole.
         assert_eq!(clip("aé".as_bytes(), 2), "a\n[1 more bytes not shown]");
+    }
+
+    #[test]
+    fn snapshots_go_by_their_names() {
+        use qvirt_lib::snapshot::{SnapshotInfo, Snapshots};
+
+        let snapshot = |id: &str, name: &str, parent: &str, memory_bytes| SnapshotInfo {
+            id: id.into(),
+            name: name.into(),
+            parent: parent.into(),
+            created: 1_798_115_467,
+            memory_bytes,
+        };
+        let list = vec![snapshot("a", "clean", "", 0), snapshot("b", "before the update", "a", (3 << 29) + 1)];
+        let given = SnapshotList::of(&Snapshots { current: "b".into(), going: "a".into(), list });
+        assert_eq!(
+            serde_json::to_value(&given).unwrap(),
+            serde_json::json!({
+                "unfinished_restore": "clean",
+                "snapshots": [
+                    { "name": "clean", "taken": "2026-12-24T12:31:07Z", "after": null, "memory_mib": null, "current": false },
+                    { "name": "before the update", "taken": "2026-12-24T12:31:07Z", "after": "clean", "memory_mib": 1537, "current": true },
+                ],
+            })
+        );
+        assert_eq!(serde_json::to_value(SnapshotList::of(&Snapshots::default())).unwrap(), serde_json::json!({ "snapshots": [] }));
     }
 
     #[test]
