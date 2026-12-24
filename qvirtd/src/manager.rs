@@ -1004,12 +1004,17 @@ impl Manager {
         if self.shared.live(&uuid).await?.1 {
             return Err(failed("the machine is paused"));
         }
-        let held = self.shared.hold_connecting(&uuid).ok_or_else(|| failed("the folders are being connected already"))?;
+        let already = || failed("the folders are being connected already");
+        if self.shared.is_connecting(&uuid) {
+            return Err(already());
+        }
         match self.shared.is_windows(&uuid).await? {
             None => return Err(failed("the guest agent does not answer: Windows is still starting, or has no guest tools; install them from the drivers drive")),
             Some(false) => return Err(failed("the guest is not Windows: it mounts the folders itself")),
             Some(true) => {}
         }
+        // Not before the refusals: whoever is told `connecting` waits for the signal of its end.
+        let held = self.shared.hold_connecting(&uuid).ok_or_else(already)?;
         self.shared.emit_guest_folders(&uuid).await;
         let guest = AgentGuest { shared: &self.shared, uuid: &uuid };
         let result = windows::connect(&guest, &machine.folders, self.shared.winfsp()).await;
