@@ -5,11 +5,16 @@
 
 use std::io;
 use std::os::fd::OwnedFd;
+use std::time::Duration;
 
 use qvirt_usb::usbfs::{attach_driver, detach_driver};
 use qvirt_usb::{Device, Disk, Host, Port};
 use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
+
+/// How often a disk the host is not done with is looked at, and how long apart.
+const LOOKS: usize = 15;
+const PAUSE: Duration = Duration::from_millis(200);
 
 /// Why a device is not given away. Each has its name on the bus, which the daemon goes by.
 #[derive(Debug, zbus::DBusError)]
@@ -45,7 +50,6 @@ pub struct Opened {
 /// password for nothing.
 pub fn open(host: Host, port: &Port) -> Result<Opened, Refusal> {
     let (device, descriptor) = host.open(port).map_err(|error| lost(port, &error))?;
-    refuse(&device)?;
     claim_disks(&host, &device)?;
     Ok(Opened { host, device, descriptor })
 }
@@ -59,12 +63,7 @@ impl Opened {
     /// moment in which the disk is both the host's and the machine's.
     pub fn take(self) -> Result<OwnedFd, Refusal> {
         let port = &self.device.port;
-        let now = self.host.device(port).map_err(|error| lost(port, &error))?;
-        if !now.is_same(&self.device) {
-            return Err(Refusal::Gone(format!("another device was plugged into {port} meanwhile")));
-        }
-        refuse(&now)?;
-        let claims = claim_disks(&self.host, &now)?;
+        let (now, claims) = claim_disks(&self.host, &self.device)?;
         let mut detached = Vec::new();
         // QEMU takes the other interfaces' drivers off itself. It puts these ones back as well: it
         // marks an interface it found without a driver for that.
@@ -96,21 +95,38 @@ fn refuse(device: &Device) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Claims every disk of the device until the result is dropped.
-fn claim_disks(host: &Host, device: &Device) -> Result<Vec<OwnedFd>, Refusal> {
-    let disks = device.interfaces.iter().flat_map(|interface| &interface.disks);
-    disks.map(|disk| claim(host, disk)).collect()
+/// Looks at the device anew, refuses what is never given and claims every disk of it until the
+/// claims are dropped. The host needs a moment for a disk that comes or goes, as when a QEMU has
+/// just let go of the device: it is waited for.
+fn claim_disks(host: &Host, device: &Device) -> Result<(Device, Vec<OwnedFd>), Refusal> {
+    let port = &device.port;
+    for _ in 0..LOOKS {
+        let now = host.device(port).map_err(|error| lost(port, &error))?;
+        if !now.is_same(device) {
+            return Err(Refusal::Gone(format!("another device was plugged into {port} meanwhile")));
+        }
+        refuse(&now)?;
+        let disks = now.interfaces.iter().flat_map(|interface| &interface.disks);
+        let claims: Option<Vec<OwnedFd>> = disks.map(|disk| claim(host, disk)).collect::<Result<_, _>>()?;
+        if let Some(claims) = claims {
+            return Ok((now, claims));
+        }
+        std::thread::sleep(PAUSE);
+    }
+    Err(Refusal::Failed(format!("the host does not get done with a disk of the device in {port}")))
 }
 
 /// Opens the whole disk with `O_EXCL`, which the kernel refuses while anything in it has the disk
 /// or one of its partitions, whichever mount namespace that is in. `O_NONBLOCK` is for a card
-/// reader without a card and for a CD drive, whose tray would close.
-fn claim(host: &Host, disk: &Disk) -> Result<OwnedFd, Refusal> {
+/// reader without a card and for a CD drive, whose tray would close. None for a disk that is not
+/// there yet or not any more.
+fn claim(host: &Host, disk: &Disk) -> Result<Option<OwnedFd>, Refusal> {
     let name = &disk.name;
     let failed = |error: io::Error| Refusal::Failed(format!("cannot look whether the host uses /dev/{name}: {error}"));
     let flags = OFlags::RDONLY | OFlags::EXCL | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let claim = match rustix::fs::open(host.nodes.join(name), flags, Mode::empty()) {
-        Err(Errno::BUSY) => return Err(Refusal::InUse(format!("the host uses the disk /dev/{name}: unmount it first"))),
+        Err(Errno::BUSY) => return Err(Refusal::InUse(format!("the host uses the disk /dev/{name}: a file system, swap or another volume of it"))),
+        Err(Errno::NXIO | Errno::NOENT) => return Ok(None),
         opened => opened.map_err(|error| failed(error.into()))?,
     };
     let stat = rustix::fs::fstat(&claim).map_err(|error| failed(error.into()))?;
@@ -118,7 +134,7 @@ fn claim(host: &Host, disk: &Disk) -> Result<OwnedFd, Refusal> {
     if FileType::from_raw_mode(stat.st_mode) != FileType::BlockDevice || numbers != (disk.major, disk.minor) {
         return Err(failed(io::Error::other("the node is not of that disk")));
     }
-    Ok(claim)
+    Ok(Some(claim))
 }
 
 /// A device that cannot be opened or read: mostly it is not there any more.
@@ -159,11 +175,11 @@ mod tests {
 
     #[test]
     fn a_node_that_is_not_the_disk_is_no_claim() {
-        // /dev/null opens, and is no disk; without a node the disk cannot be claimed either.
         let host = Host::default();
-        for name in ["null", "qvirt-no-such-disk"] {
-            let disk = Disk { name: name.to_owned(), major: 1, minor: 3 };
-            assert!(matches!(claim(&host, &disk), Err(Refusal::Failed(_))), "{name}");
-        }
+        let disk = |name: &str| Disk { name: name.to_owned(), major: 1, minor: 3 };
+        // /dev/null opens, and is no disk.
+        assert!(matches!(claim(&host, &disk("null")), Err(Refusal::Failed(_))));
+        // One without a node may come yet.
+        assert!(matches!(claim(&host, &disk("qvirt-no-such-disk")), Ok(None)));
     }
 }

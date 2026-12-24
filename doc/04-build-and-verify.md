@@ -318,7 +318,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_node_that_is_no_usb_device_is_not_opened` | `qvirt-usb/src/lib.rs` | `Host::open` refuses a file and a link in the node's place |
 | `the_calls_have_the_kernel_s_numbers` | `qvirt-usb/src/usbfs.rs` | the call numbers of `linux/usbdevice_fs.h` |
 | `a_hub_and_a_device_held_stay` | `qvirt-usb/src/take.rs` | `refuse`: a hub, a device with the driver `usbfs` |
-| `a_node_that_is_not_the_disk_is_no_claim` | `qvirt-usb/src/take.rs` | `claim` of a node that is no disk or is not there: refused |
+| `a_node_that_is_not_the_disk_is_no_claim` | `qvirt-usb/src/take.rs` | `claim`: a node that is no disk is refused, one that is not there is to be looked at again |
 | `a_password_is_for_one_device_in_one_port_of_one_caller` | `qvirt-usb/src/main.rs` | `Grant` and `Callers`: another port, product or caller has none, a caller that left is forgotten |
 | `a_caller_has_one_question_at_a_time` | `qvirt-usb/src/main.rs` | `Callers::question`: one per caller, 16 in all |
 | `what_is_installed_names_the_service_as_it_is` | `qvirt-usb/src/main.rs` | the unit, the activation, bus and polkit files name what the program has |
