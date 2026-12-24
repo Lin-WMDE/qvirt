@@ -11,6 +11,7 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
+use qvirt_lib::is_by_user;
 use qvirt_ui::fl;
 use qvirt_ui::settings::Device;
 use qvirt_ui::usb::{Devices, Line, Request};
@@ -106,16 +107,18 @@ impl App {
     }
 
     /// Gives the machine `uuid` a device or takes one away; a refusal is the error message,
-    /// wherever the window is by then. The daemon's `UsbChanged` brings what came of it.
+    /// wherever the window is by then, but for a password window the user closed. The daemon's
+    /// `UsbChanged` brings what came of it.
     fn change_usb(self: &Rc<Self>, uuid: String, request: Request) {
         let Some(manager) = self.model.borrow().manager.clone() else { return };
         let app = Rc::clone(self);
         glib::spawn_future_local(async move {
             let changed = daemon::call(&manager, move |manager| async move {
-                match request {
+                let changed = match request {
                     Request::Attach { port } => manager.attach_usb(&uuid, &port).await,
                     Request::Detach { port, id } => manager.detach_usb(&uuid, &port, &id).await,
-                }
+                };
+                if changed.as_ref().is_err_and(is_by_user) { Ok(()) } else { changed }
             });
             if let Err(error) = changed.await {
                 app.show_error(error);

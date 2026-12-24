@@ -114,7 +114,7 @@ read for the selected machine and for those of the screen windows with every rea
 opening "Обладнання" or a screen window and on `UsbChanged`; an answer that comes after a later
 reading's is dropped. `AttachUsb` answers once the guest has the device, a password window may stand
 meanwhile: as `ConnectFolders`, it is no call under way and nothing waits for it, and its refusal is
-the error message.
+the error message, unless the user closed the password window (`qvirt_lib::is_by_user`).
 
 An answer goes to what asked for it: Apply's to the form of its machine, a file chosen in Hardware
 to the form it was chosen for, Create's and Import's to their own dialog. A machine is made
@@ -299,6 +299,6 @@ to a corner and back, and the window takes it for a leave and loses the click.
     line a menu of its own beside that, with "Хост лишиться без неї" gray over "Підключити до машини".
     While the password window stands, another section, another machine and the screen work, the page
     "USB" says that the device is being connected and every "Підключити" is gray; the password window
-    closed without a password gives the error message, and the device is offered again. With another
+    closed without a password brings no message, and the device is offered again. With another
     controller chosen on the page and not applied, and the page scrolled down, a stick plugged in and
     pulled out comes and goes in "Вставлені в хост", and the scroll and the choice stay.
