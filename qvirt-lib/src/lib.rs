@@ -446,10 +446,10 @@ pub trait Manager {
     /// where it was broken off; the folders of a machine that change are connected by it anew.
     fn connect_folders(&self, uuid: &str) -> zbus::Result<windows::GuestFolders>;
 
-    /// The requests the drives of a running or paused machine served, see
-    /// [`stats::DriveActivity`]: its disks together, its CD drives together and its drivers
-    /// drive if it has one.
-    fn drive_activity(&self, uuid: &str) -> zbus::Result<Vec<stats::DriveActivity>>;
+    /// What the devices of a running or paused machine did, see [`stats::DeviceActivity`]: its
+    /// disks together, its CD drives together, its drivers drive if it has one and its network
+    /// cards together if it has any.
+    fn device_activity(&self, uuid: &str) -> zbus::Result<Vec<stats::DeviceActivity>>;
 
     /// Creates a machine for the template `os` (see [`template`]) and returns its uuid; the
     /// options override the template.

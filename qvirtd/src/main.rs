@@ -22,6 +22,7 @@ mod qga;
 mod qmp;
 mod raspi;
 mod snapshots;
+mod traffic;
 mod unit;
 mod usb;
 mod windows;

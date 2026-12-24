@@ -199,23 +199,31 @@ impl ScreenMenu<'_> {
         } else {
             items
         };
-        // The cables, as `UpdateMachine` takes them in any state.
         let idle = self.idle().is_some();
-        let cards = self.cables.len();
-        if cards > 0 {
+        if !self.cables.is_empty() {
             items.push(Item::Divider);
         }
-        items.extend(self.cables.iter().enumerate().map(|(index, plugged)| Item::Check {
-            label: if cards > 1 { fl!("menu-cable-n", number = (index + 1).to_string()) } else { fl!("menu-cable") },
-            action: Action::Cable(index),
-            checked: *plugged,
-            enabled: idle,
-        }));
+        items.extend(cables(self.cables, idle));
         if let Some(usb) = self.usb.and_then(|usb| usb.menu(idle)) {
             items.extend([Item::Divider, usb]);
         }
         items
     }
+}
+
+/// The cable of each network card, in "Пристрої" and in the menu of the network's light under the
+/// screen ([`crate::lights::Light::cables`]). `idle` is that the machine is known and no call of the
+/// window is under way: `UpdateMachine` takes a cable in any state.
+#[must_use]
+pub fn cables(plugged: &[bool], idle: bool) -> Vec<Item> {
+    let cable = |index: usize| {
+        if plugged.len() > 1 { fl!("menu-cable-n", number = (index + 1).to_string()) } else { fl!("menu-cable") }
+    };
+    plugged
+        .iter()
+        .enumerate()
+        .map(|(index, checked)| Item::Check { label: cable(index), action: Action::Cable(index), checked: *checked, enabled: idle })
+        .collect()
 }
 
 fn input() -> Vec<Item> {
