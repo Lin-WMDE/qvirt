@@ -3,18 +3,18 @@
 //! A machine's screen: the widget that draws the guest's frame scaled to fit, and the console
 //! that takes the frames from the display and sends it keys and the pointer.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 
 use qvirt_lib::display::{Display, Input, button};
 use qvirt_lib::keymap;
-use qvirt_lib::stats::drive;
-use qvirt_ui::drives::Drive;
-use qvirt_ui::fl;
+use qvirt_ui::lights::{Device, Light};
 
 /// The Linux input code of the right Ctrl, `KEY_RIGHTCTRL`: it gives the keyboard back to the
 /// window and never reaches the guest.
@@ -138,10 +138,10 @@ pub struct Console {
     pub texture: Option<gdk::Texture>,
     /// The pointer is over the guest's frame: buttons and the wheel go to the guest only then.
     pub pointer_inside: bool,
-    /// The machine's drives as the last `DriveActivity` found them.
-    pub drives: Vec<Drive>,
-    /// A `DriveActivity` for this screen is under way.
-    pub drives_pending: bool,
+    /// The machine's devices as the last `DeviceActivity` found them.
+    pub devices: Vec<Device>,
+    /// A `DeviceActivity` for this screen is under way.
+    pub devices_pending: bool,
     /// Keys the guest has seen pressed and not yet released.
     held: HashSet<u32>,
 }
@@ -154,8 +154,8 @@ impl Console {
             display,
             texture: None,
             pointer_inside: false,
-            drives: Vec::new(),
-            drives_pending: false,
+            devices: Vec::new(),
+            devices_pending: false,
             held: HashSet::new(),
         }
     }
@@ -270,44 +270,95 @@ impl Console {
     }
 }
 
-/// The CSS class of a light whose drive is busy; the window's style sheet colours it.
-pub const BUSY_CLASS: &str = "qvirt-drive-busy";
+/// The CSS class of a light whose device is busy; the window's style sheet colours it.
+pub const BUSY_CLASS: &str = "qvirt-light-busy";
 
-/// A light for each drive of a machine, in the order the daemon gives them: its icon in the
-/// theme's selection colour while it serves requests, in the text colour when idle; its name in
-/// a tooltip.
+/// The lights of a machine's devices, [`qvirt_ui::lights::lights`]: a light's icon is in the
+/// accent colour while the device is busy, in the text colour when idle; its name in a tooltip.
+/// And the menu a light opens.
 #[derive(Clone)]
-pub struct DriveLights {
+pub struct Lights {
     pub widget: gtk::Box,
+    shown: Rc<RefCell<Vec<(Light, gtk::Image)>>>,
+    menu: gtk::PopoverMenu,
+    /// What had the focus when the menu opened.
+    focus: Rc<RefCell<Option<gtk::Widget>>>,
 }
 
-impl Default for DriveLights {
+impl Default for Lights {
     fn default() -> Self {
-        Self {
-            widget: gtk::Box::new(gtk::Orientation::Horizontal, crate::window::SPACE_XXS),
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, crate::window::SPACE_XXS);
+        let menu = gtk::PopoverMenu::from_model(None::<&gio::MenuModel>);
+        menu.set_has_arrow(false);
+        menu.set_halign(gtk::Align::Start);
+        // GTK scrolls a long menu, and gives a short one the height a scrollbar would need.
+        if let Some(scroll) = menu.child().and_downcast::<gtk::ScrolledWindow>() {
+            scroll.set_vscrollbar_policy(gtk::PolicyType::Never);
         }
+        // Of the row and not of a light, which goes when the lights are built anew.
+        menu.set_parent(&widget);
+        // GTK would leave the focus on the button beside the lights, Ctrl+Alt+Del.
+        let focus: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
+        let shown: Rc<RefCell<Vec<(Light, gtk::Image)>>> = Rc::default();
+        let (before, lights) = (Rc::clone(&focus), Rc::clone(&shown));
+        menu.connect_closed(move |menu| {
+            for (_, image) in lights.borrow().iter() {
+                image.set_has_tooltip(true);
+            }
+            if let Some(root) = menu.root() {
+                root.set_focus(before.take().as_ref());
+            }
+        });
+        Self { widget, shown, menu, focus }
     }
 }
 
-impl DriveLights {
-    pub fn show(&self, drives: &[Drive]) {
-        while let Some(child) = self.widget.first_child() {
-            self.widget.remove(&child);
-        }
-        for drive in drives {
-            let (icon, name) = match drive.name.as_str() {
-                drive::DISK => ("drive-harddisk-symbolic", fl!("drive-disk")),
-                drive::CD => ("media-optical-symbolic", fl!("drive-cd")),
-                drive::DRIVERS => ("media-optical-symbolic", fl!("drive-drivers")),
-                other => ("drive-harddisk-symbolic", other.to_owned()),
-            };
-            let light = crate::window::theme_image(icon, 16);
-            light.set_tooltip_text(Some(&name));
-            if drive.busy {
-                light.add_css_class(BUSY_CLASS);
+impl Lights {
+    /// Lights that only turned busy or idle stay where they are: built anew four times a second,
+    /// a light would never show its tooltip.
+    pub fn show(&self, lights: Vec<Light>) {
+        let mut shown = self.shown.borrow_mut();
+        let same = shown.len() == lights.len() && shown.iter().zip(&lights).all(|((was, _), light)| (was.icon, &was.name) == (light.icon, &light.name));
+        if !same {
+            for (_, image) in shown.drain(..) {
+                self.widget.remove(&image);
             }
-            self.widget.append(&light);
+            for light in &lights {
+                let image = crate::window::theme_image(light.icon, 16);
+                image.set_tooltip_text(Some(&light.name));
+                self.widget.append(&image);
+                shown.push((light.clone(), image));
+            }
         }
+        for ((was, image), light) in shown.iter_mut().zip(lights) {
+            if light.busy {
+                image.add_css_class(BUSY_CLASS);
+            } else {
+                image.remove_css_class(BUSY_CLASS);
+            }
+            *was = light;
+        }
+    }
+
+    /// The light at this point of the row opens the menu of the cables.
+    pub fn cables_at(&self, x: f64, y: f64) -> bool {
+        let Some(under) = self.widget.pick(x, y, gtk::PickFlags::DEFAULT) else { return false };
+        self.shown.borrow().iter().any(|(light, image)| light.cables && *image == under)
+    }
+
+    /// Opens `model` at this point of the row; its actions are in the group `name`.
+    pub fn open_menu(&self, name: &str, group: &gio::SimpleActionGroup, model: &gio::Menu, x: f64, y: f64) {
+        self.focus.replace(self.widget.root().and_then(|root| root.focus()));
+        // Under X11 the tooltip of the light still opens, over the menu.
+        for (_, image) in self.shown.borrow().iter() {
+            image.set_has_tooltip(false);
+        }
+        self.widget.insert_action_group(name, Some(group));
+        self.menu.set_menu_model(Some(model));
+        // reason: a point of a row some hundred pixels wide.
+        #[allow(clippy::cast_possible_truncation)]
+        self.menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        self.menu.popup();
     }
 }
 

@@ -263,8 +263,8 @@
   frontend does not get ahead of the other.
 - **What the graphical frontends share and no toolkit draws is `qvirt-ui`'s.** The interface
   text (`qvirt-ui/i18n`), the names, the sizes, the lines of the Overview and the Hardware list,
-  the forms of the New dialog and of Settings and their checks, the sections and the drive
-  lights live there and nowhere else; a frontend draws them. A string or a rule a frontend
+  the forms of the New dialog and of Settings and their checks, the sections and the
+  lights under a screen live there and nowhere else; a frontend draws them. A string or a rule a frontend
   needs that the other would need too goes into `qvirt-ui`, not into the frontend.
 - **The GTK window follows the WMDE window in layout and features.** `qvirt-gtk` has the WMDE
   window's sections, panels, rows and actions in the same places and does what it does; where

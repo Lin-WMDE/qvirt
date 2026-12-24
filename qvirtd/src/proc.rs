@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What `/proc` and QMP say about a running QEMU, for `MachineStats` and `DriveActivity`.
+//! What `/proc` and QMP say about a running QEMU, for `MachineStats` and `DeviceActivity`.
 
-use qvirt_lib::stats::{DriveActivity, drive};
+use qvirt_lib::stats::{DeviceActivity, device};
 use serde_json::Value;
 
 use crate::qemu;
@@ -45,29 +45,29 @@ pub fn disk_totals(blockstats: &Value) -> (u64, u64) {
 /// disks together, its CD drives together, its drivers drive, in this order. A disk is known by
 /// its node name, which stays; a CD drive by its device id, as a changed medium gets a node name
 /// of QEMU's choosing. The firmware's flash and anything else is left out.
-pub fn drive_activity(blockstats: &Value) -> Vec<DriveActivity> {
+pub fn drive_activity(blockstats: &Value) -> Vec<DeviceActivity> {
     let Some(devices) = blockstats.as_array() else {
         return Vec::new();
     };
     let which = |device: &Value| {
         let field = |key: &str| device.get(key).and_then(Value::as_str).unwrap_or_default();
         if qemu::is_disk_node(field("node-name")) {
-            Some(drive::DISK)
+            Some(device::DISK)
         } else if qemu::is_cd_id(field("qdev")) {
-            Some(drive::CD)
+            Some(device::CD)
         } else if field("qdev") == qemu::DRIVERS {
-            Some(drive::DRIVERS)
+            Some(device::DRIVERS)
         } else {
             None
         }
     };
-    let mut drives: Vec<DriveActivity> = Vec::new();
-    for kind in [drive::DISK, drive::CD, drive::DRIVERS] {
-        let mut total: Option<DriveActivity> = None;
+    let mut drives: Vec<DeviceActivity> = Vec::new();
+    for kind in [device::DISK, device::CD, device::DRIVERS] {
+        let mut total: Option<DeviceActivity> = None;
         for device in devices.iter().filter(|device| which(device) == Some(kind)) {
             let stats = device.get("stats");
             let count = |key: &str| stats.and_then(|stats| stats.get(key)).and_then(Value::as_u64).unwrap_or(0);
-            let sum = total.get_or_insert_with(|| DriveActivity { drive: kind.to_owned(), reads: 0, writes: 0 });
+            let sum = total.get_or_insert_with(|| DeviceActivity { device: kind.to_owned(), reads: 0, writes: 0 });
             sum.reads += count("rd_operations");
             sum.writes += count("wr_operations");
         }
@@ -95,7 +95,7 @@ mod tests {
     use serde_json::json;
 
     use super::{cpu_ticks, disk_totals, drive_activity, resident_bytes};
-    use qvirt_lib::stats::DriveActivity;
+    use qvirt_lib::stats::DeviceActivity;
 
     #[test]
     fn processor_time_is_counted_after_the_name() {
@@ -134,7 +134,7 @@ mod tests {
             {"device": "", "qdev": "cdrom", "node-name": "#block512", "stats": {"rd_operations": 30, "wr_operations": 0}},
             {"device": "", "qdev": "/machine/peripheral-anon/device[1]/virtio-backend", "node-name": "disk", "stats": {"rd_operations": 1200, "wr_operations": 340}}
         ]);
-        let activity = |drive: &str, reads, writes| DriveActivity { drive: drive.to_owned(), reads, writes };
+        let activity = |device: &str, reads, writes| DeviceActivity { device: device.to_owned(), reads, writes };
         assert_eq!(
             drive_activity(&answer),
             vec![activity("disk", 1200, 340), activity("cd", 30, 0), activity("drivers", 7, 0)]

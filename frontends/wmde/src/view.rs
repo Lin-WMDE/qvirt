@@ -17,7 +17,6 @@ use cosmic::wmde_graph::{Kind, Metrics, Strip, Style};
 use qvirt_lib::boot::BootDevice;
 use qvirt_lib::hardware::{Board, DiskBus, Nic};
 use qvirt_lib::network::{self, Mode};
-use qvirt_lib::stats::drive;
 use qvirt_lib::storage;
 use qvirt_lib::windows::{WINFSP_LICENSE, WINFSP_LINK, WINFSP_NOTICE};
 use qvirt_lib::{MachineInfo, State};
@@ -972,7 +971,7 @@ impl App {
                 // The screen's own tools sit under it, apart from the machine's buttons.
                 let tools = widget::row::with_children(vec![
                     widget::text::caption(hint).width(Length::Fill).into(),
-                    drive_lights(console),
+                    self.lights(console, Target::Embedded),
                     widget::button::standard(fl!("ctrl-alt-del"))
                         .on_press(Message::CtrlAltDel)
                         .into(),
@@ -1353,8 +1352,8 @@ impl App {
             widget::column::with_children(vec![
                 self.screen_menu_bar(id, console),
                 frame(console, Target::Window(id)),
-                // The window's status line: the lights of the machine's drives.
-                widget::container(drive_lights(console))
+                // The window's status line: the lights of the machine's devices.
+                widget::container(self.lights(console, Target::Window(id)))
                     .padding([cosmic::theme::spacing().space_xxs, cosmic::theme::spacing().space_xs])
                     .into(),
             ]),
@@ -1363,6 +1362,41 @@ impl App {
 }
 
 impl App {
+    /// The lights of the machine's devices, `qvirt_ui::lights`: the icon in the text colour when
+    /// idle, in the colour of accent text, which stands out on a dark theme too, while the device
+    /// is busy; its name in a tooltip. The right button on the network's opens the menu of the
+    /// cables.
+    fn lights(&self, console: &Console, screen: Target) -> Element<'static, Message> {
+        use cosmic::widget::menu;
+        use qvirt_ui::screen_menu;
+        let spacing = cosmic::theme::spacing();
+        let cards = match screen {
+            Target::Embedded => self.networks.as_deref().unwrap_or_default(),
+            Target::Window(_) => &console.networks,
+        };
+        let cables: Vec<bool> = cards.iter().map(|card| card.link).collect();
+        let known = self.machines.iter().any(|machine| machine.uuid == console.uuid && machine.state().is_some());
+        let lights = qvirt_ui::lights::lights(&console.devices, &cables).into_iter().map(|light| -> Element<'static, Message> {
+            let mut icon = widget::icon::from_name(light.icon).size(LINE_ICON).icon();
+            if light.busy {
+                icon = icon.class(cosmic::theme::Svg::custom(|theme| widget::svg::Style {
+                    color: Some(theme.cosmic().accent_text_color().into()),
+                }));
+            }
+            let named = widget::tooltip(icon, widget::text::body(light.name), widget::tooltip::Position::Top);
+            if light.cables {
+                let items = menu_items(screen, screen_menu::cables(&cables, known && !self.busy));
+                widget::context_menu(named, Some(menu::items(&std::collections::HashMap::new(), items))).into()
+            } else {
+                named.into()
+            }
+        });
+        widget::row::with_children(lights)
+            .spacing(spacing.space_xxs)
+            .align_y(Alignment::Center)
+            .into()
+    }
+
     /// The menu bar of a screen's own window: `qvirt_ui::screen_menu`'s menus for its machine.
     fn screen_menu_bar<'a>(&'a self, id: window::Id, console: &'a Console) -> Element<'a, Message> {
         use cosmic::widget::menu::{self, ItemHeight, ItemWidth};
@@ -1382,7 +1416,7 @@ impl App {
             .map(|each| {
                 // A title without a message would be drawn as a disabled button.
                 let title = menu::root(each.title).on_press(Message::MenuRoot);
-                menu::Tree::with_children(Element::from(title), menu::items(&no_keys, menu_items(id, each.items)))
+                menu::Tree::with_children(Element::from(title), menu::items(&no_keys, menu_items(Target::Window(id), each.items)))
             })
             .collect();
         widget::container(
@@ -1396,37 +1430,40 @@ impl App {
     }
 }
 
-/// An item of a screen window's menu: the window and what to do.
+/// An item of a screen's menu: where the screen is and what to do.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct MenuAct(window::Id, qvirt_ui::screen_menu::Action);
+struct MenuAct(Target, qvirt_ui::screen_menu::Action);
 
 impl cosmic::widget::menu::Action for MenuAct {
     type Message = Message;
 
     fn message(&self) -> Message {
-        Message::ScreenMenu(self.0, self.1)
+        match self.0 {
+            Target::Embedded => Message::EmbeddedMenu(self.1),
+            Target::Window(id) => Message::ScreenMenu(id, self.1),
+        }
     }
 }
 
 /// `qvirt_ui::screen_menu`'s items as libcosmic's.
-fn menu_items(id: window::Id, items: Vec<qvirt_ui::screen_menu::Item>) -> Vec<cosmic::widget::menu::Item<MenuAct, String>> {
+fn menu_items(screen: Target, items: Vec<qvirt_ui::screen_menu::Item>) -> Vec<cosmic::widget::menu::Item<MenuAct, String>> {
     use cosmic::widget::menu::{Entry, Item};
     use qvirt_ui::screen_menu::Item as Of;
     items
         .into_iter()
         .map(|item| match item {
-            Of::Button { label, action, enabled } => Item::Entry(Entry::new(label, MenuAct(id, action)).enabled(enabled)),
+            Of::Button { label, action, enabled } => Item::Entry(Entry::new(label, MenuAct(screen, action)).enabled(enabled)),
             Of::Check { label, action, checked, enabled } => {
-                Item::Entry(Entry::new(label, MenuAct(id, action)).checked(checked).enabled(enabled))
+                Item::Entry(Entry::new(label, MenuAct(screen, action)).checked(checked).enabled(enabled))
             }
             Of::Divider => Item::Divider,
-            Of::Folder { label, items } => Item::Folder(label, menu_items(id, items)),
+            Of::Folder { label, items } => Item::Folder(label, menu_items(screen, items)),
         })
         .collect()
 }
 
-/// Where a screen is drawn, which decides the messages its pointer sends.
-#[derive(Clone, Copy)]
+/// Where a screen is drawn, which decides the messages its pointer and its menus send.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Embedded,
     Window(window::Id),
@@ -1493,31 +1530,6 @@ fn frame(console: &Console, target: Target) -> Element<'_, Message> {
         widget::container(area).center(Length::Fill).into()
     })
     .into()
-}
-
-/// A light for each drive of the machine, in the order the daemon gives them: its icon in the
-/// accent colour while it serves requests, in the text colour when idle; its name in a tooltip.
-fn drive_lights(console: &Console) -> Element<'static, Message> {
-    let spacing = cosmic::theme::spacing();
-    let lights = console.drives.iter().map(|drive| -> Element<'static, Message> {
-        let (icon, name) = match drive.name.as_str() {
-            drive::DISK => ("drive-harddisk-symbolic", fl!("drive-disk")),
-            drive::CD => ("media-optical-symbolic", fl!("drive-cd")),
-            drive::DRIVERS => ("media-optical-symbolic", fl!("drive-drivers")),
-            other => ("drive-harddisk-symbolic", other.to_owned()),
-        };
-        let mut light = widget::icon::from_name(icon).size(LINE_ICON).icon();
-        if drive.busy {
-            light = light.class(cosmic::theme::Svg::custom(|theme| widget::svg::Style {
-                color: Some(theme.cosmic().accent_color().into()),
-            }));
-        }
-        widget::tooltip(light, widget::text::body(name), widget::tooltip::Position::Top).into()
-    });
-    widget::row::with_children(lights)
-        .spacing(spacing.space_xxs)
-        .align_y(Alignment::Center)
-        .into()
 }
 
 /// Pictures one over the other, the first under the rest and giving the size: a guest's frame

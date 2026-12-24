@@ -21,7 +21,7 @@ use qvirt_lib::hardware::{Arch, Board, Clock, Conflict, DiskBus, Firmware as Boo
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::boot;
 use qvirt_lib::snapshot::{SnapshotSettings, Snapshots};
-use qvirt_lib::stats::{DriveActivity, MachineStats};
+use qvirt_lib::stats::{DeviceActivity, MachineStats, device};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::swap::{self, Written};
 use qvirt_lib::usb::{HostDevice, MachineDevice};
@@ -41,6 +41,7 @@ use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
 use crate::windows::{self, Guest, Ran};
+use crate::traffic::{self, Traffic};
 use crate::usb::Refusal;
 use crate::{appliance, drivers, firmware, folders, guard, hub, proc, qemu, raspi, snapshots, unit, winfsp};
 
@@ -102,6 +103,7 @@ struct Live {
     input: Arc<Mutex<()>>,
     /// The shared folders whose virtiofsd ended under the machine, by their index.
     lost_folders: BTreeSet<usize>,
+    traffic: Arc<Traffic>,
 }
 
 /// The virtio-win download, as `DriversStatus` reports it.
@@ -379,6 +381,7 @@ impl Shared {
                 tracing::error!("{error}");
             }
         }
+        traffic::clear(&qmp, machine).await;
         self.attach(machine.uuid.clone(), qmp).await;
         true
     }
@@ -425,7 +428,7 @@ impl Shared {
         }
         self.adopt_usb(&uuid, &qmp).await;
         let events = qmp.events();
-        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default(), input: Arc::default(), lost_folders: BTreeSet::new() });
+        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default(), input: Arc::default(), lost_folders: BTreeSet::new(), traffic: Arc::default() });
         if let Some(events) = events {
             tokio::spawn(self.clone().follow(uuid.clone(), qmp.clone(), events));
         }
@@ -1113,10 +1116,21 @@ impl Manager {
         }
     }
 
-    async fn drive_activity(&self, uuid: String) -> fdo::Result<Vec<DriveActivity>> {
-        let qmp = self.shared.qmp(&uuid).await?;
+    async fn device_activity(&self, uuid: String) -> fdo::Result<Vec<DeviceActivity>> {
+        let (qmp, traffic) = self
+            .shared
+            .running
+            .lock()
+            .await
+            .get(&uuid)
+            .map(|live| (live.qmp.clone(), live.traffic.clone()))
+            .ok_or_else(|| failed("the machine is not running"))?;
         let blockstats = qmp.execute("query-blockstats", None).await.map_err(failed)?;
-        Ok(proc::drive_activity(&blockstats))
+        let mut devices = proc::drive_activity(&blockstats);
+        if let Some(mark) = traffic.look(&qmp, || self.load(&uuid)).await? {
+            devices.push(DeviceActivity { device: device::NETWORK.to_owned(), reads: mark, writes: 0 });
+        }
+        Ok(devices)
     }
 
     #[allow(clippy::too_many_lines)] // every kind of change, checked before anything is done

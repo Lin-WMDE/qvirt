@@ -39,6 +39,7 @@ use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::text;
 
 use crate::fit::Fit;
+use crate::screen::BUSY_CLASS;
 use crate::{daemon, icons};
 use form::FormSlot;
 use hardware::HardwarePage;
@@ -217,7 +218,7 @@ pub struct App {
     next_window: Cell<u32>,
     /// How many times the USB devices were asked for.
     usb_readings: Cell<u64>,
-    /// The timers of the frames and of the drive lights, while a screen is open.
+    /// The timers of the frames and of the lights, while a screen is open.
     frames: RefCell<Option<glib::SourceId>>,
     activity: RefCell<Option<glib::SourceId>>,
     /// The timer of the load readings, while the Overview shows a machine with a QEMU.
@@ -585,7 +586,8 @@ impl App {
                 self.load_details();
                 self.load_snapshots();
             }
-            Section::Screen => {}
+            // The network's light under the screen has the cables of the cards in its menu.
+            Section::Screen => self.load_details(),
         }
         self.sync_load();
     }
@@ -1145,8 +1147,13 @@ pub(super) const LAYER_CLASS: &str = "qvirt-layer";
 /// The class of a message's part over its buttons, which stands on the theme's dialog colour, as
 /// libcosmic's dialog does, and leaves the buttons on the window's.
 const MESSAGE_CLASS: &str = "qvirt-message";
-/// The colour of the line WMDE's GTK theme draws under every tab, 1 high.
-const TAB_LINE_COLOR: &str = "wmde_accent_text_color";
+/// The accent WMDE's GTK theme gives text and lines, that under every tab, 1 high, among them.
+const ACCENT_TEXT_COLOR: &str = "wmde_accent_text_color";
+/// The accent of a busy light and of a load graph on another theme. The selection colour alone is
+/// a ground for white text: GTK's own dark theme has it nearly as dark as the window. Taken
+/// towards the text colour it stands out on a dark window, and made lighter it is on a light one
+/// what it was.
+const ACCENT: &str = "shade(mix(@theme_selected_bg_color, @theme_fg_color, 0.3), 1.3)";
 /// The class of the tabs, and the least width of one inside its padding, the one WMDE's GTK theme
 /// has. GTK's own theme has 100, with which the six tabs would not let the window be `WINDOW_MIN`.
 const TABS_CLASS: &str = "qvirt-tabs";
@@ -1158,31 +1165,36 @@ pub(super) const WARNING_CLASS: &str = "qvirt-warning";
 /// The class of the window's sidebar lists: the machines and the Hardware section's devices.
 pub(super) const SIDEBAR_CLASS: &str = "qvirt-sidebar";
 
-/// Whether the theme names WMDE's layer colour, that is, whether it is WMDE's; if so, the
-/// window's rules for it are loaded: `LAYER_CLASS` on that layer, the tab bar's line on to the
-/// window's edge in the colour of the theme's own under the tabs, the sidebar lists' selection
-/// across their whole column, as the stack's sidebars have it, and a message's text on the colour
-/// of a dialog over the band of its buttons. On another theme none is loaded at all, as a colour
-/// the theme lacks is an error there: the tabs, the rows and the messages are the theme's own.
+/// Whether the theme names WMDE's layer colour, that is, whether it is WMDE's; if so, the window's
+/// rules for it are loaded: `LAYER_CLASS` on that layer, the tab bar's line on to the window's
+/// edge in the colour of the theme's own under the tabs, a busy light in that colour and the load
+/// graphs in the accent, the sidebar lists' selection across their whole column, as the stack's
+/// sidebars have it, and a message's text on the colour of a dialog over the band of its buttons.
+/// On another theme none is loaded at all, as a colour the theme lacks is an error there: the
+/// tabs, the rows and the messages are the theme's own.
 fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
     // reason: GTK 4.10 has no other way to ask the theme for a colour it names.
     #[allow(deprecated)]
     let theme_has = |color: &str| window.style_context().lookup_color(color).is_some();
     let named = theme_has(LAYER_COLOR);
     if named {
-        let tab_line = if theme_has(TAB_LINE_COLOR) {
-            format!(".{TAB_LINE_CLASS} {{ box-shadow: inset 0 -1px @{TAB_LINE_COLOR}; }}")
+        let accent_text = if theme_has(ACCENT_TEXT_COLOR) {
+            format!(".{TAB_LINE_CLASS} {{ box-shadow: inset 0 -1px @{ACCENT_TEXT_COLOR}; }} .{BUSY_CLASS} {{ color: @{ACCENT_TEXT_COLOR}; }}")
         } else {
             String::new()
         };
         // adw-gtk3, which WMDE's theme is built on, sets a sidebar row 6 in from either side of
         // its column: the 6 go inside the row, around its content, so that the selection fills
         // the column and the content stays where it was.
+        // The accent by the name the session's own stylesheet gives it: that one stays for the user
+        // on another theme too, whose selection colour is not the accent.
         let css = format!(
             ".{LAYER_CLASS} {{ background-color: @{LAYER_COLOR}; }} \
              .{SIDEBAR_CLASS} > row, .{SIDEBAR_CLASS} > row:selected {{ margin-left: 0; margin-right: 0; border-radius: 0; }} \
              .{SIDEBAR_CLASS} > row > * {{ margin-left: 6px; margin-right: 6px; }} \
-             .{MESSAGE_CLASS} {{ background-color: @dialog_bg_color; color: @dialog_fg_color; }} {tab_line}"
+             .{MESSAGE_CLASS} {{ background-color: @dialog_bg_color; color: @dialog_fg_color; }} \
+             .{} {{ color: @accent_bg_color; }} {accent_text}",
+            crate::graph::CLASS
         );
         let provider = gtk::CssProvider::new();
         provider.load_from_data(&css);
@@ -1191,9 +1203,9 @@ fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
     named
 }
 
-/// The window's own style: a busy drive's light and the load graphs in the theme's selection
-/// colour and what is wrong in its warning colour, both of which every GTK theme names; the least
-/// width of a tab; and the window's own icons.
+/// The window's own style: a busy device's light and the load graphs in `ACCENT` and what is wrong
+/// in the theme's warning colour, of colours every GTK theme names; the least width of a tab; and
+/// the window's own icons.
 fn load_style() {
     let Some(display) = gdk::Display::default() else {
         return;
@@ -1201,9 +1213,8 @@ fn load_style() {
     icons::add_to_theme(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_data(&format!(
-        ".{} {{ color: @theme_selected_bg_color; }} .{} {{ color: @theme_selected_bg_color; }} .{WARNING_CLASS} {{ color: @warning_color; }} \
+        ".{BUSY_CLASS}, .{} {{ color: {ACCENT}; }} .{WARNING_CLASS} {{ color: @warning_color; }} \
          .{TABS_CLASS} > button {{ min-width: {TAB_MIN_WIDTH}px; }}",
-        crate::screen::BUSY_CLASS,
         crate::graph::CLASS
     ));
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);

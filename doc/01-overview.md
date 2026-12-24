@@ -65,7 +65,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-lib/src/template.rs` | system templates: `TEMPLATES`, `Template`, `Family`, `FALLBACK`, `find`, `detect` |
 | `qvirt-lib/src/iso.rs` | `volume_label`: the ISO 9660 volume label |
 | `qvirt-lib/src/group.rs` | group: `normalize`, `arrange`, `MAX_LENGTH`, `Error` |
-| `qvirt-lib/src/stats.rs` | load reading `MachineStats`, load between two readings `load` -> `Load`; drive requests `DriveActivity` and their names `drive` |
+| `qvirt-lib/src/stats.rs` | load reading `MachineStats`, load between two readings `load` -> `Load`; what a device did `DeviceActivity` and the devices' names `device` |
 | `qvirt-lib/src/framebuffer.rs` | `Framebuffer`: the guest screen in RGBA from five pixman formats |
 | `qvirt-lib/src/keymap.rs` | `qnum`: physical key -> QEMU key number; `qnum_of_evdev`: a Linux input key code (`KEY_*`) -> QEMU key number, for toolkits that give hardware codes; `key`: the number of a key by its W3C code in any case or a short name (`Ctrl`, `Shift`, `Alt`, `AltGr`, `Meta`/`Super`/`Win`, `Esc`, `Del`, `Ins`, `Return`, `Space`, `Up`, `Down`, `Left`, `Right`, `PgUp`, `PgDn`, a letter, a digit; modifiers are their left keys); `chord`: the keys of `Ctrl+Alt+Delete`; `text_chords`: the chords that type a text on a US layout, `ShiftLeft` with capitals and shifted signs, `Enter` for a line feed, `Tab` for a tab |
 | `qvirt-lib/src/keymap_table.rs` | the tables `TABLE` for `qnum` and `EVDEV_TABLE` for `qnum_of_evdev`; generates `qvirt-lib/keymap.py` |
@@ -88,7 +88,8 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirtd/src/manager/usb.rs` | which machine has which device and when: the calls of the interface, the connecting one by one, the machine's start and end |
 | `qvirtd/src/raspi.rs` | the start of a Raspberry Pi board: its SD card's boot partition read as its firmware reads it, `config.txt`, the kernel, the initramfs, the device tree and `cmdline.txt` (`prepare`, `Boot`) |
 | `qvirtd/src/hub.rs` | internal network switch: `start` |
-| `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DriveActivity`), monotonic clock |
+| `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DeviceActivity`), monotonic clock |
+| `qvirtd/src/traffic.rs` | whether packets pass the network cards of a machine with QEMU, for `DeviceActivity`: `Traffic::look`, `clear` (what a daemon before left) |
 | `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
 | `qvirt-cli/src/out.rs` | what the command prints: `print!`, `println!`, `eprint!` and `eprintln!` in place of the standard ones, which panic where they cannot write; `end` |
 | `frontends/wmde/src/main.rs` | application, machine choice, pages, screen state, keyboard grab, subscriptions |
@@ -104,7 +105,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/names.rs` | what a person reads: template name, hardware and image format names, hardware line, `board`, `BOARD_NIC` |
 | `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `folder_lines`, `drivers_text`, what a shared folder's page says (`folder_state`, `folder_access`, `folder_commands` - none for a Windows guest, `windows_folder` for that one) and the dialog on `FoldersChanged` (`folders_lost`), `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
 | `qvirt-ui/src/import.rs` | the "Імпорт машини" dialog `ImportForm`: `options`, `lines`, `notes`, `copy_size`, `can_link` (false for an appliance); `note`; the copy's progress: `start`, `stop`, `take_progress`, `fraction`, `progress_text`; `PATTERNS` for the file chooser |
-| `qvirt-ui/src/screen_menu.rs` | the menu bar of a screen window: `ScreenMenu::menus` (Машина, Вигляд, Введення, Пристрої) by the machine's state, the call under way, full screen, `Fit` and the CD drives; `Action`, `Keys` with their W3C codes; `fit_supported`, `guest_size` |
+| `qvirt-ui/src/screen_menu.rs` | the menu bar of a screen window: `ScreenMenu::menus` (Машина, Вигляд, Введення, Пристрої) by the machine's state, the call under way, full screen, `Fit` and the CD drives; `cables` - the items of the cables, there and in the menu of the network's light; `Action`, `Keys` with their W3C codes; `fit_supported`, `guest_size` |
 | `qvirt-ui/src/desktop.rs` | a screen window as a program of its own on the panel: `machine_app_id` (`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), the hidden desktop entry by that id with the machine's name and icon (`entry`, `write` into `applications_dir`), `prune` of the entries of machines gone, `remove` |
 | `qvirt-usb/src/lib.rs` | the host's USB devices from sysfs: `Port`, `Device`, `Interface`, `Disk`, `Host` (`devices`, `device`, `open`), the helper's name on the bus |
 | `qvirt-usb/src/usbfs.rs` | the calls to the kernel on a device's descriptor: `detach_driver`, `attach_driver`, `release_interface` |
@@ -116,7 +117,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/snapshots.rs` | the page of a machine's snapshots: `Page` - its lines, what stands in the way of a new one, a going back that did not finish; `Question` - what a window asks before it takes, goes back or deletes, with its words and `request`; `Request` - what the answer has the daemon do (`run`: no going back when the present state could not be taken first) and what the page says meanwhile (`progress`) |
 | `qvirt-ui/src/usb.rs` | the USB devices of the host for a machine, `Devices`: the menu's folder "USB", the lines `Line` of the page "USB" (`given`, `offered`, `full`), what a click asks for (`request`, `Request`) |
 | `qvirt-ui/src/sections.rs` | the sections of a machine `Section` and their names, `Outdated` |
-| `qvirt-ui/src/drives.rs` | the drive lights: `Drive`, `drives_after` |
+| `qvirt-ui/src/lights.rs` | the lights under a screen: `Device` and `devices_after` (which device was busy between two readings), `Light` and `lights` (its icon, its name, whether it has the menu of the cables) |
 | `frontends/wmde/src/monitor.rs` | load of the selected machine `Monitor`: last reading, last load, rings and graph caches |
 
 | File | Installed to | Role |
@@ -246,7 +247,7 @@ for a person.
 | `ListMachines` | - | `a(ssssss)` | all machines as `MachineInfo` (`uuid`, `name`, `state`, `group`, `os`, `icon`), by name; `icon` - the machine's own icon if it is in `icons::ICONS`, else the template icon, without a template `icons::FALLBACK` (`computer`) (`icon_of`) |
 | `MachineDetails` | `uuid s` | `(suuttssssssssssbbsbbbb)` | machine details, the `MachineDetails` structure |
 | `MachineStats` | `uuid s` | `(ttttt)` | load reading of a machine with QEMU, the `stats::MachineStats` structure |
-| `DriveActivity` | `uuid s` | `a(stt)` | requests served by the drives of a machine with QEMU: disks together, CD drives together, the drivers drive; the `stats::DriveActivity` structure |
+| `DeviceActivity` | `uuid s` | `a(stt)` | what the devices of a machine with QEMU did: disks together, CD drives together, the drivers drive, network cards together; the `stats::DeviceActivity` structure |
 | `MachineNetworks` | `uuid s` | `a(sssa(ssqq)sqssbbsys)` | machine network cards in any state in order, one `network::NetworkInfo` per card (`NetworkInfo::of`): mode, model, NAT network in effect, forwards, internal network name, port and other end of the tunnel, MAC address in effect, cable, recording and the path of its file, boot place, and the bridge of a bridged card; empty for a machine without a network |
 | `MachineStorage` | `uuid s` | `(a(sssbttby)a(sby))` | machine disks and CD drives in any state in order, the `storage::Storage` structure: one `DiskInfo` per disk (`DiskInfo::of`) and one `CdInfo` per drive, see below; sizes - `disk_sizes` of each image |
 | `MachineFolders` | `uuid s` | `a(ssbs)` | machine shared folders in any state in order, one `folder::FolderInfo` per folder, see below |
@@ -525,10 +526,13 @@ previous reading means QEMU was started anew.
 Process fields in `stat` are counted after the last `)`: the process name in parentheses may carry
 spaces and parentheses.
 
-`DriveActivity` has one element per drive kind from the QMP `query-blockstats` reply
-(`proc::drive_activity`), in the order `disk`, `cd`, `drivers`: `disk` - all disks together, `cd` -
-all CD drives except the drivers drive, together. A kind the machine does not have is absent from
-the reply. Firmware and other devices do not go into the reply.
+`DeviceActivity` has one element per kind of device, in the order `disk`, `cd`, `drivers`,
+`network`; a kind the machine does not have is absent from the reply. The drives are of the QMP
+`query-blockstats` reply (`proc::drive_activity`): `disk` - all disks together, `cd` - all CD
+drives except the drivers drive, together; `reads` and `writes` are the requests served since
+QEMU started. `network` is all cards together: `reads` is a mark that moves when a packet went
+either way through any of them, and counts nothing; `writes` is 0. Where the mark comes from is
+in [02-architecture.md](02-architecture.md). Firmware and other devices do not go into the reply.
 
 | Field | Type | What | Source |
 |---|---|---|---|
@@ -575,7 +579,7 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `Start` | a disk or a shared folder of the machine is one `UpdateMachine` would refuse now (below); an image in a drive goes through a link inside a folder a guest writes in or cannot be opened there; QEMU did not take such an image or did not let the guest run: the units are stopped, a saved state stays |
 | `SaveState` | a shared folder is `lost`: the state would lack its part |
 | `Start` of `saved` | the state did not load: the unit is stopped, `state.sav` stays, the refusal text carries the QEMU reason, the unit whose journal has more and the advice to discard the state, and for a machine with shared folders that another version of virtiofsd may not take the state; `state.sav` was not removed after loading: the units are stopped before the guest ran, the state stays |
-| `Pause`, `Resume`, `Reset`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DriveActivity`, `GuestInfo`, `ConnectFolders`, `CaptureScreen`, `SendKeys`, `Click`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
+| `Pause`, `Resume`, `Reset`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DeviceActivity`, `GuestInfo`, `ConnectFolders`, `CaptureScreen`, `SendKeys`, `Click`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
 | `Pause`, `Shutdown`, `SendKeys`, `Click`, `ConnectFolders` | the machine is paused |
 | `ConnectFolders` | another one of the machine is at work; the agent does not answer; the guest is not Windows; it has no guest tools with virtiofs; WinFsp did not download, is not the release the daemon knows or did not install (with `msiexec`'s code; another installation under way is told apart); Windows did not make or start a service; no letter is free; a drive did not appear in 40 s, or not before the restart of Windows that WinFsp's installer asked for |
 | `SendKeys` | more than 4096 chords; a chord of no key or of more than 16; a key `keymap::key` does not know (`no key named '<name>'`) - checked before any key goes to the guest |
@@ -594,7 +598,7 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `DeleteSnapshot` | there is no such snapshot; an image of it is a read-only disk of the running machine; the machine is half-way back to it; an image of it is open in another program or is looked up in a shared folder a guest writes in: before anything is done. An image that did not let go of it after that is an error too, but the snapshot is not listed any more, and the rest goes when the snapshots change next |
 | `DeleteMachine` | an image the machine was given holds a snapshot of it and is open in another program, is looked up in a shared folder a guest writes in, or did not let go of it: the machine stays. An image that is not there is a line in the journal |
 | `MachineStats` | there is no number in `qemu.pid`; `/proc/<pid>/stat` or `/proc/<pid>/status` is not readable; there are no processor times in `stat`; QMP refused `query-blockstats` |
-| `DriveActivity` | QMP refused `query-blockstats` |
+| `DeviceActivity` | QMP refused `query-blockstats`; a refusal about the network is none, its mark stands still |
 | `Start` with a network | `check_cards` rejects the cards; a forward host port or an own tunnel port cannot be opened (taken, below 1024): `cannot listen on <protocol> port <port> of <address>`; the internal network switch did not start |
 | `UpdateMachine` with a network | a network value is wrong or two rules are on one port; for a running machine the port of a new forward cannot be opened, `hostfwd_add` returned a text, QMP refused `set_link`, `object-add` or `object-del` |
 
@@ -962,13 +966,29 @@ screen is open and the frame stands still; switching to another page does not cl
 screen window is opened only by "Відкріпити". How the embedded and the detached screen and the
 keyboard capture work is described in [02-architecture.md](02-architecture.md).
 
-The drive indicators (`drive_lights`) are one `LINE_ICON` (16) icon per `DriveActivity` element,
-separated by `space_xxs`, in the order of the answer: `drive-harddisk-symbolic` for `disk`,
-`media-optical-symbolic` for `cd` and `drivers`. All disks of the machine are one icon, all CD
-drives except the drivers drive are another. The tooltip on top is the name: `drive-disk` "Диск",
-`drive-cd` "Привід CD/DVD", `drive-drivers` "Диск драйверів". The icon whose drives served a request
-between the two latest reads lights in the accent color of the theme (`accent_color`), the others
-are in the default icon color. While there is no answer, there are no indicators.
+The indicators (`App::lights`, by `qvirt_ui::lights::lights`) are one `LINE_ICON` (16) icon per
+`DeviceActivity` element, separated by `space_xxs`, in the order of the answer, each with its name
+in a tooltip on top:
+
+| Element | Icon | Name |
+|---|---|---|
+| `disk` | `drive-harddisk-symbolic` | `drive-disk` "Диск" |
+| `cd` | `media-optical-symbolic` | `drive-cd` "Привід CD/DVD" |
+| `drivers` | `media-optical-symbolic` | `drive-drivers` "Диск драйверів" |
+| `network` | `network-wired-symbolic`; `network-wired-disconnected-symbolic` with the cable of every card out | `light-network` "Мережа"; `light-network-unplugged` "Мережа: відʼєднано" |
+
+All disks of the machine are one icon, all CD drives except the drivers drive are another, all
+network cards one more. The icon whose device was busy between the two latest reads - a drive
+served a request, a packet passed a card - lights in the color of accent text of the theme
+(`accent_text_color`; `accent_color` is darker than an idle icon on the dark theme), the others
+are in the default icon color. While there is no answer, there are no
+indicators; a machine without a card has none for the network.
+
+The right button on the network's icon opens a menu of the cables, the same items as in "Пристрої"
+of the screen window (`qvirt_ui::screen_menu::cables`): a check `menu-cable` "Кабель мережі", or
+`menu-cable-n` "Кабель мережі N" per card with several, gray while a call is under way. The icon is
+outside the frame, so the guest gets nothing of the click. The menu needs the cards read
+(`MachineNetworks`); until then the icon has none.
 
 ### "Журнал"
 
@@ -1347,12 +1367,12 @@ a success reads the list again, a refusal is the error dialog.
 
 The screen window is `CONSOLE_WINDOW` = `WindowType::normal` 1024x800, minimum 320x240, with all
 three buttons; the title is the machine name, and a machine renamed while the window is open
-gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line: the drive
-indicators (`drive_lights`) with a `space_xxs` padding on top and bottom and `space_xs` on the
-sides.
+gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line: the
+indicators (`App::lights`), the network's with its menu, with a `space_xxs` padding on top and
+bottom and `space_xs` on the sides.
 
 Above the frame is the menu bar, `qvirt_ui::screen_menu::ScreenMenu::menus` drawn with
-libcosmic's `menu::bar` as overlays in the window (no popups), each item a `MenuAct(window,
+libcosmic's `menu::bar` as overlays in the window (no popups), each item a `MenuAct(Target,
 Action)`. Every action goes to the window's machine, which need not be the one selected in the
 list, under the main window's rules (gray while a call is under way or in a state that has no such
 action):

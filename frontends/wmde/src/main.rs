@@ -35,7 +35,7 @@ use cosmic::dialog::file_chooser::FileFilter;
 use cosmic::widget::segmented_button;
 
 use qvirt_lib::display::Display;
-use qvirt_lib::stats::{DriveActivity, MachineStats};
+use qvirt_lib::stats::{DeviceActivity, MachineStats};
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::snapshot::Snapshots;
@@ -141,7 +141,7 @@ pub enum Message {
     Quit,
     /// Time for open screens to ask what their machines' drives did.
     ActivityTick,
-    Activity(String, Result<Vec<DriveActivity>, String>),
+    Activity(String, Result<Vec<DeviceActivity>, String>),
     Stats(String, Result<MachineStats, String>),
     /// What the guest agent of the machine whose load is read said.
     Guest(String, Result<GuestInfo, String>),
@@ -240,6 +240,8 @@ pub enum Message {
     ScreenMenu(window::Id, qvirt_ui::screen_menu::Action),
     /// A menu's title was pressed: the menu opens by itself.
     MenuRoot,
+    /// The menu of the network's light under the embedded screen, which has the cables alone.
+    EmbeddedMenu(qvirt_ui::screen_menu::Action),
     /// The drives, the hardware and the cards of the machine of a screen's own window, for its
     /// menu.
     WindowInfo(window::Id, Result<Box<(Storage, MachineDetails, Vec<NetworkInfo>)>, String>),
@@ -487,6 +489,17 @@ impl App {
         }))
     }
 
+    /// Plugs the cable of card `index` of the machine `uuid` in, or pulls it out: every card as
+    /// the window read it, this one's cable the other way.
+    fn turn_cable(&mut self, uuid: String, mut networks: Vec<NetworkInfo>, index: usize) -> Task<Message> {
+        let Some(card) = networks.get_mut(index) else {
+            return Task::none();
+        };
+        card.link = !card.link;
+        let changes = qvirt_lib::MachineChanges { networks: Some(networks), ..Default::default() };
+        self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await })
+    }
+
     /// The menu of the screen window `id`: an action on its machine.
     fn screen_menu(&mut self, id: window::Id, action: qvirt_ui::screen_menu::Action) -> Task<Message> {
         use qvirt_ui::screen_menu::Action;
@@ -498,14 +511,8 @@ impl App {
             Action::Pause => self.act_on(uuid, |manager, uuid| async move { manager.pause(&uuid).await }),
             Action::Reset => self.act_on(uuid, |manager, uuid| async move { manager.reset(&uuid).await }),
             Action::Cable(index) => {
-                // Every card as the window read it, this one's cable the other way.
-                let mut networks = console.networks.clone();
-                let Some(card) = networks.get_mut(index) else {
-                    return Task::none();
-                };
-                card.link = !card.link;
-                let changes = qvirt_lib::MachineChanges { networks: Some(networks), ..Default::default() };
-                self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await })
+                let networks = console.networks.clone();
+                self.turn_cable(uuid, networks, index)
             }
             Action::Resume => self.act_on(uuid, |manager, uuid| async move { manager.resume(&uuid).await }),
             Action::SaveState => self.act_on(uuid, |manager, uuid| async move { manager.save_state(&uuid).await }),
@@ -750,7 +757,8 @@ impl App {
             Section::Log => self.load_log(),
             // What can have a snapshot taken is told by the machine's hardware and disks.
             Section::Snapshots => Task::batch([self.load_details(), self.load_snapshots()]),
-            Section::Screen => Task::none(),
+            // The network's light under the screen has the cables of the cards in its menu.
+            Section::Screen => self.load_details(),
         };
         Task::batch([section, self.sync_load()])
     }
@@ -966,7 +974,7 @@ impl App {
         self.windows.values_mut().chain(embedded)
     }
 
-    /// Asks the daemon what the drives of every open screen's machine did; a screen whose last
+    /// Asks the daemon what the devices of every open screen's machine did; a screen whose last
     /// question has no answer yet is skipped.
     fn read_activity(&mut self) -> Task<Message> {
         let Some(manager) = self.manager.clone() else {
@@ -974,12 +982,12 @@ impl App {
         };
         let tasks: Vec<_> = self
             .consoles()
-            .filter(|console| !console.drives_pending)
+            .filter(|console| !console.devices_pending)
             .map(|console| {
-                console.drives_pending = true;
+                console.devices_pending = true;
                 let (manager, uuid) = (manager.clone(), console.uuid.clone());
                 cosmic::task::future(async move {
-                    let activity = manager.drive_activity(&uuid).await.map_err(|error| describe(&error));
+                    let activity = manager.device_activity(&uuid).await.map_err(|error| describe(&error));
                     Message::Activity(uuid, activity)
                 })
             })
@@ -1563,6 +1571,13 @@ impl App {
             Message::Bridges(Err(error)) => tracing::debug!("the host's bridges not read: {error}"),
             Message::BridgeHelp => open_url(qvirt_ui::bridges::help_url()),
             Message::ScreenMenu(id, action) => return self.screen_menu(id, action),
+            Message::EmbeddedMenu(action) => {
+                if let (qvirt_ui::screen_menu::Action::Cable(index), Some(uuid), Some(networks)) =
+                    (action, self.selected.clone(), self.networks.clone())
+                {
+                    return self.turn_cable(uuid, networks, index);
+                }
+            }
             Message::WindowInfo(id, Ok(info)) => {
                 if let Some(console) = self.windows.get_mut(&id) {
                     let (storage, details, networks) = *info;
@@ -1904,15 +1919,15 @@ impl App {
             Message::ActivityTick => return self.read_activity(),
             Message::Activity(uuid, activity) => {
                 for console in self.consoles().filter(|console| console.uuid == uuid) {
-                    console.drives_pending = false;
-                    console.drives = match &activity {
-                        Ok(readings) => console::drives_after(&console.drives, readings.clone()),
-                        // A machine that just stopped has no drives to light.
+                    console.devices_pending = false;
+                    console.devices = match &activity {
+                        Ok(readings) => console::devices_after(&console.devices, readings.clone()),
+                        // A machine that just stopped has no devices to light.
                         Err(_) => Vec::new(),
                     };
                 }
                 if let Err(error) = activity {
-                    tracing::debug!("no drive activity of {uuid}: {error}");
+                    tracing::debug!("no device activity of {uuid}: {error}");
                 }
             }
             Message::Tick => {

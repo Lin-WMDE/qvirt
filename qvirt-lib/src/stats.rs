@@ -22,25 +22,28 @@ pub struct MachineStats {
     pub disk_written_bytes: u64,
 }
 
-/// The names `DriveActivity` gives a machine's drives.
-pub mod drive {
+/// The names `DeviceActivity` gives a machine's devices.
+pub mod device {
     /// The machine's disks together.
     pub const DISK: &str = "disk";
     /// The machine's CD drives together, the drivers drive apart.
     pub const CD: &str = "cd";
     /// The virtio-win drivers drive.
     pub const DRIVERS: &str = "drivers";
+    /// The machine's network cards together.
+    pub const NETWORK: &str = "network";
 }
 
-/// What one drive of a running machine did since QEMU started, as `DriveActivity` returns it:
+/// What one device of a running machine did since QEMU started, as `DeviceActivity` returns it:
 /// `(stt)`. A front end tells activity by a count that moved between two readings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct DriveActivity {
-    /// One of [`drive`].
-    pub drive: String,
-    /// Read requests.
+pub struct DeviceActivity {
+    /// One of [`device`].
+    pub device: String,
+    /// Read requests of a drive. Of the network a mark that moves when a packet went either way; it
+    /// counts nothing.
     pub reads: u64,
-    /// Write requests.
+    /// Write requests of a drive; 0 for the network.
     pub writes: u64,
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The screens of the machines: the one embedded in the Screen section and those in windows of
-//! their own, their frames, their drive lights and the keyboard grab of the embedded one.
+//! their own, their frames, their lights and the keyboard grab of the embedded one.
 
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
@@ -17,15 +17,15 @@ use qvirt_lib::{State, describe};
 use super::screen_menu::WindowMenu;
 use super::{App, ICON, SPACE_S, SPACE_XS, SPACE_XXS, Section, centered, icon_theme, machine_icon, margins, padded};
 use qvirt_ui::desktop;
-use qvirt_ui::drives::{Drive, drives_after};
 use qvirt_ui::fl;
+use qvirt_ui::lights::{Light, devices_after, lights};
 
 use crate::daemon;
-use crate::screen::{Console, DriveLights, RIGHT_CTRL, ScreenView, evdev};
+use crate::screen::{Console, Lights, RIGHT_CTRL, ScreenView, evdev};
 
 /// How often a screen takes a new frame: at most about 30 times a second.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
-/// How often an open screen asks what the machine's drives did, for their lights.
+/// How often an open screen asks what the machine's devices did, for their lights.
 const ACTIVITY_INTERVAL: Duration = Duration::from_millis(250);
 /// The screen window's size and its least.
 const WINDOW_SIZE: (i32, i32) = (1024, 800);
@@ -56,7 +56,7 @@ pub(super) struct ConsoleWindow {
     pub(super) key: u32,
     pub(super) window: gtk::ApplicationWindow,
     pub(super) view: ScreenView,
-    lights: DriveLights,
+    lights: Lights,
     pub(super) console: Console,
     /// The menu bar over the screen, and what it and the fitting keep.
     pub(super) bar: gtk::PopoverMenuBar,
@@ -73,7 +73,7 @@ pub(super) struct ScreenPage {
     pub(super) start: gtk::Button,
     view: ScreenView,
     hint: gtk::Label,
-    lights: DriveLights,
+    lights: Lights,
     ctrl_alt_del: gtk::Button,
     detach: gtk::Button,
     attach: gtk::Button,
@@ -97,7 +97,7 @@ impl ScreenPage {
             .hexpand(true)
             .ellipsize(pango::EllipsizeMode::End)
             .build();
-        let lights = DriveLights::default();
+        let lights = Lights::default();
         let ctrl_alt_del = gtk::Button::with_label(&fl!("ctrl-alt-del"));
         let detach = gtk::Button::with_label(&fl!("detach"));
         // The screen's own tools sit under it, apart from the machine's buttons.
@@ -152,6 +152,7 @@ impl App {
         self.on_click(&page.detach, Self::detach);
         self.on_click(&page.attach, Self::attach);
         self.wire_screen(&page.view, Target::Embedded);
+        self.wire_lights(&page.lights, Target::Embedded);
 
         // Keys reach the guest before the window sees them: no focus moves, no shortcut fires
         // while the guest has the keyboard. Else F11 maximizes the main window or brings it
@@ -331,7 +332,7 @@ impl App {
                     .find(|machine| machine.uuid == uuid)
                     .map_or_else(|| uuid.clone(), |machine| machine.name.clone());
                 *self.screen.borrow_mut() = Screen::Embedded(Console::new(uuid, name, display));
-                self.screen_page.lights.show(&[]);
+                self.screen_page.lights.show(Vec::new());
                 self.start_timers();
             }
             // Nobody waits for it any more: dropping it closes the connection.
@@ -372,7 +373,7 @@ impl App {
         tracing::warn!("the screen of {uuid} not opened: {error}");
     }
 
-    /// Starts the frame and the drive timers unless they run; each stops itself when no screen is
+    /// Starts the frame timer and the lights' unless they run; each stops itself when no screen is
     /// open any more.
     fn start_timers(self: &Rc<Self>) {
         if self.frames.borrow().is_none() {
@@ -448,7 +449,7 @@ impl App {
         glib::ControlFlow::Continue
     }
 
-    /// Asks `DriveActivity` of the machine of every open screen that has no question under way.
+    /// Asks `DeviceActivity` of the machine of every open screen that has no question under way.
     fn read_activity(self: &Rc<Self>) -> glib::ControlFlow {
         if !self.any_console() {
             self.activity.take();
@@ -459,8 +460,8 @@ impl App {
         };
         let mut asked: Vec<String> = Vec::new();
         let mut ask = |console: &mut Console| {
-            if !console.drives_pending {
-                console.drives_pending = true;
+            if !console.devices_pending {
+                console.devices_pending = true;
                 asked.push(console.uuid.clone());
             }
         };
@@ -476,42 +477,67 @@ impl App {
             glib::spawn_future_local(async move {
                 let machine = uuid.clone();
                 let activity =
-                    daemon::call(&manager, move |manager| async move { manager.drive_activity(&machine).await }).await;
+                    daemon::call(&manager, move |manager| async move { manager.device_activity(&machine).await }).await;
                 app.activity_read(&uuid, activity);
             });
         }
         glib::ControlFlow::Continue
     }
 
-    fn activity_read(&self, uuid: &str, activity: Result<Vec<qvirt_lib::stats::DriveActivity>, String>) {
+    fn activity_read(&self, uuid: &str, activity: Result<Vec<qvirt_lib::stats::DeviceActivity>, String>) {
         let settle = |console: &mut Console| {
-            console.drives_pending = false;
-            console.drives = match &activity {
-                Ok(readings) => drives_after(&console.drives, readings.clone()),
-                // A machine that just stopped has no drives to light.
+            console.devices_pending = false;
+            console.devices = match &activity {
+                Ok(readings) => devices_after(&console.devices, readings.clone()),
+                // A machine that just stopped has no devices to light.
                 Err(_) => Vec::new(),
             };
-            console.drives.clone()
+            console.devices.clone()
         };
         let embedded = match &mut *self.screen.borrow_mut() {
             Screen::Embedded(console) if console.uuid == uuid => Some(settle(console)),
             _ => None,
         };
-        if let Some(drives) = embedded {
-            self.screen_page.lights.show(&drives);
+        if let Some(devices) = embedded {
+            self.screen_page.lights.show(lights(&devices, &self.selected_cables()));
         }
-        let windows: Vec<(DriveLights, Vec<Drive>)> = self
+        let windows: Vec<(Lights, Vec<Light>)> = self
             .windows
             .borrow_mut()
             .iter_mut()
             .filter(|window| window.console.uuid == uuid)
-            .map(|window| (window.lights.clone(), settle(&mut window.console)))
+            .map(|window| (window.lights.clone(), lights(&settle(&mut window.console), &window.menu.cables())))
             .collect();
-        for (lights, drives) in windows {
-            lights.show(&drives);
+        for (row, lights) in windows {
+            row.show(lights);
         }
         if let Err(error) = activity {
-            tracing::debug!("no drive activity of {uuid}: {error}");
+            tracing::debug!("no device activity of {uuid}: {error}");
+        }
+    }
+
+    /// Whether the cable of each card of the selected machine is in; the embedded screen is its.
+    fn selected_cables(&self) -> Vec<bool> {
+        self.model.borrow().networks.iter().flatten().map(|card| card.link).collect()
+    }
+
+    /// The right button on the network's light opens the menu of the cables.
+    fn wire_lights(self: &Rc<Self>, row: &Lights, target: Target) {
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |_, _, x, y| {
+            if let Some(app) = weak.upgrade() {
+                app.open_cables(target, x, y);
+            }
+        });
+        row.widget.add_controller(click);
+    }
+
+    /// The lights under the screen `target`.
+    pub(super) fn lights_of(&self, target: Target) -> Option<Lights> {
+        match target {
+            Target::Embedded => Some(self.screen_page.lights.clone()),
+            Target::Window(key) => self.windows.borrow().iter().find(|window| window.key == key).map(|window| window.lights.clone()),
         }
     }
 
@@ -520,7 +546,7 @@ impl App {
         self.release_keyboard();
         *self.screen.borrow_mut() = Screen::Closed;
         self.screen_page.view.set_texture(None);
-        self.screen_page.lights.show(&[]);
+        self.screen_page.lights.show(Vec::new());
     }
 
     /// Moves the embedded screen into a window of its own, on the same connection.
@@ -540,12 +566,14 @@ impl App {
 
         let view = ScreenView::default();
         view.set_texture(console.texture.clone());
-        let lights = DriveLights::default();
-        lights.show(&console.drives);
-        // The window's status line: the lights of the machine's drives.
+        // The cards as the main window has them, until this one reads its own.
+        let menu = WindowMenu::new(self.model.borrow().networks.clone().unwrap_or_default());
+        let row = Lights::default();
+        row.show(lights(&console.devices, &menu.cables()));
+        // The window's status line: the lights of the machine's devices.
         let status = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         margins(&status, SPACE_XXS, SPACE_XS);
-        status.append(&lights.widget);
+        status.append(&row.widget);
         // The menus come with the window's first `sync_window_menus`.
         let bar = gtk::PopoverMenuBar::from_model(None::<&gtk::gio::MenuModel>);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -569,6 +597,7 @@ impl App {
         self.write_entry(&console.uuid);
         set_app_id(&window, &console.uuid);
         self.wire_screen(&view, Target::Window(key));
+        self.wire_lights(&row, Target::Window(key));
 
         // Every key that reaches the window is the guest's.
         let keys = gtk::EventControllerKey::new();
@@ -606,10 +635,10 @@ impl App {
             key,
             window: window.clone(),
             view,
-            lights,
+            lights: row,
             console,
             bar,
-            menu: WindowMenu::default(),
+            menu,
         });
         let weak = Rc::downgrade(self);
         window.connect_fullscreened_notify(move |_| {
@@ -622,7 +651,7 @@ impl App {
         self.read_usb();
         *self.screen.borrow_mut() = Screen::Detached(key);
         self.screen_page.view.set_texture(None);
-        self.screen_page.lights.show(&[]);
+        self.screen_page.lights.show(Vec::new());
         self.sync_screen_page();
         window.present();
     }
@@ -664,7 +693,7 @@ impl App {
         if fits {
             closed.console.pointer_inside = false;
             self.screen_page.view.set_texture(closed.console.texture.clone());
-            self.screen_page.lights.show(&closed.console.drives);
+            self.screen_page.lights.show(lights(&closed.console.devices, &self.selected_cables()));
             *self.screen.borrow_mut() = Screen::Embedded(closed.console);
         } else {
             *self.screen.borrow_mut() = Screen::Closed;
