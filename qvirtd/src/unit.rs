@@ -121,7 +121,9 @@ pub async fn ended_within(conn: &zbus::Connection, unit: &str, wait: Duration) -
 }
 
 /// Waits until the unit `unit` is gone, however its program ended: systemd lets go of a unit
-/// started by [`start`] as soon as it does.
+/// started by [`start`] as soon as it does. It says so of every unit when it reads its
+/// configuration anew too, as each update of a package with a user's unit has it do, and has them
+/// all again a moment later: the unit is asked about each time.
 ///
 /// # Errors
 ///
@@ -134,13 +136,12 @@ pub async fn gone(conn: &zbus::Connection, unit: &str) -> zbus::Result<()> {
     }
     let mut removed = systemd.receive_unit_removed_with_args(&[(0, unit)]).await?;
     // Asked after the signal is awaited, so that an end in between is not missed.
-    if !active(conn, unit).await {
-        return Ok(());
+    while active(conn, unit).await {
+        if std::future::poll_fn(|context| Pin::new(&mut removed).poll_next(context)).await.is_none() {
+            return Err(zbus::Error::InputOutput(std::sync::Arc::new(std::io::ErrorKind::ConnectionAborted.into())));
+        }
     }
-    match std::future::poll_fn(|context| Pin::new(&mut removed).poll_next(context)).await {
-        Some(_) => Ok(()),
-        None => Err(zbus::Error::InputOutput(std::sync::Arc::new(std::io::ErrorKind::ConnectionAborted.into()))),
-    }
+    Ok(())
 }
 
 /// Stops the unit `unit`, and with it its program.
@@ -155,6 +156,67 @@ pub async fn stop(conn: &zbus::Connection, unit: &str) -> zbus::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use zbus::OwnedObjectPath;
+    use zbus::object_server::SignalEmitter;
+
+    const UNIT: &str = "qvirt-0f4c-folder-0.service";
+    const PATH: &str = "/org/freedesktop/systemd1/unit/one";
+
+    /// A systemd with one unit, there while the flag is up.
+    struct Systemd(Arc<AtomicBool>);
+
+    #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
+    impl Systemd {
+        fn subscribe(&self) {}
+
+        fn get_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+            assert_eq!(name, UNIT);
+            if !self.0.load(Ordering::SeqCst) {
+                return Err(zbus::fdo::Error::Failed(format!("Unit {name} not loaded.")));
+            }
+            Ok(OwnedObjectPath::try_from(PATH).unwrap())
+        }
+
+        #[zbus(signal)]
+        async fn unit_removed(emitter: &SignalEmitter<'_>, id: &str, unit: OwnedObjectPath) -> zbus::Result<()>;
+    }
+
+    struct Unit;
+
+    #[zbus::interface(name = "org.freedesktop.systemd1.Unit")]
+    impl Unit {
+        #[zbus(property)]
+        fn active_state(&self) -> &'static str {
+            "active"
+        }
+    }
+
+    #[tokio::test]
+    async fn a_unit_is_not_gone_when_systemd_reads_its_configuration_anew() {
+        let there = Arc::new(AtomicBool::new(true));
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let guid = zbus::Guid::generate();
+        let systemd = zbus::connection::Builder::unix_stream(theirs).server(guid).p2p();
+        let systemd = systemd.serve_at("/org/freedesktop/systemd1", Systemd(there.clone())).serve_at(PATH, Unit);
+        let (systemd, ours) = tokio::try_join!(systemd.build(), zbus::connection::Builder::unix_stream(ours).p2p().build()).unwrap();
+        let removed = async || {
+            let emitter = SignalEmitter::new(&systemd, "/org/freedesktop/systemd1").unwrap();
+            Systemd::unit_removed(&emitter, UNIT, OwnedObjectPath::try_from(PATH).unwrap()).await.unwrap();
+        };
+        let mut gone = std::pin::pin!(super::gone(&ours, UNIT));
+        assert!(tokio::time::timeout(Duration::from_millis(200), &mut gone).await.is_err());
+        // Read anew: it is said to be removed, and is there.
+        removed().await;
+        assert!(tokio::time::timeout(Duration::from_millis(200), &mut gone).await.is_err());
+        there.store(false, Ordering::SeqCst);
+        removed().await;
+        tokio::time::timeout(Duration::from_secs(5), gone).await.unwrap().unwrap();
+    }
+
     #[test]
     fn a_dollar_reaches_the_program_as_it_is() {
         let argv = ["qemu-system-x86_64", "-name", "guest=a$b", "file=/home/u/w$$11/${HOME}.iso"].map(String::from);
