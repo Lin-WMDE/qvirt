@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use qvirt_lib::usb::{HostDevice, LinkState, MachineDevice, guest_ports};
 use qvirt_usb::Device;
@@ -22,6 +23,8 @@ use crate::qmp::Qmp;
 use crate::unit;
 use crate::usb::{self, Watch, Way, Who};
 
+/// How often a machine whose QEMU is ending is looked at for the next one.
+const NEXT_POLL: Duration = Duration::from_millis(100);
 const TAKEN_AWAY: &str = "the device was taken away from the machine meanwhile";
 
 /// A device in a machine.
@@ -408,11 +411,23 @@ impl Shared {
         if links.is_empty() {
             return;
         }
-        let (shared, unit) = (self.clone(), unit::name(uuid));
+        let (shared, uuid) = (self.clone(), uuid.to_owned());
         tokio::spawn(async move {
             // The next to connect a device waits until these are back.
             let _turn = shared.usb.turn.lock().await;
-            if !unit::ended_within(&shared.conn, &unit, UNIT_END_TIMEOUT).await {
+            let unit = unit::name(&uuid);
+            // The machine's next QEMU is a unit of the same name, which starts only after this one.
+            let next = async {
+                while !shared.running.lock().await.contains_key(&uuid) {
+                    tokio::time::sleep(NEXT_POLL).await;
+                }
+                true
+            };
+            let ended = tokio::select! {
+                ended = unit::ended_within(&shared.conn, &unit, UNIT_END_TIMEOUT) => ended,
+                next = next => next,
+            };
+            if !ended {
                 tracing::warn!("{unit} does not end: its USB devices stay with it");
                 return;
             }
