@@ -1186,12 +1186,14 @@ fn load_layer(window: &impl IsA<gtk::Widget>) -> bool {
         // adw-gtk3, which WMDE's theme is built on, sets a sidebar row 6 in from either side of
         // its column: the 6 go inside the row, around its content, so that the selection fills
         // the column and the content stays where it was.
+        // The accent by the name the session's own stylesheet gives it: that one stays for the user
+        // on another theme too, whose selection colour is not the accent.
         let css = format!(
             ".{LAYER_CLASS} {{ background-color: @{LAYER_COLOR}; }} \
              .{SIDEBAR_CLASS} > row, .{SIDEBAR_CLASS} > row:selected {{ margin-left: 0; margin-right: 0; border-radius: 0; }} \
              .{SIDEBAR_CLASS} > row > * {{ margin-left: 6px; margin-right: 6px; }} \
              .{MESSAGE_CLASS} {{ background-color: @dialog_bg_color; color: @dialog_fg_color; }} \
-             .{} {{ color: @theme_selected_bg_color; }} {accent_text}",
+             .{} {{ color: @accent_bg_color; }} {accent_text}",
             crate::graph::CLASS
         );
         let provider = gtk::CssProvider::new();

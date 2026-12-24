@@ -299,13 +299,17 @@ impl Default for Lights {
         menu.set_parent(&widget);
         // GTK would leave the focus on the button beside the lights, Ctrl+Alt+Del.
         let focus: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
-        let before = Rc::clone(&focus);
+        let shown: Rc<RefCell<Vec<(Light, gtk::Image)>>> = Rc::default();
+        let (before, lights) = (Rc::clone(&focus), Rc::clone(&shown));
         menu.connect_closed(move |menu| {
+            for (_, image) in lights.borrow().iter() {
+                image.set_has_tooltip(true);
+            }
             if let Some(root) = menu.root() {
                 root.set_focus(before.take().as_ref());
             }
         });
-        Self { widget, shown: Rc::default(), menu, focus }
+        Self { widget, shown, menu, focus }
     }
 }
 
@@ -345,6 +349,10 @@ impl Lights {
     /// Opens `model` at this point of the row; its actions are in the group `name`.
     pub fn open_menu(&self, name: &str, group: &gio::SimpleActionGroup, model: &gio::Menu, x: f64, y: f64) {
         self.focus.replace(self.widget.root().and_then(|root| root.focus()));
+        // Under X11 the tooltip of the light still opens, over the menu.
+        for (_, image) in self.shown.borrow().iter() {
+            image.set_has_tooltip(false);
+        }
         self.widget.insert_action_group(name, Some(group));
         self.menu.set_menu_model(Some(model));
         // reason: a point of a row some hundred pixels wide.
