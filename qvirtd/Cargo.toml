@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 qvirt-lib.workspace = true
+# The host's USB devices, and the calls to the kernel that put one back.
+qvirt-usb.workspace = true
 zbus = { workspace = true, features = ["proxy", "service"] }
 tokio = { workspace = true, features = ["fs", "net", "io-util", "process", "sync", "time"] }
 tracing.workspace = true

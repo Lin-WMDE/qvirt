@@ -14,7 +14,7 @@ use gtk::{gio, glib};
 use qvirt_lib::display::Input;
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::CdInfo;
-use qvirt_lib::{MachineChanges, describe};
+use qvirt_lib::{MachineChanges, MachineInfo, describe};
 use qvirt_ui::fl;
 use qvirt_ui::screen_menu::{Action, Fit, Item, Menu, ScreenMenu, fit_supported, guest_size};
 
@@ -53,25 +53,25 @@ pub(super) struct WindowMenu {
 impl App {
     /// The menu bar of every screen window anew from what it depends on, where that changed.
     pub(super) fn sync_window_menus(self: &Rc<Self>) {
-        let (states, busy) = {
-            let model = self.model.borrow();
-            (model.machines.iter().map(|machine| (machine.uuid.clone(), machine.state())).collect::<Vec<_>>(), model.busy)
-        };
         let mut built = Vec::new();
+        let model = self.model.borrow();
         for window in self.windows.borrow_mut().iter_mut() {
-            let state = states.iter().find(|(uuid, _)| *uuid == window.console.uuid).and_then(|(_, state)| *state);
+            let state = model.machines.iter().find(|machine| machine.uuid == window.console.uuid).and_then(MachineInfo::state);
             let fit = match (window.menu.fit_supported, window.menu.fit) {
                 (false, _) => Fit::Unsupported,
                 (true, true) => Fit::On,
                 (true, false) => Fit::Off,
             };
             let cables: Vec<bool> = window.menu.networks.iter().map(|card| card.link).collect();
-            let menus = ScreenMenu { state, busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds, cables: &cables }.menus();
+            let usb = model.usb.get(&window.console.uuid).and_then(|read| read.devices.as_ref());
+            let menu = ScreenMenu { state, busy: model.busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds, cables: &cables, usb };
+            let menus = menu.menus();
             if window.menu.shown.as_ref() != Some(&menus) {
                 built.push((window.key, window.window.clone(), window.bar.clone(), menus.clone()));
                 window.menu.shown = Some(menus);
             }
         }
+        drop(model);
         // Built with no window borrowed: an action's closure borrows them when it runs.
         for (key, window, bar, menus) in built {
             let group = gio::SimpleActionGroup::new();
@@ -166,6 +166,7 @@ impl App {
                 let changes = MachineChanges { networks: Some(networks), ..MachineChanges::default() };
                 self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await });
             }
+            Action::Usb(line) => self.choose_usb(uuid, line),
             Action::Keys(keys) => {
                 self.with_console(Target::Window(key), |console| console.chord(&keys.codes()));
             }

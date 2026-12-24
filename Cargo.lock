@@ -827,6 +827,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "qvirt-usb"
+version = "1.12.1"
+dependencies = [
+ "rustix",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "qvirtd"
 version = "1.12.1"
 dependencies = [
@@ -834,6 +845,7 @@ dependencies = [
  "fatfs",
  "jiff",
  "qvirt-lib",
+ "qvirt-usb",
  "rustix",
  "serde",
  "serde_json",

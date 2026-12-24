@@ -1,0 +1,3 @@
+# Whoever is in it gives USB devices of the host to a machine without a password, see the polkit
+# rule fun.wmde.QVirt.rules. Nobody is put into it here.
+g qvirt-usb - -

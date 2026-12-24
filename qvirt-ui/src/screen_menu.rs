@@ -9,6 +9,7 @@ use qvirt_lib::State;
 use qvirt_lib::storage::CdInfo;
 
 use crate::fl;
+use crate::usb::Devices;
 
 /// What an item of the menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +33,9 @@ pub enum Action {
     EjectIso(usize),
     /// The cable of the network card of this index plugged in or pulled out.
     Cable(usize),
+    /// A USB device of the host given to the machine or taken away: [`Devices::request`] of the
+    /// window's machine says which call it is.
+    Usb(u64),
 }
 
 /// The chords the host would take for itself, sent to the guest.
@@ -114,6 +118,8 @@ pub struct ScreenMenu<'a> {
     pub cds: &'a [CdInfo],
     /// Whether the cable of each network card is in, in order; none read yet is an empty list.
     pub cables: &'a [bool],
+    /// The USB devices of the host for the machine; none before they are read.
+    pub usb: Option<&'a Devices>,
 }
 
 impl ScreenMenu<'_> {
@@ -205,6 +211,9 @@ impl ScreenMenu<'_> {
             checked: *plugged,
             enabled: idle,
         }));
+        if let Some(usb) = self.usb.and_then(|usb| usb.menu(idle)) {
+            items.extend([Item::Divider, usb]);
+        }
         items
     }
 }
@@ -274,7 +283,7 @@ mod tests {
             CdInfo { iso: String::new(), drivers: true, boot: 0 },
         ];
         let cables = [true, false];
-        let mut menu = ScreenMenu { state: Some(State::Running), busy: false, fullscreen: false, fit: Fit::Off, cds: &cds, cables: &cables };
+        let mut menu = ScreenMenu { state: Some(State::Running), busy: false, fullscreen: false, fit: Fit::Off, cds: &cds, cables: &cables, usb: None };
         let menus = menu.menus();
         assert_eq!(menus.len(), 4);
         let machine = &menus[0].items;

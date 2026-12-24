@@ -28,6 +28,7 @@ pub mod stats;
 pub mod storage;
 pub mod swap;
 pub mod template;
+pub mod usb;
 pub mod vbox;
 pub mod windows;
 
@@ -385,6 +386,13 @@ pub fn describe(error: &zbus::Error) -> String {
     }
 }
 
+/// Whether a call failed by the user's own doing, as [`ManagerProxy::attach_usb`] does when its
+/// password window is closed: a window says nothing of what the user has just done.
+#[must_use]
+pub fn is_by_user(error: &zbus::Error) -> bool {
+    matches!(error, zbus::Error::FDO(error) if matches!(**error, zbus::fdo::Error::AccessDenied(_)))
+}
+
 /// The build of the daemon and the front ends: the package's version, which `PKGBUILD` hands the
 /// build in `QVIRT_BUILD`, else the crate's own. The daemon answers `Version` with it; a front end
 /// of another build may not speak the same interface.
@@ -508,6 +516,24 @@ pub trait Manager {
     /// present state and the other snapshots stay as they are.
     fn delete_snapshot(&self, uuid: &str, id: &str) -> zbus::Result<()>;
 
+    /// The USB devices plugged into the host, in the order of their ports, see
+    /// [`usb::HostDevice`].
+    fn host_usb(&self) -> zbus::Result<Vec<usb::HostDevice>>;
+
+    /// The USB devices the machine is given whenever they are plugged in, and how each stands, see
+    /// [`usb::MachineDevice`].
+    fn machine_usb(&self, uuid: &str) -> zbus::Result<Vec<usb::MachineDevice>>;
+
+    /// Gives the machine the device in the host's `port` now, if it has a QEMU, and from now on
+    /// whenever it is plugged in. The user may be asked for a password: the call returns once the
+    /// guest has the device. A file system of it that the user has mounted is unmounted. A failure
+    /// by the user's own doing is told by [`is_by_user`].
+    fn attach_usb(&self, uuid: &str, port: &str) -> zbus::Result<()>;
+
+    /// Takes the device away from the machine, for good. `port` and `id` are those of its
+    /// [`usb::MachineDevice`].
+    fn detach_usb(&self, uuid: &str, port: &str, id: &str) -> zbus::Result<()>;
+
     /// Asks the guest to power off, as the power button does.
     fn shutdown(&self, uuid: &str) -> zbus::Result<()>;
 
@@ -580,6 +606,11 @@ pub trait Manager {
     #[zbus(signal)]
     fn snapshots_changed(&self, uuid: &str) -> zbus::Result<()>;
 
+    /// A USB device was plugged into the host or unplugged, or how one stands with a machine
+    /// changed: `HostUsb` and `MachineUsb` say how.
+    #[zbus(signal)]
+    fn usb_changed(&self) -> zbus::Result<()>;
+
     /// The virtio-win image's state or download progress changed; at most once a second.
     #[zbus(signal)]
     fn drivers_changed(&self) -> zbus::Result<()>;
@@ -598,7 +629,7 @@ mod tests {
         assert_eq!(super::GuestExecStatus::SIGNATURE.to_string(), "(bxxayaybb)");
     }
 
-    use super::{BUS_NAME, DriversState, INTERFACE, ManagerProxy, OBJECT_PATH, OUTDATED, State, describe};
+    use super::{BUS_NAME, DriversState, INTERFACE, ManagerProxy, OBJECT_PATH, OUTDATED, State, describe, is_by_user};
     use zbus::proxy::Defaults;
 
     #[test]
@@ -616,6 +647,10 @@ mod tests {
         assert_eq!(describe(&mismatch), OUTDATED);
         let refused = zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed("the machine is running".into())));
         assert_eq!(describe(&refused), "the machine is running");
+        assert!(!is_by_user(&refused));
+        let closed = zbus::Error::FDO(Box::new(zbus::fdo::Error::AccessDenied("no password was given".into())));
+        assert!(is_by_user(&closed));
+        assert_eq!(describe(&closed), "no password was given");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use qvirt_lib::storage::{self, Cd, Format, Place};
 
 use crate::machine::{EFIVARS, Machine};
 use crate::raspi::Boot;
+use crate::usb;
 
 /// The emulator of a guest architecture.
 pub fn binary(arch: &str) -> String {
@@ -48,6 +49,8 @@ pub struct Host<'a> {
     pub boot: Option<&'a Boot>,
     /// QEMU's bridge helper, for a machine with a bridged card.
     pub bridge_helper: Option<&'a Path>,
+    /// The guest's USB ports that had a device of the host when the state to be loaded was saved.
+    pub usb_ports: &'a [u8],
 }
 
 /// The arguments after the binary.
@@ -255,6 +258,9 @@ pub fn args(machine: &Machine, host: &Host) -> Vec<String> {
     if arm {
         // `virt` has no PS/2 keyboard.
         push(&["-device", "usb-kbd,bus=usb.0"]);
+    }
+    for port in host.usb_ports {
+        push(&["-device", &usb::stand_in(*port)]);
     }
     if hardware.tpm {
         let socket = escape(&host.swtpm.to_string_lossy());
@@ -538,6 +544,7 @@ mod tests {
             screen: crate::machine::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             folders: Vec::new(),
+            usb: Vec::new(),
             firmware: Some(Firmware {
                 code: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".into(),
                 code_format: "raw".into(),
@@ -561,6 +568,7 @@ mod tests {
             screen: crate::machine::ScreenUse::default(),
             networks: vec![qvirt_lib::network::Network::default()],
             folders: Vec::new(),
+            usb: Vec::new(),
             firmware: firmware.map(|code| Firmware { code: code.into(), code_format: "raw".into() }),
             ..machine(Some("/home/u/setup.iso"))
         }
@@ -581,6 +589,7 @@ mod tests {
             hubs: Path::new("/run/user/1000/qvirt/net"),
             boot: None,
             bridge_helper: None,
+            usb_ports: &[],
         }
     }
 
@@ -735,6 +744,18 @@ mod tests {
     fn a_saved_machine_waits_for_its_state() {
         let args = args(&machine(None), &Host { incoming: true, ..host(true) });
         assert_eq!(values(&args, "-incoming"), ["defer"]);
+        assert!(!args.iter().any(|arg| arg.starts_with("usb-host")));
+        // The state does not load without what was in the guest's ports.
+        let args = super::args(&machine(None), &Host { incoming: true, usb_ports: &[2, 4], ..host(true) });
+        let usb: Vec<&str> = values(&args, "-device").into_iter().filter(|device| device.contains("bus=usb.0")).collect();
+        assert_eq!(
+            usb,
+            [
+                "usb-tablet,bus=usb.0",
+                "usb-host,id=absent-2,bus=usb.0,port=2,hostbus=255,vendorid=0xffff,productid=0xffff",
+                "usb-host,id=absent-4,bus=usb.0,port=4,hostbus=255,vendorid=0xffff,productid=0xffff",
+            ]
+        );
     }
 
     #[test]

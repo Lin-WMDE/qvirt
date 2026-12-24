@@ -41,12 +41,13 @@ use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::storage::Storage;
 use qvirt_lib::windows::{GuestFolders, WINFSP_LINK};
-use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe};
+use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerProxy, State, describe, is_by_user};
 
 use crate::console::Console;
 use crate::create::Form;
 use crate::monitor::Monitor;
 use qvirt_ui::guest_folders::{self, Next, Watch};
+use qvirt_ui::usb;
 use qvirt_ui::settings::SettingsForm;
 use qvirt_ui::snapshots::{self, Question, Request};
 
@@ -166,6 +167,13 @@ pub enum Message {
     FoldersConnected(String, Result<GuestFolders, String>),
     /// Opens the page of `WinFsp`, which the folders in Windows need.
     WinFspPage,
+    /// The daemon says a USB device came or went, or stands differently with a machine.
+    UsbChanged,
+    /// The USB devices of the host for the machine with this uuid.
+    Usb(String, Result<Box<usb::Devices>, String>),
+    /// Gives the machine with this uuid a USB device, or takes one away.
+    ChangeUsb(String, usb::Request),
+    UsbDone(Result<(), String>),
     /// The daemon says a snapshot of the machine with this uuid came or went.
     SnapshotsChanged(String),
     Snapshots(String, Result<Snapshots, String>),
@@ -361,6 +369,8 @@ struct App {
     guest_folders: Watch,
     /// The wait for the next question to that guest.
     guest_folders_wait: Option<u32>,
+    /// The USB devices of the host for the machines shown, by their uuids.
+    usb: HashMap<String, usb::Devices>,
     /// The selected machine's snapshots, loaded for their section.
     snapshots: Option<Snapshots>,
     /// The question about the selected machine's snapshots that is up.
@@ -520,6 +530,10 @@ impl App {
             }
             Action::ChooseIso(index) => choose_iso(move |iso| Message::WindowIsoChosen(id, index, iso)),
             Action::EjectIso(index) => self.change_window_iso(id, index, String::new()),
+            Action::Usb(line) => match self.usb.get(&uuid).and_then(|usb| usb.request(line)) {
+                Some(request) => self.change_usb(uuid, request),
+                None => Task::none(),
+            },
             Action::Attach => {
                 // Closing the window puts its screen back while its machine is the selected one.
                 if matches!(self.screen, Screen::Detached(detached) if detached == id) {
@@ -593,6 +607,32 @@ impl App {
             .map_err(|error| describe(&error));
             Message::Details(uuid, details)
         })
+    }
+
+    /// Reads the USB devices for the selected machine and those of the screen windows.
+    fn read_usb(&self) -> Task<Message> {
+        let shown: std::collections::HashSet<&String> = self.selected.iter().chain(self.windows.values().map(|console| &console.uuid)).collect();
+        Task::batch(shown.into_iter().cloned().map(|uuid| {
+            let of = uuid.clone();
+            let read = move |manager: ManagerProxy<'static>| async move {
+                let (host, machine) = (manager.host_usb().await?, manager.machine_usb(&uuid).await?);
+                Ok(Box::new(usb::Devices::new(host, machine, &manager.machine_details(&uuid).await?)))
+            };
+            self.call(read, move |devices| Message::Usb(of, devices))
+        }))
+    }
+
+    /// Gives the machine a USB device or takes one away. The buttons do not wait for it: a
+    /// password window may stand meanwhile. Whoever closes that one is not told of it.
+    fn change_usb(&self, uuid: String, request: usb::Request) -> Task<Message> {
+        let change = move |manager: ManagerProxy<'static>| async move {
+            let changed = match request {
+                usb::Request::Attach { port } => manager.attach_usb(&uuid, &port).await,
+                usb::Request::Detach { port, id } => manager.detach_usb(&uuid, &port, &id).await,
+            };
+            if changed.as_ref().is_err_and(is_by_user) { Ok(()) } else { changed }
+        };
+        self.call(change, Message::UsbDone)
     }
 
     fn read_folders(&self, uuid: String) -> Task<Message> {
@@ -706,7 +746,7 @@ impl App {
             Section::Overview => Task::batch([self.load_details(), self.load_screenshot()]),
             Section::Settings => Task::batch([self.load_details(), self.ask_guest()]),
             // The cards' editors offer the host's bridges, read again each time.
-            Section::Hardware => Task::batch([self.load_details(), self.load_bridges()]),
+            Section::Hardware => Task::batch([self.load_details(), self.load_bridges(), self.read_usb()]),
             Section::Log => self.load_log(),
             // What can have a snapshot taken is told by the machine's hardware and disks.
             Section::Snapshots => Task::batch([self.load_details(), self.load_snapshots()]),
@@ -1001,7 +1041,7 @@ impl App {
         let _ = self.set_window_title(console.name.clone(), id);
         self.windows.insert(id, *console);
         self.screen = Screen::Detached(id);
-        Task::batch([open.map(|_| cosmic::action::none()), self.load_window_storage()])
+        Task::batch([open.map(|_| cosmic::action::none()), self.load_window_storage(), self.read_usb()])
     }
 
     /// A renamed machine's screens take its new name: a screen window in its title and in the
@@ -1061,7 +1101,7 @@ impl App {
                     self.outdated = Some(Outdated::side());
                 }
             }
-            Message::DaemonBuild(Err(error)) | Message::ImportPlanned(Err(error)) => self.show_error(error),
+            Message::DaemonBuild(Err(error)) | Message::ImportPlanned(Err(error)) | Message::UsbDone(Err(error)) => self.show_error(error),
             Message::Restart => {
                 if self.outdated == Some(Outdated::Daemon) {
                     // The machines run on: the new daemon takes them over.
@@ -1134,7 +1174,7 @@ impl App {
                 // The state in the title may have changed with the list, the drives of a screen
                 // window's machine with an update.
                 let names = self.sync_window_names();
-                return Task::batch([task, self.close_stopped_windows(), self.sync_title(), names, self.load_window_storage()]);
+                return Task::batch([task, self.close_stopped_windows(), self.sync_title(), names, self.load_window_storage(), self.read_usb()]);
             }
             Message::Listed(Err(error)) => {
                 self.error_after_list = None;
@@ -1286,6 +1326,16 @@ impl App {
                 return self.ask_guest_folders(ask);
             }
             Message::WinFspPage => open_url(WINFSP_LINK),
+            Message::UsbChanged => return self.read_usb(),
+            Message::Usb(uuid, Ok(devices)) => {
+                self.usb.insert(uuid, *devices);
+            }
+            // A machine just gone, or an older daemon: there is no menu then.
+            Message::Usb(uuid, Err(error)) => {
+                tracing::debug!("the USB devices of {uuid} not read: {error}");
+                self.usb.remove(&uuid);
+            }
+            Message::ChangeUsb(uuid, request) => return self.change_usb(uuid, request),
             Message::SnapshotsChanged(uuid) => {
                 if self.section == Section::Snapshots && self.selected.as_ref() == Some(&uuid) {
                     return self.load_snapshots();
@@ -1798,6 +1848,7 @@ impl App {
             }
             // Nothing chosen in the file chooser; a menu's title, whose menu opens by itself.
             Message::MenuRoot
+            | Message::UsbDone(Ok(()))
             | Message::WindowIsoChosen(_, _, None)
             | Message::FormIso(None)
             | Message::SettingsIso(_, _, None)
@@ -2015,6 +2066,7 @@ impl cosmic::Application for App {
             outdated: None,
             confirm_delete: None,
             folders_lost: None,
+            usb: HashMap::new(),
             form: None,
             import: None,
             expert_mode: false,
@@ -2224,7 +2276,8 @@ fn choose_file_of(title: String, filter: Option<FileFilter>, done: impl FnOnce(O
 
 /// `Changed` on every `StateChanged` and `MachinesChanged` of the daemon, `DriversChanged` on its
 /// `DriversChanged`, `FoldersChanged` on its `FoldersChanged`, `GuestFoldersChanged` on its
-/// `GuestFoldersChanged`, `SnapshotsChanged` on its `SnapshotsChanged`.
+/// `GuestFoldersChanged`, `SnapshotsChanged` on its `SnapshotsChanged`, `UsbChanged` on its
+/// `UsbChanged`.
 fn daemon_signals() -> impl stream::Stream<Item = Message> {
     cosmic::iced::stream::channel(8, async |mut output| {
         let subscribed = async {
@@ -2237,6 +2290,7 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let folders = manager.receive_folders_changed().await?;
             let guests = manager.receive_guest_folders_changed().await?;
             let snapshots = manager.receive_snapshots_changed().await?;
+            let usb = manager.receive_usb_changed().await?;
             let machines = stream::select(states.map(|_| Message::Changed), sets.map(|_| Message::Changed));
             let imports = imports.filter_map(|signal| {
                 let message = signal.args().ok().map(|args| Message::ImportProgress(args.path.to_owned(), args.done, args.total));
@@ -2251,7 +2305,7 @@ fn daemon_signals() -> impl stream::Stream<Item = Message> {
             let snapshots = snapshots.filter_map(|signal| {
                 std::future::ready(signal.args().ok().map(|args| Message::SnapshotsChanged(args.uuid.to_owned())))
             });
-            let folders = stream::select(stream::select(folders, guests), snapshots);
+            let folders = stream::select(stream::select(folders, guests), stream::select(snapshots, usb.map(|_| Message::UsbChanged)));
             let others = stream::select(stream::select(drivers.map(|_| Message::DriversChanged), folders), imports);
             Ok::<_, zbus::Error>((connection, stream::select(machines, others)))
         };

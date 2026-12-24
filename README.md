@@ -14,6 +14,8 @@ from the daemon and talks to the display directly.
                      bus name, interface and proxy, groups, the
                      display client, the frame buffer, the key table
     qvirtd/          the daemon, started on demand by the session bus  qvirt
+    qvirt-usb/       the daemon's helper, a system service: gives a    qvirt
+                     USB device of the host once polkit allows it
     qvirt-cli/       the command line, binary qvirt                    qvirt
     qvirt-mcp/       the MCP server for AI assistants,                 qvirt
                      binary qvirt-mcp
@@ -36,10 +38,20 @@ Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.s
     qvirt start NAME | stop NAME | kill NAME | delete NAME
     qvirt set NAME --add-folder PATH | folders NAME [--connect]
     qvirt snapshots NAME [--create SNAPSHOT | --restore SNAPSHOT | --delete SNAPSHOT]
+    qvirt usb | usb NAME [--attach PORT | --detach PORT]
 
 In a Windows guest `folders --connect` makes the shared folders drives. For that it installs WinFsp
 there: WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 https://github.com/winfsp/winfsp, licensed under the GPLv3.
+
+A USB device of the host given to a machine is remembered and connected whenever it is plugged in.
+The system asks for an administrator's password, once per device and session.
+Members of the group `qvirt-usb`, which is empty after the installation, are not asked:
+
+    sudo usermod -aG qvirt-usb $USER
+
+It counts once the computer is restarted. Any program of such a user can then take any USB device
+that is not in use, the keyboard included, without a question.
 
 MCP server: `qvirt-mcp`, for an AI assistant's MCP client to start. It speaks MCP on stdin and
 stdout and is one more client of the daemon. Without options the assistant sees the machines,
