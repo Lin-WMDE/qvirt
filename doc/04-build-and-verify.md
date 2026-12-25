@@ -430,6 +430,14 @@ needed; the path to it below is `$ISO`.
     the guest without a click; a key held down in the screen window does not repeat in the guest
     after the focus leaves it. "Повернути" closes the window and the screen is built-in again; the
     window's close button does the same.
+    The menus of the screen window act on its machine, with another one selected in the list too.
+    "Машина": "Пауза" and "Продовжити", "Скинути", the save, the shutdown and the power-off, each
+    gray in a state that has no such action. "Вигляд": "На весь екран" and back; with "Підгонка
+    розміру екрана" on, a Linux guest with the virtio card takes the window's size half a second
+    after it is resized, with it off the guest keeps its mode; "Повернути в головне вікно".
+    "Введення": `Ctrl+Alt+F2` of its folder brings the guest's second console, `Ctrl+Alt+F1` the
+    first one back, `Ctrl+Alt+Del` reboots it. "Пристрої": the image of the CD drive goes out and
+    in again, "Кабель мережі" takes the guest's `carrier` away and back; "USB" is step 41.
 13. Journal: `alpine`, "Журнал" - the same lines as the last 200 of
     `journalctl --user -u qvirt-<uuid>.service -o short-iso`; "Оновити" requests again. For
     `solo`, which was never started, - "Записів немає".
@@ -617,13 +625,13 @@ needed; the path to it below is `$ISO`.
     "Переспрямування портів", "MAC-адреса".
 28. "Обладнання" on a stopped machine: on the left "Памʼять", "Процесори", "Диск", "Привід
     CD/DVD", "Мережева карта", "Відеокарта", "USB" with summaries; a click shows the fields of the
-    device on the right. "Додати пристрій" opens a menu of five items: "Жорсткий диск", "Наявний
-    образ диска", "Привід CD/DVD", "Мережева карта", "TPM 2.0"; TPM appears in the list and can be
-    selected, the edit bar reports unsaved changes; "Застосувати" - `qvirt network` and
-    `machine.toml` (`tpm = true`). "Видалити" on a network card - the card disappears from the
-    list, after "Застосувати" - `mode = "none"`. "Налаштування" show "Загальне", "Годинник",
-    "Гостьовий агент" and "Завантаження" with Hyper-V; `qvirt set NAME --clock localtime` changes
-    the row "Годинник гостя".
+    device on the right. "Додати пристрій" opens a menu of six items: "Жорсткий диск", "Наявний
+    образ диска", "Привід CD/DVD", "Мережева карта", "Спільна папка", "TPM 2.0"; TPM appears in
+    the list and can be selected, the edit bar reports unsaved changes; "Застосувати" -
+    `qvirt network` and `machine.toml` (`tpm = true`). "Видалити" on a network card - the card
+    disappears from the list, after "Застосувати" - `mode = "none"`. "Налаштування" show
+    "Загальне", "Годинник", "Гостьовий агент" and "Завантаження" with Hyper-V;
+    `qvirt set NAME --clock localtime` changes the row "Годинник гостя".
 29. Several network cards on `alpine`: "Обладнання" - "Додати пристрій" - "Мережева карта"; in the
     list "Мережева карта 1" and "2", the second has its own MAC address; set the mode of the
     second to "Внутрішня мережа" `lab`, "Застосувати". `qvirt network alpine` - two `card` blocks;
@@ -865,6 +873,8 @@ needed; the path to it below is `$ISO`.
     window work. Then: the check is on, the host has neither the mount nor the disk, the guest has
     it (`lsusb`, `lsblk`), `qvirt usb` names the machine. Unticked: the host mounts it again, the
     guest has none; ticked again no password is asked for.
+    A keyboard or a mouse of the host is a folder of the menu, with the gray "Хост лишиться без
+    нього" over "Підключити до машини", and the page "USB" warns of it too.
     The password refused: the machine runs on, the page "USB" says why, the disk is mounted back. A
     file open on the stick: refused by its path, and the same for a swap, LUKS or btrfs partition of
     root's. A second machine: refused by the first one's name.
