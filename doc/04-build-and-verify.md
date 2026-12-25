@@ -698,10 +698,11 @@ needed; the path to it below is `$ISO`.
     `--timeout 2 sleep 10` refuses with the process id. A file of 3 MB `qvirt put` into the guest
     and `qvirt cat` back is the same, and its `md5sum` in the guest matches; `cat` of a missing
     file refuses with the agent's reason. `qvirt click alpine 100 100` and `900 600 --button
-    right` reach the guest's absolute pointer (`VirtualPS/2 VMware VMMouse` under Linux; `cat`
-    of its `/dev/input/eventN` shows `ABS_X`, `ABS_Y` at those points of the 0-65535 scale and
-    `BTN_LEFT`, `BTN_RIGHT` down and up); `5000 10` refuses as off the screen. `qvirt stop
-    alpine` powers off the live system, which ignores ACPI, by the agent.
+    right` reach the guest's absolute pointer (`VirtualPS/2 VMware VMMouse`, its scale 0-65535,
+    where the guest's kernel drives it, otherwise `QEMU QEMU USB Tablet`, 0-32767; `cat` of its
+    `/dev/input/eventN` shows `ABS_X`, `ABS_Y` at those points of the scale and `BTN_LEFT`,
+    `BTN_RIGHT` down and up); `5000 10` refuses as off the screen. `qvirt stop alpine` powers off
+    the live system, which ignores ACPI, by the agent.
 34. The guest agent switches, on `alpine` with the agent running in the guest (step 33). `qvirt
     guest alpine` of a stopped machine prints `agent the machine does not run`, `sync-time on`,
     `shutdown agent, then ACPI`, and `machine.toml` has no `[agent]`; `qvirt set alpine
