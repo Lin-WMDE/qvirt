@@ -289,7 +289,9 @@ format go to `machine.toml`; the variables template is needed only at creation.
    lie in a folder a guest writes in (section "What a guest can replace").
 4. `$XDG_RUNTIME_DIR/qvirt/<uuid>/` is created with the file `starting` in it, the `qmp.sock`, `qga.sock` and the sockets of all
    `MAX_CARDS` cards left there are deleted: their QEMU is gone, its unit is not active.
-5. KVM is enabled if the user opens `/dev/kvm` for reading and writing (`qemu::kvm_usable`).
+5. KVM is enabled if the user opens `/dev/kvm` for reading and writing (`qemu::kvm_usable`). By
+   udev's rules anybody does on Arch and Fedora; on Debian and Ubuntu it takes a login at the
+   computer itself or the group `kvm`, which a user who comes by ssh has to join.
 6. argv: the absolute path of `qemu-system-<arch>` from `PATH`, followed by `qemu::args`.
 7. For a machine with TPM, `Shared::start_tpm`, for one with shared folders `Shared::start_folders`
    (sections below). A refusal here stops what of them already runs (`Shared::stop_helpers`).

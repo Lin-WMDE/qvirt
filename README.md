@@ -23,10 +23,12 @@ from the daemon and talks to the display directly.
                      toolkit: the interface text, names, sizes, the
                      forms of a new machine and of its settings
     frontends/wmde/  the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
+    frontends/gtk/   the same window on GTK 4 for other desktops       qvirt-gtk
 
 The root is QVirt's core, a Cargo workspace that builds anywhere: `just build-core`, `just test`.
 The window for WMDE is a workspace of its own and builds only in the WMDE stack, against WMDE's
 local libcosmic: `QVIRT_LIBCOSMIC_PATH=<libcosmic> just build-window` (see the justfile).
+The GTK window is a workspace of its own too and needs GTK 4.10 or newer: `just build-gtk`.
 
 A machine is `~/.qvirt/machines/<uuid>/`: `machine.toml`, the disk and the UEFI variables.
 It may belong to a group, one level, a name.
@@ -39,6 +41,14 @@ Its QEMU runs in a transient unit of the user's systemd manager, `qvirt-<uuid>.s
     qvirt set NAME --add-folder PATH | folders NAME [--connect]
     qvirt snapshots NAME [--create SNAPSHOT | --restore SNAPSHOT | --delete SNAPSHOT]
     qvirt usb | usb NAME [--attach PORT | --detach PORT]
+
+A machine runs under KVM if its user may open `/dev/kvm`; without it QEMU emulates the processor,
+tens of times slower. Arch and Fedora open it to everybody. Debian and Ubuntu open it to the user
+logged in at the computer itself and to the group `kvm`, which one who comes by ssh has to join:
+
+    sudo usermod -aG kvm $USER
+
+It counts once the computer is restarted.
 
 In a Windows guest `folders --connect` makes the shared folders drives. For that it installs WinFsp
 there: WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
