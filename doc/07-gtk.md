@@ -296,8 +296,8 @@ to a corner and back, and the window takes it for a leave and loses the click.
     the message, and the text is selected with the mouse. In a question about a snapshot Tab goes
     from the checkbox to the buttons and round again.
 13. USB devices: the step of [04-build-and-verify.md](04-build-and-verify.md) for the guest and the
-    daemon, and in this window: "Пристрої", "USB" opens beside its menu, and a mouse's or a keyboard's
-    line a menu of its own beside that, with "Хост лишиться без неї" gray over "Підключити до машини".
+    daemon, and in this window: "Пристрої", "USB" opens beside its menu, and an input device's
+    line a menu of its own beside that, with "Хост лишиться без нього" gray over "Підключити до машини".
     While the password window stands, another section, another machine and the screen work, the page
     "USB" says that the device is being connected and every "Підключити" is gray; the password window
     closed without a password brings no message, and the device is offered again. With another
