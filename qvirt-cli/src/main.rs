@@ -117,8 +117,8 @@ Commands:
                   the USB devices a machine is given whenever they are plugged in, and how each
                   stands. --attach gives it the device in PORT, a running machine at once: a
                   window may ask for a password, and what the host has mounted of the device is
-                  unmounted. A keyboard or a mouse needs --input too: the host does without it
-                  while the machine has it. --detach takes a device away for good
+                  unmounted. An input device, such as a mouse, needs --input too: the host does
+                  without it while the machine has it. --detach takes a device away for good
   drivers [--download]
                   where the virtio-win image (drivers and agent for Windows) stands;
                   --download fetches it if it is not there
@@ -470,7 +470,7 @@ enum SnapshotChange {
 /// What `usb` does with a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum UsbChange {
-    /// The device in a port of the host; a keyboard or a mouse only with `input`.
+    /// The device in a port of the host; an input device only with `input`.
     Attach { port: String, input: bool },
     /// The device in a port, or with an id, of the machine's.
     Detach(String),
@@ -1158,7 +1158,7 @@ fn host_usb_list(devices: &[HostDevice], machines: &[(String, String)]) -> Strin
         let mut block = usb_device(&device.port, &device.id, &device.name);
         match Kind::parse(&device.kind) {
             Kind::Storage => block.push_str("kind       storage\n"),
-            Kind::Input => block.push_str("kind       keyboard or mouse\n"),
+            Kind::Input => block.push_str("kind       input device\n"),
             Kind::Other => {}
         }
         for path in &device.mounted {
@@ -1520,7 +1520,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 Some(UsbChange::Attach { port, input }) => {
                     let devices = manager.host_usb().await.map_err(call)?;
                     if !input && devices.iter().any(|device| device.port == port && Kind::parse(&device.kind) == Kind::Input) {
-                        return Err(format!("the device in {port} is a keyboard or a mouse, and the host does without it while the machine has it: add --input to give it all the same"));
+                        return Err(format!("the device in {port} is an input device, and the host does without it while the machine has it: add --input to give it all the same"));
                     }
                     manager.attach_usb(&uuid, &port).await.map_err(call)?;
                 }
@@ -2090,7 +2090,7 @@ mod tests {
             host_usb_list(&[stick, phone, mouse], &[("uuid".into(), "alpine".into())]),
             "port       1-6.3\ndevice     8564:4000 Mass Storage\nkind       storage\nmounted    /run/media/u/STICK\n\n\
              port       1-13\ndevice     12d1:155e Mobile\nmachine    alpine\n\n\
-             port       1-2\ndevice     046d:c077\nkind       keyboard or mouse\nused by    another program\n"
+             port       1-2\ndevice     046d:c077\nkind       input device\nused by    another program\n"
         );
         assert_eq!(host_usb_list(&[], &[]), "no USB device\n");
 

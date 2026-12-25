@@ -912,7 +912,9 @@ done and have `snapshots::PATIENCE` (300 s, `execute_within`). Longer silence is
 until it is taken. `execute_with_fd` sends a descriptor as `SCM_RIGHTS` together with the first
 chunk of the command line.
 
-QMP accepts one client, and this client is the daemon. A machine has a QEMU while the daemon holds
+QMP accepts one client, and this client is the daemon. A second daemon would see running machines as
+stopped, so the name on the bus is not to be taken from the first (`RequestNameFlags::DO_NOT_QUEUE`
+alone): the second one ends with an error. A machine has a QEMU while the daemon holds
 its QMP (`Shared::running`, a `Live` record with the connection and the pause flag). `attach` asks
 `query-status` (`qmp::paused`: the `running` flag is false), puts the record into the table, takes
 the event channel and sends `StateChanged` with `running` or `paused`. For a running guest `attach`
@@ -1223,6 +1225,22 @@ The errors have names of their own under `fun.wmde.QVirtUsb.Error` (`take::Refus
 The unit runs as root, the owner of the nodes, without a single capability: no network, a read-only
 file system, `DevicePolicy=closed` with the USB nodes for reading and writing and block devices for
 reading. The disks of USB devices are not a group of their own there, so it is all of them.
+
+### Which device needs care
+
+`usb::kind` tells two kinds from the others. `storage` has disks or is of the class for them; the
+disks are unmounted before a machine gets it. `input` is what the host is worked with: without it the
+user may be left with no mouse. The class and the protocol of the interface (HID, 1 or 2) say so of
+most keyboards and mice, but tablets, touch screens and many mice have protocol 0, as the buttons of
+a headset do. So `Host::device` looks at the input devices the host's driver made of the interface
+(`Interface::input`), at their `capabilities` in sysfs, and goes by the marks udev does: all keys from
+Escape to S for a keyboard, the left button with two axes for a mouse, a touch or a pen with a place
+for a screen or a tablet. A headset, media keys and a gamepad, its touchpad included, have none of
+these.
+
+The host's driver has the interface only once the device is set up, and not while a machine has the
+device, so `Interface::input` is false then. `Host::device` therefore reads `bConfigurationValue`
+first: the kernel does not answer it before the device is set up.
 
 ### Which device a machine has
 

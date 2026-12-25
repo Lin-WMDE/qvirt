@@ -316,6 +316,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `globs` | `qvirtd/src/firmware.rs` | the patterns `*` and `?` in `machines` |
 | `a_port_is_nothing_but_a_port` | `qvirt-usb/src/lib.rs` | `Port`: the kernel's names of ports and nothing else, paths and interfaces refused |
 | `a_card_reader_is_read_with_its_disks` | `qvirt-usb/src/lib.rs` | `Host::device` on a tree like sysfs's: the numbers, the name, the driver, the disks without their partitions; a link round in a circle is not followed |
+| `what_the_host_is_worked_with_through_is_told_from_buttons` | `qvirt-usb/src/lib.rs` | `is_worked_with` on the `capabilities` of real devices: a mouse, a keyboard, VirtualBox's tablet, a headset, media keys; a touch screen, a graphics tablet, a gamepad and its touchpad by the numbers of their buttons |
 | `a_hub_keeps_what_is_plugged_into_it_apart` | `qvirt-usb/src/lib.rs` | `Host::devices`: the order of the ports, a hub's interfaces without those of its devices, one unplugged on the way left out |
 | `another_device_in_the_port_is_another_device` | `qvirt-usb/src/lib.rs` | `is_same`: the same kind in the same port with another number is another device |
 | `a_name_brings_nothing_but_words` | `qvirt-usb/src/lib.rs` | `plain`: no control characters, markup, `$` or marks that turn the text around; the length |
@@ -331,7 +332,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_guest_has_the_ports_its_own_devices_leave` | `qvirt-lib/src/usb.rs` | `guest_ports`: x86, ARM, USB 1.1, a board |
 | `a_device_is_known_again_by_its_id_in_qemu` | `qvirtd/src/usb.rs` | `Who` to an id and back; ids of other devices are none |
 | `two_alike_are_told_apart_by_their_ports` | `qvirtd/src/usb.rs` | `find`: two of a kind, one that moved, more remembered than there are |
-| `what_needs_care_is_told` | `qvirtd/src/usb.rs` | `kind`: a disk, a card reader, a keyboard, a headset's buttons |
+| `what_needs_care_is_told` | `qvirtd/src/usb.rs` | `kind`: a disk, a card reader, a keyboard, a headset's buttons, a tablet |
 | `what_the_host_has_mounted_of_a_disk` | `qvirtd/src/usb.rs` | `mounts` of a `mountinfo`: a space in the path, btrfs, `sdab1` that is not of `sda`, `mmcblk0p1` |
 | `the_ports_beside_a_state_are_read_as_written` | `qvirtd/src/usb.rs` | `noted_ports`: a file and none |
 | `a_device_qemu_does_not_take_leaves_no_descriptor_there` | `qvirtd/src/usb.rs` | `in_qemu` and `plug` with a QEMU of the test: the port, the arguments of `device_add`, `remove-fd` after a refusal |

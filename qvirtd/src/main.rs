@@ -31,6 +31,7 @@ mod winfsp;
 use std::process::ExitCode;
 
 use qvirt_lib::{BUS_NAME, OBJECT_PATH};
+use zbus::fdo::RequestNameFlags;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -72,7 +73,8 @@ async fn serve() -> Result<(), String> {
         .at(OBJECT_PATH, manager)
         .await
         .map_err(|error| format!("cannot serve {OBJECT_PATH}: {error}"))?;
-    conn.request_name(BUS_NAME)
+    // For good: a second daemon would not see the machines whose only connection the first holds.
+    conn.request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await
         .map_err(|error| format!("cannot take {BUS_NAME} on the session bus: {error}"))?;
     tracing::info!("qvirtd {} serves {BUS_NAME}", qvirt_lib::BUILD);
