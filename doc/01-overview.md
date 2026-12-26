@@ -276,7 +276,7 @@ for a person.
 | `RestoreSnapshot` | `uuid s`, `id s` | - | takes a machine back to a snapshot: its disks, UEFI variables, TPM, settings and memory are what they were, what they are now is lost. The machine keeps its name, group, icon and the USB devices it is given now. One that runs is turned off for it, as by `PowerOff`, and goes on running from a snapshot with memory; after one without it, it is `stopped`. A machine that does not run is then `saved` or `stopped`, as the snapshot was taken |
 | `DeleteSnapshot` | `uuid s`, `id s` | - | deletes a snapshot of a machine in any state; those taken after it go on from its parent. A guest that runs stands while its disks let go of it |
 | `Shutdown` | `uuid s` | - | if the guest agent answered and did not refuse within a second - its `guest-shutdown` with `powerdown`, otherwise QMP `system_powerdown`: a press of the power button. A board has neither and refuses |
-| `PowerOff` | `uuid s` | - | QMP `quit`: QEMU exits at once |
+| `PowerOff` | `uuid s` | - | QMP `quit`: QEMU exits at once; one that does not answer is killed after 20 s |
 | `OpenDisplay` | `uuid s` | `h` | D-Bus display socket of a machine with QEMU |
 | `MachineScreenshot` | `uuid s` | `ay` | `screen.png` of a saved machine as PNG; an empty array if there is no picture |
 | `GuestInfo` | `uuid s` | `(bsas)` | what the guest agent of a machine with QEMU said, the `GuestInfo` structure |

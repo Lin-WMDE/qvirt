@@ -23,8 +23,8 @@ jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 # The guest agent carries file contents and program output in base64.
 base64 = "0.22"
 # sendmsg with SCM_RIGHTS (QMP's getfd takes the descriptor that way), the clock tick and the
-# monotonic clock for MachineStats.
-rustix = { version = "1", features = ["fs", "net", "param", "time"] }
+# monotonic clock for MachineStats, the number of the signal a stuck QEMU is killed with.
+rustix = { version = "1", features = ["fs", "net", "param", "process", "time"] }
 # A Raspberry Pi's start reads its SD card's FAT boot partition.
 fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
 

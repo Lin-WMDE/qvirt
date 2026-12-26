@@ -932,9 +932,12 @@ at level `debug`, another read error as a warning.
 `Shutdown` is `system_powerdown`, a press of the ACPI power button: whether to shut down is decided
 by the guest. `PowerOff` is `quit`: QEMU exits and may close the monitor before the reply, so the
 daemon does not return the reply error. The machine becomes stopped on the QMP break, not on the
-reply to the command. If `quit` fails and the QEMU unit is still active 3 s later
-(`UNIT_END_TIMEOUT`), QEMU's main loop is stuck: the daemon stops the unit (`StopUnit`), and only
-a refusal of that is returned (`Shared::quit`).
+reply to the command (`Shared::quit`). A QEMU that closed the monitor instead of replying may still
+be writing to its disks: if its unit is active 3 s later (`UNIT_END_TIMEOUT`), the daemon stops it
+(`StopUnit`), which asks QEMU once more and gives it systemd's 90 s. A QEMU that neither replies nor
+closes the monitor in 20 s has its main loop stuck, and `SIGTERM` would wait in the same loop: the
+daemon kills the unit at once (`unit::kill`, `KillUnit` with `SIGKILL`). Only a refusal of systemd
+is returned.
 
 ## Pause, save and restore
 

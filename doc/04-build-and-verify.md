@@ -255,6 +255,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `hyper_v_needs_kvm` | `qvirtd/src/qemu.rs` | without KVM a Windows machine gets the `max` processor |
 | `a_saved_machine_waits_for_its_state` | `qvirtd/src/qemu.rs` | `Host::incoming` gives `-incoming defer` |
 | `the_status_says_whether_the_guest_runs` | `qvirtd/src/qmp.rs` | `paused`: the `running` flag from `query-status`; without the flag - not paused |
+| `a_qemu_that_quits_is_told_from_one_that_hangs` | `qvirtd/src/qmp.rs` | `quit` of a stand-in for QEMU that answers, that closes the monitor and that does neither: an answer, an error and nothing |
 | `a_migration_is_over_when_completed_or_failed` | `qvirtd/src/qmp.rs` | `migration`: `completed`, `failed` and `cancelled` with text, anything else and an empty reply give `Active`; `migrating`: not after the end, and not for a QEMU that never had one |
 | `processor_time_is_counted_after_the_name` | `qvirtd/src/proc.rs` | `cpu_ticks` takes `utime + stime` after the last `)`, a short line gives `None` |
 | `resident_memory_is_read_in_kib` | `qvirtd/src/proc.rs` | `resident_bytes` converts `VmRSS` from KiB to bytes, without the line - `None` |
@@ -447,6 +448,9 @@ needed; the path to it below is `$ISO`.
     `qvirt kill alpine`. `list` shows `stopped`, the screen window closes by itself, on the "Екран"
     page - "Машину вимкнено" and "Запустити", "Вимкнена" under the name of the `alpine` row in the
     list, the window title is `alpine [Вимкнена] - QVirt`.
+    A QEMU that hangs: with `alpine` running, `kill -STOP` of its `qemu-system-x86_64`, then
+    `qvirt kill alpine`: within 30 s the machine is `stopped`, no unit of it is left, the journal has
+    `does not answer: it is killed`, and the machine starts again.
 16. Template by label and refusals:
 
     ```bash

@@ -99,6 +99,22 @@ impl Qmp {
         self.within(id, command, patience, exchanged).await
     }
 
+    /// Tells QEMU to quit. It may close the monitor before it answers, which is an error here as of
+    /// any command; `None` is a QEMU that says nothing at all: its main loop is stuck, and the
+    /// command waits in it.
+    pub async fn quit(&self) -> Option<Answer> {
+        let (id, line, answer) = self.prepare("quit", None);
+        let exchanged = async {
+            let written = self.writer.lock().await.write_all(line.as_bytes()).await;
+            self.finish(id, written, answer).await
+        };
+        let answer = tokio::time::timeout(COMMAND_TIMEOUT, exchanged).await.ok();
+        if answer.is_none() {
+            lock(&self.pending).remove(&id);
+        }
+        answer
+    }
+
     /// Runs a command with a file descriptor passed alongside, as `getfd` wants it.
     ///
     /// # Errors
@@ -314,8 +330,44 @@ async fn send_with_fd(stream: &UnixStream, bytes: &[u8], fd: BorrowedFd<'_>) -> 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    use super::{Migration, fdsets, migrating, migration, paused};
+    use super::{Migration, Qmp, fdsets, migrating, migration, paused};
+
+    /// A QEMU that greets and, told to quit, answers, closes the monitor or does nothing.
+    async fn quit(then: &'static str) -> Option<Result<serde_json::Value, String>> {
+        let path = std::env::temp_dir().join(format!("qvirtd-qmp-{}-{then}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let qemu = tokio::spawn(async move {
+            let (reader, mut writer) = listener.accept().await.unwrap().0.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            writer.write_all(b"{\"QMP\": {}}\n").await.unwrap();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let command: serde_json::Value = serde_json::from_str(&line).unwrap();
+                match (command["execute"].as_str().unwrap(), then) {
+                    ("quit", "closes") => return,
+                    ("quit", "hangs") => {}
+                    _ => writer.write_all(format!("{}\n", json!({ "return": {}, "id": command["id"] })).as_bytes()).await.unwrap(),
+                }
+            }
+        });
+        let qmp = Qmp::connect(&path).await.unwrap();
+        let _ = std::fs::remove_file(&path);
+        tokio::time::pause();
+        let answer = qmp.quit().await;
+        qemu.abort();
+        answer
+    }
+
+    #[tokio::test]
+    async fn a_qemu_that_quits_is_told_from_one_that_hangs() {
+        assert!(matches!(quit("answers").await, Some(Ok(_))));
+        tokio::time::resume();
+        assert!(matches!(quit("closes").await, Some(Err(_))));
+        tokio::time::resume();
+        assert!(quit("hangs").await.is_none());
+    }
 
     #[test]
     fn the_status_says_whether_the_guest_runs() {

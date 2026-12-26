@@ -28,6 +28,9 @@ trait Systemd {
 
     fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
 
+    /// `whom` is the unit's processes the signal goes to.
+    fn kill_unit(&self, name: &str, whom: &str, signal: i32) -> zbus::Result<()>;
+
     fn get_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
 
     /// systemd sends its signals once a client asked for them.
@@ -152,6 +155,16 @@ pub async fn gone(conn: &zbus::Connection, unit: &str) -> zbus::Result<()> {
 pub async fn stop(conn: &zbus::Connection, unit: &str) -> zbus::Result<()> {
     SystemdProxy::new(conn).await?.stop_unit(unit, "replace").await?;
     Ok(())
+}
+
+/// Ends the program of the unit `unit` at once, and the unit with it: [`stop`] asks it first, and
+/// systemd gives one that does not listen a minute and a half.
+///
+/// # Errors
+///
+/// As [`stop`].
+pub async fn kill(conn: &zbus::Connection, unit: &str) -> zbus::Result<()> {
+    SystemdProxy::new(conn).await?.kill_unit(unit, "all", rustix::process::Signal::KILL.as_raw()).await
 }
 
 #[cfg(test)]

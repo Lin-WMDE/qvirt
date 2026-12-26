@@ -300,13 +300,20 @@ impl Shared {
 
     /// Ends a machine's QEMU, as pulling the plug does.
     async fn quit(&self, uuid: &str, qmp: &Qmp) -> fdo::Result<()> {
-        // QEMU may close the monitor before it answers; either way it is gone. One that does not
-        // answer at all, its main loop stuck, is stopped with its unit.
-        if let Err(error) = qmp.execute("quit", None).await {
-            let unit = unit::name(uuid);
-            if !unit::ended_within(&self.conn, &unit, UNIT_END_TIMEOUT).await {
-                tracing::warn!("QEMU of {uuid} did not quit ({error}): its unit is stopped");
-                unit::stop(&self.conn, &unit).await.map_err(|error| failed(format!("cannot stop {unit}: {error}")))?;
+        let unit = unit::name(uuid);
+        match qmp.quit().await {
+            Some(Ok(_)) => {}
+            // It closed the monitor first and goes: it may still be writing to its disks.
+            Some(Err(error)) => {
+                if !unit::ended_within(&self.conn, &unit, UNIT_END_TIMEOUT).await {
+                    tracing::warn!("QEMU of {uuid} did not quit ({error}): its unit is stopped");
+                    unit::stop(&self.conn, &unit).await.map_err(|error| failed(format!("cannot stop {unit}: {error}")))?;
+                }
+            }
+            // Its main loop is stuck. A SIGTERM would wait in that loop as `quit` does.
+            None => {
+                tracing::warn!("QEMU of {uuid} does not answer: it is killed");
+                unit::kill(&self.conn, &unit).await.map_err(|error| failed(format!("cannot kill {unit}: {error}")))?;
             }
         }
         Ok(())
