@@ -527,7 +527,7 @@ impl App {
                 // On: the area as it is now goes to the guest once it holds still. The machine
                 // keeps the choice for every window that shows its screen.
                 console.fit = !console.fit;
-                (console.fit_sent, console.fit_pending) = (None, None);
+                console.follow.again();
                 let changes = qvirt_lib::MachineChanges { fit_screen: Some(console.fit), ..Default::default() };
                 self.act_on(uuid, move |manager, uuid| async move { manager.update_machine(&uuid, changes).await })
             }
@@ -1587,7 +1587,7 @@ impl App {
                     // The machine's choice; turned on, the area goes to the guest afresh.
                     if details.fit_screen != console.fit {
                         console.fit = details.fit_screen;
-                        (console.fit_sent, console.fit_pending) = (None, None);
+                        console.follow.again();
                     }
                 }
             }
@@ -1936,10 +1936,11 @@ impl App {
                 let scale = self.core.scale_factor();
                 for console in self.windows.values_mut() {
                     console.refresh();
-                    console.fit(scale);
+                    console.fit(Some(scale));
                 }
                 if let Some(console) = self.embedded() {
                     console.refresh();
+                    console.fit(None);
                 }
             }
             Message::Key(id, physical, pressed) => {
