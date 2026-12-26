@@ -54,7 +54,7 @@ fn file(html: &mut Html, model: &Model, import: &Import, page: &Text) {
         words(html, field, &name, chosen.unwrap_or_default());
         return;
     }
-    let items = &model.imports.items;
+    let items = &model.stored(Store::Imports).items;
     let options: Vec<(String, String)> =
         std::iter::once((String::new(), page.import_none())).chain(items.iter().map(|item| (item.name.clone(), format!("{} ({})", item.name, units::size(item.size))))).collect();
     let place_of = chosen.map_or(Some(0), |chosen| items.iter().position(|item| item.name == chosen).map(|place| place + 1));

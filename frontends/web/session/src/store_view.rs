@@ -16,10 +16,14 @@ use crate::view::symbol;
 /// Where the files are and how much room is left there.
 pub fn place(model: &Model, page: &Text, store: Store) -> String {
     let (directory, host) = (store.directory().to_string_lossy().into_owned(), &model.account.host);
-    let (from, free) = match store {
-        Store::Images => (page.images_from(&directory, host), model.stored.free),
-        Store::Imports => (page.imports_from(&directory, host), model.imports.free),
+    let from = match store {
+        Store::Images => page.images_from(&directory, host),
+        Store::Imports => page.imports_from(&directory, host),
+        Store::Disks => page.disks_from(&directory, host),
+        // Nothing is sent there.
+        Store::Folders => return page.folders_from(&directory, host),
     };
+    let free = model.stored(store).free;
     if free == 0 { from } else { format!("{from} {}.", page.images_free(&units::size(free))) }
 }
 
@@ -69,12 +73,12 @@ pub fn dialog(html: &mut Html, model: &Model, page: &Text) {
         html.words("p", &[("class", "quiet")], &place(model, page, Store::Images));
         html.tag("div", &[("class", "fields")], |html| {
             uploads(html, model, page, Store::Images);
-            if model.stored.items.is_empty() {
+            if model.stored(Store::Images).items.is_empty() {
                 html.words("p", &[], &page.images_none());
                 return;
             }
             html.tag("div", &[("class", "rows")], |html| {
-                for image in &model.stored.items {
+                for image in &model.stored(Store::Images).items {
                     html.tag("div", &[("class", "row"), ("id", &format!("image-{}", image.name))], |html| {
                         html.tag("span", &[("class", "about")], |html| {
                             html.words("span", &[], &image.name);
@@ -101,6 +105,7 @@ mod tests {
     use crate::form::tests::stored;
     use crate::html::Html;
     use crate::model::tests::model;
+    use crate::store::Store;
 
     #[test]
     fn the_list_has_every_image_and_its_name_stays_words() {
@@ -113,7 +118,7 @@ mod tests {
         assert_eq!(drawn(&model), "");
         model.store = true;
         assert!(drawn(&model).contains("no images yet"));
-        model.set_stored(stored(&["alpine.iso", "\"><b>.iso"]));
+        model.set_stored(Store::Images, stored(&["alpine.iso", "\"><b>.iso"]));
         let html = drawn(&model);
         assert_eq!(html.matches("data-act=\"image-delete\"").count(), 2);
         assert!(html.contains("data-arg=\"alpine.iso\"") && html.contains("GB free.<") && !html.contains("<b>"), "{html}");

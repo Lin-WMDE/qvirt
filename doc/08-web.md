@@ -18,8 +18,7 @@ daemon like the windows. It is for a computer without a desktop and for the mach
 
 It has the sections "Огляд", "Журнал", "Налаштування", "Обладнання" and "Знімки", the actions on a machine, the New
 dialog and the Import dialog so far. The screen and the USB devices of the host are not there yet, and neither is the
-package: the PKGBUILD does not build `qvirt-web`. "Обладнання" cannot do three things the windows can: add a disk
-from an image there is, share a folder or change its path, and connect the folders in a Windows guest.
+package: the PKGBUILD does not build `qvirt-web`.
 
 ## Programs
 
@@ -48,7 +47,7 @@ without a port, and nobody else on the computer can reach it.
 | `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
 | `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
 | `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the script and the style |
-| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
+| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `pick.rs` and `pick_view.rs` the choice of a disk or a folder, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
 | `text/` | the page's own strings and the choice of a language |
 
 The five are one workspace of its own, `frontends/web/Cargo.toml` (in `exclude` of the root one), with its own
@@ -196,7 +195,7 @@ All text goes into the HTML through `Html` in `session/src/html.rs`, which escap
 ## The page
 
 The body is made of regions, elements with an id: `strip`, `account`, `list`, `tabs`, `page`, `screen`,
-`load`, `icons`, `bar`, and over the page `new`, `images`, `import` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
+`load`, `icons`, `bar`, and over the page `new`, `images`, `import`, `pick` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
 from what the browser has, as JSON over the WebSocket: `heard`, `language`, `theme`, `regions` (pairs of an id and its HTML),
 `title`, `path`. `morph` in `app.js` changes the elements in place, so the focus, a selection and a scrolled
 place survive.
@@ -216,6 +215,8 @@ still be drawn for the one before.
 | the bridges | when "Обладнання" is opened and at every choice of a device there |
 | the images | then, when the New dialog or the list of the images is opened, and after an upload or a deletion |
 | the files to import | when the Import dialog is opened, and after an upload or a deletion while it is open |
+| the disks, the folders to share | when the choice of one is opened, and after an upload or a deletion while it is open |
+| the folders in a Windows guest | while a folder's page is open and the machine runs, as `qvirt_ui::guest_folders` says, and on the daemon's signals |
 | the snapshots | when "Знімки" is opened, and there on the daemon's signals |
 
 An open page asks only for the selected machine. When the connection is lost the page says so and tries
@@ -240,6 +241,15 @@ wrong with it and what goes to the daemon is decided there. The page adds names 
   the form stays as typed. Another machine, a lost connection and a change of the language drop what was not applied.
 - **An ISO image is chosen from a list**: the files in `~/.qvirt/iso` and what the machine's drives have already. A path that
   is not in the list is not taken.
+- **A disk there is and a folder are chosen in a dialog** (`pick.rs`), which stands where the windows have the desktop's
+  dialog of files: "Наявний образ диска" shows `~/.qvirt/disks`, "Спільна папка" and "Вибрати..." at the path of a
+  folder show the directories in `~/.qvirt/shared`. The browser sends the name in the list, never a path. The machine writes to
+  the disk's file itself, as with an image the windows add.
+- **A folder chosen here is read-only**, and the switch is words with the reason: the daemon lets no guest write in
+  `~/.qvirt` (`qvirtd/src/guard.rs`), where the machines are. Folders of other places, shared in a window or by `qvirt`, keep
+  their switch.
+- **"Підключити у Windows"** is `ConnectFolders`. It goes on in the daemon when the page is closed, and every
+  page that shows a folder of the machine shows how it stands.
 
 ### A new machine
 
@@ -269,11 +279,17 @@ closed when another machine is selected.
 
 ### The files
 
-The page has two directories of files, `~/.qvirt/iso` for images and `~/.qvirt/import` for machines to import
-(`store.rs`, `Store`). It makes them (mode 700), lists what is in them, and shows no other file of the computer. Files put
-there by other means count as well; hidden ones do not.
+The page has four directories (`store.rs`, `Store`). It makes them (mode 700), lists what is in them, and shows no other file
+of the computer. What is put there by other means counts as well; what is hidden does not.
 
-- **An upload is a request of its own**, `PUT /image/<name>` or `PUT /import/<name>` with the file as its body, sent by
+| Directory | What for | Upload | Deletion |
+|---|---|---|---|
+| `~/.qvirt/iso` | images for the drives | yes | yes |
+| `~/.qvirt/import` | machines to import | an `.ova` | an `.ova` |
+| `~/.qvirt/disks` | disks for "Наявний образ диска" | yes | yes, unless a machine has it |
+| `~/.qvirt/shared` | the directories in it are the folders to share | no | no |
+
+- **An upload is a request of its own**, `PUT /image/<name>`, `/import/<name>` or `/disk/<name>` with the file as its body, sent by
   `app.js`. Nothing holds more than some pieces of it: the server passes them on, the session gives them to a thread
   that writes.
 - **A file is there whole or not at all.** It is written as `.upload-<process>-<n>`, synchronised and renamed once as many
@@ -287,10 +303,13 @@ there by other means count as well; hidden ones do not.
 - **What an ended session left is deleted** when the next one starts. A file still being written is locked (`flock`), so another
   session of the user leaves it.
 - **A deletion asks**, and of an image names the machines that have it in a drive: one whose image is gone does not start.
+- **A machine's disk is not deleted**, nor one that only a snapshot has, nor a part of a VMware disk beside it
+  (`web-flat.vmdk` of `web.vmdk`). It is looked up at the question and again at the answer, by where the paths lead. A machine that
+  cannot be read stops the deletion.
 
 A button with `data-upload` sends a file; its value is the field the file goes into once it is there: `new/image`,
-`<uuid>/cd-0/iso`, `import/file`, or nothing. A field that begins with `import/` makes it a machine to import, any other an
-image.
+`<uuid>/cd-0/iso`, `import/file`, `disk/`, or nothing. A field that begins with `import/` makes it a machine to import, one with
+`disk/` a disk, any other an image.
 
 ### The look
 
@@ -349,6 +368,10 @@ every state, one that does not start, names with `<` and `&`, and no QEMU. What 
   a change of the language meanwhile, after which no `.upload-` stays; the deletion of an image a machine has in a drive;
 - an import: an `.ova` sent by the page, files put into the directory, a `.vbox` with its disks in a directory of its own, a
   link to a file elsewhere, one called `broken` (the stand-in refuses it), the dialog closed while it goes;
+- a disk there is: sent by the page and put into the directory, one called `broken.qcow2` (the stand-in refuses it), one
+  chosen twice, the deletion of one a machine has, of a part of it, of one only a snapshot has, of a link;
+- a shared folder: chosen, its path changed, a name that leads elsewhere, its switch sent by hand; in the machine `windows`
+  connected with two pages open, and refused, which the stand-in does for a folder named `refused`;
 - snapshots: of a machine that runs and of one that is off, one named `refused`, going back with and without a snapshot
   before it, a change of the settings that was not applied, a deletion asked for in two pages;
 - a sign-in and the actions in a real browser, not only with a client that sets `Origin` by itself; light and

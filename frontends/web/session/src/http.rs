@@ -34,6 +34,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/shot/{uuid}/{kind}", get(shot))
         .route("/image/{name}", put(|state, name, headers, body| file(Store::Images, state, name, headers, body)))
         .route("/import/{name}", put(|state, name, headers, body| file(Store::Imports, state, name, headers, body)))
+        .route("/disk/{name}", put(|state, name, headers, body| file(Store::Disks, state, name, headers, body)))
         .with_state(shared)
 }
 

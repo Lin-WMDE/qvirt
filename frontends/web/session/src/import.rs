@@ -9,7 +9,7 @@ use qvirt_lib::ImportOptions;
 use qvirt_ui::import::ImportForm;
 
 use crate::model::Model;
-use crate::store::Stored;
+use crate::store::Store;
 
 #[derive(Default)]
 pub struct Import {
@@ -37,21 +37,23 @@ impl Model {
 
     /// Chooses the file `name`, or none; its path when the daemon is to read it.
     pub fn choose_import(&mut self, name: &str) -> Option<String> {
+        let item = self.stored(Store::Imports).find(name).cloned();
         let import = self.import.as_mut().filter(|import| !import.busy())?;
-        let item = self.imports.find(name);
-        *import = Import { file: item.map(|item| item.name.clone()), reading: item.is_some(), ..Import::default() };
+        *import = Import { file: item.as_ref().map(|item| item.name.clone()), reading: item.is_some(), ..Import::default() };
         item.map(|item| item.path.to_string_lossy().into_owned())
     }
 
     /// The daemon's answer about the chosen file.
     pub fn import_read(&mut self, plan: Result<ImportPlan, String>) {
-        let Self { import: Some(import), imports, .. } = self else { return };
+        let file = self.import.as_ref().and_then(|import| import.file.as_ref());
+        let path = file.and_then(|name| self.stored(Store::Imports).find(name)).map(|item| item.path.clone());
+        let Some(import) = &mut self.import else { return };
         import.reading = false;
-        let Some(item) = import.file.as_ref().and_then(|name| imports.find(name)) else { return };
+        let Some(path) = path else { return };
         match plan {
             Ok(mut plan) => {
                 leave_folders(&mut plan);
-                import.form = Some(ImportForm::new(item.path.clone(), plan));
+                import.form = Some(ImportForm::new(path, plan));
             }
             Err(error) => import.refused = Some(error),
         }
@@ -77,14 +79,12 @@ impl Model {
         Some((form.path.to_string_lossy().into_owned(), options))
     }
 
-    /// Takes what there is in the directory now; a file that is gone is no longer chosen.
-    pub fn set_imports(&mut self, stored: Stored) {
-        if let Some(import) = self.import.as_mut().filter(|import| !import.busy())
-            && import.file.as_ref().is_some_and(|name| stored.find(name).is_none())
-        {
-            *import = Import::default();
+    /// The files are others now: one that is gone is no longer chosen.
+    pub fn imports_changed(&mut self) {
+        let chosen = self.import.as_ref().filter(|import| !import.busy()).and_then(|import| import.file.as_ref());
+        if chosen.is_some_and(|name| self.stored(Store::Imports).find(name).is_none()) {
+            self.import = Some(Import::default());
         }
-        self.imports = stored;
     }
 }
 
@@ -110,7 +110,7 @@ pub mod tests {
     use super::Import;
     use crate::model::Model;
     use crate::model::tests::{machine, model};
-    use crate::store::{Item, Stored};
+    use crate::store::{Item, Store, Stored};
 
     pub fn plan() -> ImportPlan {
         ImportPlan {
@@ -131,7 +131,7 @@ pub mod tests {
         model.set_machines(vec![machine("web", State::Running, "")]);
         model.open_import();
         let item = |name: &str| Item { name: name.into(), path: PathBuf::from("/home/olha/.qvirt/import").join(name), size: 1 << 30 };
-        model.set_imports(Stored { items: vec![item("web.ova"), item("win/win.vbox")], free: 1 << 40 });
+        model.set_stored(Store::Imports, Stored { items: vec![item("web.ova"), item("win/win.vbox")], free: 1 << 40 });
         model
     }
 
@@ -155,7 +155,7 @@ pub mod tests {
         assert_eq!((options.name.as_deref(), options.link, options.folders), (Some("Work"), Some(true), Some(false)));
         // While it goes nothing of the dialog moves.
         assert!(model.submit_import().is_none() && model.choose_import("web.ova").is_none() && !model.edit_import("name", "x"));
-        model.set_imports(Stored::default());
+        model.set_stored(Store::Imports, Stored::default());
         assert!(model.import.as_ref().is_some_and(Import::busy));
     }
 
@@ -165,7 +165,7 @@ pub mod tests {
         model.choose_import("web.ova");
         model.import_read(Err("no machine in it".into()));
         assert!(model.import.as_ref().is_some_and(|import| import.form.is_none() && import.refused.is_some() && !import.reading));
-        model.set_imports(Stored::default());
+        model.set_stored(Store::Imports, Stored::default());
         assert!(model.import.as_ref().is_some_and(|import| import.file.is_none() && import.refused.is_none()));
     }
 }

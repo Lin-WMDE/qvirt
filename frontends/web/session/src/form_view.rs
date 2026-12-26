@@ -6,6 +6,7 @@
 
 use qvirt_lib::hardware::{Board, Clock, DiskBus, Firmware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Mode};
+use qvirt_lib::windows::{WINFSP_LICENSE, WINFSP_LINK, WINFSP_NOTICE};
 use qvirt_lib::{MachineChanges, MachineInfo, State, icons, storage};
 use qvirt_ui::sections::Section;
 use qvirt_ui::settings::{Device, Invalid, NetworkFields, SettingsForm};
@@ -15,6 +16,7 @@ use qvirt_web_text::Text;
 use crate::form::{MODES, booting, device_id};
 use crate::html::Html;
 use crate::model::Model;
+use crate::pick::is_kept;
 use crate::store::Store;
 use crate::store_view::{choice, uploads};
 use crate::view::{machine_icon, symbol};
@@ -330,7 +332,7 @@ fn device_cards(html: &mut Html, fields: &Fields, page: &Text, machine: &Machine
         Device::Disk(index) => disk(html, fields, index),
         Device::Cd(index) => drive(html, fields, page, index),
         Device::Network(index) => network_card(html, fields, index),
-        Device::Folder(index) => folder(html, fields, machine, index),
+        Device::Folder(index) => folder(html, fields, page, machine, index),
         Device::Video => card(html, &title, |html| {
             let names = places(Video::ALL.iter().map(|video| names::video(*video).to_owned()));
             let chosen = Video::ALL.iter().position(|video| *video == form.hardware.video);
@@ -482,21 +484,61 @@ fn forwards(html: &mut Html, fields: &Fields, card: &NetworkFields, field: &dyn 
     }
 }
 
-/// A shared folder: its directory, its name in the guest, how it stands, and what a Linux guest does
-/// to get it.
-fn folder(html: &mut Html, fields: &Fields, machine: &MachineInfo, index: usize) {
+/// The folder `tag` as a drive of a Windows guest, and the button that connects all of the
+/// machine's.
+fn windows_folder(html: &mut Html, model: &Model, tag: &str) {
+    let state = text::windows_folder(model.guest_folders.answer(), tag);
+    card(html, &fl!("group-folder-windows"), |html| {
+        html.tag("div", &[("class", "row")], |html| {
+            html.tag("span", &[("class", "about"), ("role", "status")], |html| {
+                html.words("span", &[], &fl!("field-folder-state"));
+                html.words("span", &[("class", if state.problem { "warning" } else { "quiet" })], &state.line);
+            });
+            let mut attributes = vec![("data-act", "folders-connect")];
+            attributes.extend((!state.connect).then_some(("disabled", "")));
+            html.words("button", &attributes, &fl!("folders-connect"));
+        });
+        html.words("p", &[("class", "row")], &fl!("folders-connect-hint"));
+        // WinFsp's licence asks for its notice and its link wherever it is offered.
+        html.tag("div", &[("class", "row stacked")], |html| {
+            html.words("span", &[], &fl!("winfsp-installs", license = WINFSP_LICENSE));
+            html.words("span", &[], WINFSP_NOTICE);
+            html.words("a", &[("class", "link"), ("href", WINFSP_LINK), ("target", "_blank"), ("rel", "noreferrer")], WINFSP_LINK);
+        });
+    });
+}
+
+/// A shared folder: its directory, its name in the guest, how it stands, and how the guest gets
+/// it.
+fn folder(html: &mut Html, fields: &Fields, page: &Text, machine: &MachineInfo, index: usize) {
     let Some(folder) = fields.form.folders.get(index) else { return };
-    let field = |name: &str| format!("{}/{name}", device_id(Device::Folder(index)));
+    let id = device_id(Device::Folder(index));
+    let field = |name: &str| format!("{id}/{name}");
     card(html, &fl!("group-folder"), |html| {
-        words(html, &field("path"), &fl!("field-folder-path"), &folder.path);
+        row(html, "div", &field("path"), &fl!("field-folder-path"), None, |html| {
+            html.words("span", &[("class", "value")], &folder.path);
+            if fields.model.takes_devices() {
+                html.words("button", &[("data-act", "folder-choose"), ("data-arg", &id)], &fl!("choose-iso"));
+            }
+        });
         fields.text(html, &field("tag"), &fl!("field-folder-name"), &folder.tag, "", WIDE);
-        fields.switch(html, &field("read-only"), &fl!("field-read-only"), folder.read_only);
+        if folder.read_only && is_kept(&folder.path) {
+            row(html, "div", &field("read-only"), &fl!("field-read-only"), Some(&page.folder_kept()), |html| {
+                html.words("span", &[("class", "value")], &fl!("on"));
+            });
+        } else {
+            fields.switch(html, &field("read-only"), &fl!("field-read-only"), folder.read_only);
+        }
         let state = fields.form.folder_state(index);
         html.tag("div", &[("class", "row stacked")], |html| {
             html.words("span", &[], &fl!("field-folder-state"));
             html.words("span", &[("class", if text::folder_problem(state).is_some() { "warning" } else { "quiet" })], &text::folder_state(state));
         });
     });
+    if fields.model.guest_folders.is_windows(&machine.os) {
+        windows_folder(html, fields.model, &folder.tag);
+        return;
+    }
     let commands = text::folder_commands(&machine.os, &folder.tag);
     if commands.is_empty() {
         return;
@@ -540,13 +582,15 @@ pub fn bar(html: &mut Html, model: &Model, _: &Text) {
 #[cfg(test)]
 mod tests {
     use qvirt_lib::State;
+    use qvirt_lib::windows::{GuestFolders, GuestFoldersState};
     use qvirt_ui::sections::Section;
     use qvirt_ui::settings::Device;
     use qvirt_web_text::Text;
 
     use super::MODES;
-    use crate::form::tests::{formed, stored};
+    use crate::form::tests::{formed, stored, stored_in};
     use crate::model::Model;
+    use crate::store::Store;
     use crate::view::regions;
 
     fn region(model: &Model, id: &str) -> String {
@@ -629,13 +673,38 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_says_how_the_guest_gets_it() {
+        let mut model = formed(State::Stopped);
+        model.device = Device::Folder(0);
+        let page = region(&model, "page");
+        assert!(page.contains("mount -t virtiofs") && page.contains("data-edit=\"folder-0/read-only\"") && page.contains("data-act=\"folder-choose\""), "{page}");
+        // One of QVirt's own directories is for reading, and the page says so.
+        model.set_stored(Store::Folders, stored_in(Store::Folders, &["docs"]));
+        model.open_pick("folder-0");
+        model.take_pick("docs");
+        let page = region(&model, "page");
+        assert!(page.contains("/.qvirt/shared/docs") && page.contains("only read") && !page.contains("data-edit=\"folder-0/read-only\""), "{page}");
+        // Windows has a drive in place of the commands, connected while it runs.
+        let connect = |state: State, guest: GuestFoldersState| {
+            let mut model = formed(state);
+            model.device = Device::Folder(0);
+            let _ = model.guest_folders.show(Some(("uuid-a", state == State::Running)));
+            let _ = model.guest_folders.answered("uuid-a", Ok(GuestFolders::of(guest, Vec::new())));
+            let page = region(&model, "page");
+            assert!(page.contains("github.com/winfsp") && !page.contains("virtiofs") && !page.contains("folder-choose"), "{page}");
+            !page.contains("data-act=\"folders-connect\" disabled")
+        };
+        assert!(connect(State::Running, GuestFoldersState::Unconnected) && !connect(State::Running, GuestFoldersState::Connecting));
+    }
+
+    #[test]
     fn what_a_machine_is_called_stays_words_in_its_fields() {
         let mut model = formed(State::Stopped);
         let name = "\"><img src=x onerror=alert(1)>";
         for field in ["name", "group", "memory", "network-0/mac", "folder-0/tag"] {
             assert!(model.edit(field, name));
         }
-        model.stored = stored(&[name]);
+        model.set_stored(Store::Images, stored(&[name]));
         for section in [Section::Settings, Section::Hardware] {
             model.section = section;
             for device in model.form().expect("the form").devices() {

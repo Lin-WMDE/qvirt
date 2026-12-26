@@ -17,6 +17,8 @@ mod import_view;
 mod model;
 mod new;
 mod new_view;
+mod pick;
+mod pick_view;
 mod settings;
 mod shared;
 mod snapshots;

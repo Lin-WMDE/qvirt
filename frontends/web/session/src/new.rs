@@ -9,7 +9,7 @@ use qvirt_ui::create::{Form, Request};
 use qvirt_ui::fields::HardwareField;
 
 use crate::model::Model;
-use crate::store::Stored;
+use crate::store::{Store, Stored};
 
 impl Model {
     /// Opens the dialog in the mode of the last one; its group is the selected machine's.
@@ -29,8 +29,10 @@ impl Model {
 
     /// Puts what the browser sent into `field`; whether it was taken.
     pub fn edit_new(&mut self, field: &str, value: &str) -> bool {
-        let Self { new: Some(form), stored, .. } = self else { return false };
-        !form.busy && put(form, field, value, stored).is_some()
+        let Some(mut form) = self.new.take() else { return false };
+        let taken = !form.busy && put(&mut form, field, value, self.stored(Store::Images)).is_some();
+        self.new = Some(form);
+        taken
     }
 
     /// The machine to be made; the fields wait for the daemon's answer.
@@ -42,14 +44,15 @@ impl Model {
         Some(request)
     }
 
-    /// Takes what there is in the directory now; an image that is gone is no longer chosen.
-    pub fn set_stored(&mut self, stored: Stored) {
-        if let Some(form) = self.new.as_mut().filter(|form| !form.busy) {
+    /// The images are others now: one that is gone is no longer chosen.
+    pub fn images_changed(&mut self) {
+        let Some(mut form) = self.new.take() else { return };
+        if !form.busy {
             for chosen in [&mut form.iso, &mut form.image] {
-                chosen.take_if(|image| !stored.has(image));
+                chosen.take_if(|image| !self.stored(Store::Images).has(image));
             }
         }
-        self.stored = stored;
+        self.new = Some(form);
     }
 }
 
@@ -90,13 +93,14 @@ mod tests {
 
     use crate::form::tests::stored;
     use crate::model::Model;
+    use crate::store::Store;
     use crate::model::tests::{machine, model};
 
     /// The dialog over a machine of the group "Work".
     fn opened() -> Model {
         let mut model = model("/");
         model.set_machines(vec![machine("a", State::Stopped, "Work")]);
-        model.set_stored(stored(&["alpine.iso", "2026-raspios-trixie.img.xz"]));
+        model.set_stored(Store::Images, stored(&["alpine.iso", "2026-raspios-trixie.img.xz"]));
         model.open_new();
         model
     }
@@ -140,7 +144,7 @@ mod tests {
         assert!(!model.edit_new("memory", "1") && !model.edit_new("nic", "0") && model.edit_new("disk", "16"));
         assert!(model.new.as_ref().is_some_and(|form| form.request().is_some()));
         // Somebody deleted the image meanwhile.
-        model.set_stored(stored(&["alpine.iso"]));
+        model.set_stored(Store::Images, stored(&["alpine.iso"]));
         assert!(model.submit_new().is_none() && model.new.as_ref().is_some_and(|form| form.obstacle().is_some()));
     }
 

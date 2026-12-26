@@ -255,6 +255,41 @@ impl Text {
     }
 
     #[must_use]
+    pub fn disks_from(&self, directory: &str, host: &str) -> String {
+        fl!(self.0, "disks-from", directory = directory, host = host)
+    }
+
+    #[must_use]
+    pub fn disks_none(&self) -> String {
+        fl!(self.0, "disks-none")
+    }
+
+    #[must_use]
+    pub fn disk_busy(&self, name: &str) -> String {
+        fl!(self.0, "disk-busy", name = name)
+    }
+
+    #[must_use]
+    pub fn disk_used(&self, machines: &str) -> String {
+        fl!(self.0, "disk-used", machines = machines)
+    }
+
+    #[must_use]
+    pub fn folders_from(&self, directory: &str, host: &str) -> String {
+        fl!(self.0, "folders-from", directory = directory, host = host)
+    }
+
+    #[must_use]
+    pub fn folders_none(&self) -> String {
+        fl!(self.0, "folders-none")
+    }
+
+    #[must_use]
+    pub fn folder_kept(&self) -> String {
+        fl!(self.0, "folder-kept")
+    }
+
+    #[must_use]
     pub fn keep_running(&self) -> String {
         fl!(self.0, "keep-running")
     }

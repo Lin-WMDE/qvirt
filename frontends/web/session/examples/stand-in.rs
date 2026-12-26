@@ -7,6 +7,7 @@
 //!
 //! `cargo run -p qvirt-web-session --example stand-in`
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,10 +15,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use qvirt_lib::bridge::{BridgeInfo, Bridges, HELPERS, helper};
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::network::{Forward, NetworkInfo};
-use qvirt_lib::snapshot::{SnapshotInfo, Snapshots};
+use qvirt_lib::snapshot::{SnapshotInfo, SnapshotSettings, Snapshots};
 use qvirt_lib::stats::MachineStats;
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
 use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_FOLDERS_MOUNT, NOTE_SNAPSHOTS};
+use qvirt_lib::windows::{FolderDrive, GuestFolders, GuestFoldersState};
 use qvirt_lib::{BUILD, BUS_NAME, CreateOptions, DriversStatus, GuestInfo, ImportOptions, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State, template};
 use zbus::fdo::{Error, Result};
 use zbus::object_server::SignalEmitter;
@@ -32,6 +34,10 @@ struct Machine {
     storage: Storage,
     folders: Vec<FolderInfo>,
     snapshots: Snapshots,
+    /// What each snapshot has of disks, by its id.
+    then: HashMap<String, Storage>,
+    /// How the shared folders stand in the guest.
+    guest: GuestFoldersState,
 }
 
 impl Machine {
@@ -79,6 +85,8 @@ impl Machine {
             },
             folders: vec![FolderInfo { path: "/home/olha/Документи".into(), tag: "docs".into(), read_only: true, state: "missing".into() }],
             snapshots: Snapshots::default(),
+            then: HashMap::new(),
+            guest: if os.starts_with("windows") { GuestFoldersState::Unconnected } else { GuestFoldersState::Other },
         }
     }
 
@@ -94,6 +102,14 @@ impl Machine {
         }
         if changes.name.as_deref() == Some("taken") {
             return Err(Error::Failed("there is a machine <taken> already".into()));
+        }
+        let had = |file: &str| self.storage.disks.iter().any(|disk| disk.file == file);
+        let new = changes.disks.iter().flatten().filter(|disk| !disk.file.is_empty() && !had(&disk.file));
+        if let Some(disk) = new.into_iter().find(|disk| disk.file.ends_with("broken.qcow2")) {
+            return Err(Error::Failed(format!("{}: an image with a <backing file>", disk.file)));
+        }
+        if let Some(folder) = changes.folders.iter().flatten().find(|folder| folder.path.contains("/.qvirt/") && !folder.read_only) {
+            return Err(Error::Failed(format!("{} cannot be shared for writing", folder.path)));
         }
         put(&mut self.info.name, changes.name);
         put(&mut self.info.icon, changes.icon);
@@ -117,6 +133,13 @@ impl Machine {
         put(&mut self.folders, changes.folders);
         for (index, disk) in self.storage.disks.iter_mut().enumerate().filter(|(_, disk)| disk.file.is_empty()) {
             disk.file = format!("/home/olha/.qvirt/disk-{index}.qcow2");
+        }
+        for disk in self.storage.disks.iter_mut().filter(|disk| disk.format.is_empty()) {
+            disk.format = if disk.file.contains(".qcow2") { "qcow2" } else { "raw" }.into();
+            disk.size = 8 * GIB;
+        }
+        for folder in self.folders.iter_mut().filter(|folder| folder.state.is_empty()) {
+            folder.state = "ready".into();
         }
         self.details.disk_bytes = self.storage.disks.first().map_or(0, |disk| disk.size);
         self.details.iso = self.storage.cds.first().map(|cd| cd.iso.clone()).unwrap_or_default();
@@ -330,6 +353,37 @@ impl StandIn {
         self.with(uuid, |machine| machine.snapshots.clone())
     }
 
+    fn snapshot_settings(&self, uuid: &str, id: &str) -> Result<SnapshotSettings> {
+        self.with(uuid, |machine| SnapshotSettings { storage: machine.then.get(id).cloned().unwrap_or_default(), ..SnapshotSettings::default() })
+    }
+
+    fn guest_folders(&self, uuid: &str) -> Result<GuestFolders> {
+        self.with(uuid, |machine| {
+            let drive = |(place, folder): (usize, &FolderInfo)| FolderDrive { tag: folder.tag.clone(), drive: format!("{}:", char::from(b'Z'.saturating_sub(u8::try_from(place).unwrap_or(0)))), connected: true };
+            let connected = machine.guest == GuestFoldersState::Connected;
+            GuestFolders::of(machine.guest, if connected { machine.folders.iter().enumerate().map(drive).collect() } else { Vec::new() })
+        })
+    }
+
+    /// Refuses when one of the folders is called `refused`.
+    async fn connect_folders(&self, uuid: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<GuestFolders> {
+        let refused = self.with(uuid, |machine| {
+            let refused = machine.folders.iter().any(|folder| folder.tag == "refused");
+            if !refused {
+                machine.guest = GuestFoldersState::Connecting;
+            }
+            refused
+        })?;
+        if refused {
+            return Err(Error::Failed("Windows did not install <WinFsp>".into()));
+        }
+        Self::guest_folders_changed(&signals, uuid).await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        self.with(uuid, |machine| machine.guest = GuestFoldersState::Connected)?;
+        Self::guest_folders_changed(&signals, uuid).await?;
+        self.guest_folders(uuid)
+    }
+
     /// Refuses the name `refused`, for the page to have an error to show.
     async fn create_snapshot(&self, uuid: &str, name: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<String> {
         tokio::time::sleep(Duration::from_millis(600)).await;
@@ -342,6 +396,7 @@ impl StandIn {
             let id = (1..=u32::MAX).map(|number| number.to_string()).find(|id| snapshots.with_id(id).is_none()).unwrap_or_default();
             let memory_bytes = if machine.info.state().is_some_and(State::alive) { GIB } else { 0 };
             let parent = std::mem::replace(&mut snapshots.current, id.clone());
+            machine.then.insert(id.clone(), machine.storage.clone());
             snapshots.list.push(SnapshotInfo { id: id.clone(), name: name.into(), parent, created: i64::try_from(created).unwrap_or_default(), memory_bytes });
             id
         })?;
@@ -391,6 +446,9 @@ impl StandIn {
 
     #[zbus(signal)]
     async fn machines_changed(signals: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn guest_folders_changed(signals: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn snapshots_changed(signals: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;

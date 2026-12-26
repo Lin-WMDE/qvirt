@@ -15,13 +15,21 @@ use qvirt_ui::fields::HardwareField;
 use qvirt_ui::settings::{BootEdit, CdEdit, Device, DiskEdit, FolderEdit, NetworkEdit, NewDevice, SettingsForm};
 
 use crate::model::Model;
+use crate::pick::is_kept;
+use crate::store::Store;
 
 /// The ways to plug a card in, in the order the windows list them.
 pub const MODES: [Mode; 4] = [Mode::Nat, Mode::Bridge, Mode::Internal, Mode::Tunnel];
 
-/// The devices the page can add. An image of a disk and a shared folder are something of the
-/// computer's the page has no way to choose.
-const NEW: [(NewDevice, &str); 4] = [(NewDevice::Disk, "disk"), (NewDevice::Cd, "cd"), (NewDevice::Network, "network"), (NewDevice::Tpm, "tpm")];
+/// The devices the page can add, in the order of the windows' menu.
+const NEW: [(NewDevice, &str); 6] = [
+    (NewDevice::Disk, "disk"),
+    (NewDevice::Image, "image"),
+    (NewDevice::Cd, "cd"),
+    (NewDevice::Network, "network"),
+    (NewDevice::Folder, "folder"),
+    (NewDevice::Tpm, "tpm"),
+];
 
 /// The states of the machine in which a field changes.
 enum Needs {
@@ -38,6 +46,15 @@ fn needs(field: &str) -> Needs {
         [_, "iso"] => Needs::NotSaved,
         _ => Needs::Stopped,
     }
+}
+
+/// Whether `field` is the switch of a shared folder that no guest may write in.
+fn reads_only(form: &SettingsForm, field: &str) -> bool {
+    let folder = field.strip_suffix("/read-only").and_then(device).and_then(|device| match device {
+        Device::Folder(index) => form.folders.get(index),
+        _ => None,
+    });
+    folder.is_some_and(|folder| folder.read_only && is_kept(&folder.path))
 }
 
 /// A device's name in the page: `memory`, `disk-0`.
@@ -89,14 +106,14 @@ impl Model {
         self.form.as_ref().filter(|form| Some(&form.uuid) == self.selected.as_ref())
     }
 
-    fn form_mut(&mut self) -> Option<&mut SettingsForm> {
+    pub fn form_mut(&mut self) -> Option<&mut SettingsForm> {
         self.form.as_mut().filter(|form| Some(&form.uuid) == self.selected.as_ref())
     }
 
     /// Whether `field` can change now.
     pub fn open(&self, field: &str) -> bool {
         let state = self.selected().and_then(MachineInfo::state);
-        self.form().is_some_and(|form| !form.busy)
+        self.form().is_some_and(|form| !form.busy && !reads_only(form, field))
             && match needs(field) {
                 Needs::Nothing => true,
                 Needs::NotSaved => state != Some(State::Saved),
@@ -155,11 +172,11 @@ impl Model {
         let now = self.form().into_iter().flat_map(|form| &form.cds).filter_map(|cd| cd.iso.clone());
         let mut images: Vec<PathBuf> = Vec::new();
         for image in had.chain(now) {
-            if !image.as_os_str().is_empty() && !images.contains(&image) && !self.stored.has(&image) {
+            if !image.as_os_str().is_empty() && !images.contains(&image) && !self.stored(Store::Images).has(&image) {
                 images.push(image);
             }
         }
-        images.extend(self.stored.paths());
+        images.extend(self.stored(Store::Images).paths());
         images
     }
 
@@ -179,7 +196,7 @@ impl Model {
         NEW.into_iter().filter(|(device, _)| addable.contains(device)).collect()
     }
 
-    /// Adds a device and shows it.
+    /// Adds a device and shows it; for what has to be chosen first see `pick.rs`.
     pub fn add_device(&mut self, id: &str) {
         let new = self.addable().into_iter().find(|(_, known)| *known == id).filter(|_| self.takes_devices());
         if let Some(added) = new.and_then(|(device, _)| self.form_mut()?.add(device)) {
@@ -299,10 +316,19 @@ pub mod tests {
     use super::{device, device_id};
         use crate::model::tests::{machine, model};
     use crate::model::{Facts, Model};
-    use crate::store::{Item, Stored};
+    use crate::store::{Item, Store, Stored};
+
+    fn at(directory: &std::path::Path, names: &[&str]) -> Stored {
+        Stored { items: names.iter().map(|name| Item { name: (*name).to_owned(), path: directory.join(name), size: GIB }).collect(), free: 90 * GIB }
+    }
 
     pub fn stored(names: &[&str]) -> Stored {
-        Stored { items: names.iter().map(|name| Item { name: (*name).to_owned(), path: PathBuf::from("/home/olha/.qvirt/iso").join(name), size: GIB }).collect(), free: 90 * GIB }
+        at(std::path::Path::new("/home/olha/.qvirt/iso"), names)
+    }
+
+    /// As they are in the directory of `store` in the home of the tests.
+    pub fn stored_in(store: Store, names: &[&str]) -> Stored {
+        at(&store.directory(), names)
     }
 
     pub fn facts() -> Facts {
@@ -352,7 +378,7 @@ pub mod tests {
         let mut model = model("/m/uuid-a/hardware");
         model.set_machines(vec![machine("a", state, "")]);
         model.facts = Some(("uuid-a".into(), facts()));
-        model.stored = stored(&["arch.iso", "debian.iso"]);
+        model.set_stored(Store::Images, stored(&["arch.iso", "debian.iso"]));
         model.follow_form(false);
         model
     }
@@ -444,9 +470,10 @@ pub mod tests {
     #[test]
     fn devices_come_and_go() {
         let mut model = formed(State::Stopped);
-        assert_eq!(model.addable().iter().map(|(_, id)| *id).collect::<Vec<_>>(), ["disk", "cd", "network", "tpm"]);
+        assert_eq!(model.addable().iter().map(|(_, id)| *id).collect::<Vec<_>>(), ["disk", "image", "cd", "network", "folder", "tpm"]);
         model.add_device("disk");
         assert_eq!(model.device(), Device::Disk(1));
+        // Nothing has been chosen for it.
         model.add_device("image");
         model.edit("boot/disk-1", "on");
         model.edit("boot/disk-1", "up");

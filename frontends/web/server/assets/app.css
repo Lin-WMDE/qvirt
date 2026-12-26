@@ -579,6 +579,11 @@ main {
     max-width: none;
 }
 
+/* One of a list to choose from: the button is the row, up to the one that deletes. */
+.row.pick {
+    padding: 0 12px 0 0;
+}
+
 .row.rule {
     flex-wrap: wrap;
     gap: 8px;
@@ -827,7 +832,7 @@ dialog p {
     white-space: pre-line;
 }
 
-/* The New dialog and the images: the fields scroll, the title and the buttons stay. */
+/* The New dialog and the lists of files: the fields scroll, the title and the buttons stay. */
 
 dialog.form {
     width: min(560px, calc(100vw - 32px));

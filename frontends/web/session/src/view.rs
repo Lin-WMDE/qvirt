@@ -16,13 +16,13 @@ use crate::form_view;
 use crate::html::Html;
 use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
 use crate::settings::Theme;
-use crate::{import_view, new_view, snapshots_view, store_view};
+use crate::{import_view, new_view, pick_view, snapshots_view, store_view};
 
 const MIB: u64 = 1024 * 1024;
 
 /// The regions by the ids of their elements, in the order they are sent: the ones in the page's
 /// section after the section.
-pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 13] {
+pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 14] {
     let draw = |region: fn(&mut Html, &Model, &Text)| {
         let mut html = Html::default();
         region(&mut html, model, words);
@@ -42,6 +42,7 @@ pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 13] {
         ("new", draw(new_view::dialog)),
         ("images", draw(store_view::dialog)),
         ("import", draw(import_view::dialog)),
+        ("pick", draw(pick_view::dialog)),
         ("dialog", draw(dialog)),
     ]
 }
@@ -82,7 +83,7 @@ pub fn frame(language: &str, theme: Theme, words: &Text) -> String {
                     html.tag("div", &[("id", "bar")], |_| {});
                 });
             });
-            for id in ["new", "images", "import", "dialog"] {
+            for id in ["new", "images", "import", "pick", "dialog"] {
                 html.tag("div", &[("id", id)], |_| {});
             }
             // Every button that sends a file opens this one.
@@ -441,6 +442,7 @@ fn dialog(html: &mut Html, model: &Model, words: &Text) {
             snapshots_view::question(html, model, question);
             return;
         }
+        Dialog::DeleteFile { name, disk_of, .. } if !disk_of.is_empty() => (words.disk_busy(name), words.disk_used(&disk_of.join(", "))),
         Dialog::DeleteFile { name, used, .. } => {
             let body = words.image_delete(&model.account.host);
             let body = if used.is_empty() { body } else { format!("{body}\n\n{}", words.image_used(&used.join(", "))) };
@@ -462,6 +464,7 @@ fn dialog(html: &mut Html, model: &Model, words: &Text) {
                     button("", "close", "", &fl!("cancel"));
                     button("destructive", "delete-confirmed", uuid, &fl!("delete"));
                 }
+                Dialog::DeleteFile { disk_of, .. } if !disk_of.is_empty() => button("suggested", "close", "", &fl!("close")),
                 Dialog::DeleteFile { store, name, .. } => {
                     button("", "close", "", &fl!("cancel"));
                     button("destructive", &format!("{}-delete-confirmed", store.id()), name, &fl!("delete"));

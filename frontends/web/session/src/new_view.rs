@@ -57,8 +57,8 @@ fn system(html: &mut Html, model: &Model, form: &Form, page: &Text) {
     };
     line(html, "new/name", &fl!("field-name"), &form.name, "");
     let chosen = form.iso.as_ref().or(form.image.as_ref());
-    let options: Vec<(String, String)> = std::iter::once((String::new(), fl!("no-iso"))).chain(model.stored.items.iter().map(|image| (image.name.clone(), image.name.clone()))).collect();
-    let place = chosen.map_or(Some(0), |chosen| model.stored.items.iter().position(|image| image.path == *chosen).map(|place| place + 1));
+    let options: Vec<(String, String)> = std::iter::once((String::new(), fl!("no-iso"))).chain(model.stored(Store::Images).items.iter().map(|image| (image.name.clone(), image.name.clone()))).collect();
+    let place = chosen.map_or(Some(0), |chosen| model.stored(Store::Images).items.iter().position(|image| image.path == *chosen).map(|place| place + 1));
     choice(html, model, page, "new/image", &fl!("field-image"), &options, place, "new/image");
     // The architecture first, then a system of it: one list of every template is too long.
     among(html, "new/arch", &fl!("field-arch"), None, form.platform_labels.iter().cloned(), form.platform_index());
@@ -130,6 +130,7 @@ mod tests {
 
     use crate::form::tests::stored;
     use crate::html::Html;
+    use crate::store::Store;
     use crate::model::Model;
     use crate::model::tests::{machine, model};
 
@@ -147,7 +148,7 @@ mod tests {
     fn opened(expert: bool) -> Model {
         let mut model = model("/");
         model.set_machines(vec![machine("a", State::Stopped, "")]);
-        model.set_stored(stored(&["alpine.iso", "raspios.img.xz", "<b>.iso"]));
+        model.set_stored(Store::Images, stored(&["alpine.iso", "raspios.img.xz", "<b>.iso"]));
         model.expert = expert;
         model.open_new();
         model

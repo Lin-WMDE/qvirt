@@ -5,6 +5,7 @@
 //! that differ go to the browser.
 
 mod files;
+mod guest_folders;
 mod snapshots;
 
 use std::future::Future;
@@ -16,6 +17,7 @@ use qvirt_lib::bridge::Bridges;
 use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::stats::{self, MachineStats};
 use qvirt_lib::vbox::ImportPlan;
+use qvirt_lib::windows::GuestFolders;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineChanges, MachineInfo, ManagerProxy, OUTDATED, describe};
 use qvirt_ui::create::Request;
 use qvirt_ui::sections::{Outdated, Section};
@@ -30,6 +32,7 @@ use crate::settings::Theme;
 use crate::shared::Shared;
 use crate::store::{Store, Stored};
 use crate::view;
+use files::Used;
 
 /// How many of the machine's last log lines the page shows.
 const LOG_LINES: u32 = 200;
@@ -66,10 +69,14 @@ enum Answer {
     Guest(String, Result<GuestInfo, String>),
     Bridges(Result<Bridges, String>),
     Stored(Store, Stored),
-    /// The machines that have an image in a drive, by the image's name.
-    Used(String, Vec<String>),
+    /// The machines that have the file `name`, asked before it is deleted.
+    Used { store: Store, name: String, used: Result<Used, String>, confirmed: bool },
     Deleted(Store, Result<(), String>),
     Snapshots(String, Result<Snapshots, String>),
+    GuestFolders(String, Result<GuestFolders, String>),
+    /// The guest's folders are to be asked about again, by the number of the last question.
+    AskGuestFolders(u32),
+    FoldersConnected(String, Result<GuestFolders, String>),
     SnapshotDone { uuid: String, restores: bool, done: Result<(), String> },
     /// What an import would make, by the number of the asking.
     Inspected(u64, Result<Box<ImportPlan>, String>),
@@ -115,8 +122,7 @@ struct Questions {
     stats: Question,
     guest: Question,
     bridges: Question,
-    images: Question,
-    imports: Question,
+    stored: [Question; Store::ALL.len()],
     snapshots: Question,
 }
 
@@ -265,10 +271,14 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
                     if tab.model.import.is_some() {
                         tab.read_stored(Store::Imports);
                     }
+                    if tab.model.pick.is_some() {
+                        tab.read_stored(Store::Disks);
+                    }
                 }
             }
         }
         tab.follow_load();
+        tab.follow_guest_folders();
         if let Some(update) = tab.update()
             && !send(&mut socket, Message::Text(update.into())).await
         {
@@ -410,12 +420,17 @@ impl Tab {
                 self.model.device = form::device(&arg).unwrap_or(self.model.device);
                 self.read_choices();
             }
-            "device-add" => self.model.add_device(&arg),
+            "device-add" => {
+                self.model.add_device(&arg);
+                self.open_pick(&arg);
+            }
+            "folder-choose" => self.open_pick(&arg),
+            "folders-connect" => self.connect_folders(),
             "device-remove" => self.model.remove_device(&arg),
             "reset" => self.model.reset_form(),
             "apply" => self.apply(),
             act if act.starts_with("new") => self.new_dialog(act),
-            act if act.starts_with("image") || act.starts_with("import") || act.starts_with("upload") => self.files(act, arg, value),
+            act if act.starts_with("image") || act.starts_with("import") || act.starts_with("upload") || act.starts_with("disk-") || act.starts_with("pick") => self.files(act, arg, value),
             act if act.starts_with("snapshot-") => self.snapshot(act.trim_start_matches("snapshot-"), &arg),
             "delete-confirmed" => {
                 self.model.dialog = None;
@@ -514,6 +529,7 @@ impl Tab {
         let (uuid, section) = place(at);
         let there = uuid.filter(|uuid| self.model.machine(uuid).is_some());
         self.model.section = section;
+        self.model.settle_pick();
         if let Some(there) = there {
             self.select(there);
         }
@@ -526,6 +542,7 @@ impl Tab {
             self.model.selected = Some(uuid);
             self.model.guest = None;
             self.model.form = None;
+            self.model.pick = None;
             self.model.drop_question();
             self.applied = false;
             self.model.picture += 1;
@@ -652,6 +669,7 @@ impl Tab {
                     self.read_snapshots();
                 }
             }
+            Change::GuestFolders(uuid) => self.guest_folders_changed(uuid),
             Change::Import(path, done, total) => {
                 if let Some(form) = self.model.import.as_mut().and_then(|import| import.form.as_mut()) {
                     form.take_progress(path, *done, *total);
@@ -722,7 +740,10 @@ impl Tab {
                 }
             }
             Answer::Stored(store, stored) => self.stored_read(store, stored),
-            Answer::Used(name, used) => self.model.dialog = Some(Dialog::DeleteFile { store: Store::Images, name, used }),
+            Answer::Used { store, name, used, confirmed } => self.used(store, name, used, confirmed),
+            Answer::GuestFolders(uuid, guest) => self.guest_folders_read(&uuid, guest),
+            Answer::AskGuestFolders(turn) => self.guest_folders_again(turn),
+            Answer::FoldersConnected(uuid, connected) => self.folders_connected(&uuid, connected),
             Answer::Deleted(store, deleted) => {
                 if let Err(error) = deleted {
                     self.fail(error);

@@ -13,12 +13,14 @@ use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, State};
 use qvirt_ui::create;
 use qvirt_ui::fl;
+use qvirt_ui::guest_folders::Watch;
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::settings::{Device, SettingsForm};
 use qvirt_ui::snapshots::Question;
 
 use crate::graph::Samples;
 use crate::import::Import;
+use crate::pick::Pick;
 use crate::settings::Theme;
 use crate::store::{Store, Stored};
 use crate::upload::Upload;
@@ -104,8 +106,9 @@ pub struct Facts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialog {
     Delete { uuid: String, name: String },
-    /// A file, with the names of the machines that have it in a drive.
-    DeleteFile { store: Store, name: String, used: Vec<String> },
+    /// A file, with the names of the machines that have it in a drive. One that is a machine's
+    /// disk, now or in a snapshot, is not deleted.
+    DeleteFile { store: Store, name: String, used: Vec<String>, disk_of: Vec<String> },
     /// Of the selected machine.
     Snapshot(Question),
     Error(String),
@@ -164,14 +167,18 @@ pub struct Model {
     pub device: Device,
     /// The host's bridges, once the daemon has said.
     pub bridges: Option<Bridges>,
-    /// What there is in `~/.qvirt/iso` and in `~/.qvirt/import`, and what is on its way there.
-    pub stored: Stored,
-    pub imports: Stored,
+    /// What there is in the directories of `store.rs`, in the order of [`Store::ALL`], and what is
+    /// on its way there.
+    stored: [Stored; Store::ALL.len()],
     pub uploads: Vec<Upload>,
     /// The list of the images is open.
     pub store: bool,
     /// The New dialog while it is open, see `new.rs`.
     pub new: Option<create::Form>,
+    /// What is being chosen for the Hardware section, see `pick.rs`.
+    pub pick: Option<Pick>,
+    /// How the shared folders stand in a Windows guest, while one of them is shown.
+    pub guest_folders: Watch,
     /// The mode the next New dialog opens in: that of the last one.
     pub expert: bool,
     /// The Import dialog while it is open, see `import.rs`.
@@ -202,17 +209,32 @@ impl Model {
             form: None,
             device: Device::Memory,
             bridges: None,
-            stored: Stored::default(),
-            imports: Stored::default(),
+            stored: std::array::from_fn(|_| Stored::default()),
             uploads: Vec::new(),
             store: false,
             new: None,
+            pick: None,
+            guest_folders: Watch::default(),
             expert: false,
             import: None,
             loads: Loads::default(),
             picture: 0,
             busy: false,
             dialog: None,
+        }
+    }
+
+    pub fn stored(&self, store: Store) -> &Stored {
+        &self.stored[store as usize]
+    }
+
+    /// What `store` has now; the dialogs that chose from it follow.
+    pub fn set_stored(&mut self, store: Store, stored: Stored) {
+        self.stored[store as usize] = stored;
+        match store {
+            Store::Images => self.images_changed(),
+            Store::Imports => self.imports_changed(),
+            Store::Disks | Store::Folders => {}
         }
     }
 
@@ -248,6 +270,7 @@ impl Model {
             self.drop_question();
         }
         self.selected = selected;
+        self.settle_pick();
         changed
     }
 

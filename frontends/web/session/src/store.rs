@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The files a page shows and takes: the images it can give a machine, in `~/.qvirt/iso`, and the
-//! machines of other programs it can import, in `~/.qvirt/import`. The page shows no other file
-//! of the computer.
+//! The files a page shows and takes: the images it can give a machine, in `~/.qvirt/iso`, the
+//! machines of other programs it can import, in `~/.qvirt/import`, the disks that are there
+//! already, in `~/.qvirt/disks`, and the directories it can share with a guest, in
+//! `~/.qvirt/shared`. The page shows no other file of the computer.
 
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -12,21 +13,26 @@ use qvirt_ui::import::PATTERNS;
 
 use crate::settings;
 
-/// Which of the two directories.
+/// Which of the directories.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Store {
     Images,
     Imports,
+    Disks,
+    /// What it has are directories, each a shared folder's.
+    Folders,
 }
 
 impl Store {
-    pub const ALL: [Self; 2] = [Self::Images, Self::Imports];
+    pub const ALL: [Self; 4] = [Self::Images, Self::Imports, Self::Disks, Self::Folders];
 
     /// Its name in what the page and the session say to each other.
     pub fn id(self) -> &'static str {
         match self {
             Self::Images => "image",
             Self::Imports => "import",
+            Self::Disks => "disk",
+            Self::Folders => "folder",
         }
     }
 
@@ -38,18 +44,30 @@ impl Store {
         settings::directory().join(match self {
             Self::Images => "iso",
             Self::Imports => "import",
+            Self::Disks => "disks",
+            Self::Folders => "shared",
         })
     }
 
     /// Whether a page may put a file called `name` there, and delete it. Of the machines only
     /// those that are one file: the others' disks lie beside them.
     pub fn takes(self, name: &str) -> bool {
-        is_name(name) && (self == Self::Images || ends(name, ".ova"))
+        is_name(name)
+            && match self {
+                Self::Images | Self::Disks => true,
+                Self::Imports => ends(name, ".ova"),
+                Self::Folders => false,
+            }
     }
 
     /// Whether a file called `name` is what the directory is for.
     fn is_for(self, name: &str) -> bool {
-        is_name(name) && (self == Self::Images || PATTERNS.iter().any(|pattern| ends(name, pattern.trim_start_matches('*'))))
+        is_name(name)
+            && match self {
+                Self::Images | Self::Disks => true,
+                Self::Imports => PATTERNS.iter().any(|pattern| ends(name, pattern.trim_start_matches('*'))),
+                Self::Folders => false,
+            }
     }
 }
 
@@ -62,6 +80,7 @@ pub struct Item {
     /// From the directory: of a machine in one of its own there, `<directory>/<file>`.
     pub name: String,
     pub path: PathBuf,
+    /// Of a directory 0: how much is in it nobody has counted.
     pub size: u64,
 }
 
@@ -118,6 +137,8 @@ fn collect(store: Store, directory: &Path, before: &str, items: &mut Vec<Item>) 
         let Ok(file) = std::fs::metadata(entry.path()) else { continue };
         if file.is_file() && store.is_for(name) {
             items.push(Item { name: format!("{before}{name}"), path: entry.path(), size: file.len() });
+        } else if file.is_dir() && store == Store::Folders && is_name(name) {
+            items.push(Item { name: name.to_owned(), path: entry.path(), size: 0 });
         } else if file.is_dir() && store == Store::Imports && before.is_empty() && is_name(name) {
             // One that is closed to the user has nothing for the page.
             if let Err(error) = collect(store, &entry.path(), &format!("{name}/"), items) {
@@ -211,6 +232,22 @@ mod tests {
         }
         delete(Store::Imports, &directory, "Web.OVA").expect("deleted");
         assert_eq!(names(Store::Imports, &directory).len(), 2);
+    }
+
+    #[test]
+    fn a_folder_to_share_is_a_directory() {
+        let home = Home::new("folders");
+        for name in ["shared/docs/a.txt", "shared/Музика/b/c.ogg", "shared/.hidden/d", "shared/file.txt", "elsewhere/e"] {
+            home.write(name);
+        }
+        let directory = home.0.join("shared");
+        assert_eq!(names(Store::Folders, &directory), ["docs", "Музика"]);
+        // They are the user's: the page takes nothing there and deletes nothing.
+        for name in ["docs", "file.txt", "../elsewhere"] {
+            assert!(!Store::Folders.takes(name));
+            delete(Store::Folders, &directory, name).expect_err(name);
+        }
+        assert_eq!(names(Store::Disks, &directory), ["file.txt"]);
     }
 
     #[test]

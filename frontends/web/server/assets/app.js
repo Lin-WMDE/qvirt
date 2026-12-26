@@ -189,9 +189,9 @@ document.addEventListener("click", (event) => {
     }
 });
 
-// Where a file for the field `into` goes: among the images or the machines to import.
+// Where a file for the field `into` goes: among the machines to import, the disks or the images.
 function kind(into) {
-    return into.startsWith("import/") ? "import" : "image";
+    return ["import", "disk"].find((store) => into.startsWith(`${store}/`)) ?? "image";
 }
 
 // Sends a file; the session tells every page how far it is.
