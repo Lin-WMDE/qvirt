@@ -433,13 +433,19 @@ task of `Shared::attach` that waits for the end of QMP removes them (`Shared::re
 **A virtiofsd that ends under its machine.** QEMU does not connect to another one, and every
 program of the guest that touches the folder hangs for good; the guest's other folders and the rest
 of it work on. `Shared::watch_folder`, one task per folder from `attach` on and so after a restart
-of the daemon too, waits for the end of the unit (`unit::gone`: no such unit at the first look
-or after systemd's signal `UnitRemoved`; the signal alone says nothing, as `daemon-reload`, which
-pacman runs after every package with a user's unit, sends it for each unit that goes on), then `FOLDER_LOST_DELAY` (3 s) for the machine to end: a QEMU that
-quits takes its virtiofsd with it. The machine still runs - the folder's number goes to
-`Live::lost_folders`, an `error` line in the journal, `FoldersChanged`; `MachineFolders` gives the
-state `lost`. `SaveState` refuses then: QEMU would ask the lost virtiofsd for its part of the
-state. The folder comes back with the next `Start`.
+of the daemon too, waits for the end of the unit (`unit::gone`), then `FOLDER_LOST_DELAY` (3 s) for
+the machine to end: a QEMU that quits takes its virtiofsd with it. The machine still runs - the
+folder's number goes to `Live::lost_folders`, an `error` line in the journal, `FoldersChanged`;
+`MachineFolders` gives the state `lost`. `SaveState` refuses then: QEMU would ask the lost virtiofsd
+for its part of the state. The folder comes back with the next `Start`.
+
+Only systemd's own word ends the wait of `unit::gone`: `NoSuchUnit`, or a unit that is `inactive` or
+`failed`. It is asked at the first look, after its signal `UnitRemoved` and when its name on the bus
+changes hands. The signal alone says nothing: `daemon-reload` sends it for each unit that goes on.
+No answer says nothing either: pacman, after every package with a user's unit, has the user's
+systemd restart itself (`systemctl reload 'user@*.service'`), and it is silent for a moment. It is
+asked again every half a second (`ASK_AGAIN`) until it answers, and each time for its signals too
+(`Subscribe`), as a systemd that restarted may not know who listens.
 
 **The saved state.** virtiofsd puts its part into `state.sav`: the paths of the files the guest
 knows and what it holds open (`--migration-mode=find-paths`, `--migration-confirm-paths`). What
