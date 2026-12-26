@@ -1415,7 +1415,7 @@ impl App {
         widget::container(
             menu::bar(roots)
                 .item_height(ItemHeight::Dynamic(20))
-                .item_width(ItemWidth::Uniform(320))
+                .item_width(ItemWidth::Uniform(400))
                 .spacing(cosmic::theme::spacing().space_xxxs.into()),
         )
         .padding([0, cosmic::theme::spacing().space_xxs])

@@ -1387,9 +1387,10 @@ action):
 | `menu-input` "Введення" | `Ctrl+Alt+Del`, `Ctrl+Alt+Backspace`, the folder `Ctrl+Alt+F1...F12`; `Print Screen`, `Alt+Print Screen`: chords sent through the display, pressed in order and let go in the reverse (`Console::chord`) |
 | `menu-devices` "Пристрої" | each CD drive but the drivers one, a folder `drive-cd` "Привід CD/DVD" (`device-cd-n` "CD/DVD N" with several) of `iso-choose` "Вибрати образ" and `iso-eject` "Вийняти диск", as the Overview's tools; the image's name is the Overview's, not the menu's; with none the gray `menu-no-drives` "Немає приводів"; then each card's cable, a check `menu-cable` "Кабель мережі" (`menu-cable-n` "Кабель мережі N" with several), sent as every card the window read (`MachineNetworks`) with that one's `link` the other way, in any state; then the folder `device-usb` "USB" (`Devices::menu`), not for a board: a check per device of the host, on for one the machine is given, gray for one another machine or program has and while another one is being connected or no place is left; an input device is a folder with the gray `usb-input-menu` "Хост лишиться без нього" over `usb-give` "Підключити до машини"; without devices the gray `usb-none` |
 
-Every line of the menus is a few words (the test holds them to 26 characters), so none is cut at
-the menu's width of 320; what a gray line cannot say goes elsewhere. The name of a USB device is cut
-to 40 characters, and two alike have their ports beside their names. Its line carries a number made
+Every line of the menus is a few words (the test holds them to 26 characters); what a gray line
+cannot say goes elsewhere. The name of a USB device is cut to 40 characters, and two alike have
+their ports beside their names. A menu is as wide as its longest line and no wider than 400, which
+such a name with its port and `usb-name-busy` fits. Its line carries a number made
 of the device's port and id (`Action::Usb`), not its place: the list may change under an open menu.
 
 The window reads its machine's storage and details when it opens and on every list read
