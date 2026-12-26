@@ -103,11 +103,11 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `keys_go_by_their_code_or_a_short_name` | `qvirt-lib/src/keymap.rs` | `key`: a W3C code in any case, `Ctrl`, `AltGr`, `win`, `Esc`, `del`, `Return`, `PgDn`, `f5`, a letter in either case, a digit; `aa` and an unknown name - `None` |
 | `a_chord_names_its_keys` | `qvirt-lib/src/keymap.rs` | `chord`: `Ctrl+Alt+Delete` and ` Shift + F10 ` give their names; `Ctrl++` (an empty key) and `Ctrl+Hyper` (no such key) are errors naming the part |
 | `text_types_on_a_us_layout` | `qvirt-lib/src/keymap.rs` | `text_chords`: a capital and `!` with `ShiftLeft`, a line feed is `Enter`, `ї` is an error; every printable ASCII character has a key, and every key is in the table |
-| `scanout_turns_rows_with_padding_into_rgba` | `qvirt-lib/src/framebuffer.rs` | `scanout` removes the row alignment and gives RGBA |
+| `scanout_turns_rows_with_padding_into_rgba` | `qvirt-lib/src/framebuffer.rs` | `scanout` removes the row alignment and gives RGBA; the rows' length gives the buffer's width |
 | `update_draws_only_its_rectangle` | `qvirt-lib/src/framebuffer.rs` | `update` does not touch pixels outside the rectangle |
 | `update_outside_the_frame_is_refused` | `qvirt-lib/src/framebuffer.rs` | a rectangle beyond the frame and a negative coordinate give `OutOfFrame` |
 | `other_formats_and_short_data_are_refused` | `qvirt-lib/src/framebuffer.rs` | a foreign format gives `Format`, too little data gives `Short`, the frame does not change |
-| `a_resized_frame_keeps_what_both_sizes_share` | `qvirt-lib/src/framebuffer.rs` | `resize` keeps the part common to both frames, the rest is black; a row that did not fit is drawn after it |
+| `a_resized_frame_keeps_what_both_sizes_share` | `qvirt-lib/src/framebuffer.rs` | `resize` keeps the part common to both frames, the rest is black, the buffer is as wide as the frame; a row that did not fit is drawn after it |
 | `sixteen_and_twenty_four_bit_frames_become_rgba` | `qvirt-lib/src/framebuffer.rs` | `r5g6b5`, `x1r5g5b5` and `r8g8b8` (rows with alignment) give RGBA, the full scale stays full |
 | `choices_go_by_their_strings` | `qvirt-lib/src/hardware.rs` | `parse` inverts `as_str` of `Firmware` and `Nic`, a foreign string gives `None` |
 | `the_disk_bus_decides_the_chipset` | `qvirt-lib/src/hardware.rs` | a disk on `ide` gives i440FX, anything else q35; UEFI with `ide` gives `Conflict::UefiWithIde`, BIOS with `ide` gives no conflict |
@@ -126,6 +126,13 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_disk_in_an_archive_is_read_where_it_is` | `qvirtd/src/appliance.rs` | a file is its own name; a disk in an archive is a `json:` name of `raw` at its offset and size, a path with quotes escaped |
 | `an_appliance_s_files_are_found_and_checked` | `qvirtd/src/appliance.rs` | an `.ova` written by hand: the disk found at its offset, the descriptor's and the disk's sums checked by `sha256sum`, the bytes read told, a changed byte refused; an `.ovf` with its files beside it; a file named `../etc/passwd` is none of it; a manifest linked out of the directory is refused and one of no sums named by its line, neither quoting the file |
 | `the_screen_window_s_menus_follow_the_machine` | `qvirt-ui/src/screen_menu.rs` | four menus; running: pause, reset and shutdown, no resume; each card's cable after the drives, checked as it is; the drivers drive left out, the other keeps its index and image; paused: resume, no shutdown; busy: the machine's items gray, view and keys not; an adapter that cannot fit: a gray line, no check; `guest_size` rounds and floors; the chords' codes, each known to `qnum` |
+| `a_graphical_guest_follows_its_window` | `qvirt-ui/src/screen_size.rs` | a size is asked once the area has held for half a second, once; a part of the old buffer for half a second is not asked back; `again` asks once more; a lower mode long after a request is the guest's own |
+| `a_guest_that_makes_new_buffers_gets_the_width_as_it_is` | `qvirt-ui/src/screen_size.rs` | the height made less four times in a row: asked 8 pixels narrower the first time alone; after a mode of the guest's own (a reboot) narrower again, and the console's part is asked back |
+| `a_console_that_comes_up_right_after_a_request_is_no_new_buffer` | `qvirt-ui/src/screen_size.rs` | a console whose driver loads within the time of an answer, in the size asked: the next lower size is asked narrower |
+| `a_text_console_is_asked_back_to_its_whole_buffer` | `qvirt-ui/src/screen_size.rs` | a buffer of 1280x800 with a smaller window, a larger one (the guest answers 1280x768) and one as wide and lower (asked at 1272): each asked back to 1280x800 after a second, and no more |
+| `a_part_that_stays_is_asked_back_once_for_each_size` | `qvirt-ui/src/screen_size.rs` | a buffer never seen whole is asked back in the shape of 1280x800; a guest that does not obey is asked once for each size of the window; none while the window is being resized |
+| `a_screen_back_in_the_main_window_is_whole_too` | `qvirt-ui/src/screen_size.rs` | without an area nothing new is asked, and a part shown is asked back |
+| `padded_rows_are_no_part` | `qvirt-ui/src/screen_size.rs` | rows padded by less than 8 pixels, and no frame yet: nothing asked |
 | `a_machine_s_window_is_a_program_of_its_own` | `qvirt-ui/src/desktop.rs` | the app id of a uuid; the entry's keys, its name escaped; written, rewritten with another icon, pruned once the machine is gone while another program's file stays, removed |
 | `an_appliance_s_disks_are_always_copied` | `qvirt-ui/src/import.rs` | an `.ova` cannot link and sends no link with the toggle on, its lines show the copy; its progress line is another than a `.vbox`'s; `PATTERNS` |
 | `the_form_sends_what_it_shows_and_the_sources_it_read` | `qvirt-ui/src/import.rs` | the dialog begins with VirtualBox's name and group and a copy; its options carry the plan's sources, none for an empty name; what the copies take; six lines with the disk's file and format, another disk line with `link`; each note worded, one on a folder with both its lines, an unknown code in English; progress taken only while busy and only for its own file, its share and percent, all cleared at the end |
@@ -438,6 +445,11 @@ needed; the path to it below is `$ISO`.
     gray in a state that has no such action. "Вигляд": "На весь екран" and back; with "Підгонка
     розміру екрана" on, a Linux guest with the virtio card takes the window's size half a second
     after it is resized, with it off the guest keeps its mode; "Повернути в головне вікно".
+    A text console stays whole: in Alpine after `seq 60` the last line and the prompt show within two
+    seconds of "Відкріпити", of the window made smaller, larger than 1280x800, only lower at the same
+    width and full screen, and of "Повернути" right after a resize; the same with the guest rebooted
+    in the open window. `cat /sys/class/graphics/fb0/virtual_size` names the buffer. A graphical
+    guest and Windows with `viogpudo` keep the window's size, not asked back.
     "Введення": `Ctrl+Alt+F2` of its folder brings the guest's second console, `Ctrl+Alt+F1` the
     first one back, `Ctrl+Alt+Del` reboots it. "Пристрої": the image of the CD drive goes out and
     in again, "Кабель мережі" takes the guest's `carrier` away and back; "USB" is step 41.

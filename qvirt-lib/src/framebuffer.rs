@@ -92,10 +92,22 @@ pub enum Error {
     OutOfFrame,
 }
 
+/// The guest's screen as it is now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Screen {
+    pub width: u32,
+    pub height: u32,
+    /// The width of the guest's buffer the screen is taken from, by its rows' length: more than
+    /// `width` when the guest shows a part of the buffer, or pads its rows.
+    pub buffer_width: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Framebuffer {
     width: u32,
     height: u32,
+    /// Pixels in a row of the guest's buffer.
+    buffer_width: u32,
     rgba: Vec<u8>,
 }
 
@@ -108,6 +120,12 @@ impl Framebuffer {
     #[must_use]
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    /// The size of the frame and the width of the guest's buffer it was taken from.
+    #[must_use]
+    pub fn screen(&self) -> Screen {
+        Screen { width: self.width, height: self.height, buffer_width: self.buffer_width }
     }
 
     /// Four bytes per pixel, rows without padding.
@@ -135,6 +153,10 @@ impl Framebuffer {
         check_length(data, source_row, height as usize, stride as usize)?;
         self.width = width;
         self.height = height;
+        // reason: a pixel is at most four bytes.
+        #[allow(clippy::cast_possible_truncation)]
+        let bytes = format.bytes() as u32;
+        self.buffer_width = stride / bytes;
         self.rgba.clear();
         self.rgba.resize(row * height as usize, 0);
         copy_rows(format, data, stride as usize, &mut self.rgba, row, 0, width as usize, height as usize);
@@ -155,6 +177,8 @@ impl Framebuffer {
         }
         self.width = width;
         self.height = height;
+        // The rows that follow come one by one and say nothing of the buffer.
+        self.buffer_width = width;
         self.rgba = rgba;
     }
 
@@ -230,7 +254,7 @@ fn copy_rows(
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Framebuffer, PIXMAN_R5G6B5, PIXMAN_R8G8B8, PIXMAN_X1R5G5B5, PIXMAN_X8R8G8B8};
+    use super::{Error, Framebuffer, PIXMAN_R5G6B5, PIXMAN_R8G8B8, PIXMAN_X1R5G5B5, PIXMAN_X8R8G8B8, Screen};
 
     /// One pixel of `x8r8g8b8` as it lies in memory on this machine.
     fn pixel(red: u8, green: u8, blue: u8) -> [u8; 4] {
@@ -250,6 +274,7 @@ mod tests {
         let mut frame = Framebuffer::default();
         frame.scanout(2, 2, 12, PIXMAN_X8R8G8B8, &data).unwrap();
         assert_eq!((frame.width(), frame.height()), (2, 2));
+        assert_eq!(frame.screen().buffer_width, 3);
         assert_eq!(
             frame.rgba(),
             &[1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
@@ -319,7 +344,7 @@ mod tests {
         let data: Vec<u8> = (1..=4).flat_map(|n| pixel(n, n, n)).collect();
         frame.scanout(2, 2, 8, PIXMAN_X8R8G8B8, &data).unwrap();
         frame.resize(3, 1);
-        assert_eq!((frame.width(), frame.height()), (3, 1));
+        assert_eq!(frame.screen(), Screen { width: 3, height: 1, buffer_width: 3 });
         assert_eq!(frame.rgba(), &[1, 1, 1, 255, 2, 2, 2, 255, 0, 0, 0, 255]);
         // A row that did not fit before fits now.
         assert_eq!(frame.update(0, 0, 3, 1, 12, PIXMAN_X8R8G8B8, &[0; 12]), Ok(()));

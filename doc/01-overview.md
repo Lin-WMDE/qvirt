@@ -106,6 +106,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/text.rs` | the lines of the Overview and the Hardware list: `state_name`, `summary`, `os_name`, `disk_line`, `network_lines`, `folder_lines`, `drivers_text`, what a shared folder's page says (`folder_state`, `folder_access`, `folder_commands` - none for a Windows guest, `windows_folder` for that one) and the dialog on `FoldersChanged` (`folders_lost`), `device_name`, `device_detail`, the Add menu's `new_device_name` and `new_device_hint`, device icon names `device_icon`, `new_device_icon`, `file_name` |
 | `qvirt-ui/src/import.rs` | the "Імпорт машини" dialog `ImportForm`: `options`, `lines`, `notes`, `copy_size`, `can_link` (false for an appliance); `note`; the copy's progress: `start`, `stop`, `take_progress`, `fraction`, `progress_text`; `PATTERNS` for the file chooser |
 | `qvirt-ui/src/screen_menu.rs` | the menu bar of a screen window: `ScreenMenu::menus` (Машина, Вигляд, Введення, Пристрої) by the machine's state, the call under way, full screen, `Fit` and the CD drives; `cables` - the items of the cables, there and in the menu of the network's light; `Action`, `Keys` with their W3C codes; `fit_supported`, `guest_size` |
+| `qvirt-ui/src/screen_size.rs` | the guest's screen following its window: `Follow` - when to ask the guest for a size and when to take it back; `GuestSize` |
 | `qvirt-ui/src/desktop.rs` | a screen window as a program of its own on the panel: `machine_app_id` (`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), the hidden desktop entry by that id with the machine's name and icon (`entry`, `write` into `applications_dir`), `prune` of the entries of machines gone, `remove` |
 | `qvirt-usb/src/lib.rs` | the host's USB devices from sysfs: `Port`, `Device`, `Interface`, `Disk`, `Host` (`devices`, `device`, `open`), the helper's name on the bus |
 | `qvirt-usb/src/usbfs.rs` | the calls to the kernel on a device's descriptor: `detach_driver`, `attach_driver`, `release_interface` |
@@ -1406,11 +1407,32 @@ not the output's physical ones (the WMDE window multiplies by the application's 
 `core.scale_factor()`, 1 unless `COSMIC_SCALE` says otherwise; the GTK window takes its widget's
 size as it is): a guest runs at 100 % and on a HiDPI output would otherwise get a screen too fine
 to read; the width down to a multiple of 8, at least 640x480, millimetres of 96 logical pixels to
-the inch - and once it has held for `FIT_SETTLE` (500 ms) on the window's ticks,
-`Console::fit` sends it as `Input::ScreenSize`; the same size is not sent twice. Turning it on
-sends the area as it is. A Linux guest with `virtio_gpu` takes the size; Windows takes it with
-`viogpudo` from virtio-win; a guest without the driver, the standard VGA and a board keep their
-mode.
+the inch - and once it has held for half a second on the window's ticks, `Console::fit` sends it
+as `Input::ScreenSize`; the same size is not sent twice. Turning it on sends the area as it is. A
+Linux guest with `virtio_gpu` takes the size; Windows takes it with `viogpudo` from virtio-win; a
+guest without the driver, the standard VGA and a board keep their mode.
+
+Linux's text console takes the mode and not the size: its buffer is made once, when the video
+driver loads, and a smaller mode shows the buffer's upper left corner, without the last lines and
+the prompt among them; for a window larger than the buffer the guest takes a lower mode of its list
+and loses the last lines too. What to ask and when is decided for every window by
+`qvirt_ui::screen_size::Follow`, which looks at what the guest shows (`Display::screen`):
+
+- a buffer wider than the screen, by the length of its rows, is a part shown. So is an answer to a
+  request that is neither the size asked nor a new width, but has fewer lines than before;
+- such a screen that stays for a second is asked back to the size it was whole at, or, never seen
+  whole, to the buffer's width in the shape of QEMU's first mode, 1280x800; the window scales the
+  picture. Asked back once: the next size of the window is a new request;
+- a request of the same width and fewer lines goes out 8 pixels narrower, or a part shown would look
+  like a new buffer. Not to a guest that answered two requests with buffers of different widths: it
+  makes them anew, and would have black bars at the sides. A mode the guest takes by itself, as when
+  it reboots, has it looked at afresh;
+- a mode the guest takes by itself, more than five seconds after a request, is left alone, unless
+  the rows show a part;
+- a screen put back into the main window follows nothing any more, but is still asked back.
+
+A guest that reboots in its open window comes up in the size last asked of it. For a text console
+that was asked back this is its whole buffer again, 1280x800: whole, but small in a small window.
 
 On the panel the screen window is a program of the machine's own, with the machine's icon, as a
 VirtualBox machine's window is: it opens with the app id `qvirt_ui::desktop::machine_app_id`
