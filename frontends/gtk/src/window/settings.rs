@@ -152,7 +152,9 @@ impl App {
     }
 
     /// New details of the selected machine: the fields follow the machine unless someone is
-    /// editing them; how its shared folders stand follows it even then.
+    /// editing them; how its shared folders stand follows it even then. Details that say what
+    /// the pages show leave them as they are: they come a moment after a section is opened, and
+    /// a row or a button built anew then would lose the click that is on it.
     pub(super) fn follow_form(
         self: &Rc<Self>,
         uuid: &str,
@@ -177,8 +179,14 @@ impl App {
             .selected_machine()
             .map(|machine| (machine.name.clone(), machine.icon.clone()))
             .unwrap_or_default();
-        self.model.borrow_mut().settings = Some(SettingsForm::new(uuid.to_owned(), name, icon, details, networks, storage, folders));
-        self.model.borrow_mut().built = None;
+        let form = SettingsForm::new(uuid.to_owned(), name, icon, details, networks, storage, folders);
+        {
+            let mut model = self.model.borrow_mut();
+            if !model.settings.as_ref().is_some_and(|shown| form.reads_as(shown)) {
+                model.built = None;
+            }
+            model.settings = Some(form);
+        }
         self.sync_form_pages();
     }
 

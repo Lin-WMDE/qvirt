@@ -14,7 +14,7 @@ use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::{MachineChanges, MachineDetails};
 
-use crate::names;
+use crate::{names, units};
 
 /// The size a new disk starts with, in GiB.
 const NEW_DISK_GIB: u64 = 16;
@@ -384,6 +384,7 @@ pub enum NewDevice {
     Tpm,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsForm {
     /// The machine the fields are of.
     pub uuid: String,
@@ -1020,6 +1021,20 @@ impl SettingsForm {
     pub fn dirty(&self) -> bool {
         self.changes().map_or(true, |changes| changes != MachineChanges::default())
     }
+
+    /// Pages built from `other` read the same as from this form. What a disk takes on the host
+    /// grows all the while its machine runs, so it counts as its words have it.
+    #[must_use]
+    pub fn reads_as(&self, other: &Self) -> bool {
+        let mut form = self.clone();
+        let disks = form.disks.iter_mut().zip(&other.disks);
+        for (disk, theirs) in disks.chain(form.machine.disks.iter_mut().zip(&other.machine.disks)) {
+            if units::size(disk.used) == units::size(theirs.used) {
+                disk.used = theirs.used;
+            }
+        }
+        form == *other
+    }
 }
 
 /// A directory's own name, for its folder's name in the guest.
@@ -1121,6 +1136,31 @@ pub(crate) mod tests {
         );
         settings.reset();
         assert!(!settings.dirty());
+    }
+
+    #[test]
+    fn a_reading_that_says_the_same_reads_the_same() {
+        let read = |details: &MachineDetails, storage: &Storage, folders: &[FolderInfo]| {
+            SettingsForm::new("u".into(), "alpine".into(), "computer".into(), details, &[network()], storage, folders)
+        };
+        let shown = form();
+        assert!(form().reads_as(&shown));
+        // A running guest wrote a little, then enough for the words to change.
+        let mut written = storage();
+        written.disks[0].used += 64 * 1024;
+        assert!(read(&details(), &written, &[]).reads_as(&shown));
+        written.disks[0].used += GIB;
+        assert!(!read(&details(), &written, &[]).reads_as(&shown));
+        // Changed from outside the window.
+        assert!(!read(&MachineDetails { memory_mib: 4096, ..details() }, &storage(), &[]).reads_as(&shown));
+        let mut ejected = storage();
+        ejected.cds[0].iso = String::new();
+        assert!(!read(&details(), &ejected, &[]).reads_as(&shown));
+        // A folder that stands otherwise than it did.
+        let folder = |state: FolderState| FolderInfo { path: "/home/u/src".into(), tag: "src".into(), state: state.as_str().into(), ..FolderInfo::default() };
+        let with_folder = read(&details(), &storage(), &[folder(FolderState::Shared)]);
+        assert!(read(&details(), &storage(), &[folder(FolderState::Shared)]).reads_as(&with_folder));
+        assert!(!read(&details(), &storage(), &[folder(FolderState::Lost)]).reads_as(&with_folder));
     }
 
     #[test]

@@ -10,9 +10,9 @@ types, the group order, the display client and the key tables.
   the New dialog and the other dialogs are those of the WMDE window ([01-overview.md](01-overview.md),
   "Window"; [02-architecture.md](02-architecture.md), "The screen in the WMDE window"). What both
   windows say and decide is `qvirt-ui`'s: the strings, the names, sizes, the fields of the New
-  dialog and of Settings and Hardware and their checks, the lights under a screen. This chapter
-  says how GTK draws them, and where it differs because of the toolkit. A change to the window goes
-  to both windows ([03-rules.md](03-rules.md)).
+  dialog and of Settings and Hardware and their checks, the lights under a screen, the size asked
+  of a guest's screen. This chapter says how GTK draws them, and where it differs because of the
+  toolkit. A change to the window goes to both windows ([03-rules.md](03-rules.md)).
 - **GTK 4 alone, without libadwaita.** The toolkit is gtk4-rs (`gtk4` 0.11 with the feature
   `v4_10`: GTK 4.10 or newer). The window follows the desktop's GTK 4 theme; under X11 its title
   bar is the window manager's, under Wayland GTK's own. A desktop whose theme is GTK 3 only, as
@@ -40,18 +40,18 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/overview.rs` | the Overview: details, lists, the ISO buttons, the screen in small, the load (`Monitor`), the guest agent (`Guest`), the drivers image, the file chooser |
 | `frontends/gtk/src/sheet.rs` | `Sheet`: the body of New and Import, of a set size, lower on a low desktop |
 | `frontends/gtk/src/window/screens.rs` | the screens: `Screen`, the embedded one and `ConsoleWindow`s, frames, the lights, the keyboard grab, a screen window's icon, app id and desktop entry |
-| `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine (Reset among them), its drives, hardware and cards read for them, a card's cable switched by sending every card with that one's `link` the other way (`turn_cable`); the menu of the cables on the network's light (`open_cables`); the guest's screen following the window (`fit_windows`), the machine's choice `fit_screen`, on unless the machine says otherwise, which the switch sends to the daemon |
+| `frontends/gtk/src/window/screen_menu.rs` | a screen window's menu bar (`qvirt_ui::screen_menu`): the menus, their actions on the window's machine (Reset among them), its drives, hardware and cards read for them, a card's cable switched by sending every card with that one's `link` the other way (`turn_cable`); the menu of the cables on the network's light (`open_cables`); the switch of the guest's screen following the window, the machine's choice `fit_screen`, on unless the machine says otherwise, which goes to the daemon |
 | `frontends/gtk/src/window/settings.rs` | the Settings section, the bar of changes both form sections share, the form's life: `follow_form`, `sync_form_pages`, Cancel and Apply |
 | `frontends/gtk/src/window/hardware.rs` | the Hardware section: the device list, Add and Remove, the cards of each device; a bridged card's bridge from the daemon's `HostBridges`, read with every opening of the section (`load_bridges`), offered and settled through `qvirt_ui::bridges`, its help a `gtk::LinkButton` to `bridges::help_url` |
 | `frontends/gtk/src/window/folders.rs` | shared folders: a folder's page in Hardware (`folder_cards`, `FolderPage`), how the folders stand under fields being edited (`follow_folder_states`), the message of a lost one (`folders_changed`, `close_folders_lost`) |
 | `frontends/gtk/src/window/guest_folders.rs` | shared folders in a Windows guest: the card on a folder's page (`WindowsCard`) with WinFsp's notice, `GuestFolders` asked when `qvirt_ui::guest_folders::Watch` says so, `ConnectFolders` |
 | `frontends/gtk/src/window/snapshots.rs` | the Snapshots section on `qvirt_ui::snapshots`: the page (`SnapshotsPage`), the questions over the window (`ask_snapshot`), the calls and what follows them (`change_snapshots`) |
 | `frontends/gtk/src/window/usb.rs` | the USB devices of the host on `qvirt_ui::usb::Devices`: the reading for the machines shown (`read_usb`), the two cards of the page "USB" in Hardware (`UsbCards`, `sync_usb_cards`), `AttachUsb` and `DetachUsb` from there and from a screen window's menu (`choose_usb`, `change_usb`) |
-| `frontends/gtk/src/window/form.rs` | the New dialog |
+| `frontends/gtk/src/window/form.rs` | the New dialog; the daemon's refusal over its buttons can be selected |
 | `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, a lost shared folder, the outdated build's restart or close; with a control under its text (`message_with`), the questions about snapshots |
 | `frontends/gtk/src/window/import.rs` | Import of a machine: the chooser of a `.vbox`, `.ova` or `.ovf` (`qvirt_ui::import::PATTERNS`), `InspectImport`, the dialog on `qvirt_ui::import::ImportForm` (the switch to use the disks as they are only for a `.vbox`, `can_link`; for an appliance the line under the fields is only what the copy takes), `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link; for an appliance it counts the check of the sums too) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
-| `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`; `Lights`, the row of the lights under a screen with the menu it opens |
+| `frontends/gtk/src/screen.rs` | the widget `ScreenView` that draws the frame, `fit`, `evdev`; `Console`, which also asks the guest for the size of the screen's window (`follow_area`); `Lights`, the row of the lights under a screen with the menu it opens |
 | `frontends/gtk/src/graph.rs` | the load graph |
 | `frontends/gtk/src/daemon.rs` | the bus runtime: `run`, `call`, `connect`, `changes` |
 | `frontends/gtk/src/icons.rs`, `frontends/gtk/build.rs` | the window's own icons: the resource, the list of names `BUNDLED`, `icons::name` |
@@ -76,7 +76,7 @@ types, the group order, the display client and the key tables.
 | a dialog preset window (New, Import) | a `gtk::Window` transient for the main one, not resizable, the dialog's size (New 520x500 and 560x760 by its mode, Import 620x680) inside the title bar the window manager draws. `sheet::Sheet`, the window's child, asks for that height by nature and not as a minimum, so that GTK keeps the window within the desktop's bounds: on a low one the fields scroll over the buttons, which stay at the bottom |
 | a utility window (the screen) | a `gtk::ApplicationWindow` of 1024x800, at least 320x240, in a `gtk::WindowGroup` of its own: a modal message or dialog holds the main window alone, as one of the WMDE window does, and the guest goes on |
 | the screen window's `menu::bar` | a `gtk::PopoverMenuBar` over a `gio::Menu`: an item is an action `screen.a<n>` of the window's action group, stateful for a check; a divider ends a section; an underscore of a label is doubled, as a menu model takes one for a mnemonic. The bar is built anew only when its menus change: with the list, a call under way, full screen, the fit switch, the drives and the USB devices read. The bar and its menus are drawn by the GTK theme, as every other widget. "На весь екран" is checked after the window's own state (`fullscreened`), so it is right after the window manager leaves full screen too; the WMDE window keeps a flag of its own, as iced tells no such change |
-| the guest's screen following the window | the screen view's logical size, as the WMDE window gives it (a guest at its own 100% would be small on the host's physical pixels), through `qvirt_ui::screen_menu::guest_size` at scale 1, sent with the frames' tick once it has held still for half a second, never the same size twice |
+| the guest's screen following the window | the screen view's logical size, as the WMDE window gives it (a guest at its own 100% would be small on the host's physical pixels), through `qvirt_ui::screen_menu::guest_size` at scale 1. `Console::follow_area` gives it to `qvirt_ui::screen_size::Follow` with the frames' tick and sends what that says; the screen put back into the main window gives none, and the same `Follow` still takes back a size that shows a part of a text console |
 | `wmde_graph::Strip` | `graph::Graph`, drawn with cairo, below |
 | the icons of the WMDE theme | the same icons, the window's own (`icons`); a name it carries none for, such as a machine's icon of another set, goes to the theme, and there no button is blank and no icon is GTK's missing image (`drawable`: the name, or for a symbolic name its full-colour form, as GTK falls back): a button without its icon shows its name, a machine's icon falls back to `computer`, a device's icon or a light stays empty (`theme_image`) |
 | the accent colour of a busy light and of the graphs | on WMDE's theme `@wmde_accent_text_color` for a light and its accent, `@accent_bg_color`, for the graphs (`load_layer`); on another one the selection colour, which every GTK theme names, taken towards the text colour and made lighter (`ACCENT`): alone it is a ground for white text, and GTK's own dark theme has it nearly as dark as the window |
@@ -88,15 +88,19 @@ types, the group order, the display client and the key tables.
 A page of the WMDE window is drawn anew with every message; a GTK page is built and then follows.
 The Overview's lists are built anew with every change of the details, the agent's answer, the
 drivers image or a call under way on the machine. Settings and Hardware are built anew when the
-machine, its state or the call under way changes (`settings::Built`), and the Hardware device's
-cards after an edit that changes which fields there are (a bus, a CD drive's image or drivers
-switch, a card's mode, bridge, capture or forwards), once the control that made it is done. Typing
-moves the bars, the device list, the line under the device's name and the boot order of Settings
-(`follow_drivers` does the same for the drivers image, and the cards of a CD drive), and on a shared
-folder's page its state and the card for the guest, whose commands carry the name being typed
-(`sync_folder_page`). The folders' states follow the machine under edited fields too, and those
-alone (`follow_folder_states`); the agent's
-answer sets the agent's line of Settings. A page built anew keeps where its scroll was.
+machine, its state or the call under way changes (`settings::Built`) or when new details of the
+machine read otherwise than the pages do (`SettingsForm::reads_as`; what a disk takes on the host
+counts as its words have it). The details come a moment after a section is opened and with every
+change of the list, so those that read the same leave the pages alone: a row built anew under a
+pressed button would lose the click. The Hardware device's cards are built anew after an edit that
+changes which fields there are (a bus, a CD drive's image or drivers switch, a card's mode, bridge,
+capture or forwards), once the control that made it is done. Typing moves the bars, the device
+list, the line under the device's name and the boot order of Settings (`follow_drivers` does the
+same for the drivers image, and the cards of a CD drive), and on a shared folder's page its state
+and the card for the guest, whose commands carry the name being typed (`sync_folder_page`). The
+folders' states follow the machine under edited fields too, and those alone
+(`follow_folder_states`); the agent's answer sets the agent's line of Settings. A page built anew
+keeps where its scroll was.
 
 The card for a Windows guest is built once and then follows the answers of `GuestFolders`, and the
 one for a Linux guest, which is asked too while its agent is silent, is built anew only when its
@@ -312,3 +316,11 @@ to a corner and back, and the window takes it for a leave and loses the click.
     A light that is on stands out on GTK's own theme and on WMDE's, light and dark. With the
     keyboard grabbed by the embedded screen the menu ends the grab; Escape closes it, and Enter
     pressed then does not press "Ctrl+Alt+Del".
+15. New details under the pointer: with a stopped machine, "Огляд", then "Обладнання" and at once a
+    click on a device opens its page, twenty times of twenty, and so does a click while
+    `qvirt set` changes another machine. `qvirt set NAME --memory 768` changes the memory's line in
+    the open page, `qvirt move NAME GROUP` the group in "Налаштування".
+16. New machine, besides the step of [04-build-and-verify.md](04-build-and-verify.md): the refusal of
+    a taken name can be selected with the mouse. With "Raspberry Pi 4" chosen after it and no image
+    the words about the image stand over the refusal, in both modes. The dialog keeps its size,
+    with a refusal of several lines (an image that reads another file, in a deep directory) too.

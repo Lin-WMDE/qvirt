@@ -34,6 +34,8 @@ const WINDOW_MIN: (i32, i32) = (320, 240);
 const EXEC: &str = "qvirt-gtk";
 
 /// The screen of the selected machine.
+// reason: the application has one.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Screen {
     /// No display is open for it.
     Closed,
@@ -442,7 +444,12 @@ impl App {
         for (view, texture) in windows {
             view.set_texture(texture);
         }
-        self.fit_windows();
+        for window in self.windows.borrow_mut().iter_mut() {
+            window.console.follow_area(Some((window.view.width(), window.view.height())));
+        }
+        if let Screen::Embedded(console) = &mut *self.screen.borrow_mut() {
+            console.follow_area(None);
+        }
         if changed {
             self.sync_thumbnail();
         }
