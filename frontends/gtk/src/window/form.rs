@@ -43,6 +43,11 @@ pub(super) struct FormWindow {
     form: Form,
     /// What the scroll holds, built anew when the system, the image or the mode changes.
     content: gtk::Box,
+    /// Between the scroll and the buttons, in sight wherever the fields are scrolled to: why
+    /// Create is gray (`Form::obstacle`), and under it the daemon's refusal. Shown while there is
+    /// one.
+    obstacle: gtk::Label,
+    error: gtk::Label,
     mode: gtk::Button,
     create: gtk::Button,
 }
@@ -77,7 +82,18 @@ impl App {
         buttons.append(&create);
         let body = gtk::Box::new(gtk::Orientation::Vertical, SPACE_S);
         margins(&body, SPACE_M, SPACE_M);
+        // One character asked, or the window would grow to the whole line; the fields' scroll gives
+        // the lines their height.
+        let words = || {
+            let label = gtk::Label::builder().xalign(0.0).wrap(true).max_width_chars(1).visible(false).build();
+            rows::break_anywhere(&label);
+            label
+        };
+        let (obstacle, error) = (words(), words());
+        error.set_selectable(true);
         body.append(&scroll);
+        body.append(&obstacle);
+        body.append(&error);
         body.append(&buttons);
         // The dialog keeps the size of its mode: it is not resizable, and takes its content's. The
         // WMDE window's size is the dialog's own: the body inside its margins takes the rest.
@@ -110,6 +126,8 @@ impl App {
             sheet,
             form,
             content,
+            obstacle,
+            error,
             mode,
             create,
         });
@@ -162,6 +180,10 @@ impl App {
         open.mode.set_label(&if form.expert { fl!("basic-mode") } else { fl!("expert-mode") });
         open.mode.set_sensitive(!form.busy);
         open.create.set_sensitive(!form.busy && form.request().is_some());
+        for (label, words) in [(&open.obstacle, form.obstacle()), (&open.error, form.error.clone())] {
+            label.set_visible(words.is_some());
+            label.set_text(&words.unwrap_or_default());
+        }
 
         let system = Card::new(None);
         system.add(
@@ -200,9 +222,6 @@ impl App {
             &rows::entry(&form.group, Some(&fl!("no-group")), TEXT_WIDTH, self.handler(|app, group| app.form_edit(|form| form.group = group))),
         );
         content.append(&system.root);
-        if form.board() && form.image.is_none() {
-            content.append(&gtk::Label::builder().label(fl!("board-needs-image")).xalign(0.0).wrap(true).build());
-        }
         if form.expert {
             let numbers = Card::new(None);
             let number = |label: String, value: &str, set: fn(&mut Form, String)| {
@@ -223,9 +242,6 @@ impl App {
                 Rc::new(self.handler(|app, field: HardwareField| app.form_relayout(|form| field.apply(&mut form.hardware))));
             rows::hardware_rows(&hardware, form.hardware, Some(&changed));
             content.append(&hardware.root);
-            if let Some(conflict) = form.conflict() {
-                content.append(&gtk::Label::builder().label(names::conflict(conflict)).xalign(0.0).wrap(true).build());
-            }
         } else {
             // What the template gives, so the basic mode hides nothing it decides.
             let template = form.template;
@@ -240,9 +256,6 @@ impl App {
                 lines.append(&gtk::Label::builder().label(line).xalign(0.0).wrap(true).build());
             }
             content.append(&lines);
-        }
-        if let Some(error) = &form.error {
-            content.append(&gtk::Label::builder().label(error).xalign(0.0).wrap(true).selectable(true).build());
         }
     }
 

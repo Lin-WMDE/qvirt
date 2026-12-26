@@ -47,7 +47,7 @@ types, the group order, the display client and the key tables.
 | `frontends/gtk/src/window/guest_folders.rs` | shared folders in a Windows guest: the card on a folder's page (`WindowsCard`) with WinFsp's notice, `GuestFolders` asked when `qvirt_ui::guest_folders::Watch` says so, `ConnectFolders` |
 | `frontends/gtk/src/window/snapshots.rs` | the Snapshots section on `qvirt_ui::snapshots`: the page (`SnapshotsPage`), the questions over the window (`ask_snapshot`), the calls and what follows them (`change_snapshots`) |
 | `frontends/gtk/src/window/usb.rs` | the USB devices of the host on `qvirt_ui::usb::Devices`: the reading for the machines shown (`read_usb`), the two cards of the page "USB" in Hardware (`UsbCards`, `sync_usb_cards`), `AttachUsb` and `DetachUsb` from there and from a screen window's menu (`choose_usb`, `change_usb`) |
-| `frontends/gtk/src/window/form.rs` | the New dialog |
+| `frontends/gtk/src/window/form.rs` | the New dialog; the daemon's refusal over its buttons can be selected |
 | `frontends/gtk/src/window/message.rs` | a message over the main window: the error, Delete's question, a lost shared folder, the outdated build's restart or close; with a control under its text (`message_with`), the questions about snapshots |
 | `frontends/gtk/src/window/import.rs` | Import of a machine: the chooser of a `.vbox`, `.ova` or `.ovf` (`qvirt_ui::import::PATTERNS`), `InspectImport`, the dialog on `qvirt_ui::import::ImportForm` (the switch to use the disks as they are only for a `.vbox`, `can_link`; for an appliance the line under the fields is only what the copy takes), `ImportMachine`, and over the buttons while it runs a bar that follows `ImportProgress` (running until the first number, and with link; for an appliance it counts the check of the sums too) |
 | `frontends/gtk/src/window/rows.rs` | the pieces of the forms: a titled card, a row, an entry, a switch, a dropdown, the hardware rows |
@@ -320,3 +320,7 @@ to a corner and back, and the window takes it for a leave and loses the click.
     click on a device opens its page, twenty times of twenty, and so does a click while
     `qvirt set` changes another machine. `qvirt set NAME --memory 768` changes the memory's line in
     the open page, `qvirt move NAME GROUP` the group in "Налаштування".
+16. New machine, besides the step of [04-build-and-verify.md](04-build-and-verify.md): the refusal of
+    a taken name can be selected with the mouse. With "Raspberry Pi 4" chosen after it and no image
+    the words about the image stand over the refusal, in both modes. The dialog keeps its size,
+    with a refusal of several lines (an image that reads another file, in a deep directory) too.
