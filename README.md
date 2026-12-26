@@ -32,9 +32,9 @@ and the MCP server:
 
     sudo pacman -Syu qvirt-gtk
 
-Installation on Fedora 45 and Ubuntu 26.10, x86_64: there is no repository, the packages are files of
-the release, https://github.com/Lin-WMDE/qvirt/releases. Download `qvirt` and `qvirt-gtk` into an
-empty directory and install them from there, on Fedora and on Ubuntu:
+Installation on Fedora 45, Ubuntu 26.04 LTS and Ubuntu 26.10, x86_64: there is no repository, the
+packages are files of the release, https://github.com/Lin-WMDE/qvirt/releases. Download `qvirt` and
+`qvirt-gtk` into an empty directory and install them from there, on Fedora and on Ubuntu:
 
     sudo dnf install ./qvirt-*.rpm
     sudo apt install ./qvirt*.deb
