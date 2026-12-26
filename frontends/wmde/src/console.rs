@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cosmic::iced::keyboard::key;
 use cosmic::iced::mouse;
@@ -14,12 +14,10 @@ use cosmic::widget::image;
 
 use qvirt_lib::display::{Display, Input, button};
 use qvirt_lib::keymap::qnum;
+use qvirt_ui::screen_menu::guest_size;
+use qvirt_ui::screen_size::Follow;
 
 pub use qvirt_ui::lights::{Device, devices_after};
-
-
-/// How long the frame's area holds still before the guest is asked to take it.
-const FIT_SETTLE: Duration = Duration::from_millis(500);
 
 // reason: independent facts of the screen and of its window, none implying another.
 #[allow(clippy::struct_excessive_bools)]
@@ -51,13 +49,9 @@ pub struct Console {
     pub fit_supported: bool,
     /// The area the frame had when last laid out, in logical pixels.
     pub area: Cell<(f32, f32)>,
-    /// The size last asked of the guest, and one waiting to settle since when.
-    pub fit_sent: Option<GuestSize>,
-    pub fit_pending: Option<(GuestSize, Instant)>,
+    /// What was asked of the guest's screen for that area.
+    pub follow: Follow,
 }
-
-/// A size for the guest's screen: pixels, then millimetres.
-pub type GuestSize = (u32, u32, u16, u16);
 
 impl Console {
     pub fn new(uuid: String, name: String, display: Arc<Display>) -> Self {
@@ -77,8 +71,7 @@ impl Console {
             fit: false,
             fit_supported: false,
             area: Cell::new((0.0, 0.0)),
-            fit_sent: None,
-            fit_pending: None,
+            follow: Follow::default(),
         }
     }
 
@@ -136,30 +129,18 @@ impl Console {
         }
     }
 
-    /// Asks the guest's screen to take the frame's area once its size has held for `FIT_SETTLE`:
-    /// a window being dragged would otherwise flood the guest with modes.
-    pub fn fit(&mut self, scale: f32) {
+    /// Asks the guest's screen to take the frame's area in the screen's own window, `scale` being
+    /// the application's zoom, and back a size that shows a part of its picture alone
+    /// ([`Follow`]). None in the main window, which the guest does not follow.
+    pub fn fit(&mut self, scale: Option<f32>) {
         if !(self.fit && self.fit_supported) {
             return;
         }
         let (width, height) = self.area.get();
-        let Some(wanted) = qvirt_ui::screen_menu::guest_size(width, height, scale) else {
-            return;
-        };
-        if self.fit_sent == Some(wanted) {
-            self.fit_pending = None;
-            return;
-        }
-        match self.fit_pending {
-            Some((pending, since)) if pending == wanted => {
-                if since.elapsed() >= FIT_SETTLE {
-                    let (width, height, width_mm, height_mm) = wanted;
-                    self.display.send(Input::ScreenSize(width, height, width_mm, height_mm));
-                    self.fit_sent = Some(wanted);
-                    self.fit_pending = None;
-                }
-            }
-            _ => self.fit_pending = Some((wanted, Instant::now())),
+        let area = scale.and_then(|scale| guest_size(width, height, scale));
+        if let Some((width, height, width_mm, height_mm)) = self.follow.next(area, self.display.screen(), Instant::now()) {
+            tracing::debug!("the guest's screen of {} asked to take {width}x{height}", self.uuid);
+            self.display.send(Input::ScreenSize(width, height, width_mm, height_mm));
         }
     }
 

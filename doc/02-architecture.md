@@ -932,9 +932,12 @@ at level `debug`, another read error as a warning.
 `Shutdown` is `system_powerdown`, a press of the ACPI power button: whether to shut down is decided
 by the guest. `PowerOff` is `quit`: QEMU exits and may close the monitor before the reply, so the
 daemon does not return the reply error. The machine becomes stopped on the QMP break, not on the
-reply to the command. If `quit` fails and the QEMU unit is still active 3 s later
-(`UNIT_END_TIMEOUT`), QEMU's main loop is stuck: the daemon stops the unit (`StopUnit`), and only
-a refusal of that is returned (`Shared::quit`).
+reply to the command (`Shared::quit`). A QEMU that closed the monitor instead of replying may still
+be writing to its disks: if its unit is active 3 s later (`UNIT_END_TIMEOUT`), the daemon stops it
+(`StopUnit`), which asks QEMU once more and gives it systemd's 90 s. A QEMU that neither replies nor
+closes the monitor in 20 s has its main loop stuck, and `SIGTERM` would wait in the same loop: the
+daemon kills the unit at once (`unit::kill`, `KillUnit` with `SIGKILL`). Only a refusal of systemd
+is returned.
 
 ## Pause, save and restore
 
@@ -1370,6 +1373,7 @@ console did not answer) is a warning in the journal, the frame stays as it was.
 |---|---|
 | `send(Input)` | puts input in a queue; input arrives in the order of sending; `MouseMove` is clamped to the frame, without a frame it is dropped |
 | `size()` | the size of the guest screen in pixels |
+| `screen()` | the same with the width of the guest's buffer, the `stride` of the last `Scanout` in pixels: more than the screen's width when the guest shows a part of the buffer. After a size taken from the console (`resize`) it is the screen's width: rows sent one by one say nothing of the buffer |
 | `take_frame()` | a copy of the frame `Frame` (width, height, RGBA) if it changed since the last call |
 
 The queue is handled by a separate task: `KeyPress`/`KeyRelease` -> `Keyboard.Press`/`Release`,
@@ -1381,7 +1385,8 @@ to the guest, and the guest's driver (Linux's `virtio_gpu`, Windows' `viogpudo` 
 takes it or not. The standard VGA, QXL and a board's framebuffer have no `ui_info`: QEMU refuses
 the call with "SetUIInfo is not supported". QEMU 11.1 has no `org.qemu.Display1.UIInfo` and its
 `Supported` yet, so a frontend decides by the hardware (`qvirt_ui::screen_menu::fit_supported`).
-QEMU waits no time before passing a D-Bus size on, so the caller lets a size settle first.
+QEMU waits no time before passing a D-Bus size on, so the caller lets a size settle first
+(`qvirt_ui::screen_size::Follow`, [01-overview.md](01-overview.md)).
 A QEMU refusal is written at level `debug`, the next input goes on. Dropping the `Display` closes
 both connections.
 

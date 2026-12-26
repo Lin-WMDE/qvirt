@@ -54,6 +54,7 @@ pub struct Load {
     pub cpu: f32,
     /// Share of the memory the machine was given, 0..=1; QEMU's own overhead above it is cut.
     pub memory: f32,
+    /// The memory held, no more than the machine was given: the same overhead is cut.
     pub memory_bytes: u64,
     pub disk_read_per_second: f64,
     pub disk_write_per_second: f64,
@@ -74,11 +75,12 @@ pub fn load(previous: &MachineStats, current: &MachineStats, cpus: u32, memory_m
     }
     let seconds = elapsed as f64 / 1_000_000.0;
     let cpu_share = cpu as f64 / (elapsed as f64 * f64::from(cpus.max(1)));
-    let given = f64::from(memory_mib.max(1)) * 1024.0 * 1024.0;
+    let given = u64::from(memory_mib.max(1)) * 1024 * 1024;
+    let held = current.memory_bytes.min(given);
     Some(Load {
         cpu: cpu_share.clamp(0.0, 1.0) as f32,
-        memory: (current.memory_bytes as f64 / given).clamp(0.0, 1.0) as f32,
-        memory_bytes: current.memory_bytes,
+        memory: (held as f64 / given as f64) as f32,
+        memory_bytes: held,
         disk_read_per_second: read as f64 / seconds,
         disk_write_per_second: written as f64 / seconds,
     })
@@ -107,13 +109,17 @@ mod tests {
     }
 
     #[test]
-    fn shares_stay_between_zero_and_one() {
+    fn no_more_is_used_than_the_machine_was_given() {
         let a = reading(0, 0, 0, 0, 0);
         let b = reading(1_000_000, 3_000_000, 2048 * 1024 * 1024, 0, 0);
         let load = load(&a, &b, 1, 1024).unwrap();
         assert!((load.cpu - 1.0).abs() < f32::EPSILON);
         assert!((load.memory - 1.0).abs() < f32::EPSILON);
-        assert_eq!(load.memory_bytes, 2048 * 1024 * 1024);
+        assert_eq!(load.memory_bytes, 1024 * 1024 * 1024);
+        let b = reading(1_000_000, 0, 256 * 1024 * 1024, 0, 0);
+        let load = super::load(&a, &b, 1, 1024).unwrap();
+        assert!((load.memory - 0.25).abs() < f32::EPSILON);
+        assert_eq!(load.memory_bytes, 256 * 1024 * 1024);
     }
 
     #[test]

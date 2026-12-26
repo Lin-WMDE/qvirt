@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 use zbus::proxy::CacheProperties;
 use zbus::{Fd, OwnedFd as BusFd};
 
-use crate::framebuffer::Framebuffer;
+use crate::framebuffer::{Framebuffer, Screen};
 
 const LISTENER_PATH: &str = "/org/qemu/Display1/Listener";
 
@@ -215,6 +215,12 @@ impl Display {
     pub fn size(&self) -> (u32, u32) {
         let frame = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
         (frame.width(), frame.height())
+    }
+
+    /// The guest's screen and the buffer it is taken from.
+    #[must_use]
+    pub fn screen(&self) -> Screen {
+        self.frame.lock().unwrap_or_else(PoisonError::into_inner).screen()
     }
 
     /// A copy of the frame if it changed since the last call.

@@ -20,6 +20,7 @@ pub mod localize;
 pub mod log;
 pub mod names;
 pub mod screen_menu;
+pub mod screen_size;
 pub mod sections;
 pub mod settings;
 pub mod snapshots;

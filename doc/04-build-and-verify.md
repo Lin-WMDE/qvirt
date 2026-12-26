@@ -81,7 +81,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | Test | Where | What it holds |
 |---|---|---|
 | `processor_share_is_of_all_processors` | `qvirt-lib/src/stats.rs` | the processor share is of all processors of the machine |
-| `shares_stay_between_zero_and_one` | `qvirt-lib/src/stats.rs` | the processor and memory shares are clamped to 1 |
+| `no_more_is_used_than_the_machine_was_given` | `qvirt-lib/src/stats.rs` | the processor and memory shares are clamped to 1, the memory held to the machine's; less than that stays as it is |
 | `disk_rates_are_per_second` | `qvirt-lib/src/stats.rs` | disk rates are bytes per second |
 | `no_time_or_a_restart_gives_nothing` | `qvirt-lib/src/stats.rs` | with no elapsed time, or with a counter that went backwards, there is no load |
 | `the_proxy_addresses_the_daemon` | `qvirt-lib/src/lib.rs` | the proxy attributes equal `BUS_NAME`, `OBJECT_PATH`, `INTERFACE` |
@@ -103,11 +103,11 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `keys_go_by_their_code_or_a_short_name` | `qvirt-lib/src/keymap.rs` | `key`: a W3C code in any case, `Ctrl`, `AltGr`, `win`, `Esc`, `del`, `Return`, `PgDn`, `f5`, a letter in either case, a digit; `aa` and an unknown name - `None` |
 | `a_chord_names_its_keys` | `qvirt-lib/src/keymap.rs` | `chord`: `Ctrl+Alt+Delete` and ` Shift + F10 ` give their names; `Ctrl++` (an empty key) and `Ctrl+Hyper` (no such key) are errors naming the part |
 | `text_types_on_a_us_layout` | `qvirt-lib/src/keymap.rs` | `text_chords`: a capital and `!` with `ShiftLeft`, a line feed is `Enter`, `ї` is an error; every printable ASCII character has a key, and every key is in the table |
-| `scanout_turns_rows_with_padding_into_rgba` | `qvirt-lib/src/framebuffer.rs` | `scanout` removes the row alignment and gives RGBA |
+| `scanout_turns_rows_with_padding_into_rgba` | `qvirt-lib/src/framebuffer.rs` | `scanout` removes the row alignment and gives RGBA; the rows' length gives the buffer's width |
 | `update_draws_only_its_rectangle` | `qvirt-lib/src/framebuffer.rs` | `update` does not touch pixels outside the rectangle |
 | `update_outside_the_frame_is_refused` | `qvirt-lib/src/framebuffer.rs` | a rectangle beyond the frame and a negative coordinate give `OutOfFrame` |
 | `other_formats_and_short_data_are_refused` | `qvirt-lib/src/framebuffer.rs` | a foreign format gives `Format`, too little data gives `Short`, the frame does not change |
-| `a_resized_frame_keeps_what_both_sizes_share` | `qvirt-lib/src/framebuffer.rs` | `resize` keeps the part common to both frames, the rest is black; a row that did not fit is drawn after it |
+| `a_resized_frame_keeps_what_both_sizes_share` | `qvirt-lib/src/framebuffer.rs` | `resize` keeps the part common to both frames, the rest is black, the buffer is as wide as the frame; a row that did not fit is drawn after it |
 | `sixteen_and_twenty_four_bit_frames_become_rgba` | `qvirt-lib/src/framebuffer.rs` | `r5g6b5`, `x1r5g5b5` and `r8g8b8` (rows with alignment) give RGBA, the full scale stays full |
 | `choices_go_by_their_strings` | `qvirt-lib/src/hardware.rs` | `parse` inverts `as_str` of `Firmware` and `Nic`, a foreign string gives `None` |
 | `the_disk_bus_decides_the_chipset` | `qvirt-lib/src/hardware.rs` | a disk on `ide` gives i440FX, anything else q35; UEFI with `ide` gives `Conflict::UefiWithIde`, BIOS with `ide` gives no conflict |
@@ -126,6 +126,13 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_disk_in_an_archive_is_read_where_it_is` | `qvirtd/src/appliance.rs` | a file is its own name; a disk in an archive is a `json:` name of `raw` at its offset and size, a path with quotes escaped |
 | `an_appliance_s_files_are_found_and_checked` | `qvirtd/src/appliance.rs` | an `.ova` written by hand: the disk found at its offset, the descriptor's and the disk's sums checked by `sha256sum`, the bytes read told, a changed byte refused; an `.ovf` with its files beside it; a file named `../etc/passwd` is none of it; a manifest linked out of the directory is refused and one of no sums named by its line, neither quoting the file |
 | `the_screen_window_s_menus_follow_the_machine` | `qvirt-ui/src/screen_menu.rs` | four menus; running: pause, reset and shutdown, no resume; each card's cable after the drives, checked as it is; the drivers drive left out, the other keeps its index and image; paused: resume, no shutdown; busy: the machine's items gray, view and keys not; an adapter that cannot fit: a gray line, no check; `guest_size` rounds and floors; the chords' codes, each known to `qnum` |
+| `a_graphical_guest_follows_its_window` | `qvirt-ui/src/screen_size.rs` | a size is asked once the area has held for half a second, once; a part of the old buffer for half a second is not asked back; `again` asks once more; a lower mode long after a request is the guest's own |
+| `a_guest_that_makes_new_buffers_gets_the_width_as_it_is` | `qvirt-ui/src/screen_size.rs` | the height made less four times in a row: asked 8 pixels narrower the first time alone; after a mode of the guest's own (a reboot) narrower again, and the console's part is asked back |
+| `a_console_that_comes_up_right_after_a_request_is_no_new_buffer` | `qvirt-ui/src/screen_size.rs` | a console whose driver loads within the time of an answer, in the size asked: the next lower size is asked narrower |
+| `a_text_console_is_asked_back_to_its_whole_buffer` | `qvirt-ui/src/screen_size.rs` | a buffer of 1280x800 with a smaller window, a larger one (the guest answers 1280x768) and one as wide and lower (asked at 1272): each asked back to 1280x800 after a second, and no more |
+| `a_part_that_stays_is_asked_back_once_for_each_size` | `qvirt-ui/src/screen_size.rs` | a buffer never seen whole is asked back in the shape of 1280x800; a guest that does not obey is asked once for each size of the window; none while the window is being resized |
+| `a_screen_back_in_the_main_window_is_whole_too` | `qvirt-ui/src/screen_size.rs` | without an area nothing new is asked, and a part shown is asked back |
+| `padded_rows_are_no_part` | `qvirt-ui/src/screen_size.rs` | rows padded by less than 8 pixels, and no frame yet: nothing asked |
 | `a_machine_s_window_is_a_program_of_its_own` | `qvirt-ui/src/desktop.rs` | the app id of a uuid; the entry's keys, its name escaped; written, rewritten with another icon, pruned once the machine is gone while another program's file stays, removed |
 | `an_appliance_s_disks_are_always_copied` | `qvirt-ui/src/import.rs` | an `.ova` cannot link and sends no link with the toggle on, its lines show the copy; its progress line is another than a `.vbox`'s; `PATTERNS` |
 | `the_form_sends_what_it_shows_and_the_sources_it_read` | `qvirt-ui/src/import.rs` | the dialog begins with VirtualBox's name and group and a copy; its options carry the plan's sources, none for an empty name; what the copies take; six lines with the disk's file and format, another disk line with `link`; each note worded, one on a folder with both its lines, an unknown code in English; progress taken only while busy and only for its own file, its share and percent, all cleared at the end |
@@ -256,12 +263,14 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `hyper_v_needs_kvm` | `qvirtd/src/qemu.rs` | without KVM a Windows machine gets the `max` processor |
 | `a_saved_machine_waits_for_its_state` | `qvirtd/src/qemu.rs` | `Host::incoming` gives `-incoming defer` |
 | `the_status_says_whether_the_guest_runs` | `qvirtd/src/qmp.rs` | `paused`: the `running` flag from `query-status`; without the flag - not paused |
+| `a_qemu_that_quits_is_told_from_one_that_hangs` | `qvirtd/src/qmp.rs` | `quit` of a stand-in for QEMU that answers, that closes the monitor and that does neither: an answer, an error and nothing |
 | `a_migration_is_over_when_completed_or_failed` | `qvirtd/src/qmp.rs` | `migration`: `completed`, `failed` and `cancelled` with text, anything else and an empty reply give `Active`; `migrating`: not after the end, and not for a QEMU that never had one |
 | `processor_time_is_counted_after_the_name` | `qvirtd/src/proc.rs` | `cpu_ticks` takes `utime + stime` after the last `)`, a short line gives `None` |
 | `resident_memory_is_read_in_kib` | `qvirtd/src/proc.rs` | `resident_bytes` converts `VmRSS` from KiB to bytes, without the line - `None` |
 | `disk_totals_sum_every_drive` | `qvirtd/src/proc.rs` | `disk_totals` sums all devices, without `stats` - skipped, not an array - zeros |
 | `drives_are_told_apart_by_node_name_and_device_id` | `qvirtd/src/proc.rs` | `drive_activity`: a disk by node name, CD drives by `qdev` and with a foreign node name, firmware dropped, order `disk`, `cd`, `drivers`; disks `disk` and `disk2` are summed into `disk`, CD drives `cdrom` and `cdrom1` into `cd`, the node `disk-file` is not counted; an empty CD drive without `stats` gives zeros; not an array gives empty |
 | `the_architecture_comes_first_and_lists_its_systems` | `qvirt-ui/src/create.rs` | the architectures are x86-64, x86 (32-bit) and ARM 64; `debian` is x86-64, `windowsxp` 32-bit, `rpi4` ARM 64; a new form is x86-64 with `linux`, its list x86-64 alone; to ARM 64 Debian goes to `debian-arm64` and the list holds "Debian" without "ARM" and `rpi5`; without a namesake `rpi3` goes to `linux` on x86-64, `windows11` to `linux-arm64`; Windows 10 to `windows10-32`, Debian on 32-bit to the first of the list; a system taken by its template, as an image names one, takes its architecture along |
+| `a_gray_create_says_why` | `qvirt-ui/src/create.rs` | `obstacle` and `request`: UEFI with IDE in expert mode, a board without an image; none in basic mode, with an image, and for a form that can go |
 | `a_machine_s_buses_are_the_first_of_all` | `qvirt-ui/src/fields.rs` | `MACHINE_BUSES` is `DiskBus::ALL` without its last, `sd`, so a position in it is one in `DiskBus::ALL` |
 | `every_line_of_the_journal_has_its_priority` | `qvirt-ui/src/log.rs` | an error's line starts with `<3>`, a warning's with `<4>`, both lines of a warning of two, then `<6>` and `<7>`; no colour codes |
 | `the_journal_s_stream_is_told_by_device_and_inode` | `qvirt-ui/src/log.rs` | `JOURNAL_STREAM` names the standard error only when both its numbers do; anything but `device:inode` names nothing |
@@ -425,7 +434,8 @@ needed; the path to it below is `$ISO`.
     `alpine`: on the right under the screen the rows "Процесор", "Памʼять", "Диск" with graphs and
     numbers, renewed once a second. In the guest console `yes > /dev/null &` raises "Процесор" to
     the share of one processor out of `cpus`; `dd if=/dev/vda of=/dev/null bs=1M` gives a read in
-    MB/s at "Диск". For `solo` the values are empty.
+    MB/s at "Диск"; meanwhile "Памʼять" is never more than the machine's memory, though
+    `qvirt stats` may say so. For `solo` the values are empty.
 12. Detach: "Відкріпити" - the screen moves to a window titled `alpine`, with the page "Екран в
     окремому вікні", "Повернути" and "Ctrl+Alt+Del". In the screen window the typed text goes to
     the guest without a click; a key held down in the screen window does not repeat in the guest
@@ -436,6 +446,11 @@ needed; the path to it below is `$ISO`.
     gray in a state that has no such action. "Вигляд": "На весь екран" and back; with "Підгонка
     розміру екрана" on, a Linux guest with the virtio card takes the window's size half a second
     after it is resized, with it off the guest keeps its mode; "Повернути в головне вікно".
+    A text console stays whole: in Alpine after `seq 60` the last line and the prompt show within two
+    seconds of "Відкріпити", of the window made smaller, larger than 1280x800, only lower at the same
+    width and full screen, and of "Повернути" right after a resize; the same with the guest rebooted
+    in the open window. `cat /sys/class/graphics/fb0/virtual_size` names the buffer. A graphical
+    guest and Windows with `viogpudo` keep the window's size, not asked back.
     "Введення": `Ctrl+Alt+F2` of its folder brings the guest's second console, `Ctrl+Alt+F1` the
     first one back, `Ctrl+Alt+Del` reboots it. "Пристрої": the image of the CD drive goes out and
     in again, "Кабель мережі" takes the guest's `carrier` away and back; "USB" is step 41.
@@ -448,6 +463,9 @@ needed; the path to it below is `$ISO`.
     `qvirt kill alpine`. `list` shows `stopped`, the screen window closes by itself, on the "Екран"
     page - "Машину вимкнено" and "Запустити", "Вимкнена" under the name of the `alpine` row in the
     list, the window title is `alpine [Вимкнена] - QVirt`.
+    A QEMU that hangs: with `alpine` running, `kill -STOP` of its `qemu-system-x86_64`, then
+    `qvirt kill alpine`: within 30 s the machine is `stopped`, no unit of it is left, the journal has
+    `does not answer: it is killed`, and the machine starts again.
 16. Template by label and refusals:
 
     ```bash
@@ -503,8 +521,10 @@ needed; the path to it below is `$ISO`.
     `UEFI + Secure Boot, SATA, Intel e1000e, VGA, USB 3, TPM 2.0`. "Експертний режим" - the window
     becomes taller, the fields "Памʼять, МБ", "Процесори", "Диск, ГБ" and seven hardware fields are
     filled from the template; choose `IDE` in "Шина диска" with "Прошивка" `UEFI + Secure Boot` -
-    under the fields the text "UEFI не працює з диском IDE: ...", "Створити" is unavailable;
-    "Прошивка" `BIOS` - the text is gone, "Створити" is available. Close the form and open it
+    over the buttons, seen without scrolling, the text "UEFI не працює з диском IDE: ...",
+    "Створити" is unavailable; "Прошивка" `BIOS` - the text is gone and the fields take its place,
+    "Створити" is available. With the name of a machine there is "Створити" shows the refusal `a
+    machine named ... exists` in the same place, in both modes. Close the form and open it
     again - it opens in expert mode; after restarting `wmde-qvirt` - in basic mode. Creating in
     expert mode with changed memory gives a machine with this number in "Огляд"; in basic mode,
     with the numbers of the template.
