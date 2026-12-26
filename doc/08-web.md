@@ -16,8 +16,8 @@ daemon like the windows. It is for a computer without a desktop and for the mach
 - **The page has no logic.** The user's process draws HTML and sends what changed; `app.js` puts it in
   its place and sends back what was clicked. There is no npm and no JavaScript of others.
 
-It has the sections "Огляд", "Журнал", "Налаштування" and "Обладнання" and the actions on a machine so far. The
-screen, the New dialog, snapshots and the USB devices of the host are not there yet, and neither is the
+It has the sections "Огляд", "Журнал", "Налаштування" and "Обладнання", the actions on a machine and the New dialog so
+far. The screen, the import, snapshots and the USB devices of the host are not there yet, and neither is the
 package: the PKGBUILD does not build `qvirt-web`. "Обладнання" cannot do three things the windows can: add a disk
 from an image there is, share a folder or change its path, and connect the folders in a Windows guest.
 
@@ -48,7 +48,7 @@ without a port, and nobody else on the computer can reach it.
 | `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
 | `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
 | `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the script and the style |
-| `session/` | `tab.rs` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `images.rs` the ISO images there are to choose from, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
+| `session/` | `tab.rs` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `images.rs`, `upload.rs` and `store_view.rs` the images: what there is, what is on its way, how both look, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
 | `text/` | the page's own strings and the choice of a language |
 
 The five are one workspace of its own, `frontends/web/Cargo.toml` (in `exclude` of the root one), with its own
@@ -186,6 +186,8 @@ and the attempts. Its unit keeps it from most of the rest of the computer.
 - At most 1024 connections, open pages among them, and 128 from one address, of IPv6 from one /64; the addresses
   of `proxies` have only the first limit. 30 seconds for the headers of a request and 30 for the sign-in
   form, of which 16 KiB are read. 16 browsers of one user.
+- The size of an uploaded image has no limit but the user's disk, as with any file the user writes; it is refused
+  without a `Content-Length`.
 - A session that takes no connections, or a server out of descriptors, is a 503 and signs nobody out: a
   browser is let go only when the process of its session is gone.
 
@@ -194,7 +196,7 @@ All text goes into the HTML through `Html` in `session/src/html.rs`, which escap
 ## The page
 
 The body is made of regions, elements with an id: `strip`, `account`, `list`, `tabs`, `page`, `screen`,
-`load`, `icons`, `bar`, `dialog`. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
+`load`, `icons`, `bar`, and over the page `new`, `images` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
 from what the browser has, as JSON over the WebSocket: `heard`, `language`, `theme`, `regions` (pairs of an id and its HTML),
 `title`, `path`. `morph` in `app.js` changes the elements in place, so the focus, a selection and a scrolled
 place survive.
@@ -211,7 +213,8 @@ still be drawn for the one before.
 | the load | every second |
 | the picture of the screen, `/shot/<uuid>/live`, the daemon's screenshot | every two seconds |
 | the guest agent | every five seconds in the Overview, once in the Settings |
-| the bridges and the ISO images | when "Обладнання" is opened and at every choice of a device there |
+| the bridges | when "Обладнання" is opened and at every choice of a device there |
+| the images | then, when the New dialog or the list of the images is opened, and after an upload or a deletion |
 
 An open page asks only for the selected machine. When the connection is lost the page says so and tries
 again, at longer and longer intervals; when the session is over it goes to the sign-in. A change of the
@@ -233,9 +236,39 @@ wrong with it and what goes to the daemon is decided there. The page adds names 
 - **The form follows the machine** until somebody changes a field; after that only the state of the shared folders does.
   "Застосувати" sends `UpdateMachine`; the form starts over from the first facts read after it. A refusal is a message, and
   the form stays as typed. Another machine, a lost connection and a change of the language drop what was not applied.
-- **An ISO image is chosen from a list**: the files in `~/.qvirt/iso`, which the page makes, and what the machine's drives
-  have already. A path that is not in the list is not taken, so the page neither shows nor hands to a guest another file of
-  the computer.
+- **An ISO image is chosen from a list**: the files in `~/.qvirt/iso` and what the machine's drives have already. A path that
+  is not in the list is not taken.
+
+### A new machine
+
+The dialog is `qvirt_ui::create::Form`, the windows' one, in both modes; `new.rs` has the names of its fields, with `new/`
+before them. The image is one of `~/.qvirt/iso`, and its label or name chooses the system, as in the windows. "Створити"
+sends `CreateMachine`: the new machine is selected once it is in the list, a refusal stands in the dialog with everything
+as typed. A dialog closed while the machine is being made does not stop it, and the machine is not selected then.
+
+### The images
+
+`~/.qvirt/iso` is the page's one directory of files: it makes it (mode 700), lists what is in it, and shows no other file of
+the computer. Files put there by other means count as well; hidden ones do not.
+
+- **An upload is a request of its own**, `PUT /image/<name>` with the file as its body, sent by `app.js`. Nothing holds more
+  than some pieces of it: the server passes them on, the session gives them to a thread that writes.
+- **An image is there whole or not at all.** It is written as `.upload-<process>-<n>`, synchronised and renamed once as many
+  bytes have come as `Content-Length` said. An image there is is never written over.
+- **The room is taken first.** The session asks for the free space and reserves the file with `fallocate`, so a full disk is an
+  error at once and not after gigabytes. Without the question ext4 would fill the disk before it refused.
+- **How far an upload is, the session knows**, not the page that sends it: every page of the session shows it and may stop
+  it. One that failed stays in the list with the reason until somebody closes it or sends the file again.
+- **What sends the file must stay open.** Leaving the page ends the upload, so the browser asks first. A change of the language
+  and a restart after an update end it too.
+- **What an ended session left is deleted** when the next one starts. A file still being written is locked (`flock`), so another
+  session of the user leaves it.
+- **A deletion asks**, and names the machines that have the image in a drive: one whose image is gone does not start.
+
+A button with `data-upload` sends a file; its value is the field the image goes into once it is there: `new/image`,
+`<uuid>/cd-0/iso`, or nothing.
+
+### The look
 
 A menu and the choice of an icon are `popover` elements; `app.js` puts them at their button.
 
@@ -243,7 +276,7 @@ The colours are WMDE's, light or dark as the user chose in the menu (`data-theme
 browser says without a choice; on the sign-in page always so, as it does not know yet whose choice to take. The icons are the GTK window's
 (`frontends/gtk/res/icons`); the symbolic ones are masks filled with the colour of the text. A browser
 draws no SVG without its namespace, which some of the files lack: `assets::picture` adds it.
-Under 1000 px the names of the actions go, under 860 the screen stands over the details, under 600 the list
+Under 1240 px the names of the actions go, under 860 the screen stands over the details, under 600 the list
 stands over the page.
 
 ## Verification
@@ -286,5 +319,9 @@ every state, one that does not start, names with `<` and `&`, and no QEMU. What 
 - the settings: a name typed quickly in the middle keeps the cursor, Cancel, Apply, a machine named `taken` (the
   stand-in refuses it: the text stays), every device added and removed, a machine that runs and a saved one, two pages at
   the same machine, a path that is not in the list of images;
+- a new machine in both modes, one named `taken`, the dialog closed while the machine is made;
+- an upload: whole, stopped from another page, broken off, of a name there is, of a name that leads elsewhere, larger than the
+  disk, without `Origin`, without `Content-Length`; a gigabyte, with the memory of both programs before and after; the sign-out and
+  a change of the language meanwhile, after which no `.upload-` stays; the deletion of an image a machine has in a drive;
 - a sign-in and the actions in a real browser, not only with a client that sets `Origin` by itself; light and
   dark, wide and narrow, both languages.

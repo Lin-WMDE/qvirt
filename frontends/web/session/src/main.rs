@@ -14,9 +14,13 @@ mod html;
 mod http;
 mod images;
 mod model;
+mod new;
+mod new_view;
 mod settings;
 mod shared;
+mod store_view;
 mod tab;
+mod upload;
 mod view;
 
 use std::io::{self, Read, Write};
@@ -63,6 +67,7 @@ fn run() -> io::Result<()> {
     let settings = Settings::load(&settings::file());
     let language = language(&settings, start.language.as_deref());
     speak(language);
+    upload::tidy(&images::directory());
 
     let shared = Arc::new(Shared::new(settings, language, start.desktop));
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;

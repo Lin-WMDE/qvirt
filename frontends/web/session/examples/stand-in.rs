@@ -15,7 +15,7 @@ use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::network::{Forward, NetworkInfo};
 use qvirt_lib::stats::MachineStats;
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
-use qvirt_lib::{BUILD, BUS_NAME, DriversStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State};
+use qvirt_lib::{BUILD, BUS_NAME, CreateOptions, DriversStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State, template};
 use zbus::fdo::{Error, Result};
 use zbus::object_server::SignalEmitter;
 
@@ -248,6 +248,25 @@ impl StandIn {
         self.with(uuid, |_| ())?;
         self.machines.lock().map_err(|_| Error::Failed("the machines are lost".into()))?.retain(|machine| machine.info.uuid != uuid);
         Ok(Self::machines_changed(&signals).await?)
+    }
+
+    /// Knows of the rules only the taken name, for the page to have an error to show.
+    async fn create_machine(&self, name: &str, os: &str, options: CreateOptions, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<String> {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let template = template::find(os).ok_or_else(|| Error::Failed(format!("there is no template {os}")))?;
+        let mut machine = Machine::new(name, State::Stopped, options.group.as_deref().unwrap_or_default(), os, template.icon);
+        machine.folders.clear();
+        machine.change(MachineChanges {
+            name: Some(name.to_owned()),
+            memory_mib: Some(options.memory_mib.unwrap_or(template.memory_mib)),
+            cpus: Some(options.cpus.unwrap_or(template.cpus)),
+            cds: Some(vec![CdInfo { iso: options.iso.unwrap_or_default(), drivers: false, boot: 0 }]),
+            ..MachineChanges::default()
+        })?;
+        let uuid = machine.info.uuid.clone();
+        self.machines.lock().map_err(|_| Error::Failed("the machines are lost".into()))?.push(machine);
+        Self::machines_changed(&signals).await?;
+        Ok(uuid)
     }
 
     async fn update_machine(&self, uuid: &str, changes: MachineChanges, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<()> {

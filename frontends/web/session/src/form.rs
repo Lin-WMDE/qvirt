@@ -155,11 +155,11 @@ impl Model {
         let now = self.form().into_iter().flat_map(|form| &form.cds).filter_map(|cd| cd.iso.clone());
         let mut images: Vec<PathBuf> = Vec::new();
         for image in had.chain(now) {
-            if !image.as_os_str().is_empty() && !images.contains(&image) && !self.stored.contains(&image) {
+            if !image.as_os_str().is_empty() && !images.contains(&image) && !self.stored.has(&image) {
                 images.push(image);
             }
         }
-        images.extend(self.stored.iter().cloned());
+        images.extend(self.stored.paths());
         images
     }
 
@@ -297,8 +297,13 @@ pub mod tests {
     use qvirt_ui::settings::Device;
 
     use super::{device, device_id};
+    use crate::images::{Image, Stored};
     use crate::model::tests::{machine, model};
     use crate::model::{Facts, Model};
+
+    pub fn stored(names: &[&str]) -> Stored {
+        Stored { images: names.iter().map(|name| Image { path: PathBuf::from("/home/olha/.qvirt/iso").join(name), size: GIB }).collect(), free: 90 * GIB }
+    }
 
     pub fn facts() -> Facts {
         Facts {
@@ -347,7 +352,7 @@ pub mod tests {
         let mut model = model("/m/uuid-a/hardware");
         model.set_machines(vec![machine("a", state, "")]);
         model.facts = Some(("uuid-a".into(), facts()));
-        model.stored = ["/home/olha/.qvirt/iso/arch.iso", "/home/olha/.qvirt/iso/debian.iso"].map(PathBuf::from).into();
+        model.stored = stored(&["arch.iso", "debian.iso"]);
         model.follow_form(false);
         model
     }

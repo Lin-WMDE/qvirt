@@ -15,13 +15,14 @@ use crate::graph::{self, Kind};
 use crate::form_view;
 use crate::html::Html;
 use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
+use crate::{new_view, store_view};
 use crate::settings::Theme;
 
 const MIB: u64 = 1024 * 1024;
 
 /// The regions by the ids of their elements, in the order they are sent: the ones in the page's
 /// section after the section.
-pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 10] {
+pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 12] {
     let draw = |region: fn(&mut Html, &Model, &Text)| {
         let mut html = Html::default();
         region(&mut html, model, words);
@@ -37,6 +38,9 @@ pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 10] {
         ("load", draw(load)),
         ("icons", draw(form_view::icon_choice)),
         ("bar", draw(form_view::bar)),
+        // One over the other when more than one is open.
+        ("new", draw(new_view::dialog)),
+        ("images", draw(store_view::dialog)),
         ("dialog", draw(dialog)),
     ]
 }
@@ -77,7 +81,11 @@ pub fn frame(language: &str, theme: Theme, words: &Text) -> String {
                     html.tag("div", &[("id", "bar")], |_| {});
                 });
             });
-            html.tag("div", &[("id", "dialog")], |_| {});
+            for id in ["new", "images", "dialog"] {
+                html.tag("div", &[("id", id)], |_| {});
+            }
+            // Every button that sends a file opens this one.
+            html.void("input", &[("type", "file"), ("id", "file"), ("hidden", "")]);
         });
     });
     format!("<!DOCTYPE html>\n{}", html.finish())
@@ -94,9 +102,22 @@ pub fn machine_icon(html: &mut Html, name: &str, size: &str) {
     html.void("img", &[("src", &format!("/static/icon/{name}.svg")), ("alt", ""), ("width", size), ("height", size)]);
 }
 
-/// The actions over everything, for the selected machine; the names of the common ones go when
-/// the page is narrow.
-fn strip(html: &mut Html, model: &Model, _: &Text) {
+/// The actions over everything, most of them for the selected machine; the names of the common
+/// ones go when the page is narrow.
+fn strip(html: &mut Html, model: &Model, words: &Text) {
+    let general = |html: &mut Html, act: &str, icon: &str, name: &str| {
+        let mut attributes = vec![("class", "flat"), ("data-act", act), ("title", name)];
+        // Before the daemon has answered there is nobody to ask for a machine.
+        if model.machines.is_none() {
+            attributes.push(("disabled", ""));
+        }
+        html.tag("button", &attributes, |html| {
+            symbol(html, icon);
+            html.words("span", &[("class", "name")], name);
+        });
+    };
+    general(html, "new", "list-add", &fl!("new-machine"));
+    general(html, "images", "media-optical", &words.images());
     let Some(machine) = model.selected() else { return };
     let action = |html: &mut Html, action: Action, icon: &str, named: bool| {
         let name = action.name();
@@ -117,6 +138,7 @@ fn strip(html: &mut Html, model: &Model, _: &Text) {
     let separator = |html: &mut Html| {
         html.tag("span", &[("class", "separator")], |_| {});
     };
+    separator(html);
     let start = if machine.state() == Some(State::Paused) { Action::Resume } else { Action::Start };
     action(html, start, "media-playback-start", true);
     action(html, Action::Pause, "media-playback-pause", true);
@@ -219,7 +241,10 @@ fn page(html: &mut Html, model: &Model, words: &Text) {
     };
     let Some(machine) = model.selected() else {
         if model.machines.is_some() {
-            html.words("p", &[("class", "alone middle")], &fl!("no-machines"));
+            html.tag("div", &[("class", "alone middle")], |html| {
+                html.words("p", &[], &fl!("no-machines"));
+                html.words("button", &[("data-act", "new")], &fl!("new-machine"));
+            });
         } else {
             loading(html);
         }
@@ -409,11 +434,16 @@ fn dialog(html: &mut Html, model: &Model, words: &Text) {
     let Some(dialog) = &model.dialog else { return };
     let (title, body) = match dialog {
         Dialog::Delete { name, .. } => (fl!("delete-title", name = name.clone()), fl!("delete-body")),
+        Dialog::DeleteImage { name, used } => {
+            let body = words.image_delete(&model.account.host);
+            let body = if used.is_empty() { body } else { format!("{body}\n\n{}", words.image_used(&used.join(", "))) };
+            (fl!("delete-title", name = name.clone()), body)
+        }
         Dialog::Error(error) => (fl!("error-title"), error.clone()),
         Dialog::Outdated(Outdated::Window) => (fl!("outdated-title"), words.outdated_page()),
         Dialog::Outdated(Outdated::Daemon) => (fl!("outdated-title"), words.outdated_daemon()),
     };
-    html.tag("dialog", &[("aria-labelledby", "dialog-title")], |html| {
+    html.tag("dialog", &[("aria-labelledby", "dialog-title"), ("data-close", "close")], |html| {
         html.words("h1", &[("id", "dialog-title")], &title);
         html.words("p", &[], &body);
         html.tag("div", &[("class", "buttons")], |html| {
@@ -424,6 +454,10 @@ fn dialog(html: &mut Html, model: &Model, words: &Text) {
                 Dialog::Delete { uuid, .. } => {
                     button("", "close", "", &fl!("cancel"));
                     button("destructive", "delete-confirmed", uuid, &fl!("delete"));
+                }
+                Dialog::DeleteImage { name, .. } => {
+                    button("", "close", "", &fl!("cancel"));
+                    button("destructive", "image-delete-confirmed", name, &fl!("delete"));
                 }
                 Dialog::Error(_) => button("suggested", "close", "", &fl!("ok")),
                 Dialog::Outdated(_) => button("suggested", "restart", "", &fl!("restart")),

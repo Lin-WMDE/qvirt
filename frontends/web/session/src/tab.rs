@@ -6,14 +6,16 @@
 
 use std::future::Future;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use qvirt_lib::bridge::Bridges;
 use qvirt_lib::stats::{self, MachineStats};
+use qvirt_lib::storage::CdInfo;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineChanges, MachineInfo, ManagerProxy, OUTDATED, describe};
+use qvirt_ui::create::Request;
 use qvirt_ui::sections::{Outdated, Section};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
@@ -21,7 +23,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use crate::daemon::Change;
 use crate::form;
-use crate::images;
+use crate::images::{self, Stored};
 use crate::model::{Action, Dialog, Facts, Loads, Model, place};
 use crate::settings::Theme;
 use crate::shared::Shared;
@@ -61,7 +63,12 @@ enum Answer {
     Stats(String, Result<MachineStats, String>),
     Guest(String, Result<GuestInfo, String>),
     Bridges(Result<Bridges, String>),
-    Images(Vec<PathBuf>),
+    Images(Stored),
+    /// The machines that have an image in a drive, by the image's name.
+    Used(String, Vec<String>),
+    ImageDeleted(Result<(), String>),
+    /// The machine of the New dialog, by the number of the asking: its uuid.
+    Made(u64, Result<String, String>),
     /// The daemon took the changes of the form, or not.
     Applied(String, Result<(), String>),
     /// A machine did what it was told, or not.
@@ -129,6 +136,13 @@ struct Tab {
     done: bool,
     /// The changes of the form are the machine's: the fields start over with the next facts.
     applied: bool,
+    /// How many machines were asked for, and the asking the open New dialog waits for.
+    asked: u64,
+    making: Option<u64>,
+    /// A machine that is to be shown once it is in the list.
+    made: Option<String>,
+    /// An image that has come and the field it is for, until the list has it.
+    come: Option<(String, String)>,
     /// A machine that could not be read: an error only if it is still in the list.
     unread: Option<(String, String)>,
     /// The browser shows the page, not another tab of its own.
@@ -162,6 +176,9 @@ struct Update<'a> {
 pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
     let (answers, mut answered) = mpsc::unbounded_channel();
     let mut settings = shared.settings();
+    let mut uploads = shared.uploads.follow();
+    // Those of now are news to this page.
+    uploads.mark_changed();
     let mut model = Model::new(shared.account(), at);
     let daemon = shared.daemon().await;
     // Without a daemon nobody ever says anything here.
@@ -186,6 +203,10 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
         monitor: Monitor::default(),
         done: false,
         applied: false,
+        asked: 0,
+        making: None,
+        made: None,
+        come: None,
         unread: None,
         visible: true,
         heard: 0,
@@ -223,6 +244,15 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
                 tab.tick();
             }
             Ok(()) = settings.changed() => tab.model.account = tab.shared.account(),
+            Ok(()) = uploads.changed() => {
+                let now = uploads.borrow_and_update().clone();
+                let fewer = now.len() < tab.model.uploads.len();
+                tab.model.uploads = now;
+                // One of them may be an image now.
+                if fewer {
+                    tab.read_images();
+                }
+            }
         }
         tab.follow_load();
         if let Some(update) = tab.update()
@@ -326,18 +356,22 @@ impl Tab {
                 if self.questions.bridges.ask() {
                     self.ask(|manager| async move { Answer::Bridges(said(manager.host_bridges().await)) });
                 }
-                if self.questions.images.ask() {
-                    self.spawn(async {
-                        let directory = images::directory();
-                        let read = tokio::task::spawn_blocking(|| images::read(&images::directory())).await;
-                        Answer::Images(read.map_err(io::Error::other).and_then(|read| read).unwrap_or_else(|error| {
-                            tracing::warn!("{}: {error}", directory.display());
-                            Vec::new()
-                        }))
-                    });
-                }
+                self.read_images();
             }
             _ => {}
+        }
+    }
+
+    fn read_images(&mut self) {
+        if self.questions.images.ask() {
+            self.spawn(async {
+                let directory = images::directory();
+                let read = tokio::task::spawn_blocking(|| images::read(&images::directory())).await;
+                Answer::Images(read.map_err(io::Error::other).and_then(|read| read).unwrap_or_else(|error| {
+                    tracing::warn!("{}: {error}", directory.display());
+                    Stored::default()
+                }))
+            });
         }
     }
 
@@ -366,7 +400,7 @@ impl Tab {
             "eject" => self.eject(&arg),
             "edit" => {
                 // The machine may have changed its state under the field.
-                if !self.model.edit(&arg, &value) {
+                if !self.edit(&arg, &value) {
                     tracing::debug!("the field {arg:?} did not take {value:?}");
                 }
             }
@@ -378,6 +412,8 @@ impl Tab {
             "device-remove" => self.model.remove_device(&arg),
             "reset" => self.model.reset_form(),
             "apply" => self.apply(),
+            act if act.starts_with("new") => self.new_dialog(act),
+            act if act.starts_with("image") || act.starts_with("upload") => self.store(act, arg, value),
             "delete-confirmed" => {
                 self.model.dialog = None;
                 self.act(Action::Delete, arg);
@@ -394,21 +430,145 @@ impl Tab {
         }
     }
 
+    fn edit(&mut self, field: &str, value: &str) -> bool {
+        match field.strip_prefix("new/") {
+            Some(field) => self.model.edit_new(field, value),
+            None => self.model.edit(field, value),
+        }
+    }
+
+    /// The New dialog's buttons.
+    fn new_dialog(&mut self, act: &str) {
+        match act {
+            "new" => {
+                self.model.open_new();
+                self.read_images();
+            }
+            "new-mode" => self.model.turn_mode(),
+            "new-create" => {
+                let Some(Request { name, os, options }) = self.model.submit_new() else { return };
+                self.asked += 1;
+                self.making = Some(self.asked);
+                let asking = self.asked;
+                self.ask(|manager| async move { Answer::Made(asking, said(manager.create_machine(&name, &os, options).await)) });
+            }
+            // A machine that is being made is made all the same.
+            "new-close" => (self.model.new, self.making) = (None, None),
+            _ => tracing::warn!("the page asked for {act:?}"),
+        }
+    }
+
+    /// The daemon's answer to the asking `asking`: a dialog opened after it is another's.
+    fn made(&mut self, asking: u64, made: Result<String, String>) {
+        let ours = self.making == Some(asking);
+        if ours {
+            self.making = None;
+        }
+        match made {
+            Ok(uuid) => {
+                if ours {
+                    self.model.new = None;
+                    self.made = Some(uuid);
+                }
+                self.read_machines();
+            }
+            Err(error) => match self.model.new.as_mut().filter(|_| ours) {
+                Some(form) => {
+                    form.busy = false;
+                    // Of another version is no answer about the fields.
+                    if error == OUTDATED {
+                        self.fail(error);
+                    } else {
+                        form.error = Some(error);
+                    }
+                }
+                None => self.fail(error),
+            },
+        }
+    }
+
+    /// The images of `~/.qvirt/iso`: the list, and what the browser says of a file it sent.
+    fn store(&mut self, act: &str, arg: String, value: String) {
+        match act {
+            "images" => {
+                self.model.store = true;
+                self.read_images();
+            }
+            "images-close" => self.model.store = false,
+            "image-delete" => {
+                if let Some(path) = self.model.stored.find(&arg).map(|image| image.path.clone()) {
+                    self.ask(|manager| async move { Answer::Used(arg, used(&manager, path).await) });
+                }
+            }
+            "image-delete-confirmed" => {
+                self.model.dialog = None;
+                self.spawn(async move {
+                    let deleted = tokio::task::spawn_blocking(move || images::delete(&images::directory(), &arg)).await;
+                    Answer::ImageDeleted(deleted.map_err(io::Error::other).and_then(|deleted| deleted).map_err(|error| error.to_string()))
+                });
+            }
+            "uploaded" => {
+                self.come = Some((arg, value));
+                self.read_images();
+            }
+            "upload-failed" => {
+                if self.shared.uploads.is_lost(&arg) {
+                    self.fail(self.shared.words().image_lost(&arg));
+                } else if self.model.uploads.iter().any(|upload| upload.name == arg) && self.model.new.is_none() && self.model.section != Section::Hardware {
+                    // Its line says why, and nothing that is open has it.
+                    self.model.store = true;
+                }
+            }
+            "upload-stop" => {
+                if let Ok(id) = arg.parse() {
+                    self.shared.uploads.remove(id);
+                }
+            }
+            _ => tracing::warn!("the page asked for {act:?}"),
+        }
+    }
+
+    fn images_read(&mut self, stored: Stored) {
+        let again = self.questions.images.answered();
+        self.model.set_stored(stored);
+        if again {
+            // What has come since may not be among these.
+            self.read_images();
+            return;
+        }
+        let Some((field, name)) = self.come.take() else { return };
+        if field.starts_with("new/") {
+            self.edit(&field, &name);
+        } else if let Some((uuid, field)) = field.split_once('/')
+            // The person may be at another machine by now.
+            && self.model.selected.as_deref() == Some(uuid)
+            && let Some(path) = self.model.stored.find(&name).map(|image| image.path.to_string_lossy().into_owned())
+        {
+            self.edit(field, &path);
+        }
+    }
+
     /// Shows the machine and the section of the address `at`; the browser is there already.
     fn go(&mut self, at: &str) {
         at.clone_into(&mut self.sent.path);
         let (uuid, section) = place(at);
         let there = uuid.filter(|uuid| self.model.machine(uuid).is_some());
         self.model.section = section;
-        if there.is_some() && there != self.model.selected {
-            self.model.selected = there;
+        if let Some(there) = there {
+            self.select(there);
+        }
+        self.model.log = None;
+        self.read_selected();
+    }
+
+    fn select(&mut self, uuid: String) {
+        if self.model.selected.as_ref() != Some(&uuid) {
+            self.model.selected = Some(uuid);
             self.model.guest = None;
             self.model.form = None;
             self.applied = false;
             self.model.picture += 1;
         }
-        self.model.log = None;
-        self.read_selected();
     }
 
     /// Tells the machine `uuid` to do `action`; the others wait for it.
@@ -590,13 +750,15 @@ impl Tab {
                     self.read_choices();
                 }
             }
-            Answer::Images(images) => {
-                let again = self.questions.images.answered();
-                self.model.stored = images;
-                if again {
-                    self.read_choices();
+            Answer::Images(stored) => self.images_read(stored),
+            Answer::Used(name, used) => self.model.dialog = Some(Dialog::DeleteImage { name, used }),
+            Answer::ImageDeleted(deleted) => {
+                if let Err(error) = deleted {
+                    self.fail(error);
                 }
+                self.read_images();
             }
+            Answer::Made(asking, made) => self.made(asking, made),
             Answer::Applied(uuid, done) => self.applied(&uuid, done),
             Answer::Done(done) => {
                 self.done = true;
@@ -628,6 +790,10 @@ impl Tab {
         };
         if self.model.set_machines(machines) {
             self.applied = false;
+        }
+        if let Some(made) = self.made.take_if(|made| self.model.machine(made).is_some()) {
+            self.select(made);
+            self.model.log = None;
         }
         // A picture of a state that is over does not stay.
         self.model.picture += 1;
@@ -776,6 +942,24 @@ async fn read_facts(manager: &ManagerProxy<'static>, uuid: &str) -> zbus::Result
         storage: manager.machine_storage(uuid).await?,
         folders: manager.machine_folders(uuid).await?,
     })
+}
+
+/// The machines that have `image` in a drive. One that cannot be read is passed over: the answer
+/// is a word of warning.
+async fn used(manager: &ManagerProxy<'static>, image: PathBuf) -> Vec<String> {
+    let mut drives = Vec::new();
+    for machine in manager.list_machines().await.unwrap_or_default() {
+        if let Ok(storage) = manager.machine_storage(&machine.uuid).await {
+            drives.push((machine.name, storage.cds));
+        }
+    }
+    // By where they lead: a link on the way makes two names of one file.
+    let same = move || {
+        let image = image.canonicalize().unwrap_or(image);
+        let has = |cds: &[CdInfo]| cds.iter().any(|cd| !cd.iso.is_empty() && Path::new(&cd.iso).canonicalize().is_ok_and(|iso| iso == image));
+        drives.into_iter().filter(|(_, cds)| has(cds)).map(|(name, _)| name).collect()
+    };
+    tokio::task::spawn_blocking(same).await.unwrap_or_default()
 }
 
 /// The daemon's refusal in words for a person.

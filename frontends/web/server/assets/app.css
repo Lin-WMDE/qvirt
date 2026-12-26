@@ -335,6 +335,10 @@ main {
     text-align: center;
 }
 
+.middle button {
+    margin-top: 12px;
+}
+
 /* The Overview */
 
 .overview {
@@ -516,6 +520,12 @@ main {
     background: var(--layer);
 }
 
+/* What is on its way, between the cards. */
+.sheet > .rows {
+    max-width: 480px;
+    margin-bottom: 24px;
+}
+
 .row {
     display: flex;
     align-items: center;
@@ -534,6 +544,21 @@ main {
     justify-content: center;
     gap: 2px;
     overflow-wrap: anywhere;
+}
+
+/* The choice of an image: names of images are long. */
+.row:has([data-upload]) {
+    flex-wrap: wrap;
+    row-gap: 6px;
+}
+
+.row:has([data-upload]) .about {
+    flex-basis: 100%;
+}
+
+.row:has([data-upload]) select {
+    flex: 1 1 0;
+    max-width: none;
 }
 
 .row.rule {
@@ -761,6 +786,11 @@ dialog {
     box-shadow: 0 8px 32px #00000060;
 }
 
+/* It has the focus after a click beside its fields. */
+dialog:focus-visible {
+    outline: none;
+}
+
 dialog::backdrop {
     background: #00000066;
 }
@@ -773,6 +803,72 @@ dialog p {
     margin: 12px 0 24px;
     overflow-wrap: anywhere;
     white-space: pre-line;
+}
+
+/* The New dialog and the images: the fields scroll, the title and the buttons stay. */
+
+dialog.form {
+    width: min(560px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+}
+
+dialog.form[open] {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+dialog.form p {
+    margin: 0;
+}
+
+.fields {
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.fields > * {
+    flex: none;
+}
+
+.problem {
+    padding: 8px 12px;
+    border-left: 3px solid var(--destructive);
+    background: var(--layer);
+    overflow-wrap: anywhere;
+}
+
+.wrong {
+    color: light-dark(#c42b1c, #ff99a4);
+}
+
+progress {
+    width: 100%;
+    height: 4px;
+    margin: 6px 0 4px;
+    border: 0;
+    border-radius: 2px;
+    background: var(--rule);
+    accent-color: var(--accent);
+    appearance: none;
+}
+
+progress::-webkit-progress-bar {
+    border-radius: 2px;
+    background: var(--rule);
+}
+
+progress::-webkit-progress-value {
+    border-radius: 2px;
+    background: var(--accent);
+}
+
+progress::-moz-progress-bar {
+    border-radius: 2px;
+    background: var(--accent);
 }
 
 .buttons {
@@ -806,10 +902,6 @@ dialog p {
 
 .login .problem {
     width: 100%;
-    padding: 8px 12px;
-    border-left: 3px solid var(--destructive);
-    background: var(--layer);
-    overflow-wrap: anywhere;
 }
 
 .login label {
@@ -841,7 +933,7 @@ dialog p {
 
 /* Narrower than the names of the actions, then than two columns, then than a list beside them */
 
-@media (max-width: 1000px) {
+@media (max-width: 1240px) {
     #strip .name {
         display: none;
     }
@@ -878,8 +970,17 @@ dialog p {
 }
 
 @media (max-width: 600px) {
-    #account .name {
+    #account .name, .logo {
         display: none;
+    }
+
+    #strip {
+        flex-wrap: wrap;
+        gap: 0;
+    }
+
+    #strip button {
+        padding: 4px 7px;
     }
 
     #body {
@@ -893,7 +994,7 @@ dialog p {
         border-bottom: 1px solid var(--rule);
     }
 
-    .overview, .sheet {
+    .overview, .sheet, dialog {
         padding: 16px;
     }
 

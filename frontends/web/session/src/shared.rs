@@ -8,10 +8,13 @@ use tokio::sync::{Notify, OnceCell, watch};
 use crate::daemon::Daemon;
 use crate::model::Account;
 use crate::settings::{self, Settings, Theme, linger};
+use crate::upload::Uploads;
 
 pub struct Shared {
     daemon: OnceCell<Daemon>,
     settings: watch::Sender<Settings>,
+    /// The images browsers are sending.
+    pub uploads: Uploads,
     language: &'static str,
     words: Text,
     /// A session of the desktop, which has a sign-out of its own.
@@ -26,6 +29,7 @@ impl Shared {
         Self {
             daemon: OnceCell::new(),
             settings: watch::Sender::new(settings),
+            uploads: Uploads::default(),
             language,
             words: Text::new(language),
             desktop,

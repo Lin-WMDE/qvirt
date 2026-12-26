@@ -175,6 +175,66 @@ impl Text {
     }
 
     #[must_use]
+    pub fn images(&self) -> String {
+        fl!(self.0, "images")
+    }
+
+    #[must_use]
+    pub fn images_none(&self) -> String {
+        fl!(self.0, "images-none")
+    }
+
+    #[must_use]
+    pub fn images_free(&self, size: &str) -> String {
+        fl!(self.0, "images-free", size = size)
+    }
+
+    #[must_use]
+    pub fn image_upload(&self) -> String {
+        fl!(self.0, "image-upload")
+    }
+
+    #[must_use]
+    pub fn image_progress(&self, done: &str, total: &str) -> String {
+        fl!(self.0, "image-progress", done = done, total = total)
+    }
+
+    #[must_use]
+    pub fn image_exists(&self) -> String {
+        fl!(self.0, "image-exists")
+    }
+
+    #[must_use]
+    pub fn image_name(&self) -> String {
+        fl!(self.0, "image-name")
+    }
+
+    #[must_use]
+    pub fn image_space(&self) -> String {
+        fl!(self.0, "image-space")
+    }
+
+    #[must_use]
+    pub fn image_broken(&self) -> String {
+        fl!(self.0, "image-broken")
+    }
+
+    #[must_use]
+    pub fn image_lost(&self, name: &str) -> String {
+        fl!(self.0, "image-lost", name = name)
+    }
+
+    #[must_use]
+    pub fn image_delete(&self, host: &str) -> String {
+        fl!(self.0, "image-delete", host = host)
+    }
+
+    #[must_use]
+    pub fn image_used(&self, machines: &str) -> String {
+        fl!(self.0, "image-used", machines = machines)
+    }
+
+    #[must_use]
     pub fn keep_running(&self) -> String {
         fl!(self.0, "keep-running")
     }

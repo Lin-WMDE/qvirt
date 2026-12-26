@@ -3,8 +3,6 @@
 //! What one page knows and shows: the machines, the chosen one and its section. The same rules
 //! as the windows have, without anything of how it is drawn or read.
 
-use std::path::PathBuf;
-
 use qvirt_lib::bridge::Bridges;
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::group::arrange;
@@ -12,12 +10,15 @@ use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::stats::Load;
 use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, State};
+use qvirt_ui::create;
 use qvirt_ui::fl;
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::settings::{Device, SettingsForm};
 
 use crate::graph::Samples;
+use crate::images::Stored;
 use crate::settings::Theme;
+use crate::upload::Upload;
 
 /// The sections the page has, left to right, by their names in its address.
 pub const SECTIONS: [(Section, &str); 4] = [(Section::Overview, "overview"), (Section::Log, "log"), (Section::Settings, "settings"), (Section::Hardware, "hardware")];
@@ -94,6 +95,8 @@ pub struct Facts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialog {
     Delete { uuid: String, name: String },
+    /// An image, with the names of the machines that have it in a drive.
+    DeleteImage { name: String, used: Vec<String> },
     Error(String),
     Outdated(Outdated),
 }
@@ -147,8 +150,15 @@ pub struct Model {
     pub device: Device,
     /// The host's bridges, once the daemon has said.
     pub bridges: Option<Bridges>,
-    /// The images in `~/.qvirt/iso`.
-    pub stored: Vec<PathBuf>,
+    /// What there is in `~/.qvirt/iso`, and what is on its way there.
+    pub stored: Stored,
+    pub uploads: Vec<Upload>,
+    /// The list of the images is open.
+    pub store: bool,
+    /// The New dialog while it is open, see `new.rs`.
+    pub new: Option<create::Form>,
+    /// The mode the next New dialog opens in: that of the last one.
+    pub expert: bool,
     pub loads: Loads,
     /// Moves when the picture of the screen is to be read again.
     pub picture: u64,
@@ -173,7 +183,11 @@ impl Model {
             form: None,
             device: Device::Memory,
             bridges: None,
-            stored: Vec::new(),
+            stored: Stored::default(),
+            uploads: Vec::new(),
+            store: false,
+            new: None,
+            expert: false,
             loads: Loads::default(),
             picture: 0,
             busy: false,

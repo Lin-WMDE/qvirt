@@ -14,13 +14,13 @@ use qvirt_web_text::Text;
 
 use crate::form::{MODES, booting, device_id};
 use crate::html::Html;
-use crate::images;
 use crate::model::Model;
+use crate::store_view::{choice, uploads};
 use crate::view::{machine_icon, symbol};
 
 /// How wide a text field is, by its class.
-const WIDE: &str = "wide";
-const NUMBER: &str = "number";
+pub const WIDE: &str = "wide";
+pub const NUMBER: &str = "number";
 const PORT: &str = "port";
 
 fn on_off(on: bool) -> String {
@@ -35,7 +35,7 @@ fn card(html: &mut Html, title: &str, rows: impl FnOnce(&mut Html)) {
 }
 
 /// A row of the field `field`: its name, a line under it saying more, and what `control` draws.
-fn row(html: &mut Html, element: &'static str, field: &str, name: &str, more: Option<&str>, control: impl FnOnce(&mut Html)) {
+pub fn row(html: &mut Html, element: &'static str, field: &str, name: &str, more: Option<&str>, control: impl FnOnce(&mut Html)) {
     html.tag(element, &[("class", "row"), ("id", &format!("row-{}", field.replace('/', "-")))], |html| {
         html.tag("span", &[("class", "about")], |html| {
             html.words("span", &[], name);
@@ -47,13 +47,13 @@ fn row(html: &mut Html, element: &'static str, field: &str, name: &str, more: Op
     });
 }
 
-fn words(html: &mut Html, field: &str, name: &str, value: &str) {
+pub fn words(html: &mut Html, field: &str, name: &str, value: &str) {
     row(html, "div", field, name, None, |html| {
         html.words("span", &[("class", "value")], value);
     });
 }
 
-fn input(html: &mut Html, field: &str, name: &str, value: &str, hint: &str, width: &str) {
+pub fn input(html: &mut Html, field: &str, name: &str, value: &str, hint: &str, width: &str) {
     let keys = if width == WIDE { "text" } else { "numeric" };
     html.void(
         "input",
@@ -109,11 +109,11 @@ impl Fields<'_> {
     }
 }
 
-fn places(names: impl Iterator<Item = String>) -> Vec<(String, String)> {
+pub fn places(names: impl Iterator<Item = String>) -> Vec<(String, String)> {
     names.enumerate().map(|(place, name)| (place.to_string(), name)).collect()
 }
 
-fn select(html: &mut Html, field: &str, name: &str, options: &[(String, String)], chosen: Option<usize>) {
+pub fn select(html: &mut Html, field: &str, name: &str, options: &[(String, String)], chosen: Option<usize>) {
     html.tag("select", &[("data-edit", field), ("aria-label", name)], |html| {
         for (place, (value, words)) in options.iter().enumerate() {
             // An empty value is one too: without the attribute it would be the words.
@@ -382,11 +382,16 @@ fn drive(html: &mut Html, fields: &Fields, page: &Text, index: usize) {
             let options: Vec<(String, String)> = std::iter::once((String::new(), fl!("no-iso")))
                 .chain(images.iter().map(|image| (image.to_string_lossy().into_owned(), text::file_name(&image.to_string_lossy()))))
                 .collect();
-            let from = page.images_from(&images::directory().to_string_lossy(), &fields.model.account.host);
-            fields.choice(html, &field("iso"), &fl!("field-iso"), Some(&from), &options, chosen);
+            let (name, field) = (fl!("field-iso"), field("iso"));
+            if fields.model.open(&field) {
+                choice(html, fields.model, page, &field, &name, &options, chosen, &format!("{}/{field}", fields.form.uuid));
+            } else {
+                fields.choice(html, &field, &name, None, &options, chosen);
+            }
         }
         fields.switch(html, &field("drivers"), &fl!("field-drivers"), cd.drivers);
     });
+    uploads(html, fields.model, page);
     card(html, &fl!("group-connection"), |html| {
         words(html, &field("bus"), &fl!("field-disk-bus"), names::cd_bus(storage::controller(&fields.form.effective_hardware())));
     });
@@ -539,7 +544,7 @@ mod tests {
     use qvirt_web_text::Text;
 
     use super::MODES;
-    use crate::form::tests::formed;
+    use crate::form::tests::{formed, stored};
     use crate::model::Model;
     use crate::view::regions;
 
@@ -629,7 +634,7 @@ mod tests {
         for field in ["name", "group", "memory", "network-0/mac", "folder-0/tag"] {
             assert!(model.edit(field, name));
         }
-        model.stored.push(name.into());
+        model.stored = stored(&[name]);
         for section in [Section::Settings, Section::Hardware] {
             model.section = section;
             for device in model.form().expect("the form").devices() {

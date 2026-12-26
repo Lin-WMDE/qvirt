@@ -8,6 +8,9 @@ let socket;
 let delay = 0;
 // How many commands this connection has carried.
 let sent = 0;
+// How many files are on their way, and those that did not get there while nobody was told.
+let uploads = 0;
+const lost = [];
 
 function send(act, arg = "", value = "") {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -108,12 +111,11 @@ function show({ heard, language, theme, regions, title, path }) {
     if (path !== null && path !== location.pathname) {
         history.replaceState(null, "", path);
     }
-    const dialog = document.querySelector("#dialog dialog");
-    if (dialog && !dialog.open) {
+    for (const dialog of document.querySelectorAll("dialog:not([open])")) {
         dialog.showModal();
-        // The focus, and Enter, on the chosen action; before a destructive one, on the button
-        // that closes.
-        (dialog.querySelector("button.suggested") ?? dialog.querySelector("button"))?.focus();
+        // The focus on the first field, or, with Enter, on the chosen action; before a
+        // destructive one, on the button that closes.
+        (dialog.querySelector("input") ?? dialog.querySelector("button.suggested") ?? dialog.querySelector("button"))?.focus();
     }
     // A log opens at its end.
     for (const end of document.querySelectorAll("[data-end]")) {
@@ -139,6 +141,7 @@ function connect() {
         if (document.hidden) {
             send("visible", "off");
         }
+        tell();
     };
     socket.onmessage = ({ data }) => show(JSON.parse(data));
     socket.onclose = async () => {
@@ -171,9 +174,58 @@ document.addEventListener("click", (event) => {
         send("go", path);
         return;
     }
+    const upload = event.target.closest("[data-upload]");
+    if (upload) {
+        const file = document.getElementById("file");
+        file.into = upload.dataset.upload;
+        file.click();
+        return;
+    }
     const button = event.target.closest("[data-act]");
     if (button) {
         send(button.dataset.act, button.dataset.arg, button.dataset.value);
+    }
+});
+
+// Sends a file as an image; the session tells every page how far it is.
+document.addEventListener("change", async ({ target }) => {
+    if (target.id !== "file" || !target.files.length) {
+        return;
+    }
+    const [file] = target.files;
+    const into = target.into;
+    // The same file may be chosen again.
+    target.value = "";
+    uploads += 1;
+    const answer = await fetch(`/image/${encodeURIComponent(file.name)}`, { method: "PUT", body: file }).catch(() => null);
+    uploads -= 1;
+    if (answer?.ok) {
+        send("uploaded", into, file.name);
+    } else {
+        lost.push(file.name);
+        tell();
+    }
+});
+
+// Tells the session, once there is one, of the files that did not get there: it knows why, or
+// that it never heard of them.
+function tell() {
+    while (lost.length && socket.readyState === WebSocket.OPEN) {
+        send("upload-failed", lost.shift());
+    }
+}
+
+// Leaving ends what is on its way.
+window.addEventListener("beforeunload", (event) => {
+    if (uploads) {
+        event.preventDefault();
+    }
+});
+
+// Enter in a field of a dialog is its chosen action.
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target.matches("dialog input[type='text']")) {
+        event.target.closest("dialog").querySelector("button.suggested:enabled")?.click();
     }
 });
 
@@ -199,8 +251,11 @@ document.addEventListener("beforetoggle", ({ target, newState }) => {
 
 // Escape in a dialog: the session takes it away.
 document.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    send("close");
+    // A choice of a file that is given up is one too.
+    if (event.target.matches("dialog")) {
+        event.preventDefault();
+        send(event.target.dataset.close);
+    }
 }, true);
 
 window.addEventListener("popstate", () => send("go", location.pathname));
