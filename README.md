@@ -1,6 +1,6 @@
 # QVirt
 
-QVirt: virtual machines on QEMU, without libvirt, managed the way VirtualBox does it.
+QVirt: virtual machines on QEMU, without libvirt.
 
 Written from scratch, so it has no upstream and is never merged from anywhere.
 

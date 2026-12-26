@@ -1404,8 +1404,8 @@ generic machine.
 With "Підгонка розміру екрана" on - the machine's `fit_screen`, on unless switched off, which the
 window reads with the details and the check writes back (`UpdateMachine`), so every window and
 the next opening keep it - the guest's
-screen follows the window, as VirtualBox's "Auto-resize Guest Display": the frame's area, as
-`frame` lays it out (`Console::area`), goes through `guest_size` - the desktop's logical pixels,
+screen follows the window, the guest taking a new resolution as the window is resized: the frame's
+area, as `frame` lays it out (`Console::area`), goes through `guest_size` - the desktop's logical pixels,
 not the output's physical ones (the WMDE window multiplies by the application's own zoom,
 `core.scale_factor()`, 1 unless `COSMIC_SCALE` says otherwise; the GTK window takes its widget's
 size as it is): a guest runs at 100 % and on a HiDPI output would otherwise get a screen too fine
@@ -1451,8 +1451,8 @@ and loses the last lines too. What to ask and when is decided for every window b
 A guest that reboots in its open window comes up in the size last asked of it. For a text console
 that was asked back this is its whole buffer again, 1280x800: whole, but small in a small window.
 
-On the panel the screen window is a program of the machine's own, with the machine's icon, as a
-VirtualBox machine's window is: it opens with the app id `qvirt_ui::desktop::machine_app_id`
+On the panel the screen window is a program of the machine's own, with the machine's icon: it
+opens with the app id `qvirt_ui::desktop::machine_app_id`
 (`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), and right before it opens the window
 writes a hidden desktop entry by that id (`qvirt_ui::desktop::write`: `Name` the machine's name,
 `Icon` its icon as the theme has it, `names::machine_icon_name`, `Exec=wmde-qvirt`,
