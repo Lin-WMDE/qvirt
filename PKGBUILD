@@ -40,15 +40,24 @@ pkgver() {
   fi
 }
 
+# just with the processor level $1 for what it compiles. The level is named even where it is the
+# plain one: RUSTFLAGS may come with another, and of two the last one counts.
+_just() {
+  local level=$1
+  shift
+  RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=$level" just "$@"
+}
+
 build() {
   cd "$srcdir/$pkgbase"
-  # x86-64-v3 (AVX2/BMI2) baseline for the WMDE repo; runs on Haswell+ (and the VM).
-  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64-v3"
-  # The build both qvirtd and the window carry (qvirt_lib::BUILD): a window tells a daemon of
+  # The build the daemon and the windows carry (qvirt_lib::BUILD): a window tells a daemon of
   # another build by it.
   export QVIRT_BUILD="$pkgver"
-  # The core, then the WMDE window against QVIRT_LIBCOSMIC_PATH, then the GTK window.
-  just build-release
+  # The core and the GTK window are for any desktop and run on any x86_64 processor. The WMDE
+  # window, against QVIRT_LIBCOSMIC_PATH, has the level of WMDE, which needs AVX2 and BMI2.
+  _just x86-64 build-core --release
+  _just x86-64 build-gtk --release
+  _just x86-64-v3 build-window --release
 }
 
 check() {
@@ -57,8 +66,9 @@ check() {
   # groups and the order the list shows them in, the frame buffer, the key table, the command
   # line's arguments, the MCP server's tools and limits, that the daemon and its clients agree
   # on the bus name, the object path and the interface, and what the graphical frontends share
-  # (qvirt-ui): the settings form, the hardware rows, sizes and the drive lights.
-  just test
+  # (qvirt-ui): the settings form, the hardware rows, sizes and the drive lights. At the core's
+  # level, and in the debug profile: what build() made for the packages stays as it is.
+  _just x86-64 test
 }
 
 package_qvirt() {

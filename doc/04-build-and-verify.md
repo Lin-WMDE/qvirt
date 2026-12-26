@@ -3,9 +3,11 @@
 ## Build
 
 One PKGBUILD yields all three packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk')`, source
-`git+https://github.com/Lin-WMDE/qvirt.git#branch=master`. `build()` runs `just build-release`
-with `-C target-cpu=x86-64-v3` in `RUSTFLAGS`, so the programs of these packages need a processor with
-AVX2 and do not run on another; `check()` runs `just test`. The packages are built by the WMDE build: it substitutes the local
+`git+https://github.com/Lin-WMDE/qvirt.git#branch=master`. `build()` runs `just build-core`
+and `just build-gtk` with `-C target-cpu=x86-64` at the end of `RUSTFLAGS`, so `qvirt` and `qvirt-gtk`
+run on any x86_64 processor, and `just build-window` with `x86-64-v3`, the level of WMDE: `wmde-qvirt`
+needs AVX2. `check()` runs `just test` with the core's level, in the debug profile, apart from what the
+packages take. The packages are built by the WMDE build: it substitutes the local
 QVirt tree and sets `QVIRT_LIBCOSMIC_PATH` to its own libcosmic. The GTK window needs GTK 4,
 `gtk4` in `makedepends` and in the WMDE build image.
 
