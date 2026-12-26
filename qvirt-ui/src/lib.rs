@@ -15,6 +15,7 @@ pub mod desktop;
 pub mod fields;
 pub mod guest_folders;
 pub mod import;
+pub mod keys;
 pub mod lights;
 pub mod localize;
 pub mod log;

@@ -1429,8 +1429,8 @@ On an error the buffer does not change.
 ## The screen in the WMDE window
 
 The screen of a machine is `Console` in `frontends/wmde/src/console.rs`: a `Display` behind an
-`Arc`, the last frame, the flag of the pointer over the frame and the set of keys the guest saw
-pressed and not yet released (`held`). Dropping the `Console` closes the display connection.
+`Arc`, the last frame, the flag of the pointer over the frame and the keys pressed and not yet
+released (`qvirt_ui::keys::Keys`). Dropping the `Console` closes the display connection.
 
 ### Where the screen is: `Screen`
 
@@ -1488,7 +1488,7 @@ machine is running and the "Екран" page is open; otherwise the screen is `C
 | Pointer | a `mouse_area` on the picture; the position is divided by the scale and goes as `MouseMove` in frame pixels. For the embedded screen - without a keyboard grab |
 | Mouse buttons | the subscription `event::listen_with` with the `window::Id` of the window; the left, middle and right buttons reach the guest, and only while the pointer is over the picture (`Console::pointer_inside`: set by every movement over the picture, cleared by the exit from `mouse_area`; there is no `on_enter` entry - a movement that brings the pointer in would publish only an entry without a position, and a click right after it would land where the guest pointer was before). For the embedded screen - without a keyboard grab |
 | Wheel | `on_scroll` of `mouse_area`; in lines - the rounded absolute value of `y`, at least one click, in pixels - one click per event; `y > 0` is `WHEEL_UP`, otherwise `WHEEL_DOWN`; a click is a press and a release |
-| Keys | the same subscription, `KeyPressed` and `KeyReleased` with the physical key. The screen window gives the guest every key that reaches it; the embedded screen - only while the keyboard is grabbed. A key without a code is dropped |
+| Keys | the same subscription, `KeyPressed` and `KeyReleased` with the physical key. The screen window gives the guest every key that reaches it; the embedded screen - only while the keyboard is grabbed; neither gives those pressed while a menu is open. A key without a code is dropped |
 | "Ctrl+Alt+Del" | `Console::ctrl_alt_del`: presses of `ControlLeft`, `AltLeft`, `Delete`, then releases in reverse order; the button is under the embedded screen and in the page while the screen is detached |
 
 ### Keyboard grab
@@ -1501,7 +1501,8 @@ The embedded screen receives keys only after the grab (`App::captured`).
   and the hint under the screen is `screen-hint-captured`.
 - The keyboard is returned by `App::release_keyboard`: it is called by a right Ctrl press, the main
   window losing focus (`window::Event::Unfocused`), a page change, a machine change, the closing of
-  the embedded screen and "Відкріпити". It releases everything from `held` in the guest
+  the embedded screen, "Відкріпити" and a dialog over the main window (`App::dialog_open`), whose keys
+  would go to the guest behind it. It releases in the guest every key the guest holds
   (`Console::release_keys`) and turns `keyboard_nav` back on.
 - The right Ctrl never goes from the embedded screen to the guest: with the keyboard grabbed its
   press returns the keyboard to the window, the release is dropped.
@@ -1512,6 +1513,24 @@ The embedded screen receives keys only after the grab (`App::captured`).
 - A mouse press on the main window while a dialog is up (`App::dialog_open`) does not go to the
   embedded screen: the dialog's layer takes it, and the screen hears no pointer leave meanwhile. A
   release goes, for a press made before the dialog.
+
+### Keys pressed at a menu
+
+A key pressed while a menu of the screen is open - the menu bar's of the screen window, or the
+cables' of the network's light, there and under the embedded screen - does not go to the guest,
+whether the menu has a use for it or not. The menus of libcosmic know Escape alone; an arrow or
+Enter does nothing in them and would act in the guest unseen.
+
+- The status of the event does not tell such a key: a menu bar captures Escape and lets the others
+  by, a context menu lets Escape by too. So both menus are drawn in `MenuKeys`
+  (`frontends/wmde/src/menu_keys.rs`), which looks at each press whether the menu has its overlay,
+  before the menu hears the key and Escape closes it, and sends `Message::MenuKey`. The message is
+  handled before the `Message::Key` of the same press, which comes through the subscription. A
+  tooltip is an overlay too, so for the light the window also keeps whether its menu is open
+  (`Message::LightMenu`).
+- `Keys` gives a key from its press to its release to one of the two. What a key repeats after it
+  closed the menu, and its release, are not the guest's; a key the guest got before the menu opened
+  is released in the guest under the menu, or it would stay pressed there.
 
 ## Key layout
 

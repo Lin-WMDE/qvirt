@@ -10,6 +10,7 @@ mod console;
 mod create;
 mod fields;
 mod fit;
+mod menu_keys;
 mod monitor;
 mod names;
 mod view;
@@ -46,6 +47,7 @@ use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerPr
 use crate::console::Console;
 use crate::create::Form;
 use crate::monitor::Monitor;
+use crate::view::Target;
 use qvirt_ui::guest_folders::{self, Next, Watch};
 use qvirt_ui::usb;
 use qvirt_ui::settings::SettingsForm;
@@ -311,6 +313,10 @@ pub enum Message {
 
     Tick,
     Key(window::Id, key::Physical, bool),
+    /// The key of the next `Key` is pressed while a menu of this screen is open.
+    MenuKey(Target, key::Physical),
+    /// The menu of the network's light opened or closed.
+    LightMenu(Target, bool),
     Button(window::Id, mouse::Button, bool),
     Unfocused(window::Id),
     /// A click on the embedded screen: the keyboard goes to the machine.
@@ -1292,7 +1298,6 @@ impl App {
             Message::Folders(uuid, Ok(folders)) => {
                 let name = self.machines.iter().find(|machine| machine.uuid == uuid).map(|machine| machine.name.clone());
                 if let Some(text) = name.and_then(|name| qvirt_ui::text::folders_lost(&name, &folders)) {
-                    self.release_keyboard();
                     self.folders_lost = Some((uuid.clone(), text));
                 }
                 if let Some(settings) = self.settings_of(&uuid) {
@@ -1959,6 +1964,29 @@ impl App {
                     }
                 }
             }
+            Message::MenuKey(screen, physical) => match screen {
+                Target::Window(id) => {
+                    if let Some(console) = self.windows.get_mut(&id) {
+                        console.menu_key(physical);
+                    }
+                }
+                // Without the keyboard the embedded screen hears no key, nor its release.
+                Target::Embedded if self.captured => {
+                    if let Some(console) = self.embedded() {
+                        console.menu_key(physical);
+                    }
+                }
+                Target::Embedded => {}
+            },
+            Message::LightMenu(screen, open) => {
+                let console = match screen {
+                    Target::Embedded => self.embedded(),
+                    Target::Window(id) => self.windows.get_mut(&id),
+                };
+                if let Some(console) = console {
+                    console.light_menu = open;
+                }
+            }
             Message::Button(id, button, pressed) => {
                 // The main window under a dialog takes no click: the dialog's layer has it, and the
                 // screen hears no pointer leave meanwhile. A release goes, for a press before it.
@@ -2166,6 +2194,10 @@ impl cosmic::Application for App {
 
     fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
         let task = self.handle(message);
+        // A key pressed at a dialog is the dialog's, not the guest's behind it.
+        if self.dialog_open() {
+            self.release_keyboard();
+        }
         Task::batch([task, self.sync_guest_folders()])
     }
 
