@@ -81,7 +81,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | Test | Where | What it holds |
 |---|---|---|
 | `processor_share_is_of_all_processors` | `qvirt-lib/src/stats.rs` | the processor share is of all processors of the machine |
-| `shares_stay_between_zero_and_one` | `qvirt-lib/src/stats.rs` | the processor and memory shares are clamped to 1 |
+| `no_more_is_used_than_the_machine_was_given` | `qvirt-lib/src/stats.rs` | the processor and memory shares are clamped to 1, the memory held to the machine's; less than that stays as it is |
 | `disk_rates_are_per_second` | `qvirt-lib/src/stats.rs` | disk rates are bytes per second |
 | `no_time_or_a_restart_gives_nothing` | `qvirt-lib/src/stats.rs` | with no elapsed time, or with a counter that went backwards, there is no load |
 | `the_proxy_addresses_the_daemon` | `qvirt-lib/src/lib.rs` | the proxy attributes equal `BUS_NAME`, `OBJECT_PATH`, `INTERFACE` |
@@ -425,7 +425,8 @@ needed; the path to it below is `$ISO`.
     `alpine`: on the right under the screen the rows "Процесор", "Памʼять", "Диск" with graphs and
     numbers, renewed once a second. In the guest console `yes > /dev/null &` raises "Процесор" to
     the share of one processor out of `cpus`; `dd if=/dev/vda of=/dev/null bs=1M` gives a read in
-    MB/s at "Диск". For `solo` the values are empty.
+    MB/s at "Диск"; meanwhile "Памʼять" is never more than the machine's memory, though
+    `qvirt stats` may say so. For `solo` the values are empty.
 12. Detach: "Відкріпити" - the screen moves to a window titled `alpine`, with the page "Екран в
     окремому вікні", "Повернути" and "Ctrl+Alt+Del". In the screen window the typed text goes to
     the guest without a click; a key held down in the screen window does not repeat in the guest

@@ -924,7 +924,7 @@ Time runs from left to right, the graph holds `monitor::HISTORY` loads.
 | Name | uk string | `Kind`, style | Value |
 |---|---|---|---|
 | `load-cpu` | "Процесор" | `Cpu`, `Style::Curve` against 1.0 | `percent`: the share `Load::cpu` in whole percent |
-| `load-memory` | "Памʼять" | `Memory`, `Style::Curve` against 1.0 | `memory-of`: `memory_bytes` out of `memory_mib` of the machine, both through `qvirt_ui::units::size` |
+| `load-memory` | "Памʼять" | `Memory`, `Style::Curve` against 1.0 | `memory-of`: `Load::memory_bytes` out of `memory_mib` of the machine, both through `qvirt_ui::units::size`; QEMU's own memory above the guest's is cut, so no more is used than given (`MachineStats` and `qvirt stats` give all of it) |
 | `load-disk` | "Диск" | `Disk`, `Style::Lines`: read solid, write dashed, the scale by the larger of the speeds in the window, no less than 1 MiB/s | `disk-rates` "читання X, запис Y" on one line; in a narrow column `disk-read` "читання X" and `disk-write` "запис Y"; the speeds through `qvirt_ui::units::rate` |
 
 The load is `stats::load` between two adjacent reads of `MachineStats`: the processor share is
