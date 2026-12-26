@@ -9,6 +9,7 @@ use qvirt_lib::State;
 use qvirt_lib::storage::CdInfo;
 
 use crate::fl;
+use crate::screen_size::GuestSize;
 use crate::usb::Devices;
 
 /// What an item of the menu does.
@@ -254,7 +255,7 @@ pub fn fit_supported(details: &qvirt_lib::MachineDetails) -> bool {
 /// drivers want, at least 640x480; the millimetres are of 96 logical pixels to the inch. None
 /// for an area not laid out yet.
 #[must_use]
-pub fn guest_size(width: f32, height: f32, scale: f32) -> Option<(u32, u32, u16, u16)> {
+pub fn guest_size(width: f32, height: f32, scale: f32) -> Option<GuestSize> {
     if !(width > 0.0 && height > 0.0 && scale > 0.0) {
         return None;
     }
