@@ -25,6 +25,22 @@ from the daemon and talks to the display directly.
     frontends/wmde/  the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
     frontends/gtk/   the same window on GTK 4 for other desktops       qvirt-gtk
 
+Installation on Arch Linux: from the package repository `[wmde]`, added as
+https://wmde.fun/install.html#repo says; WMDE itself is not needed. `qvirt-gtk` is the window for any
+desktop, `wmde-qvirt` the one for WMDE. Both bring `qvirt`, which alone is the daemon, the command line
+and the MCP server:
+
+    sudo pacman -Syu qvirt-gtk
+
+Installation on Fedora 45 and Ubuntu 26.10, x86_64: there is no repository, the packages are files of
+the release, https://github.com/Lin-WMDE/qvirt/releases. Download `qvirt` and `qvirt-gtk` into an
+empty directory and install them from there, on Fedora and on Ubuntu:
+
+    sudo dnf install ./qvirt-*.rpm
+    sudo apt install ./qvirt*.deb
+
+A newer release is installed over it by the same command, again from a directory with its files alone.
+
 The root is QVirt's core, a Cargo workspace that builds anywhere: `just build-core`, `just test`.
 The window for WMDE is a workspace of its own and builds only in the WMDE stack, against WMDE's
 local libcosmic: `QVIRT_LIBCOSMIC_PATH=<libcosmic> just build-window` (see the justfile).
