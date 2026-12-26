@@ -14,6 +14,7 @@ use qvirt_web_text::{LANGUAGES, Text};
 use crate::graph::{self, Kind};
 use crate::html::Html;
 use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
+use crate::settings::Theme;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -43,9 +44,9 @@ pub fn title(model: &Model) -> String {
 }
 
 /// The frame of the page, the same for every address; its script fetches the regions.
-pub fn frame(language: &str, words: &Text) -> String {
+pub fn frame(language: &str, theme: Theme, words: &Text) -> String {
     let mut html = Html::default();
-    html.tag("html", &[("lang", language)], |html| {
+    html.tag("html", &[("lang", language), ("data-theme", theme.id())], |html| {
         html.tag("head", &[], |html| {
             html.void("meta", &[("charset", "utf-8")]);
             html.void("meta", &[("name", "viewport"), ("content", "width=device-width, initial-scale=1")]);
@@ -124,8 +125,23 @@ fn strip(html: &mut Html, model: &Model, _: &Text) {
     action(html, Action::Delete, "edit-delete", true);
 }
 
-/// Who is signed in, and behind it a menu: the language, the machines after the sign-out and
-/// the sign-out.
+/// One of some in the menu, under the heading `name`: what is sent, its words and the language
+/// they are in.
+fn choice<'a>(html: &mut Html, name: &str, act: &str, chosen: &str, among: impl IntoIterator<Item = (&'a str, String, Option<&'a str>)>) {
+    html.tag("div", &[("role", "radiogroup"), ("aria-label", name)], |html| {
+        html.words("p", &[("class", "heading"), ("aria-hidden", "true")], name);
+        for (id, words, language) in among {
+            let checked = if id == chosen { "true" } else { "false" };
+            let mut attributes = vec![("class", "flat item"), ("role", "radio"), ("aria-checked", checked), ("data-act", act), ("data-arg", id)];
+            attributes.extend(language.map(|language| ("lang", language)));
+            html.words("button", &attributes, &words);
+        }
+    });
+    html.void("hr", &[]);
+}
+
+/// Who is signed in, and behind it a menu: the language, the colours, the machines after the
+/// sign-out and the sign-out.
 fn account(html: &mut Html, model: &Model, words: &Text) {
     let account = &model.account;
     let who = format!("{}@{}", account.user, account.host);
@@ -134,12 +150,13 @@ fn account(html: &mut Html, model: &Model, words: &Text) {
         symbol(html, "go-down");
     });
     html.tag("div", &[("id", "menu"), ("popover", "auto")], |html| {
-        html.words("p", &[("class", "heading")], &words.language());
-        for (id, name) in LANGUAGES {
-            let chosen = if id == account.language { "true" } else { "false" };
-            html.words("button", &[("class", "flat item"), ("role", "radio"), ("aria-checked", chosen), ("lang", id), ("data-act", "language"), ("data-arg", id)], name);
-        }
-        html.void("hr", &[]);
+        choice(html, &words.language(), "language", account.language, LANGUAGES.map(|(id, name)| (id, name.to_owned(), Some(id))));
+        let theme = |theme: Theme| match theme {
+            Theme::Browser => words.theme_browser(),
+            Theme::Light => words.theme_light(),
+            Theme::Dark => words.theme_dark(),
+        };
+        choice(html, &words.theme(), "theme", account.theme.id(), Theme::ALL.map(|known| (known.id(), theme(known), None)));
         if let Some(keep) = account.keep_running {
             let (now, next) = if keep { ("true", "off") } else { ("false", "on") };
             html.words(
@@ -417,17 +434,27 @@ mod tests {
 
     use super::{frame, regions, title};
     use crate::model::Dialog;
+    use crate::settings::Theme;
     use crate::model::tests::{machine, model};
 
     #[test]
     fn every_region_has_its_place_in_the_page() {
         let model = model("/");
-        let page = frame("en", &Text::new("en"));
+        let page = frame("en", Theme::Dark, &Text::new("en"));
         for (id, _) in regions(&model, &Text::new("en")) {
             // The Overview brings the places of its own two.
             assert!(page.contains(&format!("id=\"{id}\"")) != matches!(id, "screen" | "load"), "{id}");
         }
-        assert!(page.starts_with("<!DOCTYPE html>") && page.contains("lang=\"en\""));
+        assert!(page.starts_with("<!DOCTYPE html>") && page.contains("lang=\"en\" data-theme=\"dark\""));
+    }
+
+    #[test]
+    fn the_menu_marks_what_is_chosen() {
+        let mut model = model("/");
+        model.account.theme = Theme::Dark;
+        let html = regions(&model, &Text::new("uk")).into_iter().find(|(id, _)| *id == "account").expect("the menu").1;
+        let chosen: Vec<_> = html.split("<button").filter(|button| button.contains("role=\"radio\"") && button.contains("aria-checked=\"true\"")).collect();
+        assert!(chosen.len() == 2 && chosen[0].contains("data-arg=\"en\"") && chosen[1].contains("data-act=\"theme\" data-arg=\"dark\">Темна<"), "{html}");
     }
 
     #[test]

@@ -18,6 +18,15 @@
     --destructive: #c42b1c;
 }
 
+/* The user's choice; without one, or on the sign-in page, the browser's. */
+:root[data-theme="light"] {
+    color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+    color-scheme: dark;
+}
+
 * {
     box-sizing: border-box;
 }

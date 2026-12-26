@@ -63,9 +63,10 @@ function morph(live, wanted) {
     }
 }
 
-function show({ language, regions, title, path }) {
+function show({ language, theme, regions, title, path }) {
     // The page outlives a change of the language: the session comes back in the other one.
     document.documentElement.lang = language;
+    document.documentElement.dataset.theme = theme;
     for (const [id, html] of regions) {
         const region = document.getElementById(id);
         if (region) {

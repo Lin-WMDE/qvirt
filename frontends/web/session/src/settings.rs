@@ -10,12 +10,41 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// The colours of the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Those the browser asks for, which follows its desktop.
+    #[default]
+    Browser,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Browser, Theme::Light, Theme::Dark];
+
+    /// Its name in the page, `data-theme` of `app.css`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn of(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|theme| theme.id() == id)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// The language of the page; the browser's until the user chooses one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    pub theme: Theme,
     /// Machines started from a browser go on running after the sign-out.
     pub keep_running: bool,
     /// The page turned lingering on, so it is the page that turns it off.
@@ -24,7 +53,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { language: None, keep_running: true, lingering: false }
+        Self { language: None, theme: Theme::Browser, keep_running: true, lingering: false }
     }
 }
 
@@ -90,18 +119,21 @@ pub async fn linger(on: bool) -> zbus::Result<bool> {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::Settings;
+    use super::{Settings, Theme};
 
     #[test]
     fn the_settings_come_back_as_they_were_saved() {
         let dir = std::env::temp_dir().join(format!("qvirt-web-settings-{}", std::process::id()));
         let path = dir.join(".qvirt").join("web.toml");
         assert_eq!(Settings::load(&path), Settings::default());
-        let settings = Settings { language: Some("uk".into()), keep_running: false, lingering: true };
+        let settings = Settings { language: Some("uk".into()), theme: Theme::Dark, keep_running: false, lingering: true };
         settings.save(&path).expect("saved");
         assert_eq!(Settings::load(&path), settings);
         let mode = |path: &std::path::Path| std::fs::metadata(path).expect("there").permissions().mode() & 0o777;
         assert_eq!((mode(&path), mode(path.parent().expect("a directory"))), (0o600, 0o700));
+        // One from before there was a theme.
+        std::fs::write(&path, "language = \"uk\"").expect("written");
+        assert_eq!(Settings::load(&path), Settings { language: Some("uk".into()), ..Settings::default() });
         std::fs::write(&path, "language = 5").expect("written");
         assert_eq!(Settings::load(&path), Settings::default());
         std::fs::remove_dir_all(dir).expect("removed");

@@ -66,8 +66,8 @@ and the address count after `systemctl restart qvirt-web`, the group for the nex
 | `names` | none | names of the server besides the `Host` a request comes with |
 | `proxies` | none | the addresses of what stands before the server; their `X-Forwarded-For` says where a browser is, for the log and the count of attempts. Without it all browsers behind a proxy have the proxy's address and share its attempts and its connections |
 
-A user's are in `~/.qvirt/web.toml`: `language`, `keep_running`, and `lingering`, which the page writes for
-itself. They are chosen in the menu under the user's name.
+A user's are in `~/.qvirt/web.toml`: `language`, `theme` (`browser`, `light`, `dark`), `keep_running`, and
+`lingering`, which the page writes for itself. They are chosen in the menu under the user's name.
 
 **Machines go on after the sign-out.** A machine runs in the user's systemd, which ends with the last
 session of the user. So the first start of a machine from a browser turns lingering on, what
@@ -194,7 +194,7 @@ All text goes into the HTML through `Html` in `session/src/html.rs`, which escap
 
 The body is made of regions, elements with an id: `strip`, `account`, `list`, `tabs`, `page`, `screen`,
 `load`, `dialog`. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
-from what the browser has, as JSON over the WebSocket: `language`, `regions` (pairs of an id and its HTML),
+from what the browser has, as JSON over the WebSocket: `language`, `theme`, `regions` (pairs of an id and its HTML),
 `title`, `path`. `morph` in `app.js` changes the elements in place, so the focus, a selection and a scrolled
 place survive.
 
@@ -214,7 +214,8 @@ again, at longer and longer intervals; when the session is over it goes to the s
 language and an update of the package start `qvirt-web-session` anew in its place, with the same connection
 to the server: `qvirt-ui` has one language for the whole program.
 
-The colours are WMDE's, light or dark as the browser says. The icons are the GTK window's
+The colours are WMDE's, light or dark as the user chose in the menu (`data-theme` of the page), and as the
+browser says without a choice; on the sign-in page always so, as it does not know yet whose choice to take. The icons are the GTK window's
 (`frontends/gtk/res/icons`); the symbolic ones are masks filled with the colour of the text. A browser
 draws no SVG without its namespace, which some of the files lack: `assets::picture` adds it.
 Under 1000 px the names of the actions go, under 860 the screen stands over the details, under 600 the list

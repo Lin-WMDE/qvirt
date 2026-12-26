@@ -18,6 +18,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use crate::daemon::Change;
 use crate::model::{Action, Dialog, Facts, Loads, Model, place};
+use crate::settings::Theme;
 use crate::shared::Shared;
 use crate::view;
 
@@ -132,6 +133,7 @@ struct Sent {
 #[derive(Serialize)]
 struct Update<'a> {
     language: &'static str,
+    theme: &'static str,
     regions: Vec<(&'static str, &'a str)>,
     title: Option<&'a str>,
     path: Option<&'a str>,
@@ -311,6 +313,7 @@ impl Tab {
             "refresh" => self.read_log(),
             "close" => self.model.dialog = None,
             "language" => self.set_language(&arg),
+            "theme" => self.set_theme(&arg),
             "keep-running" => self.keep_running(arg == "on"),
             "restart" => self.restart(),
             "eject" => self.eject(&arg),
@@ -398,6 +401,14 @@ impl Tab {
         match self.shared.change(|settings| settings.language = Some(language.to_owned())) {
             Ok(()) => self.shared.restart(),
             Err(error) => self.fail(error),
+        }
+    }
+
+    /// Every page of the session takes the colours: they follow the settings.
+    fn set_theme(&mut self, theme: &str) {
+        let Some(theme) = Theme::of(theme) else { return };
+        if let Err(error) = self.shared.change(|settings| settings.theme = theme) {
+            self.fail(error);
         }
     }
 
@@ -614,6 +625,7 @@ impl Tab {
         let had = |id: &str| self.sent.regions.iter().find(|(known, _)| *known == id).map(|(_, html)| html.as_str());
         let update = Update {
             language: self.shared.language(),
+            theme: self.model.account.theme.id(),
             regions: regions.iter().filter(|(id, html)| had(id) != Some(html.as_str())).map(|(id, html)| (*id, html.as_str())).collect(),
             title: (title != self.sent.title).then_some(title.as_str()),
             // The address stays what the person opened until there is a list to look it up in.

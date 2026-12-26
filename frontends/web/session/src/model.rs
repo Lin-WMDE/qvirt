@@ -13,6 +13,7 @@ use qvirt_ui::fl;
 use qvirt_ui::sections::{Outdated, Section};
 
 use crate::graph::Samples;
+use crate::settings::Theme;
 
 /// The sections the page has, left to right, by their names in its address.
 pub const SECTIONS: [(Section, &str); 2] = [(Section::Overview, "overview"), (Section::Log, "log")];
@@ -119,6 +120,7 @@ pub struct Account {
     pub user: String,
     pub host: String,
     pub language: &'static str,
+    pub theme: Theme,
     /// Whether machines go on running after the sign-out; `None` in a session of the desktop,
     /// whose end is not the page's business.
     pub keep_running: Option<bool>,
@@ -240,6 +242,8 @@ pub mod tests {
     use qvirt_lib::{MachineInfo, State};
     use qvirt_ui::sections::Section;
 
+    use crate::settings::Theme;
+
     use super::{Account, Action, Model, address, place};
 
     pub fn machine(name: &str, state: State, group: &str) -> MachineInfo {
@@ -254,7 +258,7 @@ pub mod tests {
     }
 
     pub fn model(path: &str) -> Model {
-        Model::new(Account { user: "olha".into(), host: "server".into(), language: "en", keep_running: Some(true) }, path)
+        Model::new(Account { user: "olha".into(), host: "server".into(), language: "en", theme: Theme::Browser, keep_running: Some(true) }, path)
     }
 
     #[test]

@@ -150,6 +150,26 @@ impl Text {
     }
 
     #[must_use]
+    pub fn theme(&self) -> String {
+        fl!(self.0, "theme")
+    }
+
+    #[must_use]
+    pub fn theme_browser(&self) -> String {
+        fl!(self.0, "theme-browser")
+    }
+
+    #[must_use]
+    pub fn theme_light(&self) -> String {
+        fl!(self.0, "theme-light")
+    }
+
+    #[must_use]
+    pub fn theme_dark(&self) -> String {
+        fl!(self.0, "theme-dark")
+    }
+
+    #[must_use]
     pub fn keep_running(&self) -> String {
         fl!(self.0, "keep-running")
     }

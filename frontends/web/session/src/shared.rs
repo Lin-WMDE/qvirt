@@ -7,7 +7,7 @@ use tokio::sync::{Notify, OnceCell, watch};
 
 use crate::daemon::Daemon;
 use crate::model::Account;
-use crate::settings::{self, Settings, linger};
+use crate::settings::{self, Settings, Theme, linger};
 
 pub struct Shared {
     daemon: OnceCell<Daemon>,
@@ -48,6 +48,10 @@ impl Shared {
         self.language
     }
 
+    pub fn theme(&self) -> Theme {
+        self.settings.borrow().theme
+    }
+
     /// The settings, for a page to follow.
     pub fn settings(&self) -> watch::Receiver<Settings> {
         self.settings.subscribe()
@@ -55,7 +59,7 @@ impl Shared {
 
     pub fn account(&self) -> Account {
         let keep_running = (!self.desktop).then(|| self.settings.borrow().keep_running);
-        Account { user: self.user.clone(), host: self.host.clone(), language: self.language, keep_running }
+        Account { user: self.user.clone(), host: self.host.clone(), language: self.language, theme: self.theme(), keep_running }
     }
 
     /// Changes the settings, here and in their file.

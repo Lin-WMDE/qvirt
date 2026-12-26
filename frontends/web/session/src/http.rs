@@ -49,7 +49,7 @@ pub async fn serve(connection: OwnedFd, router: Router) {
 }
 
 async fn page(State(shared): State<Arc<Shared>>) -> Html<String> {
-    Html(view::frame(shared.language(), shared.words()))
+    Html(view::frame(shared.language(), shared.theme(), shared.words()))
 }
 
 #[derive(Deserialize)]
