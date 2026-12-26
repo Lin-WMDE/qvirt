@@ -11,9 +11,9 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use qvirt_web_link::account::Account;
-use qvirt_web_link::{MARK, SignIn, wipe};
+use qvirt_web_link::{MARK, Reach, SignIn, wipe};
 
-use crate::limits::{Counted, Limits, Now, Who};
+use crate::limits::{Counted, Limits, Now, Place, Who};
 
 /// Why a user is not let in.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,8 +24,9 @@ pub enum Refusal {
     NotAllowed,
     /// The password is to be changed first.
     Expired,
-    /// The password was not looked at: there were too many attempts. How long until the next.
-    Later(Duration),
+    /// The password was not looked at: there were too many attempts. How long until the next, and
+    /// for whom.
+    Later(Duration, Reach),
     /// The sign-in did not work, and why.
     Failed(String),
 }
@@ -36,7 +37,7 @@ impl std::fmt::Display for Refusal {
             Self::Wrong => f.write_str("wrong name or password"),
             Self::NotAllowed => f.write_str("the account may not sign in here"),
             Self::Expired => f.write_str("the password has expired"),
-            Self::Later(wait) => write!(f, "too many attempts, the next in {} s", wait.as_secs()),
+            Self::Later(wait, _) => write!(f, "too many attempts, the next in {} s", wait.as_secs()),
             Self::Failed(error) => f.write_str(error),
         }
     }
@@ -120,6 +121,8 @@ pub struct Admitted<S> {
     session: S,
     account: Account,
     mark: String,
+    /// Among the sessions of the account, until this one is over.
+    _place: Place,
 }
 
 impl<S> Admitted<S> {
@@ -144,7 +147,7 @@ pub fn decide<C: Computer>(computer: &C, limits: &Limits, wish: Wish, now: Now) 
     let who = Who { name: &name, uid: asked.as_ref().map(|account| account.uid), address: wish.remote, mark: wish.mark.as_deref() };
     let charge = match limits.charge(&who, now).map_err(|error| failed("the count of attempts", &error))? {
         Counted::Charged(charge) => charge,
-        Counted::Later(wait) => return Err(Refusal::Later(wait)),
+        Counted::Later(wait, reach) => return Err(Refusal::Later(wait, reach)),
     };
     // Root's password is not even looked at, or this would be a place to guess it.
     if asked.is_some_and(|account| account.uid == 0) {
@@ -155,10 +158,12 @@ pub fn decide<C: Computer>(computer: &C, limits: &Limits, wish: Wish, now: Now) 
     if account.uid == 0 || !computer.may_sign_in(&account).map_err(|error| failed("the group in the settings", &error))? {
         return Err(Refusal::NotAllowed);
     }
+    let place = limits.place(account.uid).map_err(|error| failed("the count of sessions", &error))?;
+    let place = place.ok_or_else(|| Refusal::Failed("the account has too many sessions that have not ended".to_owned()))?;
     let mark = limits.welcome(charge, account.uid, now).unwrap_or_else(|error| {
         // The user is let in all the same; the browser is a new one the next time.
         eprintln!("<4>the browser is not remembered: {error}");
         "0".repeat(MARK)
     });
-    Ok(Admitted { session, account, mark })
+    Ok(Admitted { session, account, mark, _place: place })
 }

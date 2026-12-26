@@ -37,15 +37,19 @@ pub fn is_own(headers: &HeaderMap, names: &[String]) -> bool {
     word(header::HOST).is_some_and(is) || names.iter().any(|name| is(name))
 }
 
+/// Whether `address` is one of `known`, IPv4 written as IPv6 too.
+pub fn is_one_of(address: IpAddr, known: &[IpAddr]) -> bool {
+    known.iter().any(|known| known.to_canonical() == address.to_canonical())
+}
+
 /// Where a browser is: at the other end of the connection, `far`, unless that is one of
 /// `proxies`. Those say it in `X-Forwarded-For`, each at the end of what it was sent; what stands
 /// before the last of them anybody may have written.
 pub fn client(headers: &HeaderMap, far: IpAddr, proxies: &[IpAddr]) -> IpAddr {
-    let is_proxy = |address: &IpAddr| proxies.iter().any(|proxy| proxy.to_canonical() == *address);
     let mut nearest = far.to_canonical();
     let said: Vec<_> = headers.get_all("x-forwarded-for").iter().flat_map(|value| value.to_str().unwrap_or_default().split(',')).collect();
     for said in said.into_iter().rev() {
-        if !is_proxy(&nearest) {
+        if !is_one_of(nearest, proxies) {
             break;
         }
         let Ok(address) = said.trim().parse::<IpAddr>() else { break };

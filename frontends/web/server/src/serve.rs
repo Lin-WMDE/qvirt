@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, FromRequest, Path, Query, Request, State};
 use axum::http::uri::PathAndQuery;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
@@ -22,8 +22,8 @@ use hyper_util::service::TowerToHyperService;
 use qvirt_web_link::{Answer, Config, LOGIN_SOCKET, MARK, SignIn};
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream, UnixStream};
-use tokio::sync::Semaphore;
 
+use crate::door::{Door, Place, Room};
 use crate::login::{self, Problem, Welcome};
 use crate::sessions::{Session, Sessions, SignedIn};
 use crate::{assets, peer, rules};
@@ -35,12 +35,10 @@ const COOKIE: &str = "qvirt-session";
 const KNOWN: &str = "qvirt-known";
 /// For how long the browser keeps it, in seconds.
 const KEPT: u32 = 90 * 24 * 60 * 60;
-/// How many passwords are checked at once: each is a process of root's.
-const CHECKS: usize = 4;
-/// How many connections of browsers there may be.
-const CONNECTIONS: usize = 1024;
-/// How long a browser may take to say what it wants.
+/// How long a browser may take to say what it wants, and as long again for the sign-in form.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// The most that is kept of a connection at once: the headers of a request have to fit in.
+const KEPT_AT_ONCE: usize = 64 * 1024;
 /// The largest sign-in form.
 const FORM: usize = 16 * 1024;
 /// How often what is over is let go of.
@@ -51,12 +49,12 @@ pub struct Server {
     pub sessions: Sessions,
     /// Where `qvirt-web-login` answers.
     pub login: PathBuf,
-    checks: Semaphore,
+    door: Arc<Door>,
 }
 
 impl Server {
     pub fn new(config: Config) -> Arc<Self> {
-        Arc::new(Self { config, sessions: Sessions::default(), login: LOGIN_SOCKET.into(), checks: Semaphore::new(CHECKS) })
+        Arc::new(Self { config, sessions: Sessions::default(), login: LOGIN_SOCKET.into(), door: Door::new() })
     }
 
     /// The session of the browser that sent `headers`.
@@ -93,12 +91,12 @@ pub async fn run(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
             tidying.sessions.tidy(Instant::now());
         }
     });
+    let room = Room::new(server.config.proxies.clone());
     let router = router(server);
-    let room = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
-        let Ok(place) = Arc::clone(&room).acquire_owned().await else { return Ok(()) };
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
+        let Some(place) = room.place().await else { return Ok(()) };
+        let (stream, far) = match listener.accept().await {
+            Ok(accepted) => accepted,
             Err(error) => {
                 // One connection failed, or there are no descriptors for a moment.
                 eprintln!("<4>a connection was not taken: {error}");
@@ -106,20 +104,19 @@ pub async fn run(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
                 continue;
             }
         };
-        let router = router.clone();
-        tokio::spawn(async move {
-            connection(stream, router).await;
-            drop(place);
-        });
+        if let Some(place) = room.enter(place, far.ip()) {
+            tokio::spawn(connection(stream, router.clone(), place));
+        }
     }
 }
 
-/// One connection of a browser, to its end; a WebSocket on it lives on by itself.
-async fn connection(stream: TcpStream, router: Router) {
+/// One connection of a browser, to its end; a WebSocket on it lives on by itself and keeps its
+/// `place`.
+async fn connection(stream: TcpStream, router: Router, place: Arc<Place>) {
     let (Ok(far), Ok(near)) = (stream.peer_addr(), stream.local_addr()) else { return };
     let _ = stream.set_nodelay(true);
-    let service = TowerToHyperService::new(router.layer(Extension(ConnectInfo(Ends { far, near }))));
-    let served = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(PATIENCE).serve_connection(TokioIo::new(stream), service).with_upgrades();
+    let service = TowerToHyperService::new(router.layer(Extension(ConnectInfo(Ends { far, near }))).layer(Extension(place)));
+    let served = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(PATIENCE).max_buf_size(KEPT_AT_ONCE).serve_connection(TokioIo::new(stream), service).with_upgrades();
     // A browser that goes away in the middle is nothing to report.
     let _ = served.await;
 }
@@ -168,27 +165,43 @@ async fn show_login(State(server): State<Arc<Server>>, Query(wanted): Query<Want
     Html(login::page(language(&headers), &host(), "", next, None)).into_response()
 }
 
-async fn sign_in(State(server): State<Arc<Server>>, ConnectInfo(ends): ConnectInfo<Ends>, headers: HeaderMap, Form(form): Form<Credentials>) -> Response {
+async fn sign_in(State(server): State<Arc<Server>>, ConnectInfo(ends): ConnectInfo<Ends>, headers: HeaderMap, request: Request) -> Response {
+    let form = match tokio::time::timeout(PATIENCE, Form::<Credentials>::from_request(request, &())).await {
+        Ok(Ok(Form(form))) => form,
+        Ok(Err(refused)) => return refused.into_response(),
+        // The rest of it is not waited for: the connection ends with the answer.
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
     let next = rules::next(&form.next);
     let language = language(&headers);
     let user = form.user.trim().to_owned();
     let refuse = |status: StatusCode, problem: Problem| (status, Html(login::page(language, &host(), &user, next, Some(problem)))).into_response();
-    let Ok(_check) = server.checks.try_acquire() else {
-        return refuse(StatusCode::TOO_MANY_REQUESTS, Problem::Busy);
-    };
-    let remote = rules::client(&headers, ends.far.ip(), &server.config.proxies).to_string();
+    let remote = rules::client(&headers, ends.far.ip(), &server.config.proxies);
     // What is no mark is not worth a word: the browser is a new one then.
     let mark = rules::cookie(&headers, KNOWN).filter(|mark| mark.len() == MARK && mark.bytes().all(|letter| letter.is_ascii_hexdigit()));
-    let request = SignIn { user: user.clone(), password: form.password, remote, language: language.to_owned(), mark: mark.unwrap_or_default().to_owned() };
-    let answer = login::ask(&server.login, &request).await;
-    qvirt_web_link::wipe(request.password.into_bytes());
-    let welcomed = match answer {
+    let request = SignIn { user: user.clone(), password: form.password, remote: remote.to_string(), language: language.to_owned(), mark: mark.unwrap_or_default().to_owned() };
+    let turn = match server.door.turn(remote, &user, !request.mark.is_empty()).await {
+        Ok(turn) => turn,
+        Err(problem) => {
+            qvirt_web_link::wipe(request.password.into_bytes());
+            return refuse(StatusCode::TOO_MANY_REQUESTS, problem);
+        }
+    };
+    // By itself: a browser that goes away before the answer has its turn all the same.
+    let login = server.login.clone();
+    let asked = tokio::spawn(async move {
+        let answer = login::ask(&login, &request).await;
+        qvirt_web_link::wipe(request.password.into_bytes());
+        turn.over(answer.as_ref().ok().and_then(|answer| answer.as_ref().err().copied())).await;
+        answer
+    });
+    let welcomed = match asked.await.unwrap_or_else(|error| Err(io::Error::other(error))) {
         Ok(Ok(Welcome { uid, mark, link })) => Session::new(uid, link).and_then(|session| Ok((server.sessions.add(session)?, mark))),
         Ok(Err(problem)) => {
             let status = match problem {
                 Problem::Refused(Answer::Failed) => StatusCode::INTERNAL_SERVER_ERROR,
                 Problem::Refused(_) => StatusCode::FORBIDDEN,
-                Problem::Later(_) | Problem::Busy => StatusCode::TOO_MANY_REQUESTS,
+                Problem::Later(..) | Problem::Busy => StatusCode::TOO_MANY_REQUESTS,
             };
             return refuse(status, problem);
         }
@@ -242,14 +255,20 @@ async fn open(State(server): State<Arc<Server>>, ConnectInfo(ends): ConnectInfo<
 }
 
 /// Everything that is a session's to answer.
-async fn hand_on(State(server): State<Arc<Server>>, mut request: Request) -> Response {
+async fn hand_on(State(server): State<Arc<Server>>, Extension(place): Extension<Arc<Place>>, mut request: Request) -> Response {
     let upgrade = request.headers().contains_key(header::UPGRADE);
     let Some((session, signed_in)) = server.session(request.headers()) else {
         return nobody(&request, upgrade);
     };
     let (stream, in_use) = match session.connect() {
         Ok(connected) => connected,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        // It takes no more for now, or the server has no descriptors: no reason to sign anybody out.
+        Err(error) if session.is_there() => {
+            if error.kind() != io::ErrorKind::WouldBlock {
+                eprintln!("<4>a session was not asked: {error}");
+            }
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         // The process is gone: the browser signs in anew.
         Err(_) => {
             if let Some(secret) = rules::cookie(request.headers(), COOKIE) {
@@ -282,7 +301,7 @@ async fn hand_on(State(server): State<Arc<Server>>, mut request: Request) -> Res
                     () = signed_in.ended() => {}
                 }
             }
-            drop(in_use);
+            drop((in_use, place));
         });
         return (status, headers).into_response();
     }

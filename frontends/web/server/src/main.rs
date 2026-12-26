@@ -5,6 +5,7 @@
 //! whoever is signed in. `qvirt-web open` opens the page on this computer without a password.
 
 mod assets;
+mod door;
 mod local;
 mod login;
 mod open;

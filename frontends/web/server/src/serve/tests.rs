@@ -5,9 +5,12 @@
 use std::io::{Read, Write};
 use std::net::TcpStream as StdTcpStream;
 use std::os::unix::net::UnixStream as StdUnixStream;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use qvirt_web_link::{Config, take};
+use qvirt_web_link::{Answer, Config, Reach, SignIn, take};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -129,6 +132,121 @@ async fn a_sign_out_closes_the_pages_that_are_open() {
 }
 
 #[tokio::test]
+async fn a_session_that_takes_nothing_signs_nobody_out() {
+    let server = Server::new(Config::default());
+    let (ours, theirs) = StdUnixStream::pair().expect("a pair");
+    let session = Session::new(1000, ours).expect("a session");
+    let mut held = Vec::new();
+    while let Ok(connection) = session.connect() {
+        held.push(connection);
+    }
+    let secret = server.sessions.add(session).expect("signed in");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = listener.local_addr().expect("an address").to_string();
+    tokio::spawn(run(Arc::clone(&server), listener));
+    let page = format!("GET / HTTP/1.1\r\nHost: {{host}}\r\nAccept: text/html\r\nCookie: qvirt-session={secret}\r\nConnection: close\r\n\r\n");
+    assert!(send(&address, &page).await.starts_with("HTTP/1.1 503"));
+    assert!(server.sessions.find(&secret).is_some());
+    // The process is gone.
+    drop(theirs);
+    assert!(send(&address, &page).await.starts_with("HTTP/1.1 303"));
+    assert!(server.sessions.find(&secret).is_none());
+}
+
+/// A server whose `qvirt-web-login` says "later" to everybody, and how often it was asked.
+async fn later(name: &str) -> (String, Arc<AtomicUsize>, PathBuf) {
+    let path = std::env::temp_dir().join(format!("qvirt-web-{name}-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let helper = std::os::unix::net::UnixListener::bind(&path).expect("a socket");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in helper.incoming() {
+            let mut stream = stream.expect("asked");
+            let Ok(_) = SignIn::read(&mut stream) else { return };
+            count.fetch_add(1, Ordering::SeqCst);
+            // A browser that does not wait is gone by now.
+            std::thread::sleep(Duration::from_millis(200));
+            stream.write_all(&[Answer::Later.byte(), 0, 0, 2, 88, Reach::Address.byte()]).expect("answered");
+        }
+    });
+    let mut server = Arc::into_inner(Server::new(Config::default())).expect("the only one");
+    server.login = path.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = listener.local_addr().expect("an address").to_string();
+    tokio::spawn(run(Arc::new(server), listener));
+    (address, asked, path)
+}
+
+fn form(user: &str, rest: &str) -> String {
+    let form = format!("user={user}&password=x");
+    format!("POST /login HTTP/1.1\r\nHost: {{host}}\r\nOrigin: http://{{host}}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n{rest}Connection: close\r\n\r\n{form}", form.len())
+}
+
+#[tokio::test]
+async fn who_was_told_to_wait_starts_no_program_of_root_s() {
+    let (address, asked, path) = later("later").await;
+    // The first goes away without waiting for the answer: it counts all the same.
+    let mut gone = tokio::net::TcpStream::connect(&address).await.expect("connected");
+    gone.write_all(form("olha", "").replace("{host}", &address).as_bytes()).await.expect("asked");
+    while asked.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(gone);
+    let flood: Vec<_> = (0..30)
+        .map(|at| {
+            let (address, form) = (address.clone(), form(&format!("user{at}"), ""));
+            tokio::spawn(async move { send(&address, &form).await })
+        })
+        .collect();
+    for answer in flood {
+        let answer = answer.await.expect("answered");
+        assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("in 10 min"), "{answer}");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    // The mark is for qvirt-web-login to judge.
+    let known = form("olha", &format!("Cookie: qvirt-known={}\r\n", "a".repeat(64)));
+    assert!(send(&address, &known).await.starts_with("HTTP/1.1 429"));
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    std::fs::remove_file(path).expect("removed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_form_that_does_not_end_is_not_waited_for() {
+    let (address, asked, path) = later("form").await;
+    let mut slow = tokio::net::TcpStream::connect(&address).await.expect("connected");
+    let whole = form("olha", "").replace("{host}", &address);
+    slow.write_all(&whole.as_bytes()[..whole.len() - 1]).await.expect("begun");
+    let mut answer = String::new();
+    slow.read_to_string(&mut answer).await.expect("an answer and the end");
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    std::fs::remove_file(path).expect("removed");
+}
+
+#[tokio::test]
+async fn an_address_has_so_many_connections() {
+    let (address, secret, _requests) = server("HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: x\r\n\r\n").await;
+    // An open page keeps its place.
+    let mut page = tokio::net::TcpStream::connect(&address).await.expect("connected");
+    let open = format!("GET /ws HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nCookie: qvirt-session={secret}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
+    page.write_all(open.as_bytes()).await.expect("asked");
+    assert!(page.read(&mut [0; 1024]).await.expect("opened") > 0);
+    let mut held = Vec::new();
+    let refused = async |stream: &mut tokio::net::TcpStream| tokio::time::timeout(Duration::from_millis(100), stream.read(&mut [0])).await.is_ok();
+    for _ in 1..128 {
+        held.push(tokio::net::TcpStream::connect(&address).await.expect("connected"));
+    }
+    assert!(!refused(held.last_mut().expect("the last")).await);
+    let mut one_more = tokio::net::TcpStream::connect(&address).await.expect("connected");
+    assert!(refused(&mut one_more).await);
+    drop(page);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut instead = tokio::net::TcpStream::connect(&address).await.expect("connected");
+    assert!(!refused(&mut instead).await);
+}
+
+#[tokio::test]
 async fn a_program_of_a_session_goes_nowhere() {
     let (address, secret, _requests) = server("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 7\r\n\r\nalert()").await;
     let answer = send(&address, &format!("GET /m/x HTTP/1.1\r\nHost: {{host}}\r\nCookie: qvirt-session={secret}\r\nConnection: close\r\n\r\n")).await;
@@ -159,7 +277,7 @@ async fn a_browser_that_signed_in_before_says_so_the_next_time() {
                 stream.write_all(b"+\0\0\x03\xe8").expect("answered");
                 stream.write_all(given.as_bytes()).expect("answered");
             } else {
-                stream.write_all(b"l\0\0\x0b\xb8").expect("answered");
+                stream.write_all(b"l\0\0\x0b\xb8a").expect("answered");
             }
         }
         told
@@ -170,19 +288,15 @@ async fn a_browser_that_signed_in_before_says_so_the_next_time() {
     let address = own_address(listener.local_addr().expect("an address")).replace("http://", "");
     tokio::spawn(run(server, listener));
 
-    let sign_in = |headers: &str| {
-        let form = "user=olha&password=x";
-        format!("POST /login HTTP/1.1\r\nHost: {{host}}\r\nOrigin: http://{{host}}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{form}", form.len())
-    };
-    let first = send(&address, &sign_in("X-Forwarded-For: 192.0.2.7\r\nX-Forwarded-Proto: https\r\n")).await;
+    let first = send(&address, &form("olha", "X-Forwarded-For: 192.0.2.7\r\nX-Forwarded-Proto: https\r\n")).await;
     assert!(first.starts_with("HTTP/1.1 303"));
     let known = format!("set-cookie: qvirt-known={mark}; Path=/login; HttpOnly; SameSite=Strict; Max-Age=7776000; Secure\r\n");
     assert!(first.contains(&known) && first.contains("set-cookie: qvirt-session="), "{first}");
-    let second = send(&address, &sign_in(&format!("Cookie: qvirt-known={mark}\r\n"))).await;
+    let second = send(&address, &form("olha", &format!("Cookie: qvirt-known={mark}\r\n"))).await;
     assert!(second.starts_with("HTTP/1.1 429") && second.contains("in 50 min") && !second.contains("set-cookie"), "{second}");
-    send(&address, &sign_in("Cookie: qvirt-known=no-mark\r\n")).await;
+    send(&address, &form("olha", "X-Forwarded-For: 192.0.2.8\r\nCookie: qvirt-known=no-mark\r\n")).await;
     let told = helper.join().expect("the helper");
     std::fs::remove_file(&path).expect("removed");
     let none = String::new();
-    assert_eq!(told, [("192.0.2.7".into(), none.clone()), ("127.0.0.1".into(), mark), ("127.0.0.1".into(), none)]);
+    assert_eq!(told, [("192.0.2.7".into(), none.clone()), ("127.0.0.1".into(), mark), ("192.0.2.8".into(), none)]);
 }

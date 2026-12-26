@@ -20,7 +20,12 @@ pub const IDLE: Duration = Duration::from_hours(2);
 /// How long a ticket of `qvirt-web open` is good for.
 const TICKET: Duration = Duration::from_secs(60);
 /// The most browsers signed in as one user; another one takes the place of the one longest gone.
-const MOST: usize = 32;
+/// Fewer than the sessions `qvirt-web-login` allows an account (`PER_USER` in its `limits.rs`).
+const MOST: usize = 16;
+/// What the socket to a session holds, in bytes the kernel counts: some dozens of connections the
+/// session has not taken yet. A user can keep theirs from taking any, and of those on their way
+/// the server has only so many for all sessions (`LimitNOFILE`).
+const LINK: usize = 16 * 1024;
 
 /// A session process.
 pub struct Session {
@@ -37,6 +42,7 @@ impl Session {
     pub fn new(uid: u32, link: UnixStream) -> io::Result<Arc<Self>> {
         // A session that takes no connections must not hold the server.
         link.set_nonblocking(true)?;
+        rustix::net::sockopt::set_socket_send_buffer_size(&link, LINK)?;
         Ok(Arc::new(Self { uid, link, open: AtomicUsize::new(0), seen: Mutex::new(Instant::now()) }))
     }
 
@@ -209,6 +215,24 @@ mod tests {
         drop(process);
         sessions.tidy(Instant::now());
         assert!(sessions.find(&secret).is_none());
+    }
+
+    #[test]
+    fn a_session_that_takes_nothing_holds_little() {
+        let (stopped, process) = session(1000);
+        let mut held = Vec::new();
+        let error = loop {
+            match stopped.connect() {
+                Ok(connection) => held.push(connection),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        // A page asks for some at a time.
+        assert!((16..100).contains(&held.len()), "{}", held.len());
+        assert!(stopped.is_there());
+        drop(process);
+        assert!(stopped.connect().is_err() && !stopped.is_there());
     }
 
     #[test]

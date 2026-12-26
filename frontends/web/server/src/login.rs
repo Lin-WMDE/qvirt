@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream as StdStream;
 use std::path::Path;
 use std::time::Duration;
 
-use qvirt_web_link::{Answer, MARK, SignIn};
+use qvirt_web_link::{Answer, MARK, Reach, SignIn};
 use qvirt_web_text::{Text, escape};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -29,8 +29,8 @@ pub struct Welcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
     Refused(Answer),
-    /// Too many attempts; the seconds until the next.
-    Later(u32),
+    /// Too many attempts; the seconds until the next, and for whom.
+    Later(u32, Reach),
     /// Too many at once.
     Busy,
 }
@@ -42,7 +42,7 @@ pub fn page(language: &str, host: &str, user: &str, next: &str, problem: Option<
     let problem = problem.map_or_else(String::new, |problem| {
         let words = match problem {
             Problem::Busy => text.busy(),
-            Problem::Later(seconds) => text.later(seconds.div_ceil(60)),
+            Problem::Later(seconds, _) => text.later(seconds.div_ceil(60)),
             Problem::Refused(Answer::Wrong) => text.wrong(),
             Problem::Refused(Answer::NotAllowed) => text.not_allowed(),
             Problem::Refused(Answer::Expired) => text.expired(),
@@ -90,6 +90,7 @@ pub async fn ask(socket: &Path, request: &SignIn) -> io::Result<Result<Welcome, 
     let Some(request) = request.encode() else {
         return Ok(Err(Problem::Refused(Answer::Wrong)));
     };
+    let no_answer = || io::Error::new(io::ErrorKind::InvalidData, "no answer of a sign-in");
     let asked = async {
         let mut stream = UnixStream::connect(socket).await?;
         stream.write_all(&request).await?;
@@ -101,9 +102,13 @@ pub async fn ask(socket: &Path, request: &SignIn) -> io::Result<Result<Welcome, 
                 let mark = String::from_utf8(mark).map_err(io::Error::other)?;
                 Ok(Ok(Welcome { uid, mark, link: stream.into_std()? }))
             }
-            Some(Answer::Later) => Ok(Err(Problem::Later(stream.read_u32().await?))),
+            Some(Answer::Later) => {
+                let seconds = stream.read_u32().await?;
+                let reach = Reach::of(stream.read_u8().await?).ok_or_else(no_answer)?;
+                Ok(Err(Problem::Later(seconds, reach)))
+            }
             Some(answer) => Ok(Err(Problem::Refused(answer))),
-            None => Err(io::Error::new(io::ErrorKind::InvalidData, "no answer of a sign-in")),
+            None => Err(no_answer()),
         }
     };
     let answer = tokio::time::timeout(PATIENCE, asked).await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
@@ -116,7 +121,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
 
-    use qvirt_web_link::{Answer, MARK, SignIn};
+    use qvirt_web_link::{Answer, MARK, Reach, SignIn};
 
     use super::{Problem, ask, page};
 
@@ -139,7 +144,7 @@ mod tests {
                 assert_eq!(request.user, "olha");
                 stream.write_all(&[answer.byte()]).expect("answered");
                 if answer == Answer::Later {
-                    stream.write_all(&[0, 0, 0, 61]).expect("answered");
+                    stream.write_all(&[0, 0, 0, 61, b'a']).expect("answered");
                 } else if answer == Answer::Welcome {
                     stream.write_all(&[0, 0, 3, 232]).expect("answered");
                     stream.write_all(&[b'a'; MARK]).expect("answered");
@@ -153,8 +158,8 @@ mod tests {
         assert_eq!((welcome.uid, welcome.mark), (1000, "a".repeat(MARK)));
         drop(welcome.link);
         assert_eq!(ask(&path, &request).await.expect("asked").err(), Some(Problem::Refused(Answer::Wrong)));
-        assert_eq!(ask(&path, &request).await.expect("asked").err(), Some(Problem::Later(61)));
-        assert!(page("en", "vm", "olha", "/", Some(Problem::Later(61))).contains("in 2 min"));
+        assert_eq!(ask(&path, &request).await.expect("asked").err(), Some(Problem::Later(61, Reach::Address)));
+        assert!(page("en", "vm", "olha", "/", Some(Problem::Later(61, Reach::Address))).contains("in 2 min"));
         helper.join().expect("the helper");
         std::fs::remove_file(&path).expect("removed");
         assert!(ask(&path, &request).await.is_err());

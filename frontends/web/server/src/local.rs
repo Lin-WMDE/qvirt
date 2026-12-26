@@ -14,12 +14,15 @@ use qvirt_web_link::account;
 use qvirt_web_link::{Answer, OFFER, OPEN};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Semaphore;
 
 use crate::serve::Server;
 use crate::sessions::Session;
 
 /// How long one may take to say what it wants.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How many may do so at once: a user of this computer is not to use up what browsers need.
+const AT_ONCE: usize = 64;
 
 /// The socket at `path`, for everybody on this computer.
 pub fn listen(path: &Path) -> io::Result<UnixListener> {
@@ -35,7 +38,9 @@ pub fn listen(path: &Path) -> io::Result<UnixListener> {
 
 /// Answers on `listener` for as long as the program runs; `address` is the page's.
 pub async fn run(server: Arc<Server>, listener: UnixListener, address: String) {
+    let room = Arc::new(Semaphore::new(AT_ONCE));
     loop {
+        let Ok(place) = Arc::clone(&room).acquire_owned().await else { return };
         match listener.accept().await {
             Ok((stream, _)) => {
                 let (server, address) = (Arc::clone(&server), address.clone());
@@ -45,6 +50,7 @@ pub async fn run(server: Arc<Server>, listener: UnixListener, address: String) {
                         Ok(Err(error)) => eprintln!("<4>a user of this computer got no answer: {error}"),
                         Err(_) => eprintln!("<4>a user of this computer said nothing"),
                     }
+                    drop(place);
                 });
             }
             Err(error) => {

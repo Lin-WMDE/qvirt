@@ -17,7 +17,7 @@ pub mod account;
 
 use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::mem::MaybeUninit;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
@@ -160,7 +160,7 @@ pub enum Answer {
     /// The password is right and has expired.
     Expired,
     /// There were too many attempts, and this one was not looked at. After the byte come the
-    /// seconds until the next one, four bytes.
+    /// seconds until the next one, four bytes, and one of [`Reach`].
     Later,
     /// The sign-in broke down; the log of `qvirt-web-login` says how.
     Failed,
@@ -184,6 +184,45 @@ impl Answer {
     #[must_use]
     pub fn of(byte: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|answer| answer.byte() == byte)
+    }
+}
+
+/// Whose attempts are used up when the answer is [`Answer::Later`]: until the time is over the
+/// server need not ask for anybody else of the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Reach {
+    /// Those of the browser's address, or of its [`network`].
+    Address,
+    /// Those at the account.
+    Account,
+    /// Those of all browsers.
+    Everybody,
+}
+
+impl Reach {
+    pub const ALL: [Reach; 3] = [Reach::Address, Reach::Account, Reach::Everybody];
+
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        match self {
+            Self::Address => b'a',
+            Self::Account => b'u',
+            Self::Everybody => b'*',
+        }
+    }
+
+    #[must_use]
+    pub fn of(byte: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|reach| reach.byte() == byte)
+    }
+}
+
+/// What counts as one address: of IPv6 the network, as whoever has one has all of it.
+#[must_use]
+pub fn network(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() >> 64 << 64)),
+        address @ IpAddr::V4(_) => address,
     }
 }
 
@@ -243,7 +282,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
-    use super::{Answer, Config, SignIn, give, is_there, take};
+    use super::{Answer, Config, Reach, SignIn, give, is_there, network, take};
 
     fn sign_in() -> SignIn {
         SignIn { user: "olha".into(), password: "пароль with spaces".into(), remote: "192.0.2.7".into(), language: "uk".into(), mark: String::new() }
@@ -273,6 +312,17 @@ mod tests {
             assert_eq!(Answer::of(answer.byte()), Some(answer));
         }
         assert_eq!(Answer::of(b'x'), None);
+        for reach in Reach::ALL {
+            assert_eq!(Reach::of(reach.byte()), Some(reach));
+        }
+        assert_eq!(Reach::of(b'x'), None);
+    }
+
+    #[test]
+    fn an_ipv6_network_is_one_address_and_a_mapped_one_is_ipv4() {
+        let of = |address: &str| network(address.parse().expect("an address")).to_string();
+        assert_eq!((of("2001:db8:1:2:ffff::1").as_str(), of("2001:db8:1:3::1").as_str()), ("2001:db8:1:2::", "2001:db8:1:3::"));
+        assert_eq!((of("::ffff:192.0.2.7").as_str(), of("192.0.2.7").as_str()), ("192.0.2.7", "192.0.2.7"));
     }
 
     #[test]

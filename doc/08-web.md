@@ -46,7 +46,7 @@ without a port, and nobody else on the computer can reach it.
 |---|---|
 | `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
 | `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
-| `server/` | `serve.rs` the routes, `rules.rs` what is let through, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the script and the style |
+| `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the script and the style |
 | `session/` | `tab.rs` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
 | `text/` | the page's own strings and the choice of a language |
 
@@ -64,7 +64,7 @@ and the address count after `systemctl restart qvirt-web`, the group for the nex
 | `port` | `8420` | the port, one under 1024 too |
 | `group` | everybody but root | only members of the group sign in; with one that does not exist, nobody |
 | `names` | none | names of the server besides the `Host` a request comes with |
-| `proxies` | none | the addresses of what stands before the server; their `X-Forwarded-For` says where a browser is, for the log and the count of attempts. Without it all browsers behind a proxy have the proxy's address and share its attempts |
+| `proxies` | none | the addresses of what stands before the server; their `X-Forwarded-For` says where a browser is, for the log and the count of attempts. Without it all browsers behind a proxy have the proxy's address and share its attempts and its connections |
 
 A user's are in `~/.qvirt/web.toml`: `language`, `keep_running`, and `lingering`, which the page writes for
 itself. They are chosen in the menu under the user's name.
@@ -76,9 +76,9 @@ page from it and turns off the lingering the page turned on; one turned on by so
 
 ## Sign-in
 
-By password: `POST /login` goes to `qvirt-web-login`, four at a time, the others wait. The answer is one
-of `Welcome`, `Wrong`, `NotAllowed` (root, the group, what PAM's account stack says), `Expired`, `Later` (too many
-attempts) and `Failed`. A wrong name takes as long as a wrong password and reads the same. An expired password is changed
+By password: `POST /login` goes to `qvirt-web-login`, one at a time from an address and four in all; the
+others wait in the order they came, for 30 seconds at most. The answer is one of `Welcome`, `Wrong`,
+`NotAllowed` (root, the group, what PAM's account stack says), `Expired`, `Later` (too many attempts) and `Failed`. A wrong name takes as long as a wrong password and reads the same. An expired password is changed
 at the computer: the page does not ask for a new one.
 
 `/etc/pam.d/qvirt-web` looks at the password itself, with `pam_systemd_home` and `pam_unix`, and includes
@@ -98,6 +98,11 @@ the proxy says `X-Forwarded-Proto: https`. Every sign-in by password has a sessi
 came by `qvirt-web open` share the user's one. A session is over two hours after the last request, with no
 page open, or when its browser has signed out; an open page keeps it. The sign-out closes the pages of
 that browser at once.
+
+**A cookie knows no ports.** Browsers send `qvirt-session` to every web server of the same host name, whatever
+its port. Another web service on the computer, one of another user for instance, reads it when somebody who is signed
+in opens a page of that service, and can then act for them until they sign out. Against it helps a name of its
+own for `qvirt-web`, behind a proxy.
 
 ### Attempts
 
@@ -120,11 +125,22 @@ two seconds, `pam_unix`'s delay.
 - **A mark is no password.** It is good for ten guesses, for its account alone, and is forgotten after them.
   An account has 16 at most.
 - **Every refusal is a line of the log**, with the address first, so that a name cannot pass for one:
-  `refused sign-in from 192.0.2.7, user "olha": wrong name or password` (`journalctl -t qvirt-web-login`). A
-  sign-in is `sign-in from 192.0.2.7, user "olha"`.
+  `refused sign-in from 192.0.2.7, user "olha": wrong name or password`. A sign-in is `sign-in from 192.0.2.7,
+  user "olha"`. What bans addresses by these lines reads `journalctl -t qvirt-web-login _UID=0`: any user of
+  the computer may write to the journal under that name, though not as root. `qvirt-web-session` has a stream
+  of the journal of its own, opened as the user, under its own name.
+- **A "later" is not asked for twice.** `Later` says whose attempts are used up, the address's, the account's or
+  everybody's, and for a minute the server gives the answer itself, without a process of root's. Only a
+  browser with a mark is let through to the helper; when the mark was of no use, the next sign-in from that
+  address waits for a second.
 
 The attempts are in `/run/qvirt-web-login/attempts` and end with a restart of the computer, the marks in
 `/var/lib/qvirt-web-login/browsers`; both are root's alone. An attempt that cannot be written down is refused.
+
+An account has 24 sessions by password at most, counted by the helper with locks on the files
+`/run/qvirt-web-login/session-<uid>-<n>`; the next one is `Failed`, and the log says why. The server keeps 16 browsers
+of a user signed in, so only sessions that do not end come to that: their processes are the user's, who may
+stop them, and without the limit they would take the places of everybody (`MaxConnections`).
 
 ### The helper and the server
 
@@ -139,6 +155,7 @@ What a server that somebody has broken into can do is what `qvirt-web-login` let
 | the address | takes an IP address or refuses. Whether it is true it cannot know, so it bears only the count by address and what PAM and the log are told; the counts by account and in all hold without it. A rule of `pam_access` by address holds only as far as the server is honest |
 | the language | takes two small letters or refuses: it is the one word of the server's that becomes an argument of a program |
 | the mark | compares it with those of the account; one that is wrong is none |
+| many sign-ins | systemd takes 20 in two seconds (`PollLimitBurst`), 32 more wait in the queue of the socket. The other limit there is, `TriggerLimitBurst`, is never reached: past it the socket would fail for good |
 
 **No program without a password.** The start of the session takes an `Admitted`, which only `gate::decide` makes, and
 only after PAM found the password right. The program is a constant, its user the account's, its environment PAM's
@@ -165,8 +182,11 @@ and the attempts. Its unit keeps it from most of the rest of the computer.
   and `image/png`: a session cannot set cookies for the server or give a browser a script.
 - Every answer has a `Content-Security-Policy` that allows the server's own script and style and no
   inline ones, and forbids frames.
-- At most 1024 connections, 30 seconds for the headers of a request, 16 KiB for the sign-in form, 32 browsers
-  of one user.
+- At most 1024 connections, open pages among them, and 128 from one address, of IPv6 from one /64; the addresses
+  of `proxies` have only the first limit. 30 seconds for the headers of a request and 30 for the sign-in
+  form, of which 16 KiB are read. 16 browsers of one user.
+- A session that takes no connections, or a server out of descriptors, is a 503 and signs nobody out: a
+  browser is let go only when the process of its session is gone.
 
 All text goes into the HTML through `Html` in `session/src/html.rs`, which escapes it.
 
@@ -219,7 +239,16 @@ every state, one that does not start, names with `<` and `&`, and no QEMU. What 
 - guesses: the eleventh from one address is told to wait, the owner's browser still gets in, `faillock --user` has
   nothing and `su` works; with `proxies`, `X-Forwarded-For` counts, without it does not;
 - the socket of `qvirt-web-login` as the user `qvirt-web`: the same guesses at once from invented addresses, and
-  what is no sign-in; `ps` shows no program of anybody;
+  what is no sign-in; `ps` shows no program of anybody; hundreds of connections at once, after which the socket is
+  still active;
+- 200 connections from one address, of which 128 stay, and a sign-in form a letter a second, cut off after 30
+  seconds; `/login` from another address answers meanwhile;
+- a server with `LimitNOFILE=60` and more connections than that: a signed-in page gets a 503, and the same cookie
+  works afterwards;
+- a stream of sign-ins from an address that has no attempts left: `NAccepted` of `qvirt-web-login.socket` stays
+  where it was, and somebody at another address signs in at once;
+- thirty sign-ins of one user who stops every session (`SIGSTOP`): 24 get in, another user does as well;
+- `journalctl -t qvirt-web-login` has nothing a session wrote;
 - with `group`, a user outside it is refused, by password and by `qvirt-web open`; with a group that does not
   exist everybody is;
 - `qvirt-web open`: the ticket works once and not for another user;

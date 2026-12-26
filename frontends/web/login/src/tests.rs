@@ -10,7 +10,7 @@ use std::net::{IpAddr, Shutdown};
 use std::os::unix::net::UnixStream;
 
 use qvirt_web_link::account::Account;
-use qvirt_web_link::{Answer, MARK, SignIn};
+use qvirt_web_link::{Answer, MARK, Reach, SignIn};
 
 use crate::attend;
 use crate::gate::{Computer, Refusal, Secret};
@@ -187,7 +187,7 @@ fn a_server_that_guesses_has_as_many_guesses_as_a_browser() {
         let (answer, started) = ask(&computer, &own, &guess);
         assert_eq!(started, None);
         if answer[0] == Answer::Later.byte() {
-            assert_eq!(answer.len(), 5);
+            assert_eq!((answer.len(), Reach::of(answer[5])), (6, Some(Reach::Account)));
             assert!(u32::from_be_bytes([answer[1], answer[2], answer[3], answer[4]]) > 3000);
         } else {
             looked += 1;
@@ -212,6 +212,29 @@ fn the_owner_gets_in_while_others_guess() {
     // The mark alone is nothing.
     assert_eq!(ask(&computer, &own, &SignIn { password: String::new(), ..owner.clone() }).1, None);
     assert_eq!(ask(&computer, &own, &SignIn { mark, ..request("petro", "guess") }).1, None);
+}
+
+/// Sessions that do not end, stopped by their user: they take no more than that user's places.
+#[test]
+fn sessions_that_stay_keep_out_nobody_but_their_user() {
+    let (computer, own) = (Pretended::default(), Own::new("stay"));
+    let enter = |user: &str| {
+        let (mut server, mut helper) = UnixStream::pair().expect("a pair");
+        let request = SignIn { remote: "192.0.2.8".into(), ..request(user, &format!("right-{user}")) };
+        server.write_all(&request.encode().expect("a request")).expect("sent");
+        attend(&mut helper, &computer, &own.limits, NOW, |_, _, _| Ok(())).expect("answered")
+    };
+    let mut held = Vec::new();
+    while let Some(session) = enter("olha") {
+        held.push(session);
+        assert!(held.len() < 100, "no end of them");
+    }
+    let (answer, started) = ask(&computer, &own, &request("olha", "right-olha"));
+    assert_eq!((answer.as_slice(), started), (&[Answer::Failed.byte()][..], None));
+    // petro is not in the group; whoever else there is has places of their own.
+    assert!(own.limits.place(1001).expect("looked at").is_some());
+    held.pop();
+    assert!(enter("olha").is_some());
 }
 
 #[test]

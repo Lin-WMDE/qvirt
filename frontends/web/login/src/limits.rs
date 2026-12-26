@@ -15,14 +15,14 @@
 //! The account is never locked for the rest of the computer, as `pam_faillock` would do it:
 //! `/etc/pam.d/qvirt-web` leaves that module out.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qvirt_web_link::MARK;
+use qvirt_web_link::{MARK, Reach, network};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,11 @@ const PER_MARK: u32 = 10;
 const MARKS: usize = 16;
 /// For how long a mark that is not used is kept, in seconds.
 const KEPT: u64 = 90 * 24 * 60 * 60;
+/// The sessions of one account at once. More than the browsers the server keeps signed in as one
+/// user (`MOST` in `server/src/sessions.rs`): it lets go of the oldest once there is another one.
+/// Far fewer than there may be sign-ins in all (`MaxConnections` of `qvirt-web-login.socket`): the
+/// programs of a session are the user's, who may keep them from ending.
+const PER_USER: u32 = 24;
 /// The longest name written down.
 const NAME: usize = 64;
 
@@ -112,8 +117,8 @@ pub enum Charge {
 /// What an attempt came to before the password was looked at.
 pub enum Counted {
     Charged(Charge),
-    /// Too many; how long until there is another one.
-    Later(Duration),
+    /// Too many; how long until there is another one, and for whom.
+    Later(Duration, Reach),
 }
 
 pub struct Limits {
@@ -121,11 +126,17 @@ pub struct Limits {
     attempts: PathBuf,
     /// The marks, kept through it.
     browsers: PathBuf,
+    /// Where the places of sessions are.
+    places: PathBuf,
 }
+
+/// The place of a session among those of its account. The kernel frees it with the process that
+/// holds it, however that ends.
+pub struct Place(#[expect(dead_code, reason = "the lock on it is the place")] File);
 
 impl Limits {
     pub fn new(runtime: &Path, state: &Path) -> Self {
-        Self { attempts: runtime.join("attempts"), browsers: state.join("browsers") }
+        Self { attempts: runtime.join("attempts"), browsers: state.join("browsers"), places: runtime.to_owned() }
     }
 
     /// Writes an attempt down, or says that there are too many.
@@ -146,12 +157,12 @@ impl Limits {
         change(&self.attempts, |Attempts { attempt: attempts }| {
             attempts.retain(|known| known.at <= now.running && now.running - known.at < WINDOW);
             let wait = [
-                full(attempts, PER_ADDRESS, |known| known.address == attempt.address),
-                full(attempts, PER_ACCOUNT, |known| known.name == attempt.name),
-                full(attempts, IN_ALL, |_| true),
+                (full(attempts, PER_ADDRESS, |known| known.address == attempt.address), Reach::Address),
+                (full(attempts, PER_ACCOUNT, |known| known.name == attempt.name), Reach::Account),
+                (full(attempts, IN_ALL, |_| true), Reach::Everybody),
             ];
-            if let Some(oldest) = wait.into_iter().flatten().max() {
-                return Counted::Later(Duration::from_secs(oldest + WINDOW - now.running));
+            if let Some((oldest, reach)) = wait.into_iter().filter_map(|(oldest, reach)| Some((oldest?, reach))).max() {
+                return Counted::Later(Duration::from_secs(oldest + WINDOW - now.running), reach);
             }
             attempts.push(attempt.clone());
             Counted::Charged(Charge::Attempt(Box::new(attempt)))
@@ -193,20 +204,26 @@ impl Limits {
         })?;
         Ok(mark)
     }
+
+    /// A place for one more session of the account `uid`; `None` when it has [`PER_USER`].
+    pub fn place(&self, uid: u32) -> io::Result<Option<Place>> {
+        for at in 0..PER_USER {
+            let path = self.places.join(format!("session-{uid}-{at}"));
+            let file = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Place(file))),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// When the first of the `limit` attempts that `counts` was, if there are as many.
 fn full(attempts: &[Attempt], limit: usize, counts: impl Fn(&Attempt) -> bool) -> Option<u64> {
     let of: Vec<u64> = attempts.iter().filter(|known| counts(known)).map(|known| known.at).collect();
     (of.len() >= limit).then(|| of.into_iter().min()).flatten()
-}
-
-/// What counts as one address: of IPv6 the network, as whoever has one has all of it.
-fn network(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
-        IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() >> 64 << 64)),
-        address @ IpAddr::V4(_) => address,
-    }
 }
 
 fn new_mark() -> io::Result<String> {
@@ -242,7 +259,9 @@ fn change<T: Default + Serialize + DeserializeOwned, R>(path: &Path, change: imp
 pub mod tests {
     use std::path::PathBuf;
 
-    use super::{Charge, Counted, IN_ALL, KEPT, Limits, MARKS, Now, PER_ACCOUNT, PER_ADDRESS, PER_MARK, WINDOW, Who};
+    use qvirt_web_link::Reach;
+
+    use super::{Charge, Counted, IN_ALL, KEPT, Limits, MARKS, Now, PER_ACCOUNT, PER_ADDRESS, PER_MARK, PER_USER, WINDOW, Who};
 
     pub const NOW: Now = Now { running: 10_000, calendar: 1_800_000_000 };
 
@@ -278,7 +297,7 @@ pub mod tests {
     fn charge(own: &Own, who: &Who, now: Now) -> Option<Charge> {
         match own.limits.charge(who, now).expect("counted") {
             Counted::Charged(charge) => Some(charge),
-            Counted::Later(_) => None,
+            Counted::Later(..) => None,
         }
     }
 
@@ -292,21 +311,20 @@ pub mod tests {
         for at in 0..PER_ADDRESS {
             assert!(charge(&own, &who(&format!("user{at}"), "192.0.2.7", None), NOW).is_some());
         }
-        let Counted::Later(wait) = own.limits.charge(&who("olha", "192.0.2.7", None), later(60)).expect("counted") else { panic!("one too many") };
-        assert_eq!(wait.as_secs(), WINDOW - 60);
+        let Counted::Later(wait, reach) = own.limits.charge(&who("olha", "192.0.2.7", None), later(60)).expect("counted") else { panic!("one too many") };
+        assert_eq!((wait.as_secs(), reach), (WINDOW - 60, Reach::Address));
         assert!(charge(&own, &who("olha", "192.0.2.8", None), later(60)).is_some());
         assert!(charge(&own, &who("olha", "192.0.2.7", None), later(WINDOW)).is_some());
     }
 
     #[test]
-    fn an_ipv6_network_is_one_address_and_a_mapped_one_is_ipv4() {
+    fn an_ipv6_network_is_one_address() {
         let own = Own::new("network");
         for at in 0..PER_ADDRESS {
             assert!(charge(&own, &who("olha", &format!("2001:db8:1:2::{at}"), None), NOW).is_some());
         }
         assert!(charge(&own, &who("petro", "2001:db8:1:2:ffff::1", None), NOW).is_none());
         assert!(charge(&own, &who("petro", "2001:db8:1:3::1", None), NOW).is_some());
-        assert_eq!(super::network("::ffff:192.0.2.7".parse().expect("an address")), "192.0.2.7".parse::<std::net::IpAddr>().expect("an address"));
     }
 
     #[test]
@@ -317,7 +335,8 @@ pub mod tests {
         for at in 0..PER_ACCOUNT {
             assert!(charge(&own, &who("olha", &format!("192.0.2.{at}"), None), NOW).is_some());
         }
-        assert!(charge(&own, &who("olha", "203.0.113.1", None), NOW).is_none(), "the account has no attempts left");
+        let refused = own.limits.charge(&who("olha", "203.0.113.1", None), NOW).expect("counted");
+        assert!(matches!(refused, Counted::Later(_, Reach::Account)), "the account has no attempts left");
         assert!(charge(&own, &who("petro", "203.0.113.1", None), NOW).is_some(), "another one has");
         // Even from an address that has none left.
         for _ in 0..PER_ADDRESS {
@@ -362,7 +381,7 @@ pub mod tests {
             let address = format!("10.0.{}.{}", at / 250, at % 250);
             assert!(charge(&own, &who(&format!("{at}{}", "x".repeat(4000)), &address, None), NOW).is_some());
         }
-        assert!(charge(&own, &who("olha", "192.0.2.7", None), NOW).is_none());
+        assert!(matches!(own.limits.charge(&who("olha", "192.0.2.7", None), NOW).expect("counted"), Counted::Later(_, Reach::Everybody)));
         assert!(std::fs::metadata(own.dir.join("attempts")).expect("the file").len() < 200_000);
         for _ in 0..MARKS + 3 {
             let mark = own.limits.welcome(Charge::Mark("old".into()), 1000, NOW).expect("a mark");
@@ -382,6 +401,19 @@ pub mod tests {
             threads.into_iter().map(|thread| thread.join().expect("counted")).filter(|passed| *passed).count()
         });
         assert_eq!(let_through, PER_ADDRESS);
+    }
+
+    #[test]
+    fn an_account_has_so_many_sessions_and_takes_no_place_of_others() {
+        let own = Own::new("places");
+        let place = |uid| own.limits.place(uid).expect("looked at");
+        let mut held: Vec<_> = (0..PER_USER).map(|_| place(1000).expect("a place")).collect();
+        assert!(place(1000).is_none());
+        assert!(place(1001).is_some());
+        // One that ended, not the last.
+        held.remove(3);
+        let again = place(1000);
+        assert!(again.is_some() && place(1000).is_none());
     }
 
     #[test]

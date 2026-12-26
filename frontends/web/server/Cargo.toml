@@ -18,3 +18,7 @@ rust-embed.workspace = true
 rustix.workspace = true
 # The names of sessions, from the kernel's generator.
 getrandom.workspace = true
+
+[dev-dependencies]
+# Tests that wait do not take the time.
+tokio = { workspace = true, features = ["test-util"] }

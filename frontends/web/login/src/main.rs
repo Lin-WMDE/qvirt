@@ -31,6 +31,8 @@ use pam::Session;
 /// The PAM stack, `/etc/pam.d/qvirt-web`.
 const SERVICE: &CStr = c"qvirt-web";
 const SESSION_PROGRAM: &str = "/usr/lib/qvirt/qvirt-web-session";
+/// Starts a program with a stream of the journal's own as its output, part of systemd.
+const JOURNAL_PROGRAM: &str = "/usr/bin/systemd-cat";
 /// Where the attempts and the browsers' marks are, root's alone: the directories of
 /// `qvirt-web-login@.service`.
 const RUNTIME: &str = "/run/qvirt-web-login";
@@ -103,9 +105,10 @@ fn attend<C: Computer, P>(
                 Refusal::NotAllowed => answer.push(Answer::NotAllowed.byte()),
                 Refusal::Expired => answer.push(Answer::Expired.byte()),
                 Refusal::Failed(_) => answer.push(Answer::Failed.byte()),
-                Refusal::Later(wait) => {
+                Refusal::Later(wait, reach) => {
                     answer.push(Answer::Later.byte());
                     answer.extend_from_slice(&u32::try_from(wait.as_secs()).unwrap_or(u32::MAX).to_be_bytes());
+                    answer.push(reach.byte());
                 }
             }
             None
@@ -143,13 +146,18 @@ impl Computer for System {
 
 /// Opens the session of whoever was admitted and starts `qvirt-web-session` in it as them, with
 /// the connection of the server.
+///
+/// This process' own output is a stream of the journal under the name of `qvirt-web-login`, and the
+/// program is the user's, who may have it say anything: with that stream they would write
+/// "refused sign-in from" whom they like. So it gets none of it, and `systemd-cat`, the user's
+/// already, opens another one.
 fn start(admitted: &mut Admitted<Session>, language: &str, server: &UnixStream) -> Result<Child, Refusal> {
     let account = admitted.account().clone();
     account.take_groups().map_err(|error| Refusal::Failed(format!("the user's groups: {error}")))?;
     admitted.session().open(&session_variables(&account))?;
     let environment = admitted.session().environment();
     let words = |text: &CString| text.to_string_lossy().into_owned();
-    let mut command = Command::new(SESSION_PROGRAM);
+    let mut command = Command::new(JOURNAL_PROGRAM);
     command
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -158,11 +166,13 @@ fn start(admitted: &mut Admitted<Session>, language: &str, server: &UnixStream) 
         .env("USER", words(&account.name))
         .env("LOGNAME", words(&account.name))
         .env("SHELL", words(&account.shell))
-        .args(["--language", language])
+        .args(["--identifier=qvirt-web-session", SESSION_PROGRAM, "--language", language])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .stdin(Stdio::from(server.as_fd().try_clone_to_owned().map_err(|error| Refusal::Failed(error.to_string()))?));
     // SAFETY: `become_user` makes system calls and nothing else, no allocation and no lock.
     unsafe { command.pre_exec(move || account.become_user()) };
-    command.spawn().map_err(|error| Refusal::Failed(format!("{SESSION_PROGRAM}: {error}")))
+    command.spawn().map_err(|error| Refusal::Failed(format!("{JOURNAL_PROGRAM}: {error}")))
 }
 
 /// What logind is told of the session, and the home the modules look into.

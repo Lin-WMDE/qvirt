@@ -12,5 +12,6 @@
 #names = ["vm.example.com"]
 
 # The addresses of what stands before the server, if it says in X-Forwarded-For where a browser is.
-# Without them all browsers behind it have one address, and share the attempts at a password.
+# Without them all browsers behind it have one address, and share the attempts at a password and the
+# 128 connections of one address.
 #proxies = ["10.0.0.1"]

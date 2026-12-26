@@ -9,3 +9,8 @@ SocketUser=qvirt-web
 SocketMode=0600
 Accept=yes
 MaxConnections=256
+# The server asks for four at a time. One that does not hold to it waits here: past the other limit
+# there is, TriggerLimitBurst, 200 in two seconds, the socket would fail and stay so.
+PollLimitIntervalSec=2s
+PollLimitBurst=20
+Backlog=32

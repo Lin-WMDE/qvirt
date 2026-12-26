@@ -8,6 +8,9 @@ After=network.target qvirt-web-login.socket
 ExecStart=/usr/bin/qvirt-web serve
 Restart=on-failure
 RestartSec=5
+# Three for each of the 1024 connections there may be, one for each session, and those on their way
+# to sessions that do not take them.
+LimitNOFILE=16384
 # The socket of `qvirt-web open`, for every user of the computer.
 RuntimeDirectory=qvirt-web
 RuntimeDirectoryMode=0755
