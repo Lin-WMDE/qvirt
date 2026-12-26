@@ -53,6 +53,11 @@ pub struct Follow {
     cut: Option<Instant>,
     /// That part was already asked back; if it stays, asking again changes nothing.
     taken_back: bool,
+    /// The width of the buffer the guest showed whole for the last request it answered.
+    made: Option<u32>,
+    /// It answered another request with a buffer of another width: it makes them anew, and never
+    /// shows a part.
+    remakes: bool,
 }
 
 impl Follow {
@@ -89,21 +94,29 @@ impl Follow {
             return;
         }
         self.screen = Some(screen);
-        if screen.buffer_width >= screen.width + STEP || self.lower_than_whole(screen, now) {
+        let size = (screen.width, screen.height);
+        let asked = self.sent.filter(|(_, at)| now.duration_since(*at) < ANSWER).map(|(sent, _)| sent);
+        let wider = screen.buffer_width >= screen.width + STEP;
+        // The guest answered with neither the size asked nor a new width, but with fewer lines: a
+        // buffer as wide as the screen, whose rows do not tell the part shown.
+        let lower = asked.is_some_and(|asked| asked != size)
+            && self.whole.is_some_and(|(width, height)| width == size.0 && size.1 < height);
+        if asked != Some(size) {
+            // A mode of the guest's own: it starts anew, or another program of it has the screen.
+            (self.made, self.remakes) = (None, false);
+        } else if !wider {
+            // One buffer proves nothing: a text console asked back shows the one it has, and one
+            // whose driver loads right after a request has the size asked.
+            self.remakes |= self.made.is_some_and(|made| made != screen.buffer_width);
+            self.made = Some(screen.buffer_width);
+        }
+        if wider || lower {
             self.cut = Some(now);
         } else {
-            self.whole = Some((screen.width, screen.height));
+            self.whole = Some(size);
             self.cut = None;
             self.taken_back = false;
         }
-    }
-
-    /// The guest answered a request with neither the size asked nor a new width, but with fewer
-    /// lines: a buffer as wide as the screen, whose rows do not tell the part shown.
-    fn lower_than_whole(&self, screen: Screen, now: Instant) -> bool {
-        let size = (screen.width, screen.height);
-        self.whole.is_some_and(|(width, height)| width == size.0 && size.1 < height)
-            && self.sent.is_some_and(|(sent, at)| sent != size && now.duration_since(at) < ANSWER)
     }
 
     /// The area once it has held still for `SETTLE`, unless it was the last one asked.
@@ -131,8 +144,9 @@ impl Follow {
     /// The area's size as it goes to the guest.
     fn send(&mut self, (width, height, width_mm, height_mm): GuestSize, now: Instant) -> GuestSize {
         // The same width and fewer lines look alike whether the guest made a new buffer or shows a
-        // part of the old one; a width one step less tells them apart by the rows' length.
-        let alike = self.whole.is_some_and(|whole| whole.0 == width && height < whole.1);
+        // part of the old one; a width one step less tells them apart by the rows' length. A guest
+        // known to make new ones is spared the bars it would have at the sides.
+        let alike = !self.remakes && self.whole.is_some_and(|whole| whole.0 == width && height < whole.1);
         let width = if alike && width > LEAST_WIDTH { width - STEP } else { width };
         self.sent = Some(((width, height), now));
         // The guest gets its time to answer before the part it shows now is judged.
@@ -212,6 +226,38 @@ mod tests {
         desk.run(100);
         desk.screen = whole(1024, 600);
         assert_eq!(desk.run(50), []);
+    }
+
+    #[test]
+    fn a_guest_that_makes_new_buffers_gets_the_width_as_it_is() {
+        let mut desk = Desk::new(whole(1280, 800));
+        // Only the height changes from the second size on: narrower once, to tell the guest.
+        for (height, asked) in [(720, 1024), (650, 1016), (600, 1024), (550, 1024), (500, 1024)] {
+            desk.area(1024, height);
+            assert_eq!(desk.run(6), [(6, (asked, height))]);
+            desk.screen = whole(asked, height);
+            assert_eq!(desk.run(100), []);
+        }
+        // It starts anew and comes up with a text console of the size last asked.
+        desk.screen = whole(720, 400);
+        assert_eq!(desk.run(100), []);
+        desk.screen = whole(1024, 500);
+        assert_eq!(desk.run(100), []);
+        desk.area(1024, 480);
+        assert_eq!(desk.run(6), [(6, (1016, 480))]);
+        desk.screen = part(1016, 480, 1024);
+        assert_eq!(desk.run(100), [(11, (1024, 500))]);
+    }
+
+    #[test]
+    fn a_console_that_comes_up_right_after_a_request_is_no_new_buffer() {
+        let mut desk = Desk::new(whole(720, 400));
+        desk.area(1024, 592);
+        assert_eq!(desk.run(6), [(6, (1024, 592))]);
+        desk.screen = whole(1024, 592);
+        assert_eq!(desk.run(100), []);
+        desk.area(1024, 500);
+        assert_eq!(desk.run(6), [(6, (1016, 500))]);
     }
 
     #[test]

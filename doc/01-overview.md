@@ -1421,10 +1421,15 @@ and loses the last lines too. What to ask and when is decided for every window b
   whole, to the buffer's width in the shape of QEMU's first mode, 1280x800; the window scales the
   picture. Asked back once: the next size of the window is a new request;
 - a request of the same width and fewer lines goes out 8 pixels narrower, or a part shown would look
-  like a new buffer;
+  like a new buffer. Not to a guest that answered two requests with buffers of different widths: it
+  makes them anew, and would have black bars at the sides. A mode the guest takes by itself, as when
+  it reboots, has it looked at afresh;
 - a mode the guest takes by itself, more than five seconds after a request, is left alone, unless
   the rows show a part;
 - a screen put back into the main window follows nothing any more, but is still asked back.
+
+A guest that reboots in its open window comes up in the size last asked of it. For a text console
+that was asked back this is its whole buffer again, 1280x800: whole, but small in a small window.
 
 On the panel the screen window is a program of the machine's own, with the machine's icon, as a
 VirtualBox machine's window is: it opens with the app id `qvirt_ui::desktop::machine_app_id`
