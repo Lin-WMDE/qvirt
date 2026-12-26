@@ -1381,12 +1381,13 @@ The queue is handled by a separate task: `KeyPress`/`KeyRelease` -> `Keyboard.Pr
 `ScreenSize(width, height, width_mm, height_mm)` -> `Console.SetUIInfo` (offsets 0). QEMU passes
 that size on to the video adapter's `ui_info`, which only virtio-gpu has (`virtio-vga`,
 `virtio-gpu-pci`): it becomes the preferred mode of the display's EDID and a display-change event
-to the guest, and the guest's driver (Linux's `virtio_gpu`, Windows' `viogpudo` of virtio-win)
-takes it or not. The standard VGA, QXL and a board's framebuffer have no `ui_info`: QEMU refuses
-the call with "SetUIInfo is not supported". QEMU 11.1 has no `org.qemu.Display1.UIInfo` and its
-`Supported` yet, so a frontend decides by the hardware (`qvirt_ui::screen_menu::fit_supported`).
-QEMU waits no time before passing a D-Bus size on, so the caller lets a size settle first
-(`qvirt_ui::screen_size::Follow`, [01-overview.md](01-overview.md)).
+to the guest, and the guest takes it or not: Linux with `virtio_gpu`, Windows with `viogpudo` and
+the service `vgpusrv` of virtio-win ([01-overview.md](01-overview.md)). The standard VGA, QXL and a
+board's framebuffer have no `ui_info`: QEMU refuses the call with "SetUIInfo is not supported". QEMU
+11.1 has no `org.qemu.Display1.UIInfo` and its `Supported` yet, so a frontend decides by the
+hardware (`qvirt_ui::screen_menu::fit_supported`). QEMU waits no time before passing a D-Bus size
+on, so the caller lets a size settle first (`qvirt_ui::screen_size::Follow`,
+[01-overview.md](01-overview.md)).
 A QEMU refusal is written at level `debug`, the next input goes on. Dropping the `Display` closes
 both connections.
 

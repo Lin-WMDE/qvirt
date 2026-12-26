@@ -456,7 +456,8 @@ needed; the path to it below is `$ISO`.
     seconds of "Відкріпити", of the window made smaller, larger than 1280x800, only lower at the same
     width and full screen, and of "Повернути" right after a resize; the same with the guest rebooted
     in the open window. `cat /sys/class/graphics/fb0/virtual_size` names the buffer. A graphical
-    guest and Windows with `viogpudo` keep the window's size, not asked back.
+    guest keeps the window's size, not asked back, and so does Windows with `viogpudo` and the
+    service `vgpusrv` ([01-overview.md](01-overview.md)); without the service it stays at its size.
     "Введення": `Ctrl+Alt+F2` of its folder brings the guest's second console, `Ctrl+Alt+F1` the
     first one back, `Ctrl+Alt+Del` reboots it. "Пристрої": the image of the CD drive goes out and
     in again, "Кабель мережі" takes the guest's `carrier` away and back; "USB" is step 41.
