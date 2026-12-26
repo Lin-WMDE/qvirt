@@ -12,5 +12,7 @@ account = Account
 language = Language
 keep-running = Keep machines running after I sign out
 keep-running-failed = Your machines will stop once you are signed out everywhere: { $error }
+outdated-page = This page is of the previous version and does not understand the new QVirt service. Restart it; the machines keep running.
+outdated-daemon = The QVirt service is of the previous version. Restart it; the machines keep running.
 no-connection = No connection. Trying again...
 no-script = QVirt needs JavaScript.

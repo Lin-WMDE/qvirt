@@ -155,6 +155,7 @@ every state, one that does not start, names with `<` and `&`, and no QEMU. What 
 - a start turns lingering on, the menu turns it off and on, `loginctl show-user` tells;
 - the sign-out: the page closes, `qvirt-web-login` and `qvirt-web-session` are gone, the daemon goes on;
 - `qvirtd` killed under an open page: the next action works; the session killed: the page goes to the sign-in;
+- a daemon of another `QVIRT_BUILD` replaced under an open page: the page asks, and its Restart brings both up anew;
 - two users at once: each has their own machines;
 - a sign-in and the actions in a real browser, not only with a client that sets `Origin` by itself; light and
   dark, wide and narrow, both languages.

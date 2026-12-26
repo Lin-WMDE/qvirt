@@ -95,6 +95,16 @@ impl Text {
     }
 
     #[must_use]
+    pub fn outdated_page(&self) -> String {
+        fl!(self.0, "outdated-page")
+    }
+
+    #[must_use]
+    pub fn outdated_daemon(&self) -> String {
+        fl!(self.0, "outdated-daemon")
+    }
+
+    #[must_use]
     pub fn wrong(&self) -> String {
         fl!(self.0, "wrong")
     }

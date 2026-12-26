@@ -382,13 +382,13 @@ fn load(html: &mut Html, model: &Model, _: &Text) {
     }
 }
 
-fn dialog(html: &mut Html, model: &Model, _: &Text) {
+fn dialog(html: &mut Html, model: &Model, words: &Text) {
     let Some(dialog) = &model.dialog else { return };
     let (title, body) = match dialog {
         Dialog::Delete { name, .. } => (fl!("delete-title", name = name.clone()), fl!("delete-body")),
         Dialog::Error(error) => (fl!("error-title"), error.clone()),
-        Dialog::Outdated(Outdated::Window) => (fl!("outdated-title"), fl!("outdated-window")),
-        Dialog::Outdated(Outdated::Daemon) => (fl!("outdated-title"), fl!("outdated-daemon")),
+        Dialog::Outdated(Outdated::Window) => (fl!("outdated-title"), words.outdated_page()),
+        Dialog::Outdated(Outdated::Daemon) => (fl!("outdated-title"), words.outdated_daemon()),
     };
     html.tag("dialog", &[("aria-labelledby", "dialog-title")], |html| {
         html.words("h1", &[("id", "dialog-title")], &title);
