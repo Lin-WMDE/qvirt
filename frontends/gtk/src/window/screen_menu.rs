@@ -63,13 +63,13 @@ impl App {
             let menu = ScreenMenu { state, busy: model.busy, fullscreen: window.window.is_fullscreen(), fit, cds: &window.menu.cds, cables: &cables, usb };
             let menus = menu.menus();
             if window.menu.shown.as_ref() != Some(&menus) {
-                built.push((window.key, window.window.clone(), window.bar.clone(), menus.clone()));
+                built.push((window.key, window.window.clone(), window.menu_place.clone(), menus.clone()));
                 window.menu.shown = Some(menus);
             }
         }
         drop(model);
         // Built with no window borrowed: an action's closure borrows them when it runs.
-        for (key, window, bar, menus) in built {
+        for (key, window, place, menus) in built {
             let group = gio::SimpleActionGroup::new();
             let model = gio::Menu::new();
             let mut count = 0;
@@ -77,7 +77,13 @@ impl App {
                 model.append_submenu(Some(&mnemonic_free(&menu.title)), &self.menu_model(Target::Window(key), &menu.items, &group, &mut count));
             }
             window.insert_action_group(GROUP, Some(&group));
-            bar.set_menu_model(Some(&model));
+            // Another bar, not another model for the one there: GTK's bar frees its items with
+            // the model and still keeps the one under the pointer, which it reads at the
+            // pointer's next move.
+            while let Some(bar) = place.first_child() {
+                place.remove(&bar);
+            }
+            place.append(&gtk::PopoverMenuBar::from_model(Some(&model)));
         }
     }
 
