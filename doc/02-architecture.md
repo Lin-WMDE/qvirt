@@ -9,16 +9,18 @@ is normalized by `group::normalize`:
 1. Template: `template::find(os)`. Numbers are taken from `options`, and what is missing there from
    the template; `hardware_of` assembles the hardware (shared with `UpdateMachine`; the base is the
    template hardware): values are parsed by the `parse` of the enums, then `Hardware::conflict`.
-2. Machine type: `qemu-system-x86_64 -machine help`; the chipset alias (`Hardware::chipset`: `q35`,
+2. Machine type: `-machine help` of the architecture's QEMU (`qemu::binary`); the chipset alias (`Hardware::chipset`: `q35`,
    `pc` with an `ide` disk) is expanded to a type with a version (`machine_type_of`,
    `qemu::resolve_alias`). This type is written to `machine.toml`, and the machine stays on it when
    QEMU is updated.
 3. Firmware (`find_firmware`): `bios` has none; `uefi` and `uefi-secure-boot` use
-   `firmware::find_uefi` for `x86_64`, this type and the Secure Boot flag.
+   `firmware::find_uefi` for the machine's architecture, this type and the Secure Boot flag.
 4. Storage devices: the disk `disk.qcow2` (`Disk::first`), a CD drive with the ISO from `options` or
-   empty and, if the hardware has `drivers`, a drivers drive after it.
+   empty and, if the hardware has `drivers`, a drivers drive after it. A board has its SD card
+   `disk.img` and no drive ([05-templates.md](05-templates.md)).
 5. uuid v4 and the directory `~/.qvirt/machines/<uuid>/`. Then `Shared::build`:
-   - `make_disk`: `qemu-img create -q -f qcow2 disk.qcow2 <disk_gib>G`;
+   - `make_disk`: `qemu-img create -q -f qcow2 disk.qcow2 <disk_gib>G`; with a system image the disk
+     is made of it (`import_image`);
    - for a machine with TPM, the directory `tpm/` with mode 0700 (`create_tpm_state`): the TPM keys
      are a secret of the machine;
    - for a UEFI machine (`create_efivars`), `qemu-img convert -q -f <template format> -O qcow2
@@ -257,7 +259,7 @@ The remaining descriptors are walked by file name, the first fitting one wins. A
 - `interface-types` contains `uefi`;
 - `mapping.device` = `flash`, `mapping.mode` is absent or `split`, and `executable` and
   `nvram-template` are present;
-- there is a target with `architecture` = `x86_64` whose template from `machines` (`*` and `?`)
+- there is a target with the machine's `architecture` whose template from `machines` (`*` and `?`)
   covers the machine type with version (for Secure Boot it is always q35);
 - `features` has, for an ordinary machine (`uefi`), none of the requirements from `REQUIREMENTS`:
   `secure-boot`, `enrolled-keys`, `requires-smm`, `host-uefi-vars`, `intel-tdx`. Capabilities such
@@ -265,8 +267,9 @@ The remaining descriptors are walked by file name, the first fitting one wins. A
 - for `uefi-secure-boot`, `features` has `secure-boot`, and from `REQUIREMENTS` only `SECURE_BOOT`:
   `secure-boot`, `requires-smm`, `enrolled-keys`. `host-uefi-vars` and `intel-tdx` do not fit.
 
-No fitting one is a refusal `no UEFI firmware for x86_64 <type>; install edk2-ovmf`, for Secure
-Boot - `no Secure Boot UEFI firmware for x86_64 <type>; install edk2-ovmf`. The code file and its
+No fitting one is a refusal `no UEFI firmware for <arch> <type>; install edk2-ovmf`, for Secure
+Boot - `no Secure Boot UEFI firmware for <arch> <type>; install edk2-ovmf`; for `aarch64` the
+package is `edk2-aarch64`. The code file and its
 format go to `machine.toml`; the variables template is needed only at creation.
 
 ## Start
@@ -721,7 +724,7 @@ participant. A sender without a socket name is skipped.
 checks deletes the old sockets of all `MAX_CARDS` cards. Ports: for NAT every host port of a
 forward, for a tunnel its own UDP port is opened by a trial bind (`port_free`); a failure is a
 refusal with the OS reason. A cable pulled in `machine.toml` is pulled by `set_link` of its card
-right after the QMP connection: QEMU has no option for a card without a cable. A restored machine
+at the end of `Start`: QEMU has no option for a card without a cable. A restored machine
 has every card's cable as it was saved, and the cable may have changed since (a saved machine takes
 that change): each of its cards gets `set_link` with the cable `machine.toml` has. A failed
 `set_link` is a `warn` line in the journal, the card keeps the cable it has.
@@ -811,13 +814,13 @@ absent altogether, therefore:
 | `GuestInfo` | `guest-get-host-name`, `guest-network-get-interfaces` | on request; a refusal of either gives an empty field |
 | `Shutdown` | for a machine with `[agent] shutdown` on (`AgentUse::shutdown`, the default; off - straight to QMP `system_powerdown`, the agent is not asked): `guest-shutdown` with `mode: powerdown` (`Agent::send_only`): the agent has no reply on success, it sends an error at once, so the reply is awaited for `REFUSAL_TIMEOUT` (1 s); silence or a closed channel means the command was accepted | if the agent answered the sync; otherwise, on a send error or an agent refusal - QMP `system_powerdown` |
 | clock sync | `guest-set-time` with the host time in nanoseconds (`Shared::set_guest_time`) | in the background after `Start` of a saved machine and after `Resume`, for a machine with `[agent] sync_time` on (`AgentUse::sync_time`, the default); the agent is silent - the clock stays as it is |
-
-Both switches are read from `machine.toml` at the moment of the call; a file that does not read
-counts as both on.
 | `GuestExec` | `guest-exec` with `path`, `arg`, `capture-output: true` and, for input that is not empty, `input-data` in base64 | on request; an agent that does not answer is a refusal, not an empty answer |
 | `GuestExecStatus` | `guest-exec-status` with `pid` (`Agent::program`), again after each program that exited, until the agent knows none of this `pid`; `qga::exec_status` decodes `out-data` and `err-data` from base64 | on request |
 | `GuestReadFile` | `guest-file-open` with mode `r`, `guest-file-seek` (`whence: set`) for an offset over 0, `guest-file-read` in pieces of `GUEST_FILE_PIECE` (512 KiB) up to the length or the end of the file, `guest-file-close` | on request; a read that brings neither data nor the end stops |
 | `GuestWriteFile` | `guest-file-open` with mode `w` or, with `append`, `a`; `guest-file-write` in pieces of 512 KiB, each one checked by its `count`; `guest-file-close` | on request |
+
+Both switches are read from `machine.toml` at the moment of the call; a file that does not read
+counts as both on.
 
 A file the agent opened is closed whatever the read or write did; a close that fails is a `warn`
 line, as the data went or came already. Each of these requests holds `Live::agent` for itself
@@ -1270,8 +1273,9 @@ goes for a device when the user asks
    behind the password window, or be at it when a QEMU has just let go of the device, so a refusal
    for a disk in use is tried again, four times in all and 300 ms apart (`ATTEMPTS`), with the disks
    read anew; the helper asks no second password. If it gave another device, plugged into the port
-   meanwhile, that one goes back to the host. If the machine does not get the disk after all,
-   the file systems are mounted back; a daemon stopped meanwhile leaves them unmounted.
+   meanwhile, that one goes back to the host. If the device is not given after all,
+   the file systems are mounted back; a daemon stopped meanwhile leaves them unmounted, and so does
+   a failure of the steps below, which gives the device back to the host and mounts nothing.
 3. The lock of the machine is waited for (`Shared::wait`), not refused as `hold` does: the window may
    have been open for minutes, and a save may go on.
 4. `usb::plug`: `add-fd`, `device_add` of `usb-host` with `hostdevice=/dev/fdset/N`, `remove-fd`. The
@@ -1452,8 +1456,8 @@ of the selected machine and the closing of the error dialog.
 2. The selected machine has its own screen window - `Detached` with this window.
 3. The embedded screen or the opening already belongs to this machine, and it is running - nothing
    changes. Leaving for another page therefore does not close the embedded screen.
-4. Otherwise the embedded screen is closed, and for a running machine with the "Екран" page open an
-   opening starts: `Opening`, then `OpenDisplay` and `Display::connect`, the reply is
+4. Otherwise the embedded screen is closed, and for a running machine with the "Огляд" or
+   "Екран" page open an opening starts: `Opening`, then `OpenDisplay` and `Display::connect`, the reply is
    `DisplayOpened`.
 
 `DisplayOpened` for a machine that is no longer awaited is dropped together with the connection. An

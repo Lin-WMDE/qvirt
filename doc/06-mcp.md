@@ -73,7 +73,7 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `guest_write_file` | `--guest` | `GuestWriteFile` | false / true |
 | `create_machine` | `--manage` | with `iso` or `image` `MachineFolders` of every machine of the host, then `CreateMachine` | false / false |
 | `import_machine` | `--manage` | `MachineFolders` of every machine of the host, `InspectImport`, with `--group` `MachineNetworks` of each machine of the group, then, unless `dry_run`, `ImportMachine` | false / false |
-| `update_machine` | `--manage` | `MachineNetworks`, with `--group` and `networks` of each machine of the group, for `boot_order` `MachineStorage`, for `folders` `MachineFolders` of it and of every machine of the host, then `UpdateMachine` | false / true |
+| `update_machine` | `--manage` | for `networks` and `boot_order` `MachineNetworks`, with `--group` and `networks` of each machine of the group, for `boot_order` `MachineStorage`, for `folders` `MachineFolders` of it and of every machine of the host, then `UpdateMachine` | false / true |
 | `insert_iso`, `eject_iso` | `--manage` | for `insert_iso` `MachineFolders` of every machine of the host; `MachineStorage`, then `UpdateMachine` with `cds` | false / false, `idempotentHint` true |
 | `discard_state`, `delete_machine` | `--manage` | `DiscardState`, `DeleteMachine` | false / true |
 | `create_snapshot` | `--manage` | `CreateSnapshot` | false / false |
@@ -240,8 +240,8 @@ its `sources` - the disks, or the archive they are in, and the CD images - befor
 one outside `--allow-dir` refuses the import, also with `dry_run`. The canonical paths go as
 `ImportOptions::sources`: the daemon reads the file again and refuses an import that would read
 another file, as when the file changed between the two calls. `link` goes as it is, false when
-left out: the disks are copied into qcow2. An appliance with `link` is refused before the daemon is
-asked: its disks are always copied, after the daemon checks the manifest's sums; its signature is
+left out: the disks are copied into qcow2. An appliance with `link` is refused before the daemon
+reads it: its disks are always copied, after the daemon checks the manifest's sums; its signature is
 not checked, and a note says so. The call lasts as long as the copying; a client
 that stops waiting cancels its request, not the import, and the machine shows in `list_machines`
 when the daemon is done.
@@ -367,7 +367,7 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
 10. Appliances: `--manage --allow-dir /data/ova --allow-dir /data/mcp-test`, the appliances on the
     larger disk. `import_machine` of an `.ova` (Photon, a VMware export) with `dry_run` gives the
     plan with the daemon's notes, the unchecked signature among them; with `link` it is refused
-    before the daemon is asked. The import copies the disk out of the archive into `disk.qcow2`,
+    before the daemon reads it. The import copies the disk out of the archive into `disk.qcow2`,
     and the answer says the appliance stays as it was. The same appliance as an `.ovf` with its
     disk, manifest and certificate beside it imports the same way. An `.ovf` whose manifest is a
     link to a file outside the directories is refused with and without `dry_run`, in words that

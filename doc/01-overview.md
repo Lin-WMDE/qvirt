@@ -356,9 +356,9 @@ Hardware values are the same strings as in `CreateOptions`.
 `MachineChanges::needs_stopped` is true if any key from `memory_mib` to `hyperv`, `disks` or
 `folders` is set. Whether a state permits a change is decided by `allowed` in `qvirtd/src/manager.rs`: `stopped`
 accepts everything, `running`, `paused` and `saved` accept `name`, `group`, `icon`, `sync_time`,
-`agent_shutdown`, `cds` and `networks`.
-In `cds` of a machine with QEMU only the images in the drives change, while the number of drives
-and the drivers drive change only on a stopped machine (`only_media_changes`); for `saved`, `cds`
+`agent_shutdown`, `fit_screen`, `cds` and `networks`.
+In `cds` of a machine with QEMU only the images in the drives change, while the number of drives, the
+drivers drive and the boot places change only on a stopped machine (`only_media_changes`); for `saved`, `cds`
 must match the current one: the state was saved with the images in the drives. The machine bus is
 given by `disk_bus`, and when `disks` is set - by its first disk, and `disk_bus` then has no
 effect. A disk other than the first stays on its own bus: when the chipset changes, a disk on a
@@ -568,7 +568,7 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 |---|---|
 | `CreateMachine` | the name does not pass `valid_name` or is taken; there is no template `os`; a group name with a control character or longer than 64 characters; a disk outside 1-65536 GiB, memory outside 64-1048576 MiB, processors outside 1-256; a key in `options` the daemon does not know; a hardware value not from the list (`unknown firmware 'x'`, `unknown disk bus`, `unknown network card`, `unknown video`, `unknown USB controller`); firmware other than `bios` with the disk `ide` (`Conflict::UefiWithIde`); for an ARM template anything but `uefi`, `virtio` disk and video, `xhci`, no TPM and no Hyper-V (`Conflict::NotOnArm`); a board's template with other memory or processors than the board's, without `image` or with `iso`, other hardware than the board's (`Conflict::Board`), less free on the host than the SD card's size (`the SD card of N GiB takes M GiB more on the host as its guest writes it, ...`); `iso` or `image` is not an absolute path to a file; `image` is looked up in a shared folder a guest writes in, or `iso` goes through a link inside one (below); `xz` does not unpack the image or is not in `PATH`; the image is an ISO, of a format a machine does not take, or reads another file; for a machine with a TPM there is no `swtpm` in `PATH`; there is no `qemu-system-<arch>` (`qemu-system-x86_64`, for an ARM template `qemu-system-aarch64`) or `qemu-img` in `PATH`; QEMU has no `q35` type (`pc` with the disk `ide`); there is no suitable UEFI firmware for the architecture, with `uefi-secure-boot` - one with Secure Boot (the refusal names `edk2-ovmf`, for ARM `edk2-aarch64`); `qemu-img` ended with an error |
 | `InspectImport`, `ImportMachine` | the path is not absolute or not a file, or larger than 16 MiB; the file or a disk of it is looked up in a shared folder a guest writes in (below); the file is no VirtualBox machine or one refused ([02-architecture.md](02-architecture.md): ARM, no disk, a disk outside the machine's registry or of another format, snapshots); an appliance refused (no tar archive, no descriptor, several machines, a disk compressed, in chunks, not VMDK or not there, a sum that differs); for `ImportMachine` also: a source not among `sources`, a disk not there, open in another process or of another format than the file says, a taken name given, a name `valid_name` refuses, too little space for the copies, an image in a drive that goes through a link inside a folder a guest writes in, and what `CreateMachine` refuses for the firmware, the machine type and swtpm. A shared folder `UpdateMachine` would refuse is no refusal here: it comes read-only or stays behind, noted ([02-architecture.md](02-architecture.md), "What a guest can replace") |
-| `UpdateMachine` | the uuid does not parse as a UUID or there is no machine; a key in `changes` the daemon does not know; for a machine with QEMU memory, processors, disks, hardware or shared folders are set (`the machine is running: stop it to change its memory, processors, disks, hardware or shared folders`); for `saved` the same are set or `cds` differs from the current one (`the machine has a saved state: start it or discard the state first`); for a machine with QEMU `cds` has another number of drives or another drivers drive (`stop the machine to add or remove a CD drive or to make one the drivers drive`); the name does not pass `valid_name` or is taken by another machine; the icon is not in `icons::ICONS` (`there is no machine icon ...`); memory outside 64-1048576 MiB, processors outside 1-256; an image in a drive is not an absolute path or, when new for its drive, not a file, or goes through a link inside a shared folder a guest writes in; the disk bus is not from the list (`unknown disk bus`); a new disk outside 1-65536 GiB; a machine disk smaller than the current one (`disk N only grows: it has M GiB`), larger than 65536 GiB or growing in a format that does not grow (`a vdi image does not grow`); a given image is not an absolute path to a file, is looked up in a shared folder a guest writes in, is a disk of a machine already, by whatever path (`... is a disk of <name>`) or lies in its directory (`... lies in the directory of <name>, which goes with that machine`), `qemu-img info` refused on it (without `-U`: an image that another program holds open for writing), its format is not from `storage::Format`, it reads another file - a backing file (`it reads another file`) or a data file (`its data is in another file`), or a part of a VMware image does not lie beside it (`its part ... is not beside it`); `storage::check` rejects disks and drives: more than 8 disks or more than 4 drives, a disk neither on virtio nor on a chipset controller, `read_only` not on virtio, two disks on one file, more than one drivers drive, a drivers drive with `iso`, not enough places on the controller for drives and non-virtio disks (6 SATA ports on q35, 4 IDE places on i440FX); `folder::check` rejects the shared folders: more than 8, a path not absolute, a tag that does not pass `valid_tag` or is there twice, a folder of a board; a directory the machine did not share before is not there or cannot be read (`... cannot be shared`); a folder new to the machine, or opened for writing now, that a guest can replace or that holds what a guest must not (below); virtiofsd is not installed; a hardware value not from the list; firmware other than `bios` with the bus `ide`; a TPM is turned on and there is no `swtpm` in `PATH`; QEMU has no needed machine type; there is no suitable UEFI firmware; there is no `qemu-img` or it ended with an error; QMP refused a medium change or a card change; for a machine without QEMU in the daemon table the QEMU unit is active and did not go away within 3 s (`the machine's QEMU runs, though the daemon has lost hold of it: ...`) |
+| `UpdateMachine` | the uuid does not parse as a UUID or there is no machine; a key in `changes` the daemon does not know; for a machine with QEMU memory, processors, disks, hardware or shared folders are set (`the machine is running: stop it to change its memory, processors, disks, hardware or shared folders`); for `saved` the same are set or `cds` differs from the current one (`the machine has a saved state: start it or discard the state first`); for a machine with QEMU `cds` has another number of drives, another drivers drive or another boot place (`stop the machine to add or remove a CD drive, to make one the drivers drive or to change the boot order`); the name does not pass `valid_name` or is taken by another machine; the icon is not in `icons::ICONS` (`there is no machine icon ...`); memory outside 64-1048576 MiB, processors outside 1-256; an image in a drive is not an absolute path or, when new for its drive, not a file, or goes through a link inside a shared folder a guest writes in; the disk bus is not from the list (`unknown disk bus`); a new disk outside 1-65536 GiB; a machine disk smaller than the current one (`disk N only grows: it has M GiB`), larger than 65536 GiB or growing in a format that does not grow (`a vdi image does not grow`); a given image is not an absolute path to a file, is looked up in a shared folder a guest writes in, is a disk of a machine already, by whatever path (`... is a disk of <name>`) or lies in its directory (`... lies in the directory of <name>, which goes with that machine`), `qemu-img info` refused on it (without `-U`: an image that another program holds open for writing), its format is not from `storage::Format`, it reads another file - a backing file (`it reads another file`) or a data file (`its data is in another file`), or a part of a VMware image does not lie beside it (`its part ... is not beside it`); `storage::check` rejects disks and drives: more than 8 disks or more than 4 drives, a disk neither on virtio nor on a chipset controller, `read_only` not on virtio, two disks on one file, more than one drivers drive, a drivers drive with `iso`, not enough places on the controller for drives and non-virtio disks (6 SATA ports on q35, 4 IDE places on i440FX); `folder::check` rejects the shared folders: more than 8, a path not absolute, a tag that does not pass `valid_tag` or is there twice, a folder of a board; a directory the machine did not share before is not there or cannot be read (`... cannot be shared`); a folder new to the machine, or opened for writing now, that a guest can replace or that holds what a guest must not (below); virtiofsd is not installed; a hardware value not from the list; firmware other than `bios` with the bus `ide`; a TPM is turned on and there is no `swtpm` in `PATH`; QEMU has no needed machine type; there is no suitable UEFI firmware; there is no `qemu-img` or it ended with an error; QMP refused a medium change or a card change; for a machine without QEMU in the daemon table the QEMU unit is active and did not go away within 3 s (`the machine's QEMU runs, though the daemon has lost hold of it: ...`) |
 | `MachineDetails`, `MachineStorage`, `MachineFolders`, `MachineUsb`, `AttachUsb`, `DetachUsb`, `GuestFolders`, `ConnectFolders`, `MachineScreenshot`, `MachineSnapshots`, `SnapshotSettings`, `CreateSnapshot`, `RestoreSnapshot`, `DeleteSnapshot`, `SetGroup`, `Log`, `DeleteMachine`, `Start` | the uuid does not parse as a UUID or there is no machine |
 | `MachineScreenshot` | `screen.png` exists but is not readable |
 | `SetGroup` | a group name with a control character or longer than 64 characters; `machine.toml` was not written |
@@ -827,8 +827,8 @@ embedded screen, stands under an error alert and goes by itself once the machine
 Escape and the closing of a dialog's own window answer the dialog as its Cancel does
 (`App::on_escape`): the error alert and the lost folder's are closed as by their button, the
 `delete-title` dialog and the questions about snapshots as by `cancel`, the `outdated-title` dialog
-as by `close`, with the program. In a screen window Escape is
-the guest's key.
+as by `close`, with the program. In a screen window Escape closes
+an open menu and otherwise is the guest's key.
 
 The list is re-read on every `StateChanged` and `MachinesChanged`: the subscription `daemon_signals`
 holds its own connection to the session bus; it also turns `DriversChanged` into
@@ -851,8 +851,8 @@ an image, a shared folder - which take `VALUE_WIDTH` = 340 at most and then brea
 The right column takes what is left, up to 480, at the right end, so in a
 narrow window it narrows first, the screen with it. In a low window the load keeps its height and
 the screen takes what is left above it, smaller and in the middle of the column; `space_m` stays
-free under the load. The only buttons on "Огляд" are the two in the row of each CD drive with an
-ISO: the actions on the machine are in the strip under the title bar, the actions on its screen
+free under the load. The only buttons on "Огляд" are the two in the row of each CD drive but the
+drivers one: the actions on the machine are in the strip under the title bar, the actions on its screen
 are on the "Екран" page. The right column is not scrolled: `responsive` gives the load and its graphs their
 width, and `responsive` inside `scrollable` mutes clicks in the whole window. The details in the scroll keep
 `space_s` on the right and `space_m` at the bottom: the scroll bar runs in the gap before the right
@@ -1010,10 +1010,10 @@ selected machine; a change of machine resets it. An edit on one page is visible 
 share the changes bar (`with_changes_bar`).
 
 **"Налаштування"** - that the machine exists, not what it has. In a scroll with a `space_m` padding
-on all sides: a row with the reason, if there is one (`state_hint`), and four panels `settings::section`
+on all sides: a row with the reason, if there is one (`state_hint`), and five panels `settings::section`
 with a header in two columns `flex_row` with `min_item_width` = `SETTINGS_COLUMN` (380); between the
 columns and the panels `space_m`. On the left "Загальне", "Годинник" and "Гостьовий агент", on the
-right "Завантаження" and under it the label `settings-devices-hint` "Пристрої машини - на вкладці
+right "Завантаження", "Порядок завантаження" and under them the label `settings-devices-hint` "Пристрої машини - на вкладці
 "Обладнання"."; when narrower than two columns, one under the other. A board's "Завантаження" is
 `fields::board_rows`, the board and `boot-from-card` as text, and it has no boot order; in
 "Обладнання" its memory and processors are text, it has no video and USB devices, its card has
@@ -1177,7 +1177,7 @@ with a 16 px icon and the name with a caption:
 | `NewDevice::Cd` | `device-cd` "Привід CD/DVD" | `device-cd-hint` "порожній або з образом ISO" | fewer than `MAX_CDS` drives |
 | `NewDevice::Network` | `device-network` "Мережева карта" | `device-network-hint` "NAT, міст, внутрішня мережа, тунель" | fewer than `MAX_CARDS` cards |
 | `NewDevice::Folder` | `device-folder` "Спільна папка" | `device-folder-hint` "папка цього компʼютера в гості" | fewer than `MAX_FOLDERS` folders; not for a board |
-| `NewDevice::Tpm` | `TPM 2.0` | `device-tpm-hint` "потрібен Windows 11" | there is no TPM |
+| `NewDevice::Tpm` | `TPM 2.0` | `device-tpm-hint` "потрібен Windows 11" | there is no TPM; not for an ARM machine |
 
 An item (`Message::AddDevice`, `SettingsForm::add`) places the device after the others of its kind
 and selects it: a new qcow2 disk on the machine bus with the field "Диск, ГБ" = `NEW_DISK_GIB` (16);
@@ -1202,8 +1202,8 @@ there is a row with the reason:
 | State | What changes | Row |
 |---|---|---|
 | `stopped` | everything | none |
-| `running`, `paused` | `field-name`, `field-icon`, the images in the drives, the forwards, the cable, the capture, the agent switches | `settings-hint-running`: "Машина працює: змінюються лише назва, значок, образ ISO, переспрямування портів, кабель, запис трафіку і гостьовий агент. Щоб змінити решту, вимкніть машину." |
-| `saved` | `field-name`, `field-icon`, the forwards, the cable, the capture, the agent switches | `settings-hint-saved`: "Стан машини збережено: змінюються лише назва, значок, переспрямування портів, кабель, запис трафіку і гостьовий агент. Щоб змінити решту, запустіть машину або скиньте збережений стан." |
+| `running`, `paused` | `field-name`, `field-icon`, the images in the drives, the forwards, the cable, the capture, the agent switches, the USB devices of the host | `settings-hint-running`: "Машина працює: змінюються лише назва, значок, образ ISO, переспрямування портів, кабель, запис трафіку, гостьовий агент і USB-пристрої хоста. Щоб змінити решту, вимкніть машину." |
+| `saved` | `field-name`, `field-icon`, the forwards, the cable, the capture, the agent switches, the USB devices of the host | `settings-hint-saved`: "Стан машини збережено: змінюються лише назва, значок, переспрямування портів, кабель, запис трафіку, гостьовий агент і USB-пристрої хоста. Щоб змінити решту, запустіть машину або скиньте збережений стан." |
 
 While the `UpdateMachine` call is in progress (`SettingsForm::busy`), the fields of the name,
 resources, hardware, the icons, the buttons for choosing and ejecting an image, and both buttons are
@@ -1227,6 +1227,7 @@ refuses (`Invalid`):
 | `Number` | memory, processors or the field "Диск, ГБ" is not an integer greater than zero | `settings-unsaved`, `apply` unavailable |
 | `Shrink` | the machine disk is smaller than the current one | `settings-disk-shrink`: "Диск можна лише збільшити." |
 | `Storage` | `storage::check` rejects the disks and drives | `settings-storage-bad`: "Перевірте диски й приводи: шину, лише читання або кількість пристроїв на контролері." |
+| `Boot` | the machine boots from nothing | `settings-boot-bad`: "Виберіть хоча б один пристрій, з якого машина завантажується." |
 | `Group` | the group name does not pass `group::normalize` | `settings-group-bad`: "Назва групи містить керівний символ або довша за 64 символи." |
 | `Conflict` | `Hardware::conflict`: UEFI with an IDE disk | `conflict-uefi-ide` |
 | `Network` | a network field gives no value (the port is not a number, the MAC is not an address) or `Network::check` rejects the network | `settings-network-bad`: "Перевірте мережу: адресу NAT, порти, назву мережі, тунель або MAC-адресу." |
@@ -1333,8 +1334,8 @@ Expert mode adds to the same fields:
 | `field-cpus` | "Процесори" | text, the number from the template |
 | `field-disk` | "Диск, ГБ" | text, the number from the template |
 
-The seven hardware rows (`fields::Part::ALL`) are drawn by `fields::rows` in
-`qvirt-ui/src/fields.rs` and drawn by `frontends/wmde/src/fields.rs`; the rows of the "Налаштування" and "Обладнання" pages are taken from
+The seven hardware rows (`Part::ALL` of `qvirt-ui/src/fields.rs`) are drawn by `fields::rows` in
+`frontends/wmde/src/fields.rs`; the rows of the "Налаштування" and "Обладнання" pages are taken from
 the same place (`fields::item`). In the expert form they are always dropdowns and switches:
 
 | Field | uk string | What |

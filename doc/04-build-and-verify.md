@@ -18,12 +18,12 @@ equals the version in the root `Cargo.toml`. The builds before the first release
 |---|---|
 | `build-debug` | `build-core`, `build-window`, then `build-gtk` |
 | `build-release` | the same with `--release`; the default recipe |
-| `build-core` | `cargo build -p qvirtd -p qvirt -p qvirt-mcp` |
+| `build-core` | `cargo build -p qvirtd -p qvirt-usb -p qvirt -p qvirt-mcp` |
 | `build-window` | `patch-libcosmic`, then `cargo build --manifest-path frontends/wmde/Cargo.toml --config <table>` |
 | `build-gtk` | `cargo build --manifest-path frontends/gtk/Cargo.toml` |
-| `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt -p qvirt-mcp -p qvirt-ui`: without the window, so as not to build the whole toolkit in the debug profile; the Settings form's tests are `qvirt-ui`'s |
+| `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt-usb -p qvirt -p qvirt-mcp -p qvirt-ui`: without the window, so as not to build the whole toolkit in the debug profile; the Settings form's tests are `qvirt-ui`'s |
 | `test-window` | the window built with its tests, libcosmic substituted |
-| `test-gtk` | GTK window tests (the frame's fit, the key code, the load graph's scale and points, that every icon it draws is its own) |
+| `test-gtk` | GTK window tests (the frame's fit, the key code, the load graph's scale and points, the width of the Overview's screen in a low room, that every icon it draws is its own) |
 | `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
@@ -49,16 +49,15 @@ file has one package.
 
 | Package | Dependencies |
 |---|---|
-| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `virtiofsd`, `curl`, `xz`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
-| `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `wayland`; optional `wmde-icons-base` |
+| `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `virtiofsd`, `curl`, `xz`, `polkit`, `qemu-hw-usb-host`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
+| `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `noto-fonts`, `wayland`; optional `wmde-icons-base` |
 | `qvirt-gtk` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `glib2`, `gtk4` |
 
 WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
 
 - the files of both packages from the table above;
 - `SystemdService=qvirtd.service` in the activation file and `BusName=fun.wmde.QVirtd` in the unit;
-- the dependencies of `qvirt` on `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`,
-  `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`;
+- the dependencies of `qvirt` from the table above, all but `glibc`, `gcc-libs`, `dbus` and `systemd`;
 - the dependency of `wmde-qvirt` on `qvirt=`.
 
 Its section `qvirt-gtk` checks the files of `qvirt-gtk` and its dependencies on `qvirt=` and `gtk4`,
@@ -77,7 +76,7 @@ without these programs they pass with the line `skipped`. What the graphical fro
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the lights
 under a screen). `just test-window` runs the WMDE window's own (`frontends/wmde/src/menu_keys.rs`): the
 toolkit's menus in memory, without a screen. `just test-gtk` runs the GTK
-window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `frontends/gtk/src/icons.rs`).
+window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `frontends/gtk/src/columns.rs`, `frontends/gtk/src/icons.rs`).
 
 | Test | Where | What it holds |
 |---|---|---|
@@ -112,7 +111,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `sixteen_and_twenty_four_bit_frames_become_rgba` | `qvirt-lib/src/framebuffer.rs` | `r5g6b5`, `x1r5g5b5` and `r8g8b8` (rows with alignment) give RGBA, the full scale stays full |
 | `choices_go_by_their_strings` | `qvirt-lib/src/hardware.rs` | `parse` inverts `as_str` of `Firmware` and `Nic`, a foreign string gives `None` |
 | `the_disk_bus_decides_the_chipset` | `qvirt-lib/src/hardware.rs` | a disk on `ide` gives i440FX, anything else q35; UEFI with `ide` gives `Conflict::UefiWithIde`, BIOS with `ide` gives no conflict |
-| `a_virtualbox_7_1_windows_machine` | `qvirt-lib/src/vbox.rs` | a Windows 10 machine of VirtualBox 7.1 (`Platform`): name, first group, template, 8192 MiB and 4 processors, UEFI, TPM, local time, Hyper-V by default, USB 3; the NVMe disk first and on SATA, the VDI after it relative to the settings file; an ISO not there an empty drive; four cards: NAT with a TCP forward on every address and a UDP one on 127.0.0.1 and the address `08:00:27:a1:b2:c3`, an internal network `my-lab` on virtio, a bridged one on NAT, one attached to nothing with its cable out; the notes; `sources`; `info` |
+| `a_virtualbox_7_1_windows_machine` | `qvirt-lib/src/vbox.rs` | a Windows 10 machine of VirtualBox 7.1 (`Platform`): name, first group, template, 8192 MiB and 4 processors, UEFI, TPM, local time, Hyper-V by default, USB 3; the NVMe disk first and on SATA, the VDI after it relative to the settings file; an ISO not there an empty drive; five cards: NAT with a TCP forward on every address and a UDP one on 127.0.0.1 and the address `08:00:27:a1:b2:c3`, an internal network `my-lab` on virtio, a bridged one that keeps VirtualBox's device until the host's bridge is found for it and goes on NAT without one, one attached to nothing with its cable out, a host-only one on NAT; the notes; `sources`; `info` |
 | `a_virtualbox_6_1_ubuntu_machine` | `qvirt-lib/src/vbox.rs` | an Ubuntu machine of 6.1 (everything in `Hardware`): BIOS, IDE, UTC, `pcnet`, no Hyper-V, an empty drive and no notes |
 | `what_cannot_come_is_refused_or_noted` | `qvirt-lib/src/vbox.rs` | UEFI with IDE goes on SATA, noted; a difference image (snapshots), an iSCSI disk, an ARM machine, no machine and no XML are refused; a saved state is noted; four more SATA disks of a BIOS machine move onto IDE's four places, one disk and the drive stay behind, noted `disks 5` and `cd 1`, and the rest passes `storage::check` |
 | `shared_folders_come_where_their_directories_are` | `qvirt-lib/src/vbox.rs` | a `.vbox`'s folders with their names made tags, a taken one numbered, read-only without `writable`; a directory not there stays behind, noted; the directories are among `sources`; `resolve_folders` closes and leaves folders with a note before `folders-mount`, which goes with the last of them; `leave_folders` leaves all with one note; ten are cut to `MAX_FOLDERS` |
@@ -167,7 +166,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_arch_of_the_file_is_the_hardware_s` | `qvirtd/src/machine.rs` | an `aarch64` machine writes `arch = "aarch64"` and no `arch` in `[hardware]`, and reads back with `Hardware::arch` = `Aarch64`; `riscv64` is refused with `unknown arch 'riscv64'`; a Pi 4 machine writes `machine = "raspi4b"`, `disk_bus = "sd"`, its card and no CD drive, and reads back with its board |
 | `config_txt_names_what_the_firmware_loads` | `qvirtd/src/raspi.rs` | Raspberry Pi OS's `config.txt` gives `kernel8.img` with `auto_initramfs`, Ubuntu's `vmlinuz` with `initrd.img`; sections of another model and `[gpio4=1]` until `[all]` are not the board's, `[pi3]` and `[pi4]` are the boards'; an empty file gives the defaults; `initramfs_2712` goes with `kernel_2712.img` |
 | `the_start_loads_what_the_card_names` | `qvirtd/src/raspi.rs` | on an SD card made in the test (an MBR and a FAT partition), Raspberry Pi OS's files give the kernel, `initramfs8`, the Pi 3's or the Pi 4's device tree by the board, and the first line of `cmdline.txt` after `FIRMWARE_CMDLINE`; `os_prefix`, an initramfs `config.txt` names and a mainline device tree in `broadcom/` are found; a card with `kernel7.img` alone is refused |
-| `the_pi_4_s_usb_is_turned_on` | `qvirtd/src/raspi.rs` | in a device tree made in the test, `/soc/usb@7e980000` with `status = "disabled"` gets `okay` and four NULs, the tree keeping its length; a node that is on, another path and bytes that are no tree change nothing; the Pi 4 turns that node on |
+| `the_pi_4_s_usb_is_turned_on` | `qvirtd/src/raspi.rs` | in a device tree made in the test, `/soc/usb@7e980000` with `status = "disabled"` gets `okay` and five NULs, the tree keeping its length; a node that is on, another path and bytes that are no tree change nothing; the Pi 4 turns that node on |
 | `a_card_without_a_fat_partition_does_not_start` | `qvirtd/src/raspi.rs` | a card without an MBR is refused with `the SD card has no partition table` |
 | `disks_and_cd_drives_survive_their_file` | `qvirtd/src/machine.rs` | a machine with one `disk.qcow2` and one empty CD drive has neither `[[disk]]` nor `[[cd]]`; a given VDI image on SATA and two CD drives (an ISO and a drivers drive) give two `[[disk]]` and two `[[cd]]`; without disks and CD drives - `disk = []` and `cd = []`; everything reads back |
 | `a_file_of_before_gets_its_drives` | `qvirtd/src/machine.rs` | a file with `iso` at the root and `[hardware] drivers = true` reads with one `disk.qcow2`, a CD drive with this ISO and a drivers drive after it; with `cd = []` there are no CD drives and `drivers` is false |
@@ -256,8 +255,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_drives_descriptors_are_told_from_another_drives` | `qvirtd/src/qmp.rs` | `fdsets`: the sets by `opaque`, `cdrom` apart from `cdrom1`, one without a name is nobody's |
 | `an_arm_machine_is_virt_with_its_own_devices` | `qvirtd/src/qemu.rs` | an `alpine-arm64` machine with TPM: `-machine virt-11.1` with the firmware, `-accel tcg -cpu max`, and the whole device list: `virtio-blk-pci`, `virtio-scsi-pci`, `scsi-cd` on `scsi-id=0`, `virtio-net-pci`, `virtio-gpu-pci`, `qemu-xhci`, `usb-tablet`, `usb-kbd`, `tpm-tis-device`, the agent's channel; without CD drives no `virtio-scsi-pci` |
 | `windows_11_gets_secure_boot_a_tpm_and_sata` | `qvirtd/src/qemu.rs` | `smm=on`, `cfi.pflash01 secure=on`, S3 off, Hyper-V flags, `-rtc base=localtime`, SATA, `e1000e`, `VGA`, `tpm-crb` with `-chardev` and `-tpmdev` |
-| `the_drivers_drive_takes_the_place_after_the_cd_drive` | `qvirtd/src/qemu.rs` | the `drivers` CD drive with an image on `ide.2` on SATA, on `ide.1,unit=1` on IDE, without a place on virtio; without a drivers drive there is no image on the command line, even when the file exists |
-| `more_disks_and_cd_drives_come_after_the_first` | `qvirtd/src/qemu.rs` | a second CD drive (`cdrom1`, nodes `cd1-file` and `cd1`), a second qcow2 disk (`disk1`) and a given read-only VDI image (`disk2`, driver `vdi`, `read-only=on` on both nodes) come after the first disk and the first CD drive; a machine on virtio writes no places, a machine on SATA writes `ide.0`...`ide.3`, a disk on virtio takes no place; without disks and CD drives there is neither `drive=` nor `ide-cd` |
+| `the_drivers_drive_takes_the_place_after_the_cd_drive` | `qvirtd/src/qemu.rs` | the `drivers` CD drive with an image on `ide.2` on SATA, on `ide.1,unit=1` on IDE, on `ide.1` on virtio; without a drivers drive there is no image on the command line, even when the file exists |
+| `more_disks_and_cd_drives_come_after_the_first` | `qvirtd/src/qemu.rs` | a second CD drive (`cdrom1`, nodes `cd1-file` and `cd1`), a second qcow2 disk (`disk1`) and a given read-only VDI image (`disk2`, driver `vdi`, `read-only=on` on both nodes) come after the first disk and the first CD drive; a machine on virtio leaves the first CD drive without a place and names those of the others, a machine on SATA writes `ide.0`...`ide.3`, a disk on virtio takes no place; without disks and CD drives there is neither `drive=` nor `ide-cd` |
 | `a_machine_boots_in_its_own_order` | `qvirtd/src/qemu.rs` | its own order (card, second disk): `-boot strict=on`, `bootindex=1` on the card without `romfile=`, `bootindex=2` on the second disk, the first disk and the CD drive have no `bootindex`; the default order has no `-boot` |
 | `windows_7_boots_bios_with_usb_1` | `qvirtd/src/qemu.rs` | without `pflash` and `fw-*`, `e1000`, `piix3-usb-uhci`, without `-tpmdev` |
 | `windows_xp_gets_an_i440fx_machine_with_ide` | `qvirtd/src/qemu.rs` | `pc-i440fx-*`, `-cpu host` without Hyper-V, S3 off, disk and ISO with `unit=0`, `rtl8139`, `cirrus-vga`, `piix3-usb-uhci` |
@@ -288,7 +287,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_network_s_light_shows_the_cables_and_has_their_menu` | `qvirt-ui/src/lights.rs` | `lights`: one cable in is the plain icon, every cable out the disconnected one with another name; the menu only on the network and only with the cards read |
 | `a_card_is_told_by_its_model` | `qvirtd/src/traffic.rs` | `cards`: the card's own model before the machine's, a card of mode `none` left out, a board's cards never virtio; `net_paths` takes `virtio-net` alone |
 | `the_mark_moves_with_a_packet_and_the_filter_goes_when_nobody_looks` | `qvirtd/src/traffic.rs` | `Traffic::look` against a monitor the test answers: the filter's commands and ids; the mark stands without a packet and moves with one of either kind of card; under dense traffic it moves at every look with the filter off in between, stands at the first look after it, a packet caught before the filter was off not counted again, and the filter is on again; the filter goes after `WATCH` and is back with the next look; a machine without a card gives `None` |
-| `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `bridge` is unknown |
+| `modes_cross_the_bus_as_their_names` | `qvirt-lib/src/network.rs` | `Mode::parse` and `as_str` are mutually inverse, `macvtap` is unknown |
 | `forwards_read_as_the_command_line_writes_them` | `qvirt-lib/src/network.rs` | `Forward::parse`: TCP and `127.0.0.1` by default, `hostfwd` and `host_side`, refusal without a port, with a foreign protocol, a zero port or a name instead of an address; `clashes` - the same protocol and port |
 | `a_nat_network_leaves_room_for_the_dhcp_addresses` | `qvirt-lib/src/network.rs` | `parse_net`: N from 8 to 27, host bits zero; `guest_address` is `.15` |
 | `a_mac_address_is_of_one_card_and_stays_with_the_machine` | `qvirt-lib/src/network.rs` | `parse_mac` lowercases and rejects a group address, a foreign format and a pair with a sign (`+2`); `default_mac` is constant for a uuid and differs between different ones |
