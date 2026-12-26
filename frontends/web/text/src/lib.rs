@@ -110,6 +110,11 @@ impl Text {
     }
 
     #[must_use]
+    pub fn later(&self, minutes: u32) -> String {
+        fl!(self.0, "later", minutes = minutes)
+    }
+
+    #[must_use]
     pub fn not_allowed(&self) -> String {
         fl!(self.0, "not-allowed")
     }

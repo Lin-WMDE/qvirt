@@ -17,4 +17,4 @@ serde.workspace = true
 rust-embed.workspace = true
 rustix.workspace = true
 # The names of sessions, from the kernel's generator.
-getrandom = "0.4"
+getrandom.workspace = true

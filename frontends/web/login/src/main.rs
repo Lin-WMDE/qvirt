@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Root's part of `qvirt-web`: one sign-in. systemd starts it with a connection of the server on
-//! its standard input (`qvirt-web-login.socket`). It checks the name and the password with PAM,
-//! opens the user's session and starts `qvirt-web-session` in it as that user, with the
-//! connection; then it waits for its end and closes the session. It decides alone who is let in:
-//! the server only carries the words, and one that is broken into has no more than a guess at a
-//! password.
+//! its standard input (`qvirt-web-login.socket`). It counts the attempt (`limits`), checks the name
+//! and the password with PAM (`gate`, `pam`), opens the user's session and starts
+//! `qvirt-web-session` in it as that user, with the connection; then it waits for its end and
+//! closes the session. It decides alone who is let in and takes the server for somebody who wants
+//! in themselves.
 
+mod gate;
+mod limits;
 mod pam;
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::{self, Write};
+use std::net::IpAddr;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -19,13 +22,19 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use qvirt_web_link::account::{self, Account};
-use qvirt_web_link::{Answer, CONFIG, Config, SignIn, wipe};
+use qvirt_web_link::{Answer, CONFIG, Config, SignIn};
 
-use pam::{Refusal, Session};
+use gate::{Admitted, Computer, Refusal, Secret, Wish, decide};
+use limits::{Limits, Now};
+use pam::Session;
 
 /// The PAM stack, `/etc/pam.d/qvirt-web`.
-const SERVICE: &std::ffi::CStr = c"qvirt-web";
+const SERVICE: &CStr = c"qvirt-web";
 const SESSION_PROGRAM: &str = "/usr/lib/qvirt/qvirt-web-session";
+/// Where the attempts and the browsers' marks are, root's alone: the directories of
+/// `qvirt-web-login@.service`.
+const RUNTIME: &str = "/run/qvirt-web-login";
+const STATE: &str = "/var/lib/qvirt-web-login";
 /// How long the server may take to say who signs in.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -42,63 +51,118 @@ fn main() -> ExitCode {
 
 fn run() -> io::Result<()> {
     let mut server = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let limits = Limits::new(Path::new(RUNTIME), Path::new(STATE));
+    let config = Config::load(Path::new(CONFIG));
+    let Some((admitted, mut child)) = attend(&mut server, &System { config }, &limits, Now::read(), start)? else { return Ok(()) };
+    // The session is alone at this end: it ends when the server lets go.
+    drop(server);
+    let status = child.wait()?;
+    let user = admitted.account().name.to_string_lossy().into_owned();
+    drop(admitted);
+    eprintln!("<6>\"{user}\" signed out, {status}");
+    Ok(())
+}
+
+/// One sign-in of the server's: reads it, decides, has `start` start the session of whoever is
+/// admitted and says what it came to. Whatever does not end in an [`Admitted`] starts nothing.
+fn attend<C: Computer, P>(
+    server: &mut UnixStream,
+    computer: &C,
+    limits: &Limits,
+    now: Now,
+    start: impl FnOnce(&mut Admitted<C::Session>, &str, &UnixStream) -> Result<P, Refusal>,
+) -> io::Result<Option<(Admitted<C::Session>, P)>> {
     server.set_read_timeout(Some(PATIENCE))?;
-    let request = SignIn::read(&mut server)?;
+    let wish = SignIn::read(server).map(Wish::of);
     server.set_read_timeout(None)?;
-    let (user, remote) = (printable(&request.user), printable(&request.remote));
-    match sign_in(request, &server) {
-        Ok((session, mut child, uid)) => {
-            eprintln!("<6>{user} signed in from {remote}");
-            let mut welcome = vec![Answer::Welcome.byte()];
-            welcome.extend_from_slice(&uid.to_be_bytes());
-            server.write_all(&welcome)?;
-            // The session is alone at this end: it ends when the server lets go.
-            drop(server);
-            let status = child.wait()?;
-            drop(session);
-            eprintln!("<6>{user} signed out, {status}");
-            Ok(())
+    let Ok(Some(wish)) = wish else {
+        eprintln!("<4>the server sent what is no sign-in");
+        server.write_all(&[Answer::Failed.byte()])?;
+        return Ok(None);
+    };
+    let (told, language) = (wish.told(), wish.language.clone());
+    let started = decide(computer, limits, wish, now).and_then(|mut admitted| {
+        let program = start(&mut admitted, &language, server)?;
+        Ok((admitted, program))
+    });
+    let mut answer = Vec::new();
+    let result = match started {
+        Ok((admitted, program)) => {
+            eprintln!("<6>sign-in from {told}");
+            answer.push(Answer::Welcome.byte());
+            answer.extend_from_slice(&admitted.account().uid.to_be_bytes());
+            answer.extend_from_slice(admitted.mark().as_bytes());
+            Some((admitted, program))
         }
         Err(refusal) => {
-            let answer = match &refusal {
-                Refusal::Wrong => Answer::Wrong,
-                Refusal::NotAllowed => Answer::NotAllowed,
-                Refusal::Expired => Answer::Expired,
-                Refusal::Failed(_) => Answer::Failed,
-            };
+            // Every one of them, in one form: what stands guard over the log reads it too.
+            let priority = if matches!(refusal, Refusal::Failed(_)) { 3 } else { 5 };
+            eprintln!("<{priority}>refused sign-in from {told}: {refusal}");
             match refusal {
-                Refusal::Failed(error) => eprintln!("<3>{user} did not sign in from {remote}: {error}"),
-                refusal => eprintln!("<5>{user} did not sign in from {remote}: {refusal:?}"),
+                Refusal::Wrong => answer.push(Answer::Wrong.byte()),
+                Refusal::NotAllowed => answer.push(Answer::NotAllowed.byte()),
+                Refusal::Expired => answer.push(Answer::Expired.byte()),
+                Refusal::Failed(_) => answer.push(Answer::Failed.byte()),
+                Refusal::Later(wait) => {
+                    answer.push(Answer::Later.byte());
+                    answer.extend_from_slice(&u32::try_from(wait.as_secs()).unwrap_or(u32::MAX).to_be_bytes());
+                }
             }
-            server.write_all(&[answer.byte()])
+            None
         }
+    };
+    server.write_all(&answer)?;
+    Ok(result)
+}
+
+/// This computer: its accounts, its PAM and the settings.
+struct System {
+    config: io::Result<Config>,
+}
+
+impl Computer for System {
+    type Session = Session;
+
+    fn account(&self, name: &CStr) -> io::Result<Option<Account>> {
+        account::find(name)
+    }
+
+    fn authenticate(&self, user: &CStr, password: Secret, remote: IpAddr) -> Result<(Session, CString), Refusal> {
+        let remote = CString::new(remote.to_string()).map_err(|error| Refusal::Failed(error.to_string()))?;
+        let session = Session::start(SERVICE, user, password, &remote)?;
+        let user = session.user().ok_or_else(|| Refusal::Failed("PAM names no user".to_owned()))?;
+        Ok((session, user))
+    }
+
+    fn may_sign_in(&self, account: &Account) -> io::Result<bool> {
+        // Settings with a mistake in them may be there to keep somebody out.
+        let config = self.config.as_ref().map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        account.may_sign_in(&config.group)
     }
 }
 
-/// Lets the user in or not; the PAM session, the program started in it and the user's number.
-fn sign_in(request: SignIn, server: &UnixStream) -> Result<(Session, Child, u32), Refusal> {
-    let failed = |what: &str, error: &dyn std::fmt::Display| Refusal::Failed(format!("{what}: {error}"));
-    let config = Config::load(Path::new(CONFIG)).map_err(|error| failed("the settings", &error))?;
-    let SignIn { user, password, remote, language } = request;
-    // A string cannot have a NUL here: the fields were parted by them.
-    let text = |text: String| CString::new(text).map_err(|error| failed("the request", &error));
-    let (user, password, remote) = (text(user)?, text(password)?, text(remote)?);
-
-    // Root's password is not even looked at, or this would be a place to guess it.
-    if account::find(&user).map_err(|error| failed("the account", &error))?.is_some_and(|account| account.uid == 0) {
-        wipe(password.into_bytes());
-        return Err(Refusal::NotAllowed);
-    }
-    let mut session = Session::start(SERVICE, &user, password, &remote)?;
-    let user = session.user().ok_or_else(|| Refusal::Failed("PAM names no user".to_owned()))?;
-    let account = account::find(&user).map_err(|error| failed("the account", &error))?.ok_or(Refusal::NotAllowed)?;
-    if !account.may_sign_in(&config.group).map_err(|error| failed("the group in the settings", &error))? {
-        return Err(Refusal::NotAllowed);
-    }
-    account.take_groups().map_err(|error| failed("the user's groups", &error))?;
-    session.open(&session_variables(&account))?;
-    let child = start(&account, &session, &language, server).map_err(|error| failed(SESSION_PROGRAM, &error))?;
-    Ok((session, child, account.uid))
+/// Opens the session of whoever was admitted and starts `qvirt-web-session` in it as them, with
+/// the connection of the server.
+fn start(admitted: &mut Admitted<Session>, language: &str, server: &UnixStream) -> Result<Child, Refusal> {
+    let account = admitted.account().clone();
+    account.take_groups().map_err(|error| Refusal::Failed(format!("the user's groups: {error}")))?;
+    admitted.session().open(&session_variables(&account))?;
+    let environment = admitted.session().environment();
+    let words = |text: &CString| text.to_string_lossy().into_owned();
+    let mut command = Command::new(SESSION_PROGRAM);
+    command
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .envs(environment)
+        .env("HOME", words(&account.home))
+        .env("USER", words(&account.name))
+        .env("LOGNAME", words(&account.name))
+        .env("SHELL", words(&account.shell))
+        .args(["--language", language])
+        .stdin(Stdio::from(server.as_fd().try_clone_to_owned().map_err(|error| Refusal::Failed(error.to_string()))?));
+    // SAFETY: `become_user` makes system calls and nothing else, no allocation and no lock.
+    unsafe { command.pre_exec(move || account.become_user()) };
+    command.spawn().map_err(|error| Refusal::Failed(format!("{SESSION_PROGRAM}: {error}")))
 }
 
 /// What logind is told of the session, and the home the modules look into.
@@ -111,36 +175,5 @@ fn session_variables(account: &Account) -> Vec<CString> {
     variables
 }
 
-/// `qvirt-web-session` as the user, with the connection of the server.
-fn start(account: &Account, session: &Session, language: &str, server: &UnixStream) -> io::Result<Child> {
-    let words = |text: &CString| text.to_string_lossy().into_owned();
-    let mut command = Command::new(SESSION_PROGRAM);
-    command
-        .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .envs(session.environment())
-        .env("HOME", words(&account.home))
-        .env("USER", words(&account.name))
-        .env("LOGNAME", words(&account.name))
-        .env("SHELL", words(&account.shell))
-        .args(["--language", language])
-        .stdin(Stdio::from(server.as_fd().try_clone_to_owned()?));
-    let account = account.clone();
-    // SAFETY: `become_user` makes system calls and nothing else, no allocation and no lock.
-    unsafe { command.pre_exec(move || account.become_user()) };
-    command.spawn()
-}
-
-/// A name from the network as the log takes it: one line, of a length.
-fn printable(text: &str) -> String {
-    text.chars().take(64).map(|letter| if letter.is_control() { '?' } else { letter }).collect()
-}
-
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn a_name_cannot_write_lines_of_the_log() {
-        assert_eq!(super::printable("a\n<0>b\u{1b}[31m"), "a?<0>b?[31m");
-        assert_eq!(super::printable(&"x".repeat(100)).len(), 64);
-    }
-}
+mod tests;

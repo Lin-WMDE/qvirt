@@ -5,6 +5,8 @@
 //! anything; whatever it says is shown under the server's name, to a browser another user may
 //! sign in with later. So no program comes from a session, only the server's own.
 
+use std::net::IpAddr;
+
 use axum::http::header::{self, HeaderName};
 use axum::http::{HeaderMap, HeaderValue};
 
@@ -33,6 +35,23 @@ pub fn is_own(headers: &HeaderMap, names: &[String]) -> bool {
     };
     let is = |host: &str| !host.is_empty() && host.eq_ignore_ascii_case(origin);
     word(header::HOST).is_some_and(is) || names.iter().any(|name| is(name))
+}
+
+/// Where a browser is: at the other end of the connection, `far`, unless that is one of
+/// `proxies`. Those say it in `X-Forwarded-For`, each at the end of what it was sent; what stands
+/// before the last of them anybody may have written.
+pub fn client(headers: &HeaderMap, far: IpAddr, proxies: &[IpAddr]) -> IpAddr {
+    let is_proxy = |address: &IpAddr| proxies.iter().any(|proxy| proxy.to_canonical() == *address);
+    let mut nearest = far.to_canonical();
+    let said: Vec<_> = headers.get_all("x-forwarded-for").iter().flat_map(|value| value.to_str().unwrap_or_default().split(',')).collect();
+    for said in said.into_iter().rev() {
+        if !is_proxy(&nearest) {
+            break;
+        }
+        let Ok(address) = said.trim().parse::<IpAddr>() else { break };
+        nearest = address.to_canonical();
+    }
+    nearest
 }
 
 /// Where a sign-in leads: `wanted` when it is a page of a machine, else the first page. Never to
@@ -91,7 +110,7 @@ pub fn passed(answer: &HeaderMap, upgrade: bool) -> Option<HeaderMap> {
 mod tests {
     use axum::http::{HeaderMap, HeaderName, HeaderValue};
 
-    use super::{cookie, is_own, next, passed, protect};
+    use super::{client, cookie, is_own, next, passed, protect};
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         pairs.iter().map(|(name, value)| (HeaderName::from_static(name), HeaderValue::from_static(value))).collect()
@@ -125,6 +144,21 @@ mod tests {
         let headers = headers(&[("cookie", "a=1; qvirt-session=abc; xqvirt-session=no")]);
         assert_eq!(cookie(&headers, "qvirt-session"), Some("abc"));
         assert_eq!(cookie(&headers, "session"), None);
+    }
+
+    #[test]
+    fn only_a_proxy_of_the_settings_says_where_a_browser_is() {
+        let far = |headers: &HeaderMap, far: &str, proxies: &[&str]| {
+            let proxies: Vec<_> = proxies.iter().map(|proxy| proxy.parse().expect("an address")).collect();
+            client(headers, far.parse().expect("an address"), &proxies).to_string()
+        };
+        let said = headers(&[("x-forwarded-for", "192.0.2.66, 198.51.100.7")]);
+        assert_eq!(far(&said, "::ffff:203.0.113.5", &[]), "203.0.113.5");
+        assert_eq!(far(&said, "203.0.113.5", &["10.0.0.1"]), "203.0.113.5");
+        assert_eq!(far(&said, "::ffff:10.0.0.1", &["10.0.0.1"]), "198.51.100.7");
+        assert_eq!(far(&said, "10.0.0.1", &["10.0.0.1", "198.51.100.7"]), "192.0.2.66");
+        assert_eq!(far(&headers(&[]), "10.0.0.1", &["10.0.0.1"]), "10.0.0.1");
+        assert_eq!(far(&headers(&[("x-forwarded-for", "198.51.100.7, unknown")]), "10.0.0.1", &["10.0.0.1"]), "10.0.0.1");
     }
 
     #[test]

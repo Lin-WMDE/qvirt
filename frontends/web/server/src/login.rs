@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream as StdStream;
 use std::path::Path;
 use std::time::Duration;
 
-use qvirt_web_link::{Answer, SignIn};
+use qvirt_web_link::{Answer, MARK, SignIn};
 use qvirt_web_text::{Text, escape};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -15,10 +15,22 @@ use tokio::net::UnixStream;
 /// How long PAM may take: a wrong password alone makes it wait some seconds.
 const PATIENCE: Duration = Duration::from_secs(60);
 
+/// What `qvirt-web-login` let in.
+#[derive(Debug)]
+pub struct Welcome {
+    pub uid: u32,
+    /// The browser's mark from here on.
+    pub mark: String,
+    /// The connection to the session.
+    pub link: StdStream,
+}
+
 /// What went wrong with a sign-in, for the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
     Refused(Answer),
+    /// Too many attempts; the seconds until the next.
+    Later(u32),
     /// Too many at once.
     Busy,
 }
@@ -30,10 +42,11 @@ pub fn page(language: &str, host: &str, user: &str, next: &str, problem: Option<
     let problem = problem.map_or_else(String::new, |problem| {
         let words = match problem {
             Problem::Busy => text.busy(),
+            Problem::Later(seconds) => text.later(seconds.div_ceil(60)),
             Problem::Refused(Answer::Wrong) => text.wrong(),
             Problem::Refused(Answer::NotAllowed) => text.not_allowed(),
             Problem::Refused(Answer::Expired) => text.expired(),
-            Problem::Refused(Answer::Failed | Answer::Welcome) => text.failed(),
+            Problem::Refused(Answer::Failed | Answer::Later | Answer::Welcome) => text.failed(),
         };
         format!("<p class=\"problem\" role=\"alert\">{}</p>\n", escape(&words))
     });
@@ -71,19 +84,25 @@ pub fn page(language: &str, host: &str, user: &str, next: &str, problem: Option<
     )
 }
 
-/// Asks `qvirt-web-login` at `socket`; the user's number and the connection to the session, or
-/// why there is none.
-pub async fn ask(socket: &Path, request: &SignIn) -> io::Result<Result<(u32, StdStream), Answer>> {
+/// Asks `qvirt-web-login` at `socket` to let somebody in.
+pub async fn ask(socket: &Path, request: &SignIn) -> io::Result<Result<Welcome, Problem>> {
     // What cannot be asked is nobody's name or password.
     let Some(request) = request.encode() else {
-        return Ok(Err(Answer::Wrong));
+        return Ok(Err(Problem::Refused(Answer::Wrong)));
     };
     let asked = async {
         let mut stream = UnixStream::connect(socket).await?;
         stream.write_all(&request).await?;
         match Answer::of(stream.read_u8().await?) {
-            Some(Answer::Welcome) => Ok(Ok((stream.read_u32().await?, stream.into_std()?))),
-            Some(answer) => Ok(Err(answer)),
+            Some(Answer::Welcome) => {
+                let uid = stream.read_u32().await?;
+                let mut mark = vec![0; MARK];
+                stream.read_exact(&mut mark).await?;
+                let mark = String::from_utf8(mark).map_err(io::Error::other)?;
+                Ok(Ok(Welcome { uid, mark, link: stream.into_std()? }))
+            }
+            Some(Answer::Later) => Ok(Err(Problem::Later(stream.read_u32().await?))),
+            Some(answer) => Ok(Err(Problem::Refused(answer))),
             None => Err(io::Error::new(io::ErrorKind::InvalidData, "no answer of a sign-in")),
         }
     };
@@ -97,7 +116,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
 
-    use qvirt_web_link::{Answer, SignIn};
+    use qvirt_web_link::{Answer, MARK, SignIn};
 
     use super::{Problem, ask, page};
 
@@ -114,24 +133,28 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).expect("a socket");
         let helper = std::thread::spawn(move || {
-            for known in [true, false] {
+            for answer in [Answer::Welcome, Answer::Wrong, Answer::Later] {
                 let (mut stream, _) = listener.accept().expect("asked");
                 let request = SignIn::read(&mut stream).expect("a sign-in");
                 assert_eq!(request.user, "olha");
-                if known {
-                    stream.write_all(&[Answer::Welcome.byte(), 0, 0, 3, 232]).expect("answered");
+                stream.write_all(&[answer.byte()]).expect("answered");
+                if answer == Answer::Later {
+                    stream.write_all(&[0, 0, 0, 61]).expect("answered");
+                } else if answer == Answer::Welcome {
+                    stream.write_all(&[0, 0, 3, 232]).expect("answered");
+                    stream.write_all(&[b'a'; MARK]).expect("answered");
                     // The connection is the session's from here on.
                     assert_eq!(stream.read(&mut [0]).expect("the end"), 0);
-                } else {
-                    stream.write_all(&[Answer::Wrong.byte()]).expect("answered");
                 }
             }
         });
-        let request = SignIn { user: "olha".into(), password: "x".into(), remote: "::1".into(), language: "uk".into() };
-        let (uid, session) = ask(&path, &request).await.expect("asked").expect("let in");
-        assert_eq!(uid, 1000);
-        drop(session);
-        assert_eq!(ask(&path, &request).await.expect("asked").err(), Some(Answer::Wrong));
+        let request = SignIn { user: "olha".into(), password: "x".into(), remote: "::1".into(), language: "uk".into(), mark: String::new() };
+        let welcome = ask(&path, &request).await.expect("asked").expect("let in");
+        assert_eq!((welcome.uid, welcome.mark), (1000, "a".repeat(MARK)));
+        drop(welcome.link);
+        assert_eq!(ask(&path, &request).await.expect("asked").err(), Some(Problem::Refused(Answer::Wrong)));
+        assert_eq!(ask(&path, &request).await.expect("asked").err(), Some(Problem::Later(61)));
+        assert!(page("en", "vm", "olha", "/", Some(Problem::Later(61))).contains("in 2 min"));
         helper.join().expect("the helper");
         std::fs::remove_file(&path).expect("removed");
         assert!(ask(&path, &request).await.is_err());

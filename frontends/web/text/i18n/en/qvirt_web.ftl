@@ -6,6 +6,7 @@ wrong = The user name or the password is wrong.
 not-allowed = This account may not sign in here.
 expired = The password of this account has expired. Change it on the computer itself.
 failed = The sign-in failed. The log on the computer says why: journalctl -u 'qvirt-web-login@*'
+later = Too many attempts. Try again in { $minutes } min.
 busy = Too many people are signing in right now. Try again in a moment.
 sign-out = Sign out
 account = Account

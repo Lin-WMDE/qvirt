@@ -8,6 +8,8 @@ use std::ptr;
 
 use qvirt_web_link::wipe;
 
+use crate::gate::{Refusal, Secret};
+
 #[repr(C)]
 struct Message {
     style: c_int,
@@ -66,19 +68,6 @@ const DELETE_CRED: c_int = 0x4;
 /// An empty password is no password.
 const DISALLOW_NULL_AUTHTOK: c_int = 0x1;
 
-/// Why PAM does not let a user in.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Refusal {
-    /// The user or the password is wrong.
-    Wrong,
-    /// The account may not be used, or not now.
-    NotAllowed,
-    /// The password is to be changed first.
-    Expired,
-    /// PAM did not work, in its own words.
-    Failed(String),
-}
-
 impl Refusal {
     fn of_authentication(code: c_int, words: String) -> Self {
         match code {
@@ -92,17 +81,6 @@ impl Refusal {
             NEW_AUTHTOK_REQD => Self::Expired,
             AUTH_ERR | USER_UNKNOWN | PERM_DENIED | ACCT_EXPIRED => Self::NotAllowed,
             _ => Self::Failed(words),
-        }
-    }
-}
-
-/// The password until the one question about it, wiped when it is asked or never was.
-struct Secret(Option<CString>);
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        if let Some(password) = self.0.take() {
-            wipe(password.into_bytes());
         }
     }
 }
@@ -129,14 +107,14 @@ extern "C" fn converse(count: c_int, messages: *mut *const Message, responses: *
             let text = if message.text.is_null() { String::new() } else { CStr::from_ptr(message.text).to_string_lossy().into_owned() };
             (message.style, text)
         };
-        match style {
-            PROMPT_ECHO_OFF if secret.0.is_some() => {
-                let password = secret.0.take().unwrap_or_default();
+        let password = if style == PROMPT_ECHO_OFF { secret.take() } else { None };
+        match (style, password) {
+            (_, Some(password)) => {
                 // SAFETY: `answers` has `count` elements; strdup's copy is libpam's to free.
                 unsafe { (*answers.add(index)).text = libc::strdup(password.as_ptr()) };
                 wipe(password.into_bytes());
             }
-            ERROR_MSG | TEXT_INFO => eprintln!("<6>PAM says: {}", text.trim()),
+            (ERROR_MSG | TEXT_INFO, _) => eprintln!("<6>PAM says: {}", text.trim()),
             _ => {
                 eprintln!("<4>PAM asks for more than a password: {}", text.trim());
                 // SAFETY: what was given out so far is strdup's or null, the array calloc's.
@@ -167,8 +145,8 @@ pub struct Session {
 impl Session {
     /// Checks the password of `user`, who comes from `remote`, and that the account may be used,
     /// by the stack `service`.
-    pub fn start(service: &CStr, user: &CStr, password: CString, remote: &CStr) -> Result<Self, Refusal> {
-        let secret = Box::into_raw(Box::new(Secret(Some(password))));
+    pub fn start(service: &CStr, user: &CStr, password: Secret, remote: &CStr) -> Result<Self, Refusal> {
+        let secret = Box::into_raw(Box::new(password));
         let conversation = Conversation { converse, data: secret.cast() };
         let mut handle = ptr::null_mut();
         // SAFETY: strings that live through the call, and libpam copies the conversation.
@@ -284,6 +262,10 @@ mod tests {
 
     use super::{CONV_ERR, ERROR_MSG, Message, PROMPT_ECHO_OFF, Refusal, Response, SUCCESS, Secret, TEXT_INFO, converse};
 
+    fn secret() -> Secret {
+        Secret::new(c"s3cret".to_owned())
+    }
+
     /// Asks `styles` of the conversation at once; the answers, or its error.
     fn ask(secret: &mut Secret, styles: &[c_int]) -> Result<Vec<Option<CString>>, c_int> {
         let messages: Vec<Message> = styles.iter().map(|style| Message { style: *style, text: c"Password: ".as_ptr() }).collect();
@@ -311,15 +293,15 @@ mod tests {
 
     #[test]
     fn the_password_is_said_once_and_nothing_else_is() {
-        let mut secret = Secret(Some(c"s3cret".to_owned()));
-        assert_eq!(ask(&mut secret, &[TEXT_INFO, ERROR_MSG]), Ok(vec![None, None]));
-        assert_eq!(ask(&mut secret, &[TEXT_INFO, PROMPT_ECHO_OFF]), Ok(vec![None, Some(c"s3cret".to_owned())]));
+        let mut password = secret();
+        assert_eq!(ask(&mut password, &[TEXT_INFO, ERROR_MSG]), Ok(vec![None, None]));
+        assert_eq!(ask(&mut password, &[TEXT_INFO, PROMPT_ECHO_OFF]), Ok(vec![None, Some(c"s3cret".to_owned())]));
         // A second factor, a new password, the user's name.
-        assert_eq!(ask(&mut secret, &[PROMPT_ECHO_OFF]), Err(CONV_ERR));
-        let mut secret = Secret(Some(c"s3cret".to_owned()));
-        assert_eq!(ask(&mut secret, &[PROMPT_ECHO_OFF, PROMPT_ECHO_OFF]), Err(CONV_ERR));
-        assert_eq!(ask(&mut Secret(Some(c"s3cret".to_owned())), &[2]), Err(CONV_ERR));
-        assert_eq!(ask(&mut Secret(None), &[]), Err(CONV_ERR));
+        assert_eq!(ask(&mut password, &[PROMPT_ECHO_OFF]), Err(CONV_ERR));
+        let mut password = secret();
+        assert_eq!(ask(&mut password, &[PROMPT_ECHO_OFF, PROMPT_ECHO_OFF]), Err(CONV_ERR));
+        assert_eq!(ask(&mut secret(), &[2]), Err(CONV_ERR));
+        assert_eq!(ask(&mut secret(), &[]), Err(CONV_ERR));
     }
 
     #[test]

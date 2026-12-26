@@ -1,6 +1,13 @@
 #%PAM-1.0
-# Sign-ins of QVirt in a browser: as from another computer.
-auth       include   system-remote-login
-account    include   system-remote-login
-password   include   system-remote-login
-session    include   system-remote-login
+# Sign-ins of QVirt in a browser. The password is looked at here and not through system-auth: its
+# pam_faillock would let anybody in the network lock an account for the whole computer, the
+# console and sudo too. How many attempts there are, qvirt-web-login counts itself. What else
+# system-auth was made to ask, a directory for one, has to stand here as well.
+auth       required                    pam_shells.so
+auth       requisite                   pam_nologin.so
+-auth      [success=1 default=ignore]  pam_systemd_home.so
+auth       required                    pam_unix.so          try_first_pass
+auth       required                    pam_env.so
+account    include                     system-remote-login
+password   include                     system-remote-login
+session    include                     system-remote-login

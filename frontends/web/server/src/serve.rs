@@ -19,17 +19,22 @@ use axum::routing::{get, post};
 use axum::{Extension, Router};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use qvirt_web_link::{Answer, Config, LOGIN_SOCKET, SignIn};
+use qvirt_web_link::{Answer, Config, LOGIN_SOCKET, MARK, SignIn};
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::Semaphore;
 
-use crate::login::{self, Problem};
+use crate::login::{self, Problem, Welcome};
 use crate::sessions::{Session, Sessions, SignedIn};
 use crate::{assets, peer, rules};
 
 /// The cookie that names a browser's session.
 const COOKIE: &str = "qvirt-session";
+/// The cookie with the browser's mark, which outlives the sign-out: by it a browser that has
+/// signed in before is told from those that guess.
+const KNOWN: &str = "qvirt-known";
+/// For how long the browser keeps it, in seconds.
+const KEPT: u32 = 90 * 24 * 60 * 60;
 /// How many passwords are checked at once: each is a process of root's.
 const CHECKS: usize = 4;
 /// How many connections of browsers there may be.
@@ -171,20 +176,34 @@ async fn sign_in(State(server): State<Arc<Server>>, ConnectInfo(ends): ConnectIn
     let Ok(_check) = server.checks.try_acquire() else {
         return refuse(StatusCode::TOO_MANY_REQUESTS, Problem::Busy);
     };
-    let remote = ends.far.ip().to_canonical().to_string();
-    let request = SignIn { user: user.clone(), password: form.password, remote, language: language.to_owned() };
+    let remote = rules::client(&headers, ends.far.ip(), &server.config.proxies).to_string();
+    // What is no mark is not worth a word: the browser is a new one then.
+    let mark = rules::cookie(&headers, KNOWN).filter(|mark| mark.len() == MARK && mark.bytes().all(|letter| letter.is_ascii_hexdigit()));
+    let request = SignIn { user: user.clone(), password: form.password, remote, language: language.to_owned(), mark: mark.unwrap_or_default().to_owned() };
     let answer = login::ask(&server.login, &request).await;
     qvirt_web_link::wipe(request.password.into_bytes());
     let welcomed = match answer {
-        Ok(Ok((uid, link))) => Session::new(uid, link).and_then(|session| server.sessions.add(session)),
-        Ok(Err(answer)) => {
-            let status = if answer == Answer::Failed { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::FORBIDDEN };
-            return refuse(status, Problem::Refused(answer));
+        Ok(Ok(Welcome { uid, mark, link })) => Session::new(uid, link).and_then(|session| Ok((server.sessions.add(session)?, mark))),
+        Ok(Err(problem)) => {
+            let status = match problem {
+                Problem::Refused(Answer::Failed) => StatusCode::INTERNAL_SERVER_ERROR,
+                Problem::Refused(_) => StatusCode::FORBIDDEN,
+                Problem::Later(_) | Problem::Busy => StatusCode::TOO_MANY_REQUESTS,
+            };
+            return refuse(status, problem);
         }
         Err(error) => Err(error),
     };
     match welcomed {
-        Ok(secret) => signed_in(&secret, &headers, next),
+        Ok((secret, mark)) => {
+            let mut answer = signed_in(&secret, &headers, next);
+            // Only the sign-in is to see it.
+            let known = format!("{KNOWN}={mark}; Path=/login; HttpOnly; SameSite=Strict; Max-Age={KEPT}{}", secure(&headers));
+            if let Ok(known) = HeaderValue::from_str(&known) {
+                answer.headers_mut().append(header::SET_COOKIE, known);
+            }
+            answer
+        }
         Err(error) => {
             eprintln!("<3>no answer to a sign-in: {error}");
             refuse(StatusCode::INTERNAL_SERVER_ERROR, Problem::Refused(Answer::Failed))
@@ -192,11 +211,15 @@ async fn sign_in(State(server): State<Arc<Server>>, ConnectInfo(ends): ConnectIn
     }
 }
 
+/// A browser that reaches the server by HTTPS sends a cookie by nothing else.
+fn secure(headers: &HeaderMap) -> &'static str {
+    let secure = headers.get("x-forwarded-proto").is_some_and(|scheme| scheme.as_bytes().eq_ignore_ascii_case(b"https"));
+    if secure { "; Secure" } else { "" }
+}
+
 /// The browser gets its cookie and goes on to `next`.
 fn signed_in(secret: &str, headers: &HeaderMap, next: &str) -> Response {
-    // A browser that reaches the server by HTTPS sends the cookie by nothing else.
-    let secure = headers.get("x-forwarded-proto").is_some_and(|scheme| scheme.as_bytes().eq_ignore_ascii_case(b"https"));
-    let cookie = format!("{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Lax{}", if secure { "; Secure" } else { "" });
+    let cookie = format!("{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Lax{}", secure(headers));
     ([(header::SET_COOKIE, cookie)], Redirect::to(next)).into_response()
 }
 

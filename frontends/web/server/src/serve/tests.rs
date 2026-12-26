@@ -141,3 +141,48 @@ fn a_server_for_everybody_is_at_localhost_too() {
     assert_eq!(own_address("[::]:8420".parse().expect("an address")), "http://[::1]:8420");
     assert_eq!(own_address("192.0.2.1:80".parse().expect("an address")), "http://192.0.2.1:80");
 }
+
+#[tokio::test]
+async fn a_browser_that_signed_in_before_says_so_the_next_time() {
+    let path = std::env::temp_dir().join(format!("qvirt-web-known-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let helper = std::os::unix::net::UnixListener::bind(&path).expect("a socket");
+    let mark = "0a".repeat(32);
+    let given = mark.clone();
+    let helper = std::thread::spawn(move || {
+        let mut told = Vec::new();
+        for turn in 0..3 {
+            let (mut stream, _) = helper.accept().expect("asked");
+            let request = qvirt_web_link::SignIn::read(&mut stream).expect("a sign-in");
+            told.push((request.remote, request.mark));
+            if turn == 0 {
+                stream.write_all(b"+\0\0\x03\xe8").expect("answered");
+                stream.write_all(given.as_bytes()).expect("answered");
+            } else {
+                stream.write_all(b"l\0\0\x0b\xb8").expect("answered");
+            }
+        }
+        told
+    });
+    let mut server = Server::new(Config { proxies: vec!["127.0.0.1".parse().expect("an address")], ..Config::default() });
+    Arc::get_mut(&mut server).expect("the only one").login = path.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = own_address(listener.local_addr().expect("an address")).replace("http://", "");
+    tokio::spawn(run(server, listener));
+
+    let sign_in = |headers: &str| {
+        let form = "user=olha&password=x";
+        format!("POST /login HTTP/1.1\r\nHost: {{host}}\r\nOrigin: http://{{host}}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{form}", form.len())
+    };
+    let first = send(&address, &sign_in("X-Forwarded-For: 192.0.2.7\r\nX-Forwarded-Proto: https\r\n")).await;
+    assert!(first.starts_with("HTTP/1.1 303"));
+    let known = format!("set-cookie: qvirt-known={mark}; Path=/login; HttpOnly; SameSite=Strict; Max-Age=7776000; Secure\r\n");
+    assert!(first.contains(&known) && first.contains("set-cookie: qvirt-session="), "{first}");
+    let second = send(&address, &sign_in(&format!("Cookie: qvirt-known={mark}\r\n"))).await;
+    assert!(second.starts_with("HTTP/1.1 429") && second.contains("in 50 min") && !second.contains("set-cookie"), "{second}");
+    send(&address, &sign_in("Cookie: qvirt-known=no-mark\r\n")).await;
+    let told = helper.join().expect("the helper");
+    std::fs::remove_file(&path).expect("removed");
+    let none = String::new();
+    assert_eq!(told, [("192.0.2.7".into(), none.clone()), ("127.0.0.1".into(), mark), ("127.0.0.1".into(), none)]);
+}

@@ -42,6 +42,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 hyper = { version = "1", features = ["http1", "client", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 rust-embed = "8.11.0"
+getrandom = "0.4"
 
 # The WMDE stack's shared release profile, as in the root.
 #  - panic = "abort" drops .eh_frame and .gcc_except_table.

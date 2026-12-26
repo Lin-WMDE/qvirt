@@ -10,3 +10,7 @@ license.workspace = true
 [dependencies]
 qvirt-web-link.workspace = true
 libc.workspace = true
+serde.workspace = true
+toml.workspace = true
+# The marks of browsers, from the kernel's generator.
+getrandom.workspace = true

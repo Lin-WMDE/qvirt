@@ -29,14 +29,13 @@ the PKGBUILD does not build `qvirt-web`.
 | Program | Runs as | What it does |
 |---|---|---|
 | `/usr/bin/qvirt-web serve` | the user `qvirt-web`, without rights; `qvirt-web.service` | listens for browsers, serves the sign-in page and the files, knows whose cookie is whose, hands every other request to the session |
-| `/usr/lib/qvirt/qvirt-web-login` | root, one process per sign-in; `qvirt-web-login@.service` by `qvirt-web-login.socket` | checks the name and the password with PAM (the stack `qvirt-web`), opens the session of logind, starts the user's process in it, waits for its end and closes the session |
+| `/usr/lib/qvirt/qvirt-web-login` | root, one process per sign-in; `qvirt-web-login@.service` by `qvirt-web-login.socket` | counts the attempts, checks the name and the password with PAM (the stack `qvirt-web`), opens the session of logind, starts the user's process in it, waits for its end and closes the session |
 | `/usr/lib/qvirt/qvirt-web-session` | the user who signed in | draws the page, a client of `qvirtd` on the user's session bus |
 | `/usr/bin/qvirt-web open` | a user of the computer | prints the address of the page that needs no password, and opens it where there is a desktop |
 
-**What browsers reach can do nothing.** The server neither reads the passwords of the system nor starts
-processes; broken into, it can guess passwords, which PAM slows down and locks, and act for those who
-are signed in at the moment. Who may sign in is decided by `qvirt-web-login` alone, which reads the
-settings itself.
+**What browsers reach can do little.** The server neither reads the passwords of the system nor starts
+processes. Who may sign in is decided by `qvirt-web-login` alone, which reads the settings itself and takes
+the server for an enemy: "The helper and the server" below.
 
 **A connection is handed on whole.** The server and a session share a Unix socket. For each request the
 server makes a pair of connected sockets, sends one to the session as a descriptor (`SCM_RIGHTS`,
@@ -46,7 +45,7 @@ without a port, and nobody else on the computer can reach it.
 | Crate | Contents |
 |---|---|
 | `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
-| `login/` | `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in |
+| `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
 | `server/` | `serve.rs` the routes, `rules.rs` what is let through, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the script and the style |
 | `session/` | `tab.rs` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
 | `text/` | the page's own strings and the choice of a language |
@@ -65,6 +64,7 @@ and the address count after `systemctl restart qvirt-web`, the group for the nex
 | `port` | `8420` | the port, one under 1024 too |
 | `group` | everybody but root | only members of the group sign in; with one that does not exist, nobody |
 | `names` | none | names of the server besides the `Host` a request comes with |
+| `proxies` | none | the addresses of what stands before the server; their `X-Forwarded-For` says where a browser is, for the log and the count of attempts. Without it all browsers behind a proxy have the proxy's address and share its attempts |
 
 A user's are in `~/.qvirt/web.toml`: `language`, `keep_running`, and `lingering`, which the page writes for
 itself. They are chosen in the menu under the user's name.
@@ -77,10 +77,15 @@ page from it and turns off the lingering the page turned on; one turned on by so
 ## Sign-in
 
 By password: `POST /login` goes to `qvirt-web-login`, four at a time, the others wait. The answer is one
-of `Welcome`, `Wrong`, `NotAllowed` (root, the group, what PAM's account stack says), `Expired` and
-`Failed`. A wrong name takes as long as a wrong password and reads the same. An expired password is changed
-at the computer: the page does not ask for a new one. `/etc/pam.d/qvirt-web` includes
-`system-remote-login`, the name Arch has for it; the stacks of other distributions are called otherwise.
+of `Welcome`, `Wrong`, `NotAllowed` (root, the group, what PAM's account stack says), `Expired`, `Later` (too many
+attempts) and `Failed`. A wrong name takes as long as a wrong password and reads the same. An expired password is changed
+at the computer: the page does not ask for a new one.
+
+`/etc/pam.d/qvirt-web` looks at the password itself, with `pam_systemd_home` and `pam_unix`, and includes
+`system-remote-login` for the account and the session. It leaves out `system-auth`'s `pam_faillock`, which
+locks an account for the whole computer, `sudo` and the console too: three guesses from the network would do
+it. What an administrator adds to `system-auth`, the passwords of a directory for one, has to be added
+here as well. The names of the stacks are Arch's; other distributions have others.
 
 Without a password: `qvirt-web open`. The kernel names the user at the other end of
 `/run/qvirt-web/local.sock` (`SO_PEERCRED`). The command starts `qvirt-web-session.service` in the user's
@@ -93,6 +98,63 @@ the proxy says `X-Forwarded-Proto: https`. Every sign-in by password has a sessi
 came by `qvirt-web open` share the user's one. A session is over two hours after the last request, with no
 page open, or when its browser has signed out; an open page keeps it. The sign-out closes the pages of
 that browser at once.
+
+### Attempts
+
+`qvirt-web-login` counts them (`login/src/limits.rs`); the server is not asked. A wrong password takes some
+two seconds, `pam_unix`'s delay.
+
+| What | How many | Then |
+|---|---|---|
+| from one address, of IPv6 from one /64 | 10 an hour | `Later`, with the time until the oldest is an hour old |
+| at one account, from everywhere | 30 an hour | the same, whether there is such an account or not |
+| in all | 1000 an hour | the same |
+| in a row from a browser that has signed in to the account before | 10 | it counts as any other browser |
+
+- **An attempt counts before the password is looked at** and is struck out when it was right. So many at
+  once are no way past the count, and signing in to an account of one's own wins no guesses at another.
+- **Guesses of others do not keep the owner out.** A browser gets a mark at its first sign-in, 256 random
+  bits in the cookie `qvirt-known` (90 days, for `/login` alone). Attempts with it count for that browser and for
+  nothing else. A browser without one waits while somebody guesses at the account from many addresses;
+  `qvirt-web open`, the console and SSH do not.
+- **A mark is no password.** It is good for ten guesses, for its account alone, and is forgotten after them.
+  An account has 16 at most.
+- **Every refusal is a line of the log**, with the address first, so that a name cannot pass for one:
+  `refused sign-in from 192.0.2.7, user "olha": wrong name or password` (`journalctl -t qvirt-web-login`). A
+  sign-in is `sign-in from 192.0.2.7, user "olha"`.
+
+The attempts are in `/run/qvirt-web-login/attempts` and end with a restart of the computer, the marks in
+`/var/lib/qvirt-web-login/browsers`; both are root's alone. An attempt that cannot be written down is refused.
+
+### The helper and the server
+
+What a server that somebody has broken into can do is what `qvirt-web-login` lets it. The socket
+`/run/qvirt-web-login.sock` takes connections of the user `qvirt-web` and nobody else, one sign-in each.
+
+| The server sends | The helper |
+|---|---|
+| a length, at most 4096, and five fields | reads those bytes and no more, for ten seconds a read; anything else is no sign-in: refused, no password looked at |
+| the name | looks the account up itself. Root is refused before the password is looked at. After it, whom PAM names counts, not whom the server named: that account is looked up anew, and root and the group of the settings are checked on it |
+| the password | asks PAM, once; it answers one question, so a stack with a second factor lets nobody in. An empty one is none |
+| the address | takes an IP address or refuses. Whether it is true it cannot know, so it bears only the count by address and what PAM and the log are told; the counts by account and in all hold without it. A rule of `pam_access` by address holds only as far as the server is honest |
+| the language | takes two small letters or refuses: it is the one word of the server's that becomes an argument of a program |
+| the mark | compares it with those of the account; one that is wrong is none |
+
+**No program without a password.** The start of the session takes an `Admitted`, which only `gate::decide` makes, and
+only after PAM found the password right. The program is a constant, its user the account's, its environment PAM's
+and the helper's; the server's part in it is the language and the connection, which becomes the standard input.
+
+So a server that is broken into can:
+
+- guess, as often as the table above says;
+- read the passwords people type while it is;
+- act for those who are signed in, as the requests of their pages go through it, and keep their sessions
+  after they have signed out;
+- act for a user who offered it a session with `qvirt-web open`: that session the user started, no password
+  was needed, and the server can start none.
+
+It cannot start a program for anybody else, read a password from the system, reach root, or read the marks
+and the attempts. Its unit keeps it from most of the rest of the computer.
 
 ## What the server lets through
 
@@ -143,12 +205,21 @@ stands over the page.
 `just test-web` runs the tests, `just check-web` clippy. They need neither the bus nor PAM: the server's
 talk to it over real sockets with a pretended session, the page's look at the HTML of a `Model`.
 
+`login/src/tests.rs` is the server that somebody has broken into. It talks to the helper over a socket, with a
+pretended computer in place of PAM, and holds that a program is started for the user whose password was right and
+for nobody else: with other users' passwords, root's, an account PAM makes root of, fields that are not what they
+should be, random bytes, a second sign-in behind the first, many addresses, and a count that cannot be written.
+
 The rest is tried in a container with systemd of its own, never on a computer with machines: a sign-in
 starts the user's real daemon. `session/examples/stand-in.rs` goes there as `/usr/bin/qvirtd`. It has machines in
 every state, one that does not start, names with `<` and `&`, and no QEMU. What to go through:
 
 - a wrong password, an unknown name, root, an account without a shell, an expired one: all refused, the first
   two after the same time;
+- guesses: the eleventh from one address is told to wait, the owner's browser still gets in, `faillock --user` has
+  nothing and `su` works; with `proxies`, `X-Forwarded-For` counts, without it does not;
+- the socket of `qvirt-web-login` as the user `qvirt-web`: the same guesses at once from invented addresses, and
+  what is no sign-in; `ps` shows no program of anybody;
 - with `group`, a user outside it is refused, by password and by `qvirt-web open`; with a group that does not
   exist everybody is;
 - `qvirt-web open`: the ticket works once and not for another user;

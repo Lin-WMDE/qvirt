@@ -39,6 +39,10 @@ pub const OFFER: u8 = b's';
 /// page's address come back, or [`Answer::Failed`] while the user has no session there.
 pub const OPEN: u8 = b'o';
 
+/// The length of a browser's mark, in hexadecimal digits: by it `qvirt-web-login` knows a browser
+/// that has signed in before from one that guesses.
+pub const MARK: usize = 64;
+
 /// The largest [`SignIn`] on the wire.
 const MAX_SIGN_IN: usize = 4096;
 
@@ -54,11 +58,14 @@ pub struct Config {
     /// The names browsers know the server by when what stands before it changes the `Host` of a
     /// request: `vm.example.com`, with a port if it is not the scheme's own.
     pub names: Vec<String>,
+    /// The addresses of what stands before the server, whose word for where a browser is
+    /// (`X-Forwarded-For`) is taken.
+    pub proxies: Vec<IpAddr>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { address: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: 8420, group: String::new(), names: Vec::new() }
+        Self { address: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: 8420, group: String::new(), names: Vec::new(), proxies: Vec::new() }
     }
 }
 
@@ -87,6 +94,8 @@ pub struct SignIn {
     pub remote: String,
     /// The language of the page, `uk`; the user's own choice goes before it.
     pub language: String,
+    /// The browser's mark, from an earlier sign-in; empty when it has none.
+    pub mark: String,
 }
 
 impl SignIn {
@@ -94,7 +103,7 @@ impl SignIn {
     /// them. `None` when a field has a NUL or they are too long together: no such account.
     #[must_use]
     pub fn encode(&self) -> Option<Vec<u8>> {
-        let fields = [&self.user, &self.password, &self.remote, &self.language];
+        let fields = [&self.user, &self.password, &self.remote, &self.language, &self.mark];
         if fields.iter().any(|field| field.contains('\0')) {
             return None;
         }
@@ -117,14 +126,16 @@ impl SignIn {
         let length = usize::try_from(u32::from_be_bytes(length)).ok().filter(|length| *length <= MAX_SIGN_IN).ok_or_else(bad)?;
         let mut body = vec![0; length];
         from.read_exact(&mut body)?;
-        let mut fields = body.split(|byte| *byte == 0).map(|field| String::from_utf8(field.to_vec()).map_err(|_| bad()));
-        let mut field = || fields.next().ok_or_else(bad)?;
-        let request = Self { user: field()?, password: field()?, remote: field()?, language: field()? };
-        if fields.next().is_some() {
-            return Err(bad());
-        }
+        let request = Self::parse(&body);
         wipe(body);
-        Ok(request)
+        request.ok_or_else(bad)
+    }
+
+    fn parse(body: &[u8]) -> Option<Self> {
+        let mut fields = body.split(|byte| *byte == 0).map(|field| std::str::from_utf8(field).ok().map(str::to_owned));
+        let mut field = || fields.next().flatten();
+        let request = Self { user: field()?, password: field()?, remote: field()?, language: field()?, mark: field()? };
+        fields.next().is_none().then_some(request)
     }
 }
 
@@ -138,20 +149,25 @@ pub fn wipe(mut bytes: Vec<u8>) {
 /// What a sign-in came to, one byte on the socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// The session of the user is at the other end from here on.
+    /// The session of the user is at the other end from here on. After the byte come the user's
+    /// number, four bytes, and the browser's mark, [`MARK`] of them.
     Welcome,
     /// No such user or not their password; which of the two is not told.
     Wrong,
-    /// The password is right, and the account is not one that may sign in here.
+    /// The account is not one that may sign in here. Of root that is said whatever the password,
+    /// of everybody else when it is right.
     NotAllowed,
     /// The password is right and has expired.
     Expired,
+    /// There were too many attempts, and this one was not looked at. After the byte come the
+    /// seconds until the next one, four bytes.
+    Later,
     /// The sign-in broke down; the log of `qvirt-web-login` says how.
     Failed,
 }
 
 impl Answer {
-    pub const ALL: [Answer; 5] = [Answer::Welcome, Answer::Wrong, Answer::NotAllowed, Answer::Expired, Answer::Failed];
+    pub const ALL: [Answer; 6] = [Answer::Welcome, Answer::Wrong, Answer::NotAllowed, Answer::Expired, Answer::Later, Answer::Failed];
 
     #[must_use]
     pub fn byte(self) -> u8 {
@@ -160,6 +176,7 @@ impl Answer {
             Self::Wrong => b'-',
             Self::NotAllowed => b'n',
             Self::Expired => b'e',
+            Self::Later => b'l',
             Self::Failed => b'!',
         }
     }
@@ -229,7 +246,7 @@ mod tests {
     use super::{Answer, Config, SignIn, give, is_there, take};
 
     fn sign_in() -> SignIn {
-        SignIn { user: "olha".into(), password: "пароль with spaces".into(), remote: "192.0.2.7".into(), language: "uk".into() }
+        SignIn { user: "olha".into(), password: "пароль with spaces".into(), remote: "192.0.2.7".into(), language: "uk".into(), mark: String::new() }
     }
 
     #[test]
@@ -245,7 +262,7 @@ mod tests {
     fn what_is_no_sign_in_is_refused() {
         assert!(SignIn { password: "a\0b".into(), ..sign_in() }.encode().is_none());
         assert!(SignIn { password: "a".repeat(5000), ..sign_in() }.encode().is_none());
-        for bad in [&b"\0\0\0\x03a\0b"[..], b"\0\0\0\x09a\0b\0c\0d\0e", b"\xff\xff\xff\xffa", b"\0\0\0\x07\xff\0b\0c\0d", b"\0\0"] {
+        for bad in [&b"\0\0\0\x03a\0b"[..], b"\0\0\0\x0ba\0b\0c\0d\0e\0f", b"\xff\xff\xff\xffa", b"\0\0\0\x09\xff\0b\0c\0d\0e", b"\0\0"] {
             assert!(SignIn::read(&mut &*bad).is_err(), "{bad:?}");
         }
     }
@@ -281,7 +298,7 @@ mod tests {
         let empty: Config = toml::from_str("").expect("settings");
         assert_eq!(empty, Config::default());
         assert_eq!((empty.address.to_string().as_str(), empty.port, empty.group.as_str()), ("0.0.0.0", 8420, ""));
-        let set: Config = toml::from_str("address = \"::1\"\nport = 80\ngroup = \"qvirt\"\nnames = [\"vm.example.com\"]").expect("settings");
+        let set: Config = toml::from_str("address = \"::1\"\nport = 80\ngroup = \"qvirt\"\nnames = [\"vm.example.com\"]\nproxies = [\"10.0.0.1\"]").expect("settings");
         assert_eq!((set.address.to_string().as_str(), set.port, set.group.as_str()), ("::1", 80, "qvirt"));
         assert!(toml::from_str::<Config>("groups = \"qvirt\"").is_err());
         assert!(Config::load(std::path::Path::new("/nonexistent/web.toml")).is_ok_and(|config| config == Config::default()));
