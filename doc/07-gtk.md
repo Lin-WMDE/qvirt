@@ -88,15 +88,19 @@ types, the group order, the display client and the key tables.
 A page of the WMDE window is drawn anew with every message; a GTK page is built and then follows.
 The Overview's lists are built anew with every change of the details, the agent's answer, the
 drivers image or a call under way on the machine. Settings and Hardware are built anew when the
-machine, its state or the call under way changes (`settings::Built`), and the Hardware device's
-cards after an edit that changes which fields there are (a bus, a CD drive's image or drivers
-switch, a card's mode, bridge, capture or forwards), once the control that made it is done. Typing
-moves the bars, the device list, the line under the device's name and the boot order of Settings
-(`follow_drivers` does the same for the drivers image, and the cards of a CD drive), and on a shared
-folder's page its state and the card for the guest, whose commands carry the name being typed
-(`sync_folder_page`). The folders' states follow the machine under edited fields too, and those
-alone (`follow_folder_states`); the agent's
-answer sets the agent's line of Settings. A page built anew keeps where its scroll was.
+machine, its state or the call under way changes (`settings::Built`) or when new details of the
+machine read otherwise than the pages do (`SettingsForm::reads_as`; what a disk takes on the host
+counts as its words have it). The details come a moment after a section is opened and with every
+change of the list, so those that read the same leave the pages alone: a row built anew under a
+pressed button would lose the click. The Hardware device's cards are built anew after an edit that
+changes which fields there are (a bus, a CD drive's image or drivers switch, a card's mode, bridge,
+capture or forwards), once the control that made it is done. Typing moves the bars, the device
+list, the line under the device's name and the boot order of Settings (`follow_drivers` does the
+same for the drivers image, and the cards of a CD drive), and on a shared folder's page its state
+and the card for the guest, whose commands carry the name being typed (`sync_folder_page`). The
+folders' states follow the machine under edited fields too, and those alone
+(`follow_folder_states`); the agent's answer sets the agent's line of Settings. A page built anew
+keeps where its scroll was.
 
 The card for a Windows guest is built once and then follows the answers of `GuestFolders`, and the
 one for a Linux guest, which is asked too while its agent is silent, is built anew only when its
@@ -312,3 +316,7 @@ to a corner and back, and the window takes it for a leave and loses the click.
     A light that is on stands out on GTK's own theme and on WMDE's, light and dark. With the
     keyboard grabbed by the embedded screen the menu ends the grab; Escape closes it, and Enter
     pressed then does not press "Ctrl+Alt+Del".
+15. New details under the pointer: with a stopped machine, "Огляд", then "Обладнання" and at once a
+    click on a device opens its page, twenty times of twenty, and so does a click while
+    `qvirt set` changes another machine. `qvirt set NAME --memory 768` changes the memory's line in
+    the open page, `qvirt move NAME GROUP` the group in "Налаштування".
