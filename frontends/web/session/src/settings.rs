@@ -57,9 +57,14 @@ impl Default for Settings {
     }
 }
 
+/// `~/.qvirt`, the daemon's directory.
+pub fn directory() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".qvirt")
+}
+
 /// `~/.qvirt/web.toml`
 pub fn file() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".qvirt").join("web.toml")
+    directory().join("web.toml")
 }
 
 impl Settings {

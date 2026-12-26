@@ -485,6 +485,270 @@ main {
     overflow-y: auto;
 }
 
+/* The Settings and the Hardware */
+
+.sheet {
+    padding: 24px;
+}
+
+.hint {
+    max-width: 984px;
+    margin-bottom: 24px;
+}
+
+.columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 480px));
+    column-gap: 24px;
+}
+
+.card {
+    max-width: 480px;
+    margin-bottom: 24px;
+}
+
+.card h2, .popup h2 {
+    margin-bottom: 8px;
+}
+
+.rows {
+    border-radius: 8px;
+    background: var(--layer);
+}
+
+.row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 40px;
+    padding: 6px 12px;
+}
+
+.row + .row, .popup + .row {
+    border-top: 1px solid var(--rule);
+}
+
+.row.stacked {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 2px;
+    overflow-wrap: anywhere;
+}
+
+.row.rule {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.about {
+    flex: 1 1 40%;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.value {
+    flex: 0 1 auto;
+    min-width: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+.row code {
+    font: 12px/1.4 "Noto Sans Mono", ui-monospace, monospace;
+    user-select: all;
+}
+
+.link {
+    color: var(--link);
+    text-decoration: underline;
+}
+
+.row input[type="text"], .row select {
+    flex: none;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--rule);
+    background: var(--window);
+    color: inherit;
+    font: inherit;
+}
+
+.row select {
+    max-width: 55%;
+    padding: 0 4px;
+    text-overflow: ellipsis;
+}
+
+.row input[type="text"]:hover, .row input[type="text"]:focus, .row select:hover {
+    border-color: var(--accent);
+}
+
+.row input.wide {
+    flex: 0 1 200px;
+}
+
+.row input.address {
+    flex-basis: 110px;
+}
+
+.row input.number {
+    width: 96px;
+}
+
+.row input.port {
+    width: 64px;
+}
+
+.row input[type="checkbox"] {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent);
+}
+
+.row input[role="switch"] {
+    appearance: none;
+    position: relative;
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: light-dark(#8a8a8a, #6e6e6e);
+}
+
+.row input[role="switch"]::before {
+    content: "";
+    position: absolute;
+    inset: 4px auto auto 4px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #ffffff;
+}
+
+.row input[role="switch"]:checked {
+    background: var(--accent);
+}
+
+.row input[role="switch"]:checked::before {
+    left: 20px;
+}
+
+.row input[role="switch"]:focus-visible {
+    outline-offset: 2px;
+}
+
+.device {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+}
+
+button.device {
+    width: 100%;
+    padding: 6px 12px;
+}
+
+button.device[aria-current], button.device[aria-current]:hover:not(:disabled) {
+    background: var(--chosen);
+}
+
+.hardware {
+    height: 100%;
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+}
+
+.hardware .sheet {
+    overflow-y: auto;
+}
+
+.hardware .head {
+    margin-bottom: 24px;
+}
+
+.hardware .head .icon {
+    width: 32px;
+    height: 32px;
+    mask-size: 32px;
+}
+
+.devices {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--rule);
+}
+
+.devices .list {
+    flex: 1;
+    min-height: 0;
+    padding: 8px 0;
+    overflow-y: auto;
+}
+
+.devices .buttons {
+    justify-content: flex-start;
+    padding: 12px;
+    border-top: 1px solid var(--rule);
+}
+
+.popup {
+    position: fixed;
+    inset: auto;
+    width: 320px;
+    max-width: calc(100vw - 16px);
+    margin: 0;
+    padding: 8px;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--layer);
+    color: inherit;
+    box-shadow: 0 8px 24px #00000040;
+    overflow-y: auto;
+}
+
+.icons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    margin-bottom: 12px;
+}
+
+.icons button {
+    padding: 6px;
+}
+
+.icons button[aria-pressed="true"], .icons button[aria-pressed="true"]:hover:not(:disabled) {
+    background: var(--chosen);
+}
+
+#bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 24px;
+    background: var(--layer);
+}
+
+#bar:empty {
+    display: none;
+}
+
+#bar p {
+    flex: 1;
+}
+
 /* Questions and messages */
 
 dialog {
@@ -592,6 +856,25 @@ dialog p {
         order: -1;
         max-width: 480px;
     }
+
+    .columns {
+        grid-template-columns: minmax(0, 480px);
+    }
+
+    .hardware {
+        height: auto;
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .devices {
+        border-right: 0;
+        border-bottom: 1px solid var(--rule);
+    }
+
+    .devices .list {
+        flex: none;
+        max-height: 30dvh;
+    }
 }
 
 @media (max-width: 600px) {
@@ -610,8 +893,13 @@ dialog p {
         border-bottom: 1px solid var(--rule);
     }
 
-    .overview {
+    .overview, .sheet {
         padding: 16px;
+    }
+
+    #tabs {
+        padding: 0;
+        overflow-x: auto;
     }
 
     .facts dl {

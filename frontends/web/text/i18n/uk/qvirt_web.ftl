@@ -15,6 +15,7 @@ theme = Тема
 theme-browser = Як у браузері
 theme-light = Світла
 theme-dark = Темна
+images-from = Образи - це файли в { $directory } на { $host }.
 keep-running = Не вимикати машини після виходу
 keep-running-failed = Машини зупиняться, коли ви вийдете звідусіль: { $error }
 outdated-page = Ця сторінка - попередньої версії і не розуміє нову службу QVirt. Перезапустіть її; машини працюватимуть далі.

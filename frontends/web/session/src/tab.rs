@@ -5,10 +5,13 @@
 //! that differ go to the browser.
 
 use std::future::Future;
+use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
+use qvirt_lib::bridge::Bridges;
 use qvirt_lib::stats::{self, MachineStats};
 use qvirt_lib::{DriversStatus, GuestInfo, MachineChanges, MachineInfo, ManagerProxy, OUTDATED, describe};
 use qvirt_ui::sections::{Outdated, Section};
@@ -17,6 +20,8 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use crate::daemon::Change;
+use crate::form;
+use crate::images;
 use crate::model::{Action, Dialog, Facts, Loads, Model, place};
 use crate::settings::Theme;
 use crate::shared::Shared;
@@ -36,12 +41,14 @@ const PING_TICKS: u32 = 30;
 /// How long a browser may say nothing, or take to take what it is sent, before it counts as gone.
 const PATIENCE: Duration = Duration::from_secs(90);
 
-/// What the page sends: what to do and to what.
+/// What the page sends: what to do, to what and, for a field, what is in it now.
 #[derive(Deserialize)]
 struct Command {
     act: String,
     #[serde(default)]
     arg: String,
+    #[serde(default)]
+    value: String,
 }
 
 /// What a question to the daemon came to; of a machine, with its uuid.
@@ -53,6 +60,10 @@ enum Answer {
     Drivers(Result<DriversStatus, String>),
     Stats(String, Result<MachineStats, String>),
     Guest(String, Result<GuestInfo, String>),
+    Bridges(Result<Bridges, String>),
+    Images(Vec<PathBuf>),
+    /// The daemon took the changes of the form, or not.
+    Applied(String, Result<(), String>),
     /// A machine did what it was told, or not.
     Done(Result<(), String>),
     /// Something else was done, or went wrong.
@@ -90,6 +101,8 @@ struct Questions {
     drivers: Question,
     stats: Question,
     guest: Question,
+    bridges: Question,
+    images: Question,
 }
 
 /// The load being read: leaving the Overview, choosing another machine or the machine stopping
@@ -114,10 +127,15 @@ struct Tab {
     /// A machine has done what it was told; the others wait for the list that shows it, or for a
     /// moment they would be told by what it was before.
     done: bool,
+    /// The changes of the form are the machine's: the fields start over with the next facts.
+    applied: bool,
     /// A machine that could not be read: an error only if it is still in the list.
     unread: Option<(String, String)>,
     /// The browser shows the page, not another tab of its own.
     visible: bool,
+    /// How many commands of the browser were carried out: a field of the page changed by a later
+    /// one is not set back to what an earlier one made of it.
+    heard: u64,
     sent: Sent,
 }
 
@@ -132,6 +150,7 @@ struct Sent {
 /// What goes to the browser: the regions that changed, by the ids of their elements.
 #[derive(Serialize)]
 struct Update<'a> {
+    heard: u64,
     language: &'static str,
     theme: &'static str,
     regions: Vec<(&'static str, &'a str)>,
@@ -166,8 +185,10 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
         questions: Questions::default(),
         monitor: Monitor::default(),
         done: false,
+        applied: false,
         unread: None,
         visible: true,
+        heard: 0,
         sent: Sent::default(),
     };
     tab.start();
@@ -287,7 +308,7 @@ impl Tab {
     }
 
     fn read_guest(&mut self) {
-        let Some(uuid) = self.monitor.uuid.clone() else { return };
+        let Some(uuid) = self.model.asked().map(str::to_owned) else { return };
         if self.questions.guest.ask() {
             self.ask(|manager| async move {
                 let guest = manager.guest_info(&uuid).await;
@@ -296,14 +317,40 @@ impl Tab {
         }
     }
 
-    /// What the selected machine is, and its log when it is open.
+    /// What the fields of the open section need beside the machine: whether the guest agent
+    /// answers, the bridges and the images there are to choose from.
+    fn read_choices(&mut self) {
+        match self.model.section {
+            Section::Settings => self.read_guest(),
+            Section::Hardware => {
+                if self.questions.bridges.ask() {
+                    self.ask(|manager| async move { Answer::Bridges(said(manager.host_bridges().await)) });
+                }
+                if self.questions.images.ask() {
+                    self.spawn(async {
+                        let directory = images::directory();
+                        let read = tokio::task::spawn_blocking(|| images::read(&images::directory())).await;
+                        Answer::Images(read.map_err(io::Error::other).and_then(|read| read).unwrap_or_else(|error| {
+                            tracing::warn!("{}: {error}", directory.display());
+                            Vec::new()
+                        }))
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What the selected machine is, its log when that is open, and what its fields need.
     fn read_selected(&mut self) {
         self.read_facts();
         self.read_log();
+        self.read_choices();
     }
 
     fn command(&mut self, text: &str) {
-        let Ok(Command { act, arg }) = serde_json::from_str(text) else {
+        self.heard += 1;
+        let Ok(Command { act, arg, value }) = serde_json::from_str(text) else {
             tracing::warn!("the page sent no command");
             return;
         };
@@ -317,6 +364,20 @@ impl Tab {
             "keep-running" => self.keep_running(arg == "on"),
             "restart" => self.restart(),
             "eject" => self.eject(&arg),
+            "edit" => {
+                // The machine may have changed its state under the field.
+                if !self.model.edit(&arg, &value) {
+                    tracing::debug!("the field {arg:?} did not take {value:?}");
+                }
+            }
+            "device" => {
+                self.model.device = form::device(&arg).unwrap_or(self.model.device);
+                self.read_choices();
+            }
+            "device-add" => self.model.add_device(&arg),
+            "device-remove" => self.model.remove_device(&arg),
+            "reset" => self.model.reset_form(),
+            "apply" => self.apply(),
             "delete-confirmed" => {
                 self.model.dialog = None;
                 self.act(Action::Delete, arg);
@@ -342,6 +403,8 @@ impl Tab {
         if there.is_some() && there != self.model.selected {
             self.model.selected = there;
             self.model.guest = None;
+            self.model.form = None;
+            self.applied = false;
             self.model.picture += 1;
         }
         self.model.log = None;
@@ -375,6 +438,16 @@ impl Tab {
             };
             Answer::Done(said(done))
         });
+    }
+
+    /// Sends what differs in the form from the machine.
+    fn apply(&mut self) {
+        if let Some((uuid, changes)) = self.model.apply_form() {
+            self.ask(|manager| async move {
+                let done = manager.update_machine(&uuid, changes).await;
+                Answer::Applied(uuid, said(done))
+            });
+        }
     }
 
     /// Takes the image out of a drive, `<uuid>/<drive>`: every drive goes, as the page shows
@@ -466,20 +539,7 @@ impl Tab {
             Answer::Version(Ok(_)) | Answer::Fine => {}
             Answer::Version(Err(error)) | Answer::Failed(error) => self.fail(error),
             Answer::Machines(machines) => self.machines_read(machines),
-            Answer::Facts(uuid, facts) => {
-                let again = self.questions.facts.answered();
-                match facts {
-                    Ok(facts) => {
-                        if self.model.selected.as_ref() == Some(&uuid) {
-                            self.model.facts = Some((uuid, *facts));
-                        }
-                    }
-                    Err(error) => self.fail_unless_gone(uuid, error),
-                }
-                if again {
-                    self.read_facts();
-                }
-            }
+            Answer::Facts(uuid, facts) => self.facts_read(uuid, facts.map(|facts| *facts)),
             Answer::Log(uuid, log) => {
                 let again = self.questions.log.answered();
                 match log {
@@ -519,6 +579,25 @@ impl Tab {
                     self.read_guest();
                 }
             }
+            Answer::Bridges(bridges) => {
+                let again = self.questions.bridges.answered();
+                match bridges {
+                    Ok(bridges) => self.model.bridges = Some(bridges),
+                    // The choice is the card's own bridge alone.
+                    Err(error) => tracing::warn!("the bridges are not known: {error}"),
+                }
+                if again {
+                    self.read_choices();
+                }
+            }
+            Answer::Images(images) => {
+                let again = self.questions.images.answered();
+                self.model.stored = images;
+                if again {
+                    self.read_choices();
+                }
+            }
+            Answer::Applied(uuid, done) => self.applied(&uuid, done),
             Answer::Done(done) => {
                 self.done = true;
                 if let Err(error) = done {
@@ -542,11 +621,14 @@ impl Tab {
             Ok(machines) => machines,
             Err(error) => {
                 self.unread = None;
+                self.release_form();
                 self.fail(error);
                 return;
             }
         };
-        self.model.set_machines(machines);
+        if self.model.set_machines(machines) {
+            self.applied = false;
+        }
         // A picture of a state that is over does not stay.
         self.model.picture += 1;
         if let Some((uuid, error)) = self.unread.take() {
@@ -559,6 +641,51 @@ impl Tab {
             }
         }
         self.read_selected();
+    }
+
+    fn facts_read(&mut self, uuid: String, facts: Result<Facts, String>) {
+        let again = self.questions.facts.answered();
+        match facts {
+            Ok(facts) => {
+                if self.model.selected.as_ref() == Some(&uuid) {
+                    self.model.facts = Some((uuid, facts));
+                    // The name comes from the list: the fields wait for the newest of both.
+                    if !again && !self.questions.machines.asked {
+                        let applied = std::mem::take(&mut self.applied);
+                        self.model.follow_form(applied);
+                    }
+                }
+            }
+            Err(error) => {
+                self.release_form();
+                self.fail_unless_gone(uuid, error);
+            }
+        }
+        if again {
+            self.read_facts();
+        }
+    }
+
+    /// The daemon's answer to the changes of the form of `uuid`.
+    fn applied(&mut self, uuid: &str, done: Result<(), String>) {
+        let ours = self.model.form().is_some_and(|form| form.uuid == uuid);
+        match done {
+            Ok(()) => {
+                self.applied = ours;
+                self.read_machines();
+            }
+            Err(error) => {
+                if ours {
+                    self.release_form();
+                }
+                self.fail(error);
+            }
+        }
+    }
+
+    fn release_form(&mut self) {
+        self.applied = false;
+        self.model.release_form();
     }
 
     fn load_read(&mut self, uuid: &str, reading: Result<MachineStats, String>) {
@@ -624,6 +751,7 @@ impl Tab {
         let (title, path) = (view::title(&self.model), self.model.path());
         let had = |id: &str| self.sent.regions.iter().find(|(known, _)| *known == id).map(|(_, html)| html.as_str());
         let update = Update {
+            heard: self.heard,
             language: self.shared.language(),
             theme: self.model.account.theme.id(),
             regions: regions.iter().filter(|(id, html)| had(id) != Some(html.as_str())).map(|(id, html)| (*id, html.as_str())).collect(),

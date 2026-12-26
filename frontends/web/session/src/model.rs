@@ -3,6 +3,9 @@
 //! What one page knows and shows: the machines, the chosen one and its section. The same rules
 //! as the windows have, without anything of how it is drawn or read.
 
+use std::path::PathBuf;
+
+use qvirt_lib::bridge::Bridges;
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::group::arrange;
 use qvirt_lib::network::NetworkInfo;
@@ -11,12 +14,13 @@ use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, State};
 use qvirt_ui::fl;
 use qvirt_ui::sections::{Outdated, Section};
+use qvirt_ui::settings::{Device, SettingsForm};
 
 use crate::graph::Samples;
 use crate::settings::Theme;
 
 /// The sections the page has, left to right, by their names in its address.
-pub const SECTIONS: [(Section, &str); 2] = [(Section::Overview, "overview"), (Section::Log, "log")];
+pub const SECTIONS: [(Section, &str); 4] = [(Section::Overview, "overview"), (Section::Log, "log"), (Section::Settings, "settings"), (Section::Hardware, "hardware")];
 
 /// What a machine can be told to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +82,7 @@ impl Action {
     }
 }
 
-/// What the Overview shows of a machine beside its line in the list.
+/// What the page shows of a machine beside its line in the list.
 pub struct Facts {
     pub details: MachineDetails,
     pub networks: Vec<NetworkInfo>,
@@ -137,6 +141,14 @@ pub struct Model {
     pub guest: Option<(String, GuestInfo)>,
     pub log: Option<(String, Vec<String>)>,
     pub drivers: Option<DriversStatus>,
+    /// The fields of the Settings and the Hardware section, see `form.rs`.
+    pub form: Option<SettingsForm>,
+    /// The device chosen in the Hardware section.
+    pub device: Device,
+    /// The host's bridges, once the daemon has said.
+    pub bridges: Option<Bridges>,
+    /// The images in `~/.qvirt/iso`.
+    pub stored: Vec<PathBuf>,
     pub loads: Loads,
     /// Moves when the picture of the screen is to be read again.
     pub picture: u64,
@@ -158,6 +170,10 @@ impl Model {
             guest: None,
             log: None,
             drivers: None,
+            form: None,
+            device: Device::Memory,
+            bridges: None,
+            stored: Vec::new(),
             loads: Loads::default(),
             picture: 0,
             busy: false,
@@ -212,6 +228,14 @@ impl Model {
     pub fn live(&self) -> Option<&str> {
         let machine = self.selected().filter(|machine| self.section == Section::Overview && machine.state().is_some_and(State::alive))?;
         Some(&machine.uuid)
+    }
+
+    /// The machine whose guest agent the page asks: beside a live one, that of the Settings.
+    pub fn asked(&self) -> Option<&str> {
+        self.live().or_else(|| {
+            let machine = self.selected().filter(|machine| self.section == Section::Settings && machine.state().is_some_and(State::alive))?;
+            Some(&machine.uuid)
+        })
     }
 
     /// The address of what the page shows.
@@ -307,7 +331,10 @@ pub mod tests {
         model.set_machines(vec![machine("a", State::Running, "")]);
         assert_eq!(model.live(), Some("uuid-a"));
         model.section = Section::Log;
-        assert_eq!(model.live(), None);
+        assert_eq!((model.live(), model.asked()), (None, None));
+        // The Settings say whether the guest agent answers.
+        model.section = Section::Settings;
+        assert_eq!((model.live(), model.asked()), (None, Some("uuid-a")));
         model.section = Section::Overview;
         model.set_machines(vec![machine("a", State::Saved, "")]);
         assert_eq!(model.live(), None);

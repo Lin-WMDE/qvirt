@@ -7,9 +7,12 @@
 //! program ends.
 
 mod daemon;
+mod form;
+mod form_view;
 mod graph;
 mod html;
 mod http;
+mod images;
 mod model;
 mod settings;
 mod shared;

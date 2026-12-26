@@ -15,6 +15,7 @@ theme = Theme
 theme-browser = As in the browser
 theme-light = Light
 theme-dark = Dark
+images-from = The images are the files in { $directory } on { $host }.
 keep-running = Keep machines running after I sign out
 keep-running-failed = Your machines will stop once you are signed out everywhere: { $error }
 outdated-page = This page is of the previous version and does not understand the new QVirt service. Restart it; the machines keep running.

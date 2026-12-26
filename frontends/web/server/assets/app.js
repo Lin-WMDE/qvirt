@@ -6,16 +6,33 @@
 
 let socket;
 let delay = 0;
+// How many commands this connection has carried.
+let sent = 0;
 
-function send(act, arg = "") {
+function send(act, arg = "", value = "") {
     if (socket?.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ act, arg }));
+        sent += 1;
+        socket.send(JSON.stringify({ act, arg, value }));
+    }
+}
+
+// What is in a field, as it goes to the session, and the other way.
+function held(field) {
+    return field.type === "checkbox" ? (field.checked ? "on" : "off") : field.value;
+}
+
+function hold(field, value) {
+    if (field.type === "checkbox") {
+        field.checked = value === "on";
+    } else {
+        field.value = value;
     }
 }
 
 // Makes the children of `live` those of `wanted` and keeps every element that is still there, so
-// that the focus, a selection and a scrolled place survive.
-function morph(live, wanted) {
+// that the focus, a selection and a scrolled place survive. `heard` commands were carried out before
+// `wanted` was drawn.
+function morph(live, wanted, heard) {
     let old = live.firstChild;
     for (const next of [...wanted.childNodes]) {
         let match = old;
@@ -41,8 +58,8 @@ function morph(live, wanted) {
             continue;
         }
         for (const { name } of [...match.attributes]) {
-            // An open dialog is the browser's own state.
-            if (name !== "open" && !next.hasAttribute(name)) {
+            // An open dialog and the place of a menu are the browser's own.
+            if (name !== "open" && name !== "style" && !next.hasAttribute(name)) {
                 match.removeAttribute(name);
             }
         }
@@ -53,7 +70,12 @@ function morph(live, wanted) {
         }
         // A region inside a region comes by itself.
         if (!("own" in match.dataset)) {
-            morph(match, next);
+            morph(match, next, heard);
+        }
+        // A field somebody has touched no longer follows its attributes. What was typed after
+        // the session drew this is newer than it.
+        if ("edit" in match.dataset && !(match.sent > heard) && held(match) !== held(next)) {
+            hold(match, held(next));
         }
     }
     while (old) {
@@ -63,17 +85,22 @@ function morph(live, wanted) {
     }
 }
 
-function show({ language, theme, regions, title, path }) {
+function show({ heard, language, theme, regions, title, path }) {
     // The page outlives a change of the language: the session comes back in the other one.
     document.documentElement.lang = language;
     document.documentElement.dataset.theme = theme;
+    const focused = document.activeElement;
     for (const [id, html] of regions) {
         const region = document.getElementById(id);
         if (region) {
             const template = document.createElement("template");
             template.innerHTML = html;
-            morph(region, template.content);
+            morph(region, template.content, heard);
         }
+    }
+    // An element that moved among the others lost it.
+    if (focused?.isConnected && focused !== document.activeElement) {
+        focused.focus({ preventScroll: true });
     }
     if (title !== null) {
         document.title = title;
@@ -103,6 +130,11 @@ function connect() {
     socket = new WebSocket(`${scheme}//${location.host}/ws?at=${encodeURIComponent(location.pathname)}`);
     socket.onopen = () => {
         delay = 0;
+        sent = 0;
+        // The session starts over, from what the machine has.
+        for (const field of document.querySelectorAll("[data-edit]")) {
+            field.sent = 0;
+        }
         document.body.classList.remove("offline");
         if (document.hidden) {
             send("visible", "off");
@@ -128,7 +160,11 @@ document.addEventListener("click", (event) => {
     const link = event.target.closest("a[href^='/m/']");
     if (link && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
         event.preventDefault();
-        const path = link.getAttribute("href");
+        let path = link.getAttribute("href");
+        if (link.closest("#tabs")) {
+            // The tabs may still be those of the machine before a click on another.
+            path = location.pathname.split("/", 3).concat(path.split("/").pop()).join("/");
+        }
         if (path !== location.pathname) {
             history.pushState(null, "", path);
         }
@@ -137,9 +173,29 @@ document.addEventListener("click", (event) => {
     }
     const button = event.target.closest("[data-act]");
     if (button) {
-        send(button.dataset.act, button.dataset.arg);
+        send(button.dataset.act, button.dataset.arg, button.dataset.value);
     }
 });
+
+document.addEventListener("input", ({ target }) => {
+    if ("edit" in target.dataset) {
+        send("edit", target.dataset.edit, held(target));
+        target.sent = sent;
+    }
+});
+
+// A menu opens at its button: under it, or over it in the lower half of the window.
+document.addEventListener("beforetoggle", ({ target, newState }) => {
+    const button = target.matches(".popup") && newState === "open" && document.querySelector(`[popovertarget="${target.id}"]`);
+    if (button) {
+        const { top, bottom, left } = button.getBoundingClientRect();
+        const under = top < innerHeight / 2;
+        target.style.left = `max(8px, min(${left}px, 100vw - 328px))`;
+        target.style.top = under ? `${bottom + 4}px` : "auto";
+        target.style.bottom = under ? "auto" : `${innerHeight - top + 4}px`;
+        target.style.maxHeight = `${(under ? innerHeight - bottom : top) - 12}px`;
+    }
+}, true);
 
 // Escape in a dialog: the session takes it away.
 document.addEventListener("cancel", (event) => {

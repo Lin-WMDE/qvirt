@@ -170,6 +170,11 @@ impl Text {
     }
 
     #[must_use]
+    pub fn images_from(&self, directory: &str, host: &str) -> String {
+        fl!(self.0, "images-from", directory = directory, host = host)
+    }
+
+    #[must_use]
     pub fn keep_running(&self) -> String {
         fl!(self.0, "keep-running")
     }

@@ -16,9 +16,10 @@ daemon like the windows. It is for a computer without a desktop and for the mach
 - **The page has no logic.** The user's process draws HTML and sends what changed; `app.js` puts it in
   its place and sends back what was clicked. There is no npm and no JavaScript of others.
 
-It has the sections "Огляд" and "Журнал" and the actions on a machine so far. The screen, the settings,
-the New dialog, snapshots, shared folders and USB devices are not there yet, and neither is the package:
-the PKGBUILD does not build `qvirt-web`.
+It has the sections "Огляд", "Журнал", "Налаштування" and "Обладнання" and the actions on a machine so far. The
+screen, the New dialog, snapshots and the USB devices of the host are not there yet, and neither is the
+package: the PKGBUILD does not build `qvirt-web`. "Обладнання" cannot do three things the windows can: add a disk
+from an image there is, share a folder or change its path, and connect the folders in a Windows guest.
 
 ## Programs
 
@@ -47,7 +48,7 @@ without a port, and nobody else on the computer can reach it.
 | `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
 | `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
 | `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the script and the style |
-| `session/` | `tab.rs` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
+| `session/` | `tab.rs` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `images.rs` the ISO images there are to choose from, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
 | `text/` | the page's own strings and the choice of a language |
 
 The five are one workspace of its own, `frontends/web/Cargo.toml` (in `exclude` of the root one), with its own
@@ -193,26 +194,50 @@ All text goes into the HTML through `Html` in `session/src/html.rs`, which escap
 ## The page
 
 The body is made of regions, elements with an id: `strip`, `account`, `list`, `tabs`, `page`, `screen`,
-`load`, `dialog`. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
-from what the browser has, as JSON over the WebSocket: `language`, `theme`, `regions` (pairs of an id and its HTML),
+`load`, `icons`, `bar`, `dialog`. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
+from what the browser has, as JSON over the WebSocket: `heard`, `language`, `theme`, `regions` (pairs of an id and its HTML),
 `title`, `path`. `morph` in `app.js` changes the elements in place, so the focus, a selection and a scrolled
 place survive.
 
 A click on an element with `data-act` sends its `data-act` and `data-arg`. `tab.rs` runs it, one action at a
 time: until the daemon has answered and the list is read again, the strip is off. The address of a page is
-`/m/<uuid>/<overview|log>`; a link inside the page goes over the WebSocket and changes the history.
+`/m/<uuid>/<overview|log|settings|hardware>`; a link inside the page goes over the WebSocket and changes the history.
+A tab leads to its section of the machine in the address bar: right after a click on another machine the tabs may
+still be drawn for the one before.
 
 | What | When |
 |---|---|
 | the list, the drivers, the shared folders | on the daemon's signals |
 | the load | every second |
 | the picture of the screen, `/shot/<uuid>/live`, the daemon's screenshot | every two seconds |
-| the guest agent | every five seconds |
+| the guest agent | every five seconds in the Overview, once in the Settings |
+| the bridges and the ISO images | when "Обладнання" is opened and at every choice of a device there |
 
 An open page asks only for the selected machine. When the connection is lost the page says so and tries
 again, at longer and longer intervals; when the session is over it goes to the sign-in. A change of the
 language and an update of the package start `qvirt-web-session` anew in its place, with the same connection
 to the server: `qvirt-ui` has one language for the whole program.
+
+### The settings of a machine
+
+Both sections edit one form, `qvirt_ui::settings::SettingsForm`, the one the windows have: what may be typed, what is
+wrong with it and what goes to the daemon is decided there. The page adds names for the fields.
+
+- **A field is a control with `data-edit`**, its name: `memory`, `disk-0/size`, `network-1/forward-0/host`, `boot/cd-0`.
+  Every change of it sends `{"act": "edit", "arg": <the name>, "value": <what is in it>}`, a switch `on` or `off`; a small
+  button does the same with `data-act="edit"` and `data-value`. `form::put` takes it into the form.
+- **Whether a field is open** is `Model::open`, by the state of the machine: `form::needs`. The view draws a closed one as
+  words, and `Model::edit` refuses it whatever the browser sends. A test tries every control that is drawn.
+- **What is typed does not jump.** The browser counts the commands it sends, and `heard` says how many of them are in
+  the HTML that came. A field changed by a later one keeps its value until its own command is in.
+- **The form follows the machine** until somebody changes a field; after that only the state of the shared folders does.
+  "Застосувати" sends `UpdateMachine`; the form starts over from the first facts read after it. A refusal is a message, and
+  the form stays as typed. Another machine, a lost connection and a change of the language drop what was not applied.
+- **An ISO image is chosen from a list**: the files in `~/.qvirt/iso`, which the page makes, and what the machine's drives
+  have already. A path that is not in the list is not taken, so the page neither shows nor hands to a guest another file of
+  the computer.
+
+A menu and the choice of an icon are `popover` elements; `app.js` puts them at their button.
 
 The colours are WMDE's, light or dark as the user chose in the menu (`data-theme` of the page), and as the
 browser says without a choice; on the sign-in page always so, as it does not know yet whose choice to take. The icons are the GTK window's
@@ -258,5 +283,8 @@ every state, one that does not start, names with `<` and `&`, and no QEMU. What 
 - `qvirtd` killed under an open page: the next action works; the session killed: the page goes to the sign-in;
 - a daemon of another `QVIRT_BUILD` replaced under an open page: the page asks, and its Restart brings both up anew;
 - two users at once: each has their own machines;
+- the settings: a name typed quickly in the middle keeps the cursor, Cancel, Apply, a machine named `taken` (the
+  stand-in refuses it: the text stays), every device added and removed, a machine that runs and a saved one, two pages at
+  the same machine, a path that is not in the list of images;
 - a sign-in and the actions in a real browser, not only with a client that sets `Origin` by itself; light and
   dark, wide and narrow, both languages.

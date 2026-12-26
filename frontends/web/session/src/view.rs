@@ -12,6 +12,7 @@ use qvirt_ui::{fl, names, text, units};
 use qvirt_web_text::{LANGUAGES, Text};
 
 use crate::graph::{self, Kind};
+use crate::form_view;
 use crate::html::Html;
 use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
 use crate::settings::Theme;
@@ -20,7 +21,7 @@ const MIB: u64 = 1024 * 1024;
 
 /// The regions by the ids of their elements, in the order they are sent: the ones in the page's
 /// section after the section.
-pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 8] {
+pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 10] {
     let draw = |region: fn(&mut Html, &Model, &Text)| {
         let mut html = Html::default();
         region(&mut html, model, words);
@@ -34,6 +35,8 @@ pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 8] {
         ("page", draw(page)),
         ("screen", draw(screen)),
         ("load", draw(load)),
+        ("icons", draw(form_view::icon_choice)),
+        ("bar", draw(form_view::bar)),
         ("dialog", draw(dialog)),
     ]
 }
@@ -71,6 +74,7 @@ pub fn frame(language: &str, theme: Theme, words: &Text) -> String {
                 html.tag("main", &[], |html| {
                     html.tag("div", &[("id", "tabs")], |_| {});
                     html.tag("div", &[("id", "page")], |_| {});
+                    html.tag("div", &[("id", "bar")], |_| {});
                 });
             });
             html.tag("div", &[("id", "dialog")], |_| {});
@@ -80,12 +84,12 @@ pub fn frame(language: &str, theme: Theme, words: &Text) -> String {
 }
 
 /// A symbolic icon in the colour of the text round it.
-fn symbol(html: &mut Html, name: &str) {
+pub fn symbol(html: &mut Html, name: &str) {
     html.tag("span", &[("class", &format!("icon i-{name}")), ("aria-hidden", "true")], |_| {});
 }
 
 /// A machine's icon; the common one for a name that is none.
-fn machine_icon(html: &mut Html, name: &str, size: &str) {
+pub fn machine_icon(html: &mut Html, name: &str, size: &str) {
     let name = if qvirt_lib::icons::known(name) { name } else { qvirt_lib::icons::FALLBACK };
     html.void("img", &[("src", &format!("/static/icon/{name}.svg")), ("alt", ""), ("width", size), ("height", size)]);
 }
@@ -209,7 +213,7 @@ fn tabs(html: &mut Html, model: &Model, _: &Text) {
     }
 }
 
-fn page(html: &mut Html, model: &Model, _: &Text) {
+fn page(html: &mut Html, model: &Model, words: &Text) {
     let loading = |html: &mut Html| {
         html.words("p", &[("class", "alone")], &fl!("loading"));
     };
@@ -221,10 +225,12 @@ fn page(html: &mut Html, model: &Model, _: &Text) {
         }
         return;
     };
-    match (model.section, model.facts()) {
-        (Section::Log, _) => log(html, model, machine),
-        (_, Some(facts)) => overview(html, model, machine, facts),
-        (_, None) => loading(html),
+    match (model.section, model.facts(), model.form()) {
+        (Section::Log, ..) => log(html, model, machine),
+        (Section::Settings, _, Some(form)) => form_view::settings(html, model, machine, form),
+        (Section::Hardware, _, Some(form)) => form_view::hardware(html, model, words, machine, form),
+        (Section::Overview, Some(facts), _) => overview(html, model, machine, facts),
+        _ => loading(html),
     }
 }
 
@@ -442,8 +448,8 @@ mod tests {
         let model = model("/");
         let page = frame("en", Theme::Dark, &Text::new("en"));
         for (id, _) in regions(&model, &Text::new("en")) {
-            // The Overview brings the places of its own two.
-            assert!(page.contains(&format!("id=\"{id}\"")) != matches!(id, "screen" | "load"), "{id}");
+            // The Overview brings the places of its own two, the Settings that of the icons.
+            assert!(page.contains(&format!("id=\"{id}\"")) != matches!(id, "screen" | "load" | "icons"), "{id}");
         }
         assert!(page.starts_with("<!DOCTYPE html>") && page.contains("lang=\"en\" data-theme=\"dark\""));
     }
