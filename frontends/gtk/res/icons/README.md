@@ -8,9 +8,13 @@ theme has; GTK recolours the symbolic ones in the theme's text colour.
 
 Most icons are from the [Qogir icon theme](https://github.com/vinceliuice/Qogir-icon-theme) by
 Vince Liuice, as the WMDE desktop's base icon theme carries them (the same icons the WMDE
-window of QVirt shows), unchanged. Qogir is licensed under the GNU General Public License
-version 3 (GPL-3.0), as QVirt is; its own sources are arc-icon-theme, faba-icon-theme and the
-Tela icon theme.
+window of QVirt shows), unchanged but for two. Qogir is licensed under the GNU General Public
+License version 3 (GPL-3.0), as QVirt is; its own sources are arc-icon-theme, faba-icon-theme and
+the Tela icon theme.
+
+GTK 4.22 (Ubuntu 26.04) draws nothing of a symbolic icon that a `translate` of the whole drawing
+brings from far away. `network-wired-symbolic` and `system-shutdown-symbolic` have a `viewBox` with
+that shift instead; they look as they did.
 
 An alias of the theme is copied as the icon it stands for: `windows` is the theme's
 `wine.svg`, for one, as a theme that has it shows it.
@@ -89,4 +93,4 @@ and licenses (public domain for the Alpine and Armbian logos, CC0 1.0 for Tux) a
 
 Copy the theme's SVG here under the icon name the window draws by, and name it in the test
 in `src/icons.rs` if the code gives the name by hand. Prefer `symbolic/` for a symbolic name
-and `scalable/` for a full-colour one.
+and `scalable/` for a full-colour one. Look at a symbolic one in GTK 4.22 too.
