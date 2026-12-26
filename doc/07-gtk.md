@@ -330,3 +330,6 @@ to a corner and back, and the window takes it for a leave and loses the click.
     elsewhere while the pointer is on the bar or a menu is open. The window lives, and its output has
     no `Gtk-CRITICAL`. `GLIBC_TUNABLES=glibc.malloc.perturb=165:glibc.malloc.tcache_count=0` before
     the program makes a use of freed memory fail at once.
+18. A line of a nested menu of that bar, under Wayland and under X11: Ctrl+Alt+F5 and "Вибрати
+    образ", by Enter and by the mouse, one after another in one window. No menu is left open after
+    the line, and the next key is the guest's.

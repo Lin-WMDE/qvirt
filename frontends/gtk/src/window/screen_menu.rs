@@ -131,10 +131,12 @@ impl App {
 
     /// An item of the menu of the screen window `key`: an action on its machine.
     fn screen_menu(self: &Rc<Self>, key: u32, action: Action) {
-        let Some((uuid, window)) = self.windows.borrow().iter().find(|window| window.key == key).map(|window| (window.console.uuid.clone(), window.window.clone()))
+        let Some((uuid, window, place)) =
+            self.windows.borrow().iter().find(|window| window.key == key).map(|window| (window.console.uuid.clone(), window.window.clone(), window.menu_place.clone()))
         else {
             return;
         };
+        close_menus(&place);
         match action {
             Action::Pause => self.act_on(uuid, |manager, uuid| async move { manager.pause(&uuid).await }),
             Action::Reset => self.act_on(uuid, |manager, uuid| async move { manager.reset(&uuid).await }),
@@ -277,6 +279,21 @@ impl App {
             });
         }
     }
+}
+
+/// Closes every menu the bar in `place` has open. Under X11 GTK tells the bar, while a nested menu
+/// closes, that the pointer came to one of its items, and the bar opens a menu anew before the line
+/// chosen is carried out.
+fn close_menus(place: &gtk::Box) {
+    for item in place.first_child().iter().flat_map(children) {
+        for menu in children(&item).filter_map(|child| child.downcast::<gtk::Popover>().ok()) {
+            menu.popdown();
+        }
+    }
+}
+
+fn children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use<> {
+    std::iter::successors(widget.first_child(), WidgetExt::next_sibling)
 }
 
 /// A label as a menu model draws it: an underscore there marks a mnemonic, and a file's name has
