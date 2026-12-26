@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! A machine's screen: the widget that draws the guest's frame scaled to fit, and the console
-//! that takes the frames from the display and sends it keys and the pointer.
+//! that takes the frames from the display and sends it keys, the pointer and the size its window
+//! has for the guest.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -15,6 +17,8 @@ use gtk::{gdk, gio, glib};
 use qvirt_lib::display::{Display, Input, button};
 use qvirt_lib::keymap;
 use qvirt_ui::lights::{Device, Light};
+use qvirt_ui::screen_menu::guest_size;
+use qvirt_ui::screen_size::Follow;
 
 /// The Linux input code of the right Ctrl, `KEY_RIGHTCTRL`: it gives the keyboard back to the
 /// window and never reaches the guest.
@@ -129,6 +133,8 @@ impl ScreenView {
 }
 
 /// A machine's open display and what the guest holds of the keyboard and the pointer.
+// reason: independent facts of the screen and of its machine, none implying another.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Console {
     pub uuid: String,
     /// The machine's name, the title of its screen's own window.
@@ -144,6 +150,14 @@ pub struct Console {
     pub devices_pending: bool,
     /// Keys the guest has seen pressed and not yet released.
     held: HashSet<u32>,
+    /// The guest's screen follows the size of the screen's own window: the machine's choice
+    /// (`fit_screen`).
+    pub fit: bool,
+    /// The machine's video adapter takes a size (`screen_menu::fit_supported`).
+    pub fit_supported: bool,
+    /// What was asked of the guest's screen for that window. With the console, and not with the
+    /// window: a screen put back into the main one is still asked back to a size it is whole at.
+    pub follow: Follow,
 }
 
 impl Console {
@@ -157,6 +171,28 @@ impl Console {
             devices: Vec::new(),
             devices_pending: false,
             held: HashSet::new(),
+            fit: false,
+            fit_supported: false,
+            follow: Follow::default(),
+        }
+    }
+
+    /// Asks the guest's screen to take `area`, the logical size of the view in the screen's own
+    /// window, once it holds still, and back a size that shows a part of its picture alone
+    /// ([`Follow`]); with the frames' tick. None in the main window, which the guest does not
+    /// follow.
+    pub fn follow_area(&mut self, area: Option<(i32, i32)>) {
+        if !(self.fit && self.fit_supported) {
+            return;
+        }
+        // The guest takes the area's logical size, as from the WMDE window: a guest at its own
+        // 100% would be drawn small on the host's physical pixels.
+        // reason: a widget's size, a few thousand at most.
+        #[allow(clippy::cast_precision_loss)]
+        let area = area.and_then(|(width, height)| guest_size(width as f32, height as f32, 1.0));
+        if let Some((width, height, width_mm, height_mm)) = self.follow.next(area, self.display.screen(), Instant::now()) {
+            tracing::debug!("the guest's screen of {} asked to take {width}x{height}", self.uuid);
+            self.send(Input::ScreenSize(width, height, width_mm, height_mm));
         }
     }
 

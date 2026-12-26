@@ -4,20 +4,17 @@
 //! `screen_menu` drawn as a `gtk::PopoverMenuBar` over a `gio::Menu`, each item an action of the
 //! window's group `screen`, carried out on the window's machine, whichever is selected in the
 //! list. The menu of the network's light under a screen, wherever it is, has its cables alone.
-//! And the guest's screen following the window's size (QEMU's `SetUIInfo`).
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use qvirt_lib::display::Input;
 use qvirt_lib::network::NetworkInfo;
 use qvirt_lib::storage::CdInfo;
 use qvirt_lib::{MachineChanges, MachineInfo, describe};
 use qvirt_ui::fl;
-use qvirt_ui::screen_menu::{Action, Fit, Item, Menu, ScreenMenu, cables, fit_supported, guest_size};
+use qvirt_ui::screen_menu::{Action, Fit, Item, Menu, ScreenMenu, cables, fit_supported};
 
 use super::App;
 use super::overview::choose_file_for;
@@ -26,14 +23,8 @@ use crate::daemon;
 
 /// The group the menu's actions are in, on the screen window or on the row of the lights.
 const GROUP: &str = "screen";
-/// How long the frame's area holds still before the guest is asked to take it: a window being
-/// dragged would otherwise flood the guest with modes.
-const FIT_SETTLE: Duration = Duration::from_millis(500);
 
-/// A size for the guest's screen: pixels, then millimetres.
-type GuestSize = (u32, u32, u16, u16);
-
-/// What a screen window's menu and its fitting keep.
+/// What a screen window's menu keeps.
 #[derive(Default)]
 pub(super) struct WindowMenu {
     /// The menus the bar shows now, to build it anew only when they change.
@@ -42,13 +33,6 @@ pub(super) struct WindowMenu {
     cds: Vec<CdInfo>,
     /// The machine's network cards, read for the menu's cables.
     networks: Vec<NetworkInfo>,
-    /// The guest's screen follows the window's size: the machine's choice (`fit_screen`).
-    fit: bool,
-    /// The machine's video adapter takes a size (`screen_menu::fit_supported`).
-    fit_supported: bool,
-    /// The size last asked of the guest, and one waiting to settle since when.
-    fit_sent: Option<GuestSize>,
-    fit_pending: Option<(GuestSize, Instant)>,
 }
 
 impl WindowMenu {
@@ -69,7 +53,7 @@ impl App {
         let model = self.model.borrow();
         for window in self.windows.borrow_mut().iter_mut() {
             let state = model.machines.iter().find(|machine| machine.uuid == window.console.uuid).and_then(MachineInfo::state);
-            let fit = match (window.menu.fit_supported, window.menu.fit) {
+            let fit = match (window.console.fit_supported, window.console.fit) {
                 (false, _) => Fit::Unsupported,
                 (true, true) => Fit::On,
                 (true, false) => Fit::Off,
@@ -164,9 +148,9 @@ impl App {
                 // On: the area as it is now goes to the guest once it holds still. The machine
                 // keeps the choice for every window that shows its screen.
                 let fit = self.windows.borrow_mut().iter_mut().find(|window| window.key == key).map(|window| {
-                    window.menu.fit = !window.menu.fit;
-                    (window.menu.fit_sent, window.menu.fit_pending) = (None, None);
-                    window.menu.fit
+                    window.console.fit = !window.console.fit;
+                    window.console.follow.again();
+                    window.console.fit
                 });
                 self.sync_window_menus();
                 if let Some(fit) = fit {
@@ -272,11 +256,11 @@ impl App {
                         if let Some(window) = app.windows.borrow_mut().iter_mut().find(|window| window.key == key) {
                             window.menu.cds = storage.cds;
                             window.menu.networks = networks;
-                            window.menu.fit_supported = fit_supported(&details);
+                            window.console.fit_supported = fit_supported(&details);
                             // The machine's choice; turned on, the area goes to the guest afresh.
-                            if details.fit_screen != window.menu.fit {
-                                window.menu.fit = details.fit_screen;
-                                (window.menu.fit_sent, window.menu.fit_pending) = (None, None);
+                            if details.fit_screen != window.console.fit {
+                                window.console.fit = details.fit_screen;
+                                window.console.follow.again();
                             }
                         }
                         app.sync_window_menus();
@@ -285,39 +269,6 @@ impl App {
                     Err(error) => tracing::debug!("a screen window's machine not read: {}", describe(&error)),
                 }
             });
-        }
-    }
-
-    /// Asks the guest's screen of each window that follows its size to take the frame's area,
-    /// once that area has held still for `FIT_SETTLE`; with the frames' tick.
-    pub(super) fn fit_windows(&self) {
-        for window in self.windows.borrow_mut().iter_mut() {
-            let menu = &mut window.menu;
-            if !(menu.fit && menu.fit_supported) {
-                continue;
-            }
-            // The guest takes the area's logical size, as from the WMDE window: a guest at its
-            // own 100% would be drawn small on the host's physical pixels.
-            // reason: a widget's size, a few thousand at most.
-            #[allow(clippy::cast_precision_loss)]
-            let (width, height) = (window.view.width() as f32, window.view.height() as f32);
-            let Some(wanted) = guest_size(width, height, 1.0) else { continue };
-            if menu.fit_sent == Some(wanted) {
-                menu.fit_pending = None;
-                continue;
-            }
-            match menu.fit_pending {
-                Some((pending, since)) if pending == wanted => {
-                    if since.elapsed() >= FIT_SETTLE {
-                        let (width, height, width_mm, height_mm) = wanted;
-                        tracing::debug!("the guest's screen of {} asked to take {width}x{height}", window.console.uuid);
-                        window.console.send(Input::ScreenSize(width, height, width_mm, height_mm));
-                        menu.fit_sent = Some(wanted);
-                        menu.fit_pending = None;
-                    }
-                }
-                _ => menu.fit_pending = Some((wanted, Instant::now())),
-            }
         }
     }
 }
