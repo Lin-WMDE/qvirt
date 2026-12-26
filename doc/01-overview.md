@@ -96,9 +96,10 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `frontends/wmde/src/view.rs` | what the windows draw: machine list, page tabs, action strip, pages (`view_overview` with `header`, `view_screen_small` and `view_load` - "Огляд", `view_settings` - "Налаштування", `view_hardware` with `device_details`, `disk_sections`, `cd_sections` and `network_sections` - "Обладнання", `view_snapshots` with `view_snapshot_question` - "Знімки", the common changes strip `with_changes_bar`), dialogs, form, screen window, frame |
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
 | `frontends/wmde/src/fit.rs` | `Fit`: the action strip with the names while they fit, as icons when not |
+| `frontends/wmde/src/menu_keys.rs` | `MenuKeys`: a menu of a screen that tells which keys are pressed while it is open |
 | `frontends/wmde/src/fields.rs` | the hardware rows of the expert form and "Налаштування" drawn: `item` - one row, `rows` - all in one card, `board_rows` - a board's |
 | `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `machine_icon_name`; the names are `qvirt_ui::names`' |
-| `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input, keys held down at the guest |
+| `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input |
 | `qvirt-ui/src/localize.rs` | the interface text of every frontend, `qvirt-ui/i18n/{en,uk}/qvirt_ui.ftl`, `fl!` and `localize` |
 | `qvirt-ui/src/log.rs` | the log of a window: `init` |
 | `qvirt-ui/src/units.rs` | sizes and rates as the WMDE stack prints them: `size`, `rate` |
@@ -107,6 +108,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-ui/src/import.rs` | the "Імпорт машини" dialog `ImportForm`: `options`, `lines`, `notes`, `copy_size`, `can_link` (false for an appliance); `note`; the copy's progress: `start`, `stop`, `take_progress`, `fraction`, `progress_text`; `PATTERNS` for the file chooser |
 | `qvirt-ui/src/screen_menu.rs` | the menu bar of a screen window: `ScreenMenu::menus` (Машина, Вигляд, Введення, Пристрої) by the machine's state, the call under way, full screen, `Fit` and the CD drives; `cables` - the items of the cables, there and in the menu of the network's light; `Action`, `Keys` with their W3C codes; `fit_supported`, `guest_size` |
 | `qvirt-ui/src/screen_size.rs` | the guest's screen following its window: `Follow` - when to ask the guest for a size and when to take it back; `GuestSize` |
+| `qvirt-ui/src/keys.rs` | `Keys`: the keys pressed at a screen and not yet released, the guest's and an open menu's |
 | `qvirt-ui/src/desktop.rs` | a screen window as a program of its own on the panel: `machine_app_id` (`fun.wmde.QVirt.Machine.m` and the uuid without hyphens), the hidden desktop entry by that id with the machine's name and icon (`entry`, `write` into `applications_dir`), `prune` of the entries of machines gone, `remove` |
 | `qvirt-usb/src/lib.rs` | the host's USB devices from sysfs: `Port`, `Device`, `Interface`, `Disk`, `Host` (`devices`, `device`, `open`), the helper's name on the bus |
 | `qvirt-usb/src/usbfs.rs` | the calls to the kernel on a device's descriptor: `detach_driver`, `attach_driver`, `release_interface` |
@@ -1409,8 +1411,22 @@ size as it is): a guest runs at 100 % and on a HiDPI output would otherwise get 
 to read; the width down to a multiple of 8, at least 640x480, millimetres of 96 logical pixels to
 the inch - and once it has held for half a second on the window's ticks, `Console::fit` sends it
 as `Input::ScreenSize`; the same size is not sent twice. Turning it on sends the area as it is. A
-Linux guest with `virtio_gpu` takes the size; Windows takes it with `viogpudo` from virtio-win; a
-guest without the driver, the standard VGA and a board keep their mode.
+Linux guest with `virtio_gpu` takes the size, Windows with two parts of virtio-win, below; a guest
+without its driver, the standard VGA and a board keep their mode.
+
+Windows needs the driver `viogpudo` and the service `vgpusrv` ("VioGpu Resolution Service"). The
+driver offers the size and the service sets it: with the driver alone Windows stays at the size it
+has. The guest tools of the drivers disk install the driver and not the service, whose programs
+lie on the same disk beside the driver, in `viogpudo\w10\amd64` for a 64-bit Windows 10. In the
+guest, in a command prompt run as administrator, with the drivers disk in `E:`:
+
+```
+md C:\viogpu
+copy E:\viogpudo\w10\amd64\*.exe C:\viogpu
+C:\viogpu\vgpusrv.exe -i
+```
+
+The service runs from the directory it was installed in, so not from the disk itself.
 
 Linux's text console takes the mode and not the size: its buffer is made once, when the video
 driver loads, and a smaller mode shows the buffer's upper left corner, without the last lines and

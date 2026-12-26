@@ -192,7 +192,10 @@
   (`Display::connect`).
 - **The right Ctrl is reserved for the window.** From the built-in screen it never goes to the
   guest: while the keyboard is captured, pressing it returns the keyboard to the window. The screen
-  window has no capture and passes all keys to the guest, the right Ctrl too.
+  window has no capture and passes all keys to the guest, the right Ctrl too, but those pressed while
+  a menu is open.
+- **A menu in a window with a screen is drawn in `MenuKeys`**, or the keys pressed while it is open
+  go to the guest. Neither the event's status nor the menu's closing tells them.
 - **The keyboard leaves the guest only together with releasing the held keys.** The built-in screen
   gives it up only through `App::release_keyboard`, which calls `Console::release_keys`; the screen
   window calls `release_keys` itself on losing focus and on closing. A new path by which the keyboard

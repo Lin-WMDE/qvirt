@@ -25,6 +25,7 @@ use crate::console::Console;
 use crate::create::Form;
 use crate::fl;
 use crate::fields;
+use crate::menu_keys::MenuKeys;
 use crate::monitor;
 use crate::settings::{BootEdit, CdEdit, Device, DiskEdit, FolderEdit, Invalid, NetworkEdit, SettingsForm};
 use crate::names;
@@ -1379,7 +1380,10 @@ impl App {
             let named = widget::tooltip(icon, widget::text::body(light.name), widget::tooltip::Position::Top);
             if light.cables {
                 let items = menu_items(screen, screen_menu::cables(&cables, known && !self.busy));
-                widget::context_menu(named, Some(menu::items(&std::collections::HashMap::new(), items))).into()
+                let named = widget::context_menu(named, Some(menu::items(&std::collections::HashMap::new(), items)))
+                    .on_open(Message::LightMenu(screen, true))
+                    .on_close(Message::LightMenu(screen, false));
+                MenuKeys::new(named, console.light_menu, move |key| Message::MenuKey(screen, key)).into()
             } else {
                 named.into()
             }
@@ -1412,12 +1416,11 @@ impl App {
                 menu::Tree::with_children(Element::from(title), menu::items(&no_keys, menu_items(Target::Window(id), each.items)))
             })
             .collect();
-        widget::container(
-            menu::bar(roots)
-                .item_height(ItemHeight::Dynamic(20))
-                .item_width(ItemWidth::Uniform(400))
-                .spacing(cosmic::theme::spacing().space_xxxs.into()),
-        )
+        let bar = menu::bar(roots)
+            .item_height(ItemHeight::Dynamic(20))
+            .item_width(ItemWidth::Uniform(400))
+            .spacing(cosmic::theme::spacing().space_xxxs.into());
+        widget::container(MenuKeys::new(bar, true, move |key| Message::MenuKey(Target::Window(id), key)))
         .padding([0, cosmic::theme::spacing().space_xxs])
         .into()
     }
@@ -1456,8 +1459,8 @@ fn menu_items(screen: Target, items: Vec<qvirt_ui::screen_menu::Item>) -> Vec<co
 }
 
 /// Where a screen is drawn, which decides the messages its pointer and its menus send.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
     Embedded,
     Window(window::Id),
 }

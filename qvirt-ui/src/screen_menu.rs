@@ -241,7 +241,8 @@ fn input() -> Vec<Item> {
 
 /// The guest's screen can follow the window: QEMU tells a size only to a virtio video adapter
 /// (`virtio-vga`, `virtio-gpu-pci`), not to the standard VGA or a board's framebuffer. The guest
-/// then needs its driver: Linux's `virtio_gpu`, Windows' `viogpudo` of virtio-win.
+/// then needs its driver, Linux's `virtio_gpu` or Windows' `viogpudo` of virtio-win, and Windows
+/// the service `vgpusrv` besides, which the guest tools do not install.
 #[must_use]
 pub fn fit_supported(details: &qvirt_lib::MachineDetails) -> bool {
     details.video == qvirt_lib::hardware::Video::Virtio.as_str()

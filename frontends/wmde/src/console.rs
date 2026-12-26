@@ -4,7 +4,6 @@
 //! frame scaled to fit, keys and the pointer sent to the guest.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -14,6 +13,7 @@ use cosmic::widget::image;
 
 use qvirt_lib::display::{Display, Input, button};
 use qvirt_lib::keymap::qnum;
+use qvirt_ui::keys::Keys;
 use qvirt_ui::screen_menu::guest_size;
 use qvirt_ui::screen_size::Follow;
 
@@ -35,8 +35,10 @@ pub struct Console {
     pub devices: Vec<Device>,
     /// A `DeviceActivity` for this screen is under way.
     pub devices_pending: bool,
-    /// Keys the guest has seen pressed and not yet released.
-    held: HashSet<u32>,
+    /// The keys pressed and not yet released, the guest's and an open menu's.
+    keys: Keys,
+    /// The menu of the network's light is open.
+    pub light_menu: bool,
     /// The machine's CD drives, read for the menu of the screen's own window.
     pub cds: Vec<qvirt_lib::storage::CdInfo>,
     /// The machine's network cards, read for the menu's cables.
@@ -64,7 +66,8 @@ impl Console {
             pointer_inside: false,
             devices: Vec::new(),
             devices_pending: false,
-            held: HashSet::new(),
+            keys: Keys::default(),
+            light_menu: false,
             cds: Vec::new(),
             networks: Vec::new(),
             fullscreen: false,
@@ -104,28 +107,31 @@ impl Console {
     }
 
     pub fn key(&mut self, physical: key::Physical, pressed: bool) {
-        let key::Physical::Code(code) = physical else {
-            return;
-        };
-        // iced names physical keys as winit does, by their W3C UI Events code.
-        let Some(qnum) = qnum(&format!("{code:?}")) else {
-            tracing::debug!("no QEMU key for {code:?}");
+        let Some(key) = guest_key(physical) else {
             return;
         };
         if pressed {
-            self.held.insert(qnum);
-            self.display.send(Input::KeyPress(qnum));
-        } else {
-            self.held.remove(&qnum);
-            self.display.send(Input::KeyRelease(qnum));
+            if self.keys.press(key) {
+                self.display.send(Input::KeyPress(key));
+            }
+        } else if self.keys.release(key) {
+            self.display.send(Input::KeyRelease(key));
+        }
+    }
+
+    /// The key about to come to [`Console::key`] is pressed while a menu of the screen is open:
+    /// it is not the guest's.
+    pub fn menu_key(&mut self, physical: key::Physical) {
+        if let Some(key) = guest_key(physical) {
+            self.keys.at_menu(key);
         }
     }
 
     /// Lets go of every key the guest holds: the keyboard is leaving it, and a key released
     /// elsewhere would stay down in the guest.
     pub fn release_keys(&mut self) {
-        for qnum in self.held.drain() {
-            self.display.send(Input::KeyRelease(qnum));
+        for key in self.keys.leave() {
+            self.display.send(Input::KeyRelease(key));
         }
     }
 
@@ -205,4 +211,17 @@ impl Console {
             self.display.send(Input::ButtonRelease(button));
         }
     }
+}
+
+/// The QEMU number of a key.
+fn guest_key(physical: key::Physical) -> Option<u32> {
+    let key::Physical::Code(code) = physical else {
+        return None;
+    };
+    // iced names physical keys as winit does, by their W3C UI Events code.
+    let key = qnum(&format!("{code:?}"));
+    if key.is_none() {
+        tracing::debug!("no QEMU key for {code:?}");
+    }
+    key
 }
