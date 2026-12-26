@@ -333,3 +333,6 @@ to a corner and back, and the window takes it for a leave and loses the click.
 18. A line of a nested menu of that bar, under Wayland and under X11: Ctrl+Alt+F5 and "Вибрати
     образ", by Enter and by the mouse, one after another in one window. No menu is left open after
     the line, and the next key is the guest's.
+    Then "Пристрої" and "USB" with a stick and a mouse or a tablet plugged in: the pointer onto the
+    folder of the mouse, down to the stick, a click, Escape in the password window. Then that folder
+    entered and left by the arrows. After each every menu of the window opens.

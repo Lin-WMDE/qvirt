@@ -83,7 +83,9 @@ impl App {
             while let Some(bar) = place.first_child() {
                 place.remove(&bar);
             }
-            place.append(&gtk::PopoverMenuBar::from_model(Some(&model)));
+            let bar = gtk::PopoverMenuBar::from_model(Some(&model));
+            shield(&bar);
+            place.append(&bar);
         }
     }
 
@@ -288,6 +290,30 @@ fn close_menus(place: &gtk::Box) {
     for item in place.first_child().iter().flat_map(children) {
         for menu in children(&item).filter_map(|child| child.downcast::<gtk::Popover>().ok()) {
             menu.popdown();
+        }
+    }
+}
+
+/// Keeps the pointer off `bar` while one of its menus opens or closes. Under Wayland GTK sets a touch
+/// pointer, which a seat may have without a touch screen, over a wrong place of the window as a nested
+/// menu opens, and leaves it there. Left over an item of the bar, it opens that item's menu when the
+/// others close: the menu is refused, but its grab stays and takes every later click.
+fn shield(bar: &gtk::PopoverMenuBar) {
+    let bar_off = {
+        let bar = bar.downgrade();
+        move |_: &gtk::Popover| {
+            if let Some(bar) = bar.upgrade() {
+                bar.set_can_target(false);
+                glib::idle_add_local_once(move || bar.set_can_target(true));
+            }
+        }
+    };
+    let mut widgets: Vec<gtk::Widget> = children(bar.upcast_ref()).collect();
+    while let Some(widget) = widgets.pop() {
+        widgets.extend(children(&widget));
+        if let Some(menu) = widget.downcast_ref::<gtk::Popover>() {
+            menu.connect_map(bar_off.clone());
+            menu.connect_unmap(bar_off.clone());
         }
     }
 }
