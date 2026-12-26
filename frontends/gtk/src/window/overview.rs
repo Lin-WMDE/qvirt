@@ -767,6 +767,11 @@ fn words(value: &str) -> gtk::Label {
 fn break_name(value: &gtk::Label) {
     value.set_max_width_chars(NAME_CHARS);
     rows::break_anywhere(value);
+    // GTK gives a label in a row the narrowest width that fits the row's height, and two lines of
+    // some fonts fit beside a button. A short value asks for its whole width.
+    if i32::try_from(value.text().chars().count()).is_ok_and(|count| count <= NAME_CHARS) {
+        value.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
+    }
 }
 
 /// As [`App::choose_file`], over the window `parent`.
