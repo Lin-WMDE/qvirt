@@ -526,6 +526,24 @@ main {
     margin-bottom: 24px;
 }
 
+/* The snapshots: their button is over the list, what is being done beside it. */
+.above {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: 640px;
+    margin-bottom: 12px;
+}
+
+.above ~ p {
+    max-width: 640px;
+    margin-bottom: 12px;
+}
+
+.above ~ .rows {
+    max-width: 640px;
+}
+
 .row {
     display: flex;
     align-items: center;
@@ -663,6 +681,10 @@ main {
 
 .row input[role="switch"]:checked::before {
     left: 20px;
+}
+
+.row input[role="switch"]:disabled {
+    opacity: 0.45;
 }
 
 .row input[role="switch"]:focus-visible {
@@ -812,6 +834,10 @@ dialog.form {
     max-height: calc(100dvh - 32px);
 }
 
+dialog.form.question {
+    width: min(420px, calc(100vw - 32px));
+}
+
 dialog.form[open] {
     display: flex;
     flex-direction: column;
@@ -832,6 +858,19 @@ dialog.form p {
 
 .fields > * {
     flex: none;
+}
+
+.fields h2 {
+    margin: 4px 0 0;
+}
+
+.fields ul {
+    margin: 0;
+    padding-left: 18px;
+}
+
+.fields li + li {
+    margin-top: 4px;
 }
 
 .problem {
@@ -1001,6 +1040,11 @@ progress::-moz-progress-bar {
     #tabs {
         padding: 0;
         overflow-x: auto;
+        scrollbar-width: none;
+    }
+
+    #tabs a {
+        padding: 8px;
     }
 
     .facts dl {

@@ -8,8 +8,8 @@ use qvirt_lib::MachineInfo;
 use qvirt_ui::create::{Form, Request};
 use qvirt_ui::fields::HardwareField;
 
-use crate::images::Stored;
 use crate::model::Model;
+use crate::store::Stored;
 
 impl Model {
     /// Opens the dialog in the mode of the last one; its group is the selected machine's.

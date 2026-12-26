@@ -12,6 +12,7 @@ use qvirt_web_text::Text;
 use crate::form_view::{NUMBER, WIDE, input, places, row, select, words};
 use crate::html::Html;
 use crate::model::Model;
+use crate::store::Store;
 use crate::store_view::{choice, uploads};
 use crate::view::machine_icon;
 
@@ -25,7 +26,7 @@ pub fn dialog(html: &mut Html, model: &Model, page: &Text) {
         html.words("h1", &[("id", "new-title")], &fl!("create-title"));
         html.tag("div", &[("class", "fields")], |html| {
             html.tag("div", &[("class", "rows")], |html| system(html, model, form, page));
-            uploads(html, model, page);
+            uploads(html, model, page, Store::Images);
             if form.expert {
                 html.tag("div", &[("class", "rows")], |html| numbers(html, form));
                 html.tag("div", &[("class", "rows")], |html| hardware(html, form));
@@ -56,8 +57,8 @@ fn system(html: &mut Html, model: &Model, form: &Form, page: &Text) {
     };
     line(html, "new/name", &fl!("field-name"), &form.name, "");
     let chosen = form.iso.as_ref().or(form.image.as_ref());
-    let options: Vec<(String, String)> = std::iter::once((String::new(), fl!("no-iso"))).chain(model.stored.images.iter().map(|image| (image.name().to_owned(), image.name().to_owned()))).collect();
-    let place = chosen.map_or(Some(0), |chosen| model.stored.images.iter().position(|image| image.path == *chosen).map(|place| place + 1));
+    let options: Vec<(String, String)> = std::iter::once((String::new(), fl!("no-iso"))).chain(model.stored.items.iter().map(|image| (image.name.clone(), image.name.clone()))).collect();
+    let place = chosen.map_or(Some(0), |chosen| model.stored.items.iter().position(|image| image.path == *chosen).map(|place| place + 1));
     choice(html, model, page, "new/image", &fl!("field-image"), &options, place, "new/image");
     // The architecture first, then a system of it: one list of every template is too long.
     among(html, "new/arch", &fl!("field-arch"), None, form.platform_labels.iter().cloned(), form.platform_index());

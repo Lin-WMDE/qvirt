@@ -297,12 +297,12 @@ pub mod tests {
     use qvirt_ui::settings::Device;
 
     use super::{device, device_id};
-    use crate::images::{Image, Stored};
-    use crate::model::tests::{machine, model};
+        use crate::model::tests::{machine, model};
     use crate::model::{Facts, Model};
+    use crate::store::{Item, Stored};
 
     pub fn stored(names: &[&str]) -> Stored {
-        Stored { images: names.iter().map(|name| Image { path: PathBuf::from("/home/olha/.qvirt/iso").join(name), size: GIB }).collect(), free: 90 * GIB }
+        Stored { items: names.iter().map(|name| Item { name: (*name).to_owned(), path: PathBuf::from("/home/olha/.qvirt/iso").join(name), size: GIB }).collect(), free: 90 * GIB }
     }
 
     pub fn facts() -> Facts {

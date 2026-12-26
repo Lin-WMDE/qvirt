@@ -12,12 +12,16 @@ mod form_view;
 mod graph;
 mod html;
 mod http;
-mod images;
+mod import;
+mod import_view;
 mod model;
 mod new;
 mod new_view;
 mod settings;
 mod shared;
+mod snapshots;
+mod snapshots_view;
+mod store;
 mod store_view;
 mod tab;
 mod upload;
@@ -67,7 +71,9 @@ fn run() -> io::Result<()> {
     let settings = Settings::load(&settings::file());
     let language = language(&settings, start.language.as_deref());
     speak(language);
-    upload::tidy(&images::directory());
+    for store in store::Store::ALL {
+        upload::tidy(&store.directory());
+    }
 
     let shared = Arc::new(Shared::new(settings, language, start.desktop));
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;

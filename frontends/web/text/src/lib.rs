@@ -235,6 +235,26 @@ impl Text {
     }
 
     #[must_use]
+    pub fn imports_from(&self, directory: &str, host: &str) -> String {
+        fl!(self.0, "imports-from", directory = directory, host = host)
+    }
+
+    #[must_use]
+    pub fn import_file(&self) -> String {
+        fl!(self.0, "import-file")
+    }
+
+    #[must_use]
+    pub fn import_none(&self) -> String {
+        fl!(self.0, "import-none")
+    }
+
+    #[must_use]
+    pub fn import_kind(&self) -> String {
+        fl!(self.0, "import-kind")
+    }
+
+    #[must_use]
     pub fn keep_running(&self) -> String {
         fl!(self.0, "keep-running")
     }

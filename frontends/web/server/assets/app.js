@@ -178,6 +178,8 @@ document.addEventListener("click", (event) => {
     if (upload) {
         const file = document.getElementById("file");
         file.into = upload.dataset.upload;
+        // Of a machine with files of its own beside it one would not do.
+        file.accept = kind(file.into) === "import" ? ".ova" : "";
         file.click();
         return;
     }
@@ -187,7 +189,12 @@ document.addEventListener("click", (event) => {
     }
 });
 
-// Sends a file as an image; the session tells every page how far it is.
+// Where a file for the field `into` goes: among the images or the machines to import.
+function kind(into) {
+    return into.startsWith("import/") ? "import" : "image";
+}
+
+// Sends a file; the session tells every page how far it is.
 document.addEventListener("change", async ({ target }) => {
     if (target.id !== "file" || !target.files.length) {
         return;
@@ -197,12 +204,12 @@ document.addEventListener("change", async ({ target }) => {
     // The same file may be chosen again.
     target.value = "";
     uploads += 1;
-    const answer = await fetch(`/image/${encodeURIComponent(file.name)}`, { method: "PUT", body: file }).catch(() => null);
+    const answer = await fetch(`/${kind(into)}/${encodeURIComponent(file.name)}`, { method: "PUT", body: file }).catch(() => null);
     uploads -= 1;
     if (answer?.ok) {
         send("uploaded", into, file.name);
     } else {
-        lost.push(file.name);
+        lost.push([file.name, kind(into)]);
         tell();
     }
 });
@@ -211,7 +218,7 @@ document.addEventListener("change", async ({ target }) => {
 // that it never heard of them.
 function tell() {
     while (lost.length && socket.readyState === WebSocket.OPEN) {
-        send("upload-failed", lost.shift());
+        send("upload-failed", ...lost.shift());
     }
 }
 

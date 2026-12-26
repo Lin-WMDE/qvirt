@@ -16,8 +16,8 @@ daemon like the windows. It is for a computer without a desktop and for the mach
 - **The page has no logic.** The user's process draws HTML and sends what changed; `app.js` puts it in
   its place and sends back what was clicked. There is no npm and no JavaScript of others.
 
-It has the sections "Огляд", "Журнал", "Налаштування" and "Обладнання", the actions on a machine and the New dialog so
-far. The screen, the import, snapshots and the USB devices of the host are not there yet, and neither is the
+It has the sections "Огляд", "Журнал", "Налаштування", "Обладнання" and "Знімки", the actions on a machine, the New
+dialog and the Import dialog so far. The screen and the USB devices of the host are not there yet, and neither is the
 package: the PKGBUILD does not build `qvirt-web`. "Обладнання" cannot do three things the windows can: add a disk
 from an image there is, share a folder or change its path, and connect the folders in a Windows guest.
 
@@ -48,7 +48,7 @@ without a port, and nobody else on the computer can reach it.
 | `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
 | `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
 | `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the script and the style |
-| `session/` | `tab.rs` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `images.rs`, `upload.rs` and `store_view.rs` the images: what there is, what is on its way, how both look, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
+| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
 | `text/` | the page's own strings and the choice of a language |
 
 The five are one workspace of its own, `frontends/web/Cargo.toml` (in `exclude` of the root one), with its own
@@ -186,7 +186,7 @@ and the attempts. Its unit keeps it from most of the rest of the computer.
 - At most 1024 connections, open pages among them, and 128 from one address, of IPv6 from one /64; the addresses
   of `proxies` have only the first limit. 30 seconds for the headers of a request and 30 for the sign-in
   form, of which 16 KiB are read. 16 browsers of one user.
-- The size of an uploaded image has no limit but the user's disk, as with any file the user writes; it is refused
+- The size of an uploaded file has no limit but the user's disk, as with any file the user writes; it is refused
   without a `Content-Length`.
 - A session that takes no connections, or a server out of descriptors, is a 503 and signs nobody out: a
   browser is let go only when the process of its session is gone.
@@ -196,14 +196,14 @@ All text goes into the HTML through `Html` in `session/src/html.rs`, which escap
 ## The page
 
 The body is made of regions, elements with an id: `strip`, `account`, `list`, `tabs`, `page`, `screen`,
-`load`, `icons`, `bar`, and over the page `new`, `images` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
+`load`, `icons`, `bar`, and over the page `new`, `images`, `import` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
 from what the browser has, as JSON over the WebSocket: `heard`, `language`, `theme`, `regions` (pairs of an id and its HTML),
 `title`, `path`. `morph` in `app.js` changes the elements in place, so the focus, a selection and a scrolled
 place survive.
 
 A click on an element with `data-act` sends its `data-act` and `data-arg`. `tab.rs` runs it, one action at a
 time: until the daemon has answered and the list is read again, the strip is off. The address of a page is
-`/m/<uuid>/<overview|log|settings|hardware>`; a link inside the page goes over the WebSocket and changes the history.
+`/m/<uuid>/<overview|log|settings|hardware|snapshots>`; a link inside the page goes over the WebSocket and changes the history.
 A tab leads to its section of the machine in the address bar: right after a click on another machine the tabs may
 still be drawn for the one before.
 
@@ -215,6 +215,8 @@ still be drawn for the one before.
 | the guest agent | every five seconds in the Overview, once in the Settings |
 | the bridges | when "Обладнання" is opened and at every choice of a device there |
 | the images | then, when the New dialog or the list of the images is opened, and after an upload or a deletion |
+| the files to import | when the Import dialog is opened, and after an upload or a deletion while it is open |
+| the snapshots | when "Знімки" is opened, and there on the daemon's signals |
 
 An open page asks only for the selected machine. When the connection is lost the page says so and tries
 again, at longer and longer intervals; when the session is over it goes to the sign-in. A change of the
@@ -246,15 +248,36 @@ before them. The image is one of `~/.qvirt/iso`, and its label or name chooses t
 sends `CreateMachine`: the new machine is selected once it is in the list, a refusal stands in the dialog with everything
 as typed. A dialog closed while the machine is being made does not stop it, and the machine is not selected then.
 
-### The images
+### An import
 
-`~/.qvirt/iso` is the page's one directory of files: it makes it (mode 700), lists what is in it, and shows no other file of
-the computer. Files put there by other means count as well; hidden ones do not.
+The dialog has a file of `~/.qvirt/import` to choose. The daemon reads it (`InspectImport`), and what it says becomes
+`qvirt_ui::import::ImportForm`, the windows' one: the name, the group, whether the disks stay where they are, what comes along
+and what does not. "Імпортувати" sends `ImportMachine`; the daemon's `ImportProgress` moves the bar. As with a new
+machine, a refusal stands in the dialog, and a dialog that is closed stops nothing and selects nothing.
 
-- **An upload is a request of its own**, `PUT /image/<name>` with the file as its body, sent by `app.js`. Nothing holds more
-  than some pieces of it: the server passes them on, the session gives them to a thread that writes.
-- **An image is there whole or not at all.** It is written as `.upload-<process>-<n>`, synchronised and renamed once as many
-  bytes have come as `Content-Length` said. An image there is is never written over.
+- **Shared folders stay behind** (`ImportOptions::folders` false), with a note that says so: a file somebody sent must not
+  open a directory of the user's to a guest.
+- **A machine of several files** (`.ovf`, `.vbox`) lies in the directory or in one of its own there, put in by other means
+  than the page. The page takes only an `.ova`, which is one file, and deletes nothing else.
+
+### Snapshots
+
+`qvirt_ui::snapshots` has the list, the questions and what is done on yes, as for the windows; `snapshots.rs` keeps them
+in the `Model`. Every action on a machine waits while a snapshot is taken, gone back to or deleted. What was not
+applied in the settings is dropped after going back: it was typed for the machine as it was before. A question is
+closed when another machine is selected.
+
+### The files
+
+The page has two directories of files, `~/.qvirt/iso` for images and `~/.qvirt/import` for machines to import
+(`store.rs`, `Store`). It makes them (mode 700), lists what is in them, and shows no other file of the computer. Files put
+there by other means count as well; hidden ones do not.
+
+- **An upload is a request of its own**, `PUT /image/<name>` or `PUT /import/<name>` with the file as its body, sent by
+  `app.js`. Nothing holds more than some pieces of it: the server passes them on, the session gives them to a thread
+  that writes.
+- **A file is there whole or not at all.** It is written as `.upload-<process>-<n>`, synchronised and renamed once as many
+  bytes have come as `Content-Length` said. A file there is is never written over.
 - **The room is taken first.** The session asks for the free space and reserves the file with `fallocate`, so a full disk is an
   error at once and not after gigabytes. Without the question ext4 would fill the disk before it refused.
 - **How far an upload is, the session knows**, not the page that sends it: every page of the session shows it and may stop
@@ -263,10 +286,11 @@ the computer. Files put there by other means count as well; hidden ones do not.
   and a restart after an update end it too.
 - **What an ended session left is deleted** when the next one starts. A file still being written is locked (`flock`), so another
   session of the user leaves it.
-- **A deletion asks**, and names the machines that have the image in a drive: one whose image is gone does not start.
+- **A deletion asks**, and of an image names the machines that have it in a drive: one whose image is gone does not start.
 
-A button with `data-upload` sends a file; its value is the field the image goes into once it is there: `new/image`,
-`<uuid>/cd-0/iso`, or nothing.
+A button with `data-upload` sends a file; its value is the field the file goes into once it is there: `new/image`,
+`<uuid>/cd-0/iso`, `import/file`, or nothing. A field that begins with `import/` makes it a machine to import, any other an
+image.
 
 ### The look
 
@@ -323,5 +347,9 @@ every state, one that does not start, names with `<` and `&`, and no QEMU. What 
 - an upload: whole, stopped from another page, broken off, of a name there is, of a name that leads elsewhere, larger than the
   disk, without `Origin`, without `Content-Length`; a gigabyte, with the memory of both programs before and after; the sign-out and
   a change of the language meanwhile, after which no `.upload-` stays; the deletion of an image a machine has in a drive;
+- an import: an `.ova` sent by the page, files put into the directory, a `.vbox` with its disks in a directory of its own, a
+  link to a file elsewhere, one called `broken` (the stand-in refuses it), the dialog closed while it goes;
+- snapshots: of a machine that runs and of one that is off, one named `refused`, going back with and without a snapshot
+  before it, a change of the settings that was not applied, a deletion asked for in two pages;
 - a sign-in and the actions in a real browser, not only with a client that sets `Origin` by itself; light and
   dark, wide and narrow, both languages.

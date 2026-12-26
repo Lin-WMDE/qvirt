@@ -15,14 +15,14 @@ use crate::graph::{self, Kind};
 use crate::form_view;
 use crate::html::Html;
 use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
-use crate::{new_view, store_view};
 use crate::settings::Theme;
+use crate::{import_view, new_view, snapshots_view, store_view};
 
 const MIB: u64 = 1024 * 1024;
 
 /// The regions by the ids of their elements, in the order they are sent: the ones in the page's
 /// section after the section.
-pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 12] {
+pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 13] {
     let draw = |region: fn(&mut Html, &Model, &Text)| {
         let mut html = Html::default();
         region(&mut html, model, words);
@@ -41,6 +41,7 @@ pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 12] {
         // One over the other when more than one is open.
         ("new", draw(new_view::dialog)),
         ("images", draw(store_view::dialog)),
+        ("import", draw(import_view::dialog)),
         ("dialog", draw(dialog)),
     ]
 }
@@ -81,7 +82,7 @@ pub fn frame(language: &str, theme: Theme, words: &Text) -> String {
                     html.tag("div", &[("id", "bar")], |_| {});
                 });
             });
-            for id in ["new", "images", "dialog"] {
+            for id in ["new", "images", "import", "dialog"] {
                 html.tag("div", &[("id", id)], |_| {});
             }
             // Every button that sends a file opens this one.
@@ -117,6 +118,7 @@ fn strip(html: &mut Html, model: &Model, words: &Text) {
         });
     };
     general(html, "new", "list-add", &fl!("new-machine"));
+    general(html, "import", "document-import", &fl!("import"));
     general(html, "images", "media-optical", &words.images());
     let Some(machine) = model.selected() else { return };
     let action = |html: &mut Html, action: Action, icon: &str, named: bool| {
@@ -255,6 +257,7 @@ fn page(html: &mut Html, model: &Model, words: &Text) {
         (Section::Settings, _, Some(form)) => form_view::settings(html, model, machine, form),
         (Section::Hardware, _, Some(form)) => form_view::hardware(html, model, words, machine, form),
         (Section::Overview, Some(facts), _) => overview(html, model, machine, facts),
+        (Section::Snapshots, ..) if snapshots_view::section(html, model, machine) => {}
         _ => loading(html),
     }
 }
@@ -434,7 +437,11 @@ fn dialog(html: &mut Html, model: &Model, words: &Text) {
     let Some(dialog) = &model.dialog else { return };
     let (title, body) = match dialog {
         Dialog::Delete { name, .. } => (fl!("delete-title", name = name.clone()), fl!("delete-body")),
-        Dialog::DeleteImage { name, used } => {
+        Dialog::Snapshot(question) => {
+            snapshots_view::question(html, model, question);
+            return;
+        }
+        Dialog::DeleteFile { name, used, .. } => {
             let body = words.image_delete(&model.account.host);
             let body = if used.is_empty() { body } else { format!("{body}\n\n{}", words.image_used(&used.join(", "))) };
             (fl!("delete-title", name = name.clone()), body)
@@ -455,10 +462,12 @@ fn dialog(html: &mut Html, model: &Model, words: &Text) {
                     button("", "close", "", &fl!("cancel"));
                     button("destructive", "delete-confirmed", uuid, &fl!("delete"));
                 }
-                Dialog::DeleteImage { name, .. } => {
+                Dialog::DeleteFile { store, name, .. } => {
                     button("", "close", "", &fl!("cancel"));
-                    button("destructive", "image-delete-confirmed", name, &fl!("delete"));
+                    button("destructive", &format!("{}-delete-confirmed", store.id()), name, &fl!("delete"));
                 }
+                // Drawn by its own.
+                Dialog::Snapshot(_) => {}
                 Dialog::Error(_) => button("suggested", "close", "", &fl!("ok")),
                 Dialog::Outdated(_) => button("suggested", "restart", "", &fl!("restart")),
             }

@@ -1,40 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The images in `~/.qvirt/iso`: the list with what is on its way there, and the choice of one
-//! with the button that sends another. A button that sends a file has `data-upload`, the field
-//! the image goes into once it is there.
+//! The files of `store.rs`: where they are and what is on its way there, and of the images the
+//! list and the choice of one with the button that sends another. A button that sends a file has `data-upload`, the field
+//! the file goes into once it is there.
 
 use qvirt_ui::{fl, units};
 use qvirt_web_text::Text;
 
 use crate::form_view::{row, select};
 use crate::html::Html;
-use crate::images;
 use crate::model::Model;
+use crate::store::Store;
 use crate::view::symbol;
 
-/// Where the images are and how much room is left there.
-fn place(model: &Model, page: &Text) -> String {
-    let from = page.images_from(&images::directory().to_string_lossy(), &model.account.host);
-    if model.stored.free == 0 { from } else { format!("{from} {}.", page.images_free(&units::size(model.stored.free))) }
+/// Where the files are and how much room is left there.
+pub fn place(model: &Model, page: &Text, store: Store) -> String {
+    let (directory, host) = (store.directory().to_string_lossy().into_owned(), &model.account.host);
+    let (from, free) = match store {
+        Store::Images => (page.images_from(&directory, host), model.stored.free),
+        Store::Imports => (page.imports_from(&directory, host), model.imports.free),
+    };
+    if free == 0 { from } else { format!("{from} {}.", page.images_free(&units::size(free))) }
 }
 
 /// The choice of an image for `field`, and the button that sends one `into` it.
 #[allow(clippy::too_many_arguments)] // reason: one row, whose words two pages have
 pub fn choice(html: &mut Html, model: &Model, page: &Text, field: &str, name: &str, options: &[(String, String)], chosen: Option<usize>, into: &str) {
-    row(html, "div", field, name, Some(&place(model, page)), |html| {
+    row(html, "div", field, name, Some(&place(model, page, Store::Images)), |html| {
         select(html, field, name, options, chosen);
         html.words("button", &[("data-upload", into)], &page.image_upload());
     });
 }
 
 /// What is on its way, and what did not get there.
-pub fn uploads(html: &mut Html, model: &Model, page: &Text) {
-    if model.uploads.is_empty() {
+pub fn uploads(html: &mut Html, model: &Model, page: &Text, store: Store) {
+    let mut uploads = model.uploads.iter().filter(|upload| upload.store == store).peekable();
+    if uploads.peek().is_none() {
         return;
     }
     html.tag("div", &[("class", "rows")], |html| {
-        for upload in &model.uploads {
+        for upload in uploads {
             let id = upload.id.to_string();
             html.tag("div", &[("class", "row"), ("id", &format!("upload-{id}"))], |html| {
                 html.tag("span", &[("class", "about")], |html| {
@@ -61,22 +66,22 @@ pub fn dialog(html: &mut Html, model: &Model, page: &Text) {
     }
     html.tag("dialog", &[("class", "form"), ("aria-labelledby", "images-title"), ("data-close", "images-close")], |html| {
         html.words("h1", &[("id", "images-title")], &page.images());
-        html.words("p", &[("class", "quiet")], &place(model, page));
+        html.words("p", &[("class", "quiet")], &place(model, page, Store::Images));
         html.tag("div", &[("class", "fields")], |html| {
-            uploads(html, model, page);
-            if model.stored.images.is_empty() {
+            uploads(html, model, page, Store::Images);
+            if model.stored.items.is_empty() {
                 html.words("p", &[], &page.images_none());
                 return;
             }
             html.tag("div", &[("class", "rows")], |html| {
-                for image in &model.stored.images {
-                    html.tag("div", &[("class", "row"), ("id", &format!("image-{}", image.name()))], |html| {
+                for image in &model.stored.items {
+                    html.tag("div", &[("class", "row"), ("id", &format!("image-{}", image.name))], |html| {
                         html.tag("span", &[("class", "about")], |html| {
-                            html.words("span", &[], image.name());
+                            html.words("span", &[], &image.name);
                             html.words("span", &[("class", "quiet")], &units::size(image.size));
                         });
                         let name = fl!("delete");
-                        html.tag("button", &[("class", "flat"), ("data-act", "image-delete"), ("data-arg", image.name()), ("title", &name), ("aria-label", &format!("{name}: {}", image.name()))], |html| symbol(html, "edit-delete"));
+                        html.tag("button", &[("class", "flat"), ("data-act", "image-delete"), ("data-arg", &image.name), ("title", &name), ("aria-label", &format!("{name}: {}", image.name))], |html| symbol(html, "edit-delete"));
                     });
                 }
             });

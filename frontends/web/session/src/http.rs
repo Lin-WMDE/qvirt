@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! What the session answers the server: the page, its WebSocket, the pictures of screens and the
-//! images a browser sends.
+//! files a browser sends.
 //! Who may ask is the server's to know; nobody else has a way here.
 
 use std::os::fd::OwnedFd;
@@ -20,7 +20,8 @@ use serde::Deserialize;
 use tokio::net::UnixStream;
 
 use crate::shared::Shared;
-use crate::{images, tab, view};
+use crate::store::Store;
+use crate::{tab, view};
 
 /// The largest message of a page: a command is some words.
 const MESSAGE: usize = 64 * 1024;
@@ -31,7 +32,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/m/{*place}", get(page))
         .route("/ws", get(socket))
         .route("/shot/{uuid}/{kind}", get(shot))
-        .route("/image/{name}", put(image))
+        .route("/image/{name}", put(|state, name, headers, body| file(Store::Images, state, name, headers, body)))
+        .route("/import/{name}", put(|state, name, headers, body| file(Store::Imports, state, name, headers, body)))
         .with_state(shared)
 }
 
@@ -83,13 +85,13 @@ async fn shot(State(shared): State<Arc<Shared>>, Path((uuid, kind)): Path<(Strin
     }
 }
 
-/// An image for `~/.qvirt/iso`. The browser says how large it is, as it does of every file: the
-/// room for it is taken before it comes.
-async fn image(State(shared): State<Arc<Shared>>, Path(name): Path<String>, headers: HeaderMap, body: Body) -> Response {
+/// A file for `store`. The browser says how large it is, as it does of every file: the room for
+/// it is taken before it comes.
+async fn file(store: Store, State(shared): State<Arc<Shared>>, Path(name): Path<String>, headers: HeaderMap, body: Body) -> Response {
     let length = headers.get(header::CONTENT_LENGTH).and_then(|length| length.to_str().ok()).and_then(|length| length.parse().ok());
     let Some(length) = length else { return StatusCode::LENGTH_REQUIRED.into_response() };
     // By itself: when the browser goes away, how it ended is still to be written down.
-    let taken = tokio::spawn(async move { shared.uploads.take(images::directory(), name, length, body, shared.words()).await });
+    let taken = tokio::spawn(async move { shared.uploads.take(store, store.directory(), name, length, body, shared.words()).await });
     match taken.await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(error)) => (StatusCode::CONFLICT, error).into_response(),

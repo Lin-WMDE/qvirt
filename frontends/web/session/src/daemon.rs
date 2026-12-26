@@ -16,6 +16,10 @@ pub enum Change {
     Drivers,
     /// `FoldersChanged`: this machine lost a shared folder.
     Folders(String),
+    /// `SnapshotsChanged`: a snapshot of this machine came or went.
+    Snapshots(String),
+    /// `ImportProgress`: so many bytes of the machine of this file, of so many.
+    Import(String, u64, u64),
     /// Another daemon took the name: it may be of another build.
     Daemon,
 }
@@ -55,7 +59,16 @@ async fn signals(manager: &ManagerProxy<'static>) -> zbus::Result<impl Stream<It
         .receive_folders_changed()
         .await?
         .filter_map(|signal| std::future::ready(signal.args().ok().map(|args| Change::Folders((*args.uuid()).to_owned()))));
+    let snapshots = manager
+        .receive_snapshots_changed()
+        .await?
+        .filter_map(|signal| std::future::ready(signal.args().ok().map(|args| Change::Snapshots((*args.uuid()).to_owned()))));
+    let imports = manager
+        .receive_import_progress()
+        .await?
+        .filter_map(|signal| std::future::ready(signal.args().ok().map(|args| Change::Import((*args.path()).to_owned(), *args.done(), *args.total()))));
     // The daemon ends when it has nothing to do; only the next one is news.
     let owners = manager.inner().receive_owner_changed().await?.filter_map(|owner| std::future::ready(owner.map(|_| Change::Daemon)));
-    Ok(stream::select(stream::select(states, sets), stream::select(stream::select(drivers, folders), owners)))
+    let machines = stream::select(stream::select(states, sets), stream::select(folders, snapshots));
+    Ok(stream::select(machines, stream::select(stream::select(drivers, imports), owners)))
 }

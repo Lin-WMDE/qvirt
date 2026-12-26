@@ -7,6 +7,7 @@ use qvirt_lib::bridge::Bridges;
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::group::arrange;
 use qvirt_lib::network::NetworkInfo;
+use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::stats::Load;
 use qvirt_lib::storage::Storage;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, State};
@@ -14,14 +15,22 @@ use qvirt_ui::create;
 use qvirt_ui::fl;
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::settings::{Device, SettingsForm};
+use qvirt_ui::snapshots::Question;
 
 use crate::graph::Samples;
-use crate::images::Stored;
+use crate::import::Import;
 use crate::settings::Theme;
+use crate::store::{Store, Stored};
 use crate::upload::Upload;
 
 /// The sections the page has, left to right, by their names in its address.
-pub const SECTIONS: [(Section, &str); 4] = [(Section::Overview, "overview"), (Section::Log, "log"), (Section::Settings, "settings"), (Section::Hardware, "hardware")];
+pub const SECTIONS: [(Section, &str); 5] = [
+    (Section::Overview, "overview"),
+    (Section::Log, "log"),
+    (Section::Settings, "settings"),
+    (Section::Hardware, "hardware"),
+    (Section::Snapshots, "snapshots"),
+];
 
 /// What a machine can be told to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,8 +104,10 @@ pub struct Facts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialog {
     Delete { uuid: String, name: String },
-    /// An image, with the names of the machines that have it in a drive.
-    DeleteImage { name: String, used: Vec<String> },
+    /// A file, with the names of the machines that have it in a drive.
+    DeleteFile { store: Store, name: String, used: Vec<String> },
+    /// Of the selected machine.
+    Snapshot(Question),
     Error(String),
     Outdated(Outdated),
 }
@@ -144,14 +155,18 @@ pub struct Model {
     pub guest: Option<(String, GuestInfo)>,
     pub log: Option<(String, Vec<String>)>,
     pub drivers: Option<DriversStatus>,
+    /// Of the machine named with them, as is what is being done to them, in words.
+    pub snapshots: Option<(String, Snapshots)>,
+    pub snapshot_progress: Option<(String, String)>,
     /// The fields of the Settings and the Hardware section, see `form.rs`.
     pub form: Option<SettingsForm>,
     /// The device chosen in the Hardware section.
     pub device: Device,
     /// The host's bridges, once the daemon has said.
     pub bridges: Option<Bridges>,
-    /// What there is in `~/.qvirt/iso`, and what is on its way there.
+    /// What there is in `~/.qvirt/iso` and in `~/.qvirt/import`, and what is on its way there.
     pub stored: Stored,
+    pub imports: Stored,
     pub uploads: Vec<Upload>,
     /// The list of the images is open.
     pub store: bool,
@@ -159,6 +174,8 @@ pub struct Model {
     pub new: Option<create::Form>,
     /// The mode the next New dialog opens in: that of the last one.
     pub expert: bool,
+    /// The Import dialog while it is open, see `import.rs`.
+    pub import: Option<Import>,
     pub loads: Loads,
     /// Moves when the picture of the screen is to be read again.
     pub picture: u64,
@@ -180,14 +197,18 @@ impl Model {
             guest: None,
             log: None,
             drivers: None,
+            snapshots: None,
+            snapshot_progress: None,
             form: None,
             device: Device::Memory,
             bridges: None,
             stored: Stored::default(),
+            imports: Stored::default(),
             uploads: Vec::new(),
             store: false,
             new: None,
             expert: false,
+            import: None,
             loads: Loads::default(),
             picture: 0,
             busy: false,
@@ -223,8 +244,16 @@ impl Model {
         let selected = self.selected.clone().filter(there).or_else(|| arrange(&machines).first().and_then(|(_, members)| members.first()).map(|machine| machine.uuid.clone()));
         self.machines = Some(machines);
         let changed = selected != self.selected;
+        if changed {
+            self.drop_question();
+        }
         self.selected = selected;
         changed
+    }
+
+    /// Another machine is selected: a question about the one before is over.
+    pub fn drop_question(&mut self) {
+        self.dialog.take_if(|dialog| matches!(dialog, Dialog::Snapshot(_)));
     }
 
     /// Whether the machine `uuid` takes `action` now.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The images browsers send into `~/.qvirt/iso`. A file is written beside its place under a
+//! The files browsers send into the directories of `store.rs`. A file is written beside its place under a
 //! hidden name and moved there once it is whole, so a half of one is never offered to a machine.
 //! How far each is belongs to the session and not to the page that sends it: every open page
 //! shows it.
@@ -21,7 +21,7 @@ use rustix::io::Errno;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::interval;
 
-use crate::images;
+use crate::store::{self, Store};
 
 /// The hidden files of uploads begin with it.
 const PART: &str = ".upload-";
@@ -30,10 +30,11 @@ const WAITING: usize = 8;
 /// How often the pages are told how far an upload is.
 const TELL: Duration = Duration::from_millis(250);
 
-/// An image on its way, or one that did not get there.
+/// A file on its way, or one that did not get there.
 #[derive(Clone)]
 pub struct Upload {
     pub id: u64,
+    pub store: Store,
     pub name: String,
     pub total: u64,
     pub received: u64,
@@ -42,10 +43,12 @@ pub struct Upload {
     stop: Arc<Notify>,
 }
 
-/// Why an image is not there.
+/// Why a file is not there.
 #[derive(Debug)]
 enum Failure {
     Name,
+    /// The disks of a machine of another kind are files of their own.
+    Kind,
     Exists,
     /// The browser went away.
     Broken,
@@ -58,6 +61,7 @@ impl Failure {
     fn words(&self, words: &Text) -> String {
         match self {
             Self::Name => words.image_name(),
+            Self::Kind => words.import_kind(),
             Self::Exists => words.image_exists(),
             Self::Broken | Self::Stopped => words.image_broken(),
             Self::Disk(error) if matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => words.image_space(),
@@ -75,8 +79,8 @@ impl From<io::Error> for Failure {
 #[derive(Default)]
 pub struct Uploads {
     list: watch::Sender<Vec<Upload>>,
-    /// The names of those somebody ended.
-    stopped: Mutex<HashSet<String>>,
+    /// Those somebody ended.
+    stopped: Mutex<HashSet<(Store, String)>>,
 }
 
 impl Uploads {
@@ -84,7 +88,7 @@ impl Uploads {
         self.list.subscribe()
     }
 
-    fn stopped(&self) -> MutexGuard<'_, HashSet<String>> {
+    fn stopped(&self) -> MutexGuard<'_, HashSet<(Store, String)>> {
         self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -95,7 +99,7 @@ impl Uploads {
             uploads.retain(|upload| {
                 let gone = upload.id == id;
                 if gone {
-                    self.stopped().insert(upload.name.clone());
+                    self.stopped().insert((upload.store, upload.name.clone()));
                     upload.stop.notify_one();
                 }
                 !gone
@@ -106,24 +110,34 @@ impl Uploads {
 
     /// Whether nothing is known of an upload of `name` that did not get there: it is not in the
     /// list, and nobody took it out.
-    pub fn is_lost(&self, name: &str) -> bool {
-        !self.list.borrow().iter().any(|upload| upload.name == name) && !self.stopped().contains(name)
+    pub fn is_lost(&self, store: Store, name: &str) -> bool {
+        !self.list.borrow().iter().any(|upload| upload.store == store && upload.name == name) && !self.stopped().contains(&(store, name.to_owned()))
     }
 
-    /// Takes `body`, `total` bytes, as the image `name` of `directory`; why not, in words.
-    pub async fn take(&self, directory: PathBuf, name: String, total: u64, body: Body, words: &Text) -> Result<(), String> {
+    /// Takes `body`, `total` bytes, as the file `name` of `directory`, which is that of `store`;
+    /// why not, in words.
+    pub async fn take(&self, store: Store, directory: PathBuf, name: String, total: u64, body: Body, words: &Text) -> Result<(), String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let stop = Arc::new(Notify::new());
         let mut twice = false;
-        self.stopped().remove(&name);
+        self.stopped().remove(&(store, name.clone()));
         self.list.send_modify(|uploads| {
-            twice = uploads.iter().any(|upload| upload.name == name && upload.failed.is_none());
+            let same = |upload: &Upload| upload.store == store && upload.name == name;
+            twice = uploads.iter().any(|upload| same(upload) && upload.failed.is_none());
             // Another attempt takes the place of one that failed.
-            uploads.retain(|upload| upload.name != name || upload.failed.is_none());
-            uploads.push(Upload { id, name: name.clone(), total, received: 0, failed: None, stop: Arc::clone(&stop) });
+            uploads.retain(|upload| !same(upload) || upload.failed.is_none());
+            uploads.push(Upload { id, store, name: name.clone(), total, received: 0, failed: None, stop: Arc::clone(&stop) });
         });
-        let taken = if twice { Err(Failure::Exists) } else { self.write(id, directory, name, total, body, &stop).await };
+        let taken = if twice {
+            Err(Failure::Exists)
+        } else if !store::is_name(&name) {
+            Err(Failure::Name)
+        } else if !store.takes(&name) {
+            Err(Failure::Kind)
+        } else {
+            self.write(id, directory, name, total, body, &stop).await
+        };
         let failed = taken.as_ref().err().map(|failure| failure.words(words));
         self.list.send_modify(|uploads| match &failed {
             Some(_) => uploads.iter_mut().filter(|upload| upload.id == id).for_each(|upload| upload.failed.clone_from(&failed)),
@@ -138,12 +152,9 @@ impl Uploads {
     }
 
     async fn write(&self, id: u64, directory: PathBuf, name: String, total: u64, body: Body, stop: &Notify) -> Result<(), Failure> {
-        if !images::is_name(&name) {
-            return Err(Failure::Name);
-        }
         let (pieces, coming) = mpsc::channel(WAITING);
         let writing = tokio::task::spawn_blocking(move || write(&directory, &name, total, coming));
-        // The writer puts the image in its place only when all of it has come, so an end of any
+        // The writer puts the file in its place only when all of it has come, so an end of any
         // other kind needs no word to it.
         let come = self.receive(id, body, pieces, stop).await;
         let written = writing.await.map_err(io::Error::other)?;
@@ -216,7 +227,7 @@ impl Part {
         }
         // Asked first: ext4 would fill the disk to the last block before it says no, under the
         // machines that write to theirs.
-        if images::free(directory)? < total {
+        if store::free(directory)? < total {
             return Err(io::ErrorKind::StorageFull.into());
         }
         match rustix::fs::fallocate(&self.file, FallocateFlags::empty(), 0, total) {
@@ -237,11 +248,11 @@ impl Drop for Part {
     }
 }
 
-/// Writes what comes as the image `name` of `directory`, if it comes to `total` bytes.
+/// Writes what comes as the file `name` of `directory`, if it comes to `total` bytes.
 fn write(directory: &Path, name: &str, total: u64, mut pieces: mpsc::Receiver<Bytes>) -> Result<(), Failure> {
     let place = directory.join(name);
     let is_there = || place.symlink_metadata().is_ok();
-    images::make(directory)?;
+    store::make(directory)?;
     if is_there() {
         return Err(Failure::Exists);
     }

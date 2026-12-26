@@ -7,15 +7,18 @@
 //!
 //! `cargo run -p qvirt-web-session --example stand-in`
 
+use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use qvirt_lib::bridge::{BridgeInfo, Bridges, HELPERS, helper};
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::network::{Forward, NetworkInfo};
+use qvirt_lib::snapshot::{SnapshotInfo, Snapshots};
 use qvirt_lib::stats::MachineStats;
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
-use qvirt_lib::{BUILD, BUS_NAME, CreateOptions, DriversStatus, GuestInfo, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State, template};
+use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_FOLDERS_MOUNT, NOTE_SNAPSHOTS};
+use qvirt_lib::{BUILD, BUS_NAME, CreateOptions, DriversStatus, GuestInfo, ImportOptions, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State, template};
 use zbus::fdo::{Error, Result};
 use zbus::object_server::SignalEmitter;
 
@@ -28,6 +31,7 @@ struct Machine {
     networks: Vec<NetworkInfo>,
     storage: Storage,
     folders: Vec<FolderInfo>,
+    snapshots: Snapshots,
 }
 
 impl Machine {
@@ -74,6 +78,7 @@ impl Machine {
                 cds: vec![CdInfo { iso: iso.into(), drivers: false, boot: 0 }],
             },
             folders: vec![FolderInfo { path: "/home/olha/Документи".into(), tag: "docs".into(), read_only: true, state: "missing".into() }],
+            snapshots: Snapshots::default(),
         }
     }
 
@@ -117,6 +122,36 @@ impl Machine {
         self.details.iso = self.storage.cds.first().map(|cd| cd.iso.clone()).unwrap_or_default();
         Ok(())
     }
+}
+
+/// What an import of the file `path` would make; one called `broken` is refused.
+fn plan(path: &str) -> Result<ImportPlan> {
+    let path = Path::new(path);
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    if name == "broken" {
+        return Err(Error::Failed(format!("{}: there is no <machine> in it", path.display())));
+    }
+    let foreign = path.extension().is_some_and(|extension| extension == "vbox");
+    let note = |code: &str| ImportNote { code: code.into(), detail: String::new() };
+    let disk = |file: &str| ImportDisk { source: format!("{}/{file}", path.display()), format: "vmdk".into(), bus: "sata".into(), size: 40 * GIB, used: 3 * GIB, reserved: 0 };
+    Ok(ImportPlan {
+        name,
+        os: "windows10".into(),
+        memory_mib: 8192,
+        cpus: 4,
+        firmware: "uefi".into(),
+        disk_bus: "sata".into(),
+        nic: "e1000".into(),
+        video: "vga".into(),
+        usb: "xhci".into(),
+        clock: "localtime".into(),
+        disks: vec![disk("disk001.vmdk"), disk("a disk with a long name of its own <2>.vmdk")],
+        cds: vec![String::new()],
+        networks: vec![NetworkInfo { mode: "nat".into(), nic: "e1000".into(), nat_net: "10.0.2.0/24".into(), link: true, ..NetworkInfo::default() }],
+        folders: if foreign { vec![FolderInfo { path: "/home/olha/docs".into(), tag: "docs".into(), read_only: false, state: "ready".into() }] } else { Vec::new() },
+        notes: if foreign { vec![note(NOTE_SNAPSHOTS), note(NOTE_FOLDERS_MOUNT)] } else { Vec::new() },
+        ..ImportPlan::default()
+    })
 }
 
 struct StandIn {
@@ -269,6 +304,74 @@ impl StandIn {
         Ok(uuid)
     }
 
+    fn inspect_import(&self, path: &str) -> Result<ImportPlan> {
+        plan(path)
+    }
+
+    /// Takes a few seconds, as a copy of disks does.
+    async fn import_machine(&self, path: &str, options: ImportOptions, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<String> {
+        let plan = plan(path)?;
+        let total: u64 = plan.disks.iter().map(|disk| disk.used).sum();
+        for step in 0..=10 {
+            Self::import_progress(&signals, path, total / 10 * step, total).await?;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let name = options.name.unwrap_or(plan.name);
+        let mut machine = Machine::new(&name, State::Stopped, options.group.as_deref().unwrap_or_default(), &plan.os, "windows");
+        machine.folders = if options.folders == Some(false) { Vec::new() } else { plan.folders };
+        machine.change(MachineChanges { name: Some(name), ..MachineChanges::default() })?;
+        let uuid = machine.info.uuid.clone();
+        self.machines.lock().map_err(|_| Error::Failed("the machines are lost".into()))?.push(machine);
+        Self::machines_changed(&signals).await?;
+        Ok(uuid)
+    }
+
+    fn machine_snapshots(&self, uuid: &str) -> Result<Snapshots> {
+        self.with(uuid, |machine| machine.snapshots.clone())
+    }
+
+    /// Refuses the name `refused`, for the page to have an error to show.
+    async fn create_snapshot(&self, uuid: &str, name: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<String> {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        if name == "refused" {
+            return Err(Error::Failed("there is no room for the <snapshot>".into()));
+        }
+        let created = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let id = self.with(uuid, |machine| {
+            let snapshots = &mut machine.snapshots;
+            let id = (1..=u32::MAX).map(|number| number.to_string()).find(|id| snapshots.with_id(id).is_none()).unwrap_or_default();
+            let memory_bytes = if machine.info.state().is_some_and(State::alive) { GIB } else { 0 };
+            let parent = std::mem::replace(&mut snapshots.current, id.clone());
+            snapshots.list.push(SnapshotInfo { id: id.clone(), name: name.into(), parent, created: i64::try_from(created).unwrap_or_default(), memory_bytes });
+            id
+        })?;
+        Self::snapshots_changed(&signals, uuid).await?;
+        Ok(id)
+    }
+
+    async fn restore_snapshot(&self, uuid: &str, id: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<()> {
+        let memory = self.with(uuid, |machine| {
+            let memory = machine.snapshots.with_id(id).map(|snapshot| snapshot.memory_bytes > 0);
+            id.clone_into(&mut machine.snapshots.current);
+            memory
+        })?;
+        let memory = memory.ok_or_else(|| Error::Failed(format!("there is no snapshot {id}")))?;
+        self.turn(uuid, if memory { State::Running } else { State::Stopped }, &signals).await?;
+        Ok(Self::snapshots_changed(&signals, uuid).await?)
+    }
+
+    async fn delete_snapshot(&self, uuid: &str, id: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<()> {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        self.with(uuid, |machine| {
+            let snapshots = &mut machine.snapshots;
+            snapshots.list.retain(|snapshot| snapshot.id != id);
+            if snapshots.current == id {
+                snapshots.current.clear();
+            }
+        })?;
+        Ok(Self::snapshots_changed(&signals, uuid).await?)
+    }
+
     async fn update_machine(&self, uuid: &str, changes: MachineChanges, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(400)).await;
         self.with(uuid, |machine| machine.change(changes))??;
@@ -288,6 +391,12 @@ impl StandIn {
 
     #[zbus(signal)]
     async fn machines_changed(signals: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn snapshots_changed(signals: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn import_progress(signals: &SignalEmitter<'_>, path: &str, done: u64, total: u64) -> zbus::Result<()>;
 }
 
 /// A screen of 160 x 100 in PNG: a gradient with a bar that moves a step a second.

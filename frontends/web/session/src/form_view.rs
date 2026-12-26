@@ -15,6 +15,7 @@ use qvirt_web_text::Text;
 use crate::form::{MODES, booting, device_id};
 use crate::html::Html;
 use crate::model::Model;
+use crate::store::Store;
 use crate::store_view::{choice, uploads};
 use crate::view::{machine_icon, symbol};
 
@@ -391,7 +392,7 @@ fn drive(html: &mut Html, fields: &Fields, page: &Text, index: usize) {
         }
         fields.switch(html, &field("drivers"), &fl!("field-drivers"), cd.drivers);
     });
-    uploads(html, fields.model, page);
+    uploads(html, fields.model, page, Store::Images);
     card(html, &fl!("group-connection"), |html| {
         words(html, &field("bus"), &fl!("field-disk-bus"), names::cd_bus(storage::controller(&fields.form.effective_hardware())));
     });

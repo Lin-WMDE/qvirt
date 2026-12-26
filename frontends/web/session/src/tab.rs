@@ -4,16 +4,18 @@
 //! and what a question to it came to change the model, one after another; after each the regions
 //! that differ go to the browser.
 
+mod files;
+mod snapshots;
+
 use std::future::Future;
-use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use qvirt_lib::bridge::Bridges;
+use qvirt_lib::snapshot::Snapshots;
 use qvirt_lib::stats::{self, MachineStats};
-use qvirt_lib::storage::CdInfo;
+use qvirt_lib::vbox::ImportPlan;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineChanges, MachineInfo, ManagerProxy, OUTDATED, describe};
 use qvirt_ui::create::Request;
 use qvirt_ui::sections::{Outdated, Section};
@@ -23,10 +25,10 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use crate::daemon::Change;
 use crate::form;
-use crate::images::{self, Stored};
 use crate::model::{Action, Dialog, Facts, Loads, Model, place};
 use crate::settings::Theme;
 use crate::shared::Shared;
+use crate::store::{Store, Stored};
 use crate::view;
 
 /// How many of the machine's last log lines the page shows.
@@ -63,11 +65,15 @@ enum Answer {
     Stats(String, Result<MachineStats, String>),
     Guest(String, Result<GuestInfo, String>),
     Bridges(Result<Bridges, String>),
-    Images(Stored),
+    Stored(Store, Stored),
     /// The machines that have an image in a drive, by the image's name.
     Used(String, Vec<String>),
-    ImageDeleted(Result<(), String>),
-    /// The machine of the New dialog, by the number of the asking: its uuid.
+    Deleted(Store, Result<(), String>),
+    Snapshots(String, Result<Snapshots, String>),
+    SnapshotDone { uuid: String, restores: bool, done: Result<(), String> },
+    /// What an import would make, by the number of the asking.
+    Inspected(u64, Result<Box<ImportPlan>, String>),
+    /// The machine of the New or the Import dialog, by the number of the asking: its uuid.
     Made(u64, Result<String, String>),
     /// The daemon took the changes of the form, or not.
     Applied(String, Result<(), String>),
@@ -110,6 +116,8 @@ struct Questions {
     guest: Question,
     bridges: Question,
     images: Question,
+    imports: Question,
+    snapshots: Question,
 }
 
 /// The load being read: leaving the Overview, choosing another machine or the machine stopping
@@ -136,12 +144,14 @@ struct Tab {
     done: bool,
     /// The changes of the form are the machine's: the fields start over with the next facts.
     applied: bool,
-    /// How many machines were asked for, and the asking the open New dialog waits for.
+    /// How many answers dialogs have asked for, and the ones they wait for: the New dialog and
+    /// the Import dialog.
     asked: u64,
     making: Option<u64>,
+    importing: Option<u64>,
     /// A machine that is to be shown once it is in the list.
     made: Option<String>,
-    /// An image that has come and the field it is for, until the list has it.
+    /// A file that has come and the field it is for, until the list has it.
     come: Option<(String, String)>,
     /// A machine that could not be read: an error only if it is still in the list.
     unread: Option<(String, String)>,
@@ -205,6 +215,7 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
         applied: false,
         asked: 0,
         making: None,
+        importing: None,
         made: None,
         come: None,
         unread: None,
@@ -248,9 +259,12 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
                 let now = uploads.borrow_and_update().clone();
                 let fewer = now.len() < tab.model.uploads.len();
                 tab.model.uploads = now;
-                // One of them may be an image now.
+                // One of them may be there now.
                 if fewer {
-                    tab.read_images();
+                    tab.read_stored(Store::Images);
+                    if tab.model.import.is_some() {
+                        tab.read_stored(Store::Imports);
+                    }
                 }
             }
         }
@@ -356,22 +370,10 @@ impl Tab {
                 if self.questions.bridges.ask() {
                     self.ask(|manager| async move { Answer::Bridges(said(manager.host_bridges().await)) });
                 }
-                self.read_images();
+                self.read_stored(Store::Images);
             }
+            Section::Snapshots => self.read_snapshots(),
             _ => {}
-        }
-    }
-
-    fn read_images(&mut self) {
-        if self.questions.images.ask() {
-            self.spawn(async {
-                let directory = images::directory();
-                let read = tokio::task::spawn_blocking(|| images::read(&images::directory())).await;
-                Answer::Images(read.map_err(io::Error::other).and_then(|read| read).unwrap_or_else(|error| {
-                    tracing::warn!("{}: {error}", directory.display());
-                    Stored::default()
-                }))
-            });
         }
     }
 
@@ -413,7 +415,8 @@ impl Tab {
             "reset" => self.model.reset_form(),
             "apply" => self.apply(),
             act if act.starts_with("new") => self.new_dialog(act),
-            act if act.starts_with("image") || act.starts_with("upload") => self.store(act, arg, value),
+            act if act.starts_with("image") || act.starts_with("import") || act.starts_with("upload") => self.files(act, arg, value),
+            act if act.starts_with("snapshot-") => self.snapshot(act.trim_start_matches("snapshot-"), &arg),
             "delete-confirmed" => {
                 self.model.dialog = None;
                 self.act(Action::Delete, arg);
@@ -431,9 +434,15 @@ impl Tab {
     }
 
     fn edit(&mut self, field: &str, value: &str) -> bool {
-        match field.strip_prefix("new/") {
-            Some(field) => self.model.edit_new(field, value),
-            None => self.model.edit(field, value),
+        match field.split_once('/') {
+            Some(("new", field)) => self.model.edit_new(field, value),
+            Some(("snapshot", field)) => self.model.edit_question(field, value),
+            Some(("import", "file")) => {
+                self.inspect(value);
+                true
+            }
+            Some(("import", field)) => self.model.edit_import(field, value),
+            _ => self.model.edit(field, value),
         }
     }
 
@@ -442,14 +451,13 @@ impl Tab {
         match act {
             "new" => {
                 self.model.open_new();
-                self.read_images();
+                self.read_stored(Store::Images);
             }
             "new-mode" => self.model.turn_mode(),
             "new-create" => {
                 let Some(Request { name, os, options }) = self.model.submit_new() else { return };
-                self.asked += 1;
-                self.making = Some(self.asked);
-                let asking = self.asked;
+                let asking = self.asking();
+                self.making = Some(asking);
                 self.ask(|manager| async move { Answer::Made(asking, said(manager.create_machine(&name, &os, options).await)) });
             }
             // A machine that is being made is made all the same.
@@ -458,93 +466,45 @@ impl Tab {
         }
     }
 
+    /// The number of another answer a dialog waits for.
+    fn asking(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
     /// The daemon's answer to the asking `asking`: a dialog opened after it is another's.
     fn made(&mut self, asking: u64, made: Result<String, String>) {
-        let ours = self.making == Some(asking);
-        if ours {
-            self.making = None;
-        }
+        let new = self.making.take_if(|making| *making == asking).is_some();
+        let import = self.importing.take_if(|importing| *importing == asking).is_some();
         match made {
             Ok(uuid) => {
-                if ours {
+                if new {
                     self.model.new = None;
+                }
+                if import {
+                    self.model.import = None;
+                }
+                if new || import {
                     self.made = Some(uuid);
                 }
                 self.read_machines();
             }
-            Err(error) => match self.model.new.as_mut().filter(|_| ours) {
-                Some(form) => {
-                    form.busy = false;
-                    // Of another version is no answer about the fields.
-                    if error == OUTDATED {
-                        self.fail(error);
-                    } else {
-                        form.error = Some(error);
-                    }
+            Err(error) => {
+                // Of another version is no answer about the fields.
+                let said = (error != OUTDATED).then(|| error.clone());
+                let mut told = false;
+                if let Some(form) = self.model.new.as_mut().filter(|_| new) {
+                    told = said.is_some();
+                    (form.busy, form.error) = (false, said.clone());
                 }
-                None => self.fail(error),
-            },
-        }
-    }
-
-    /// The images of `~/.qvirt/iso`: the list, and what the browser says of a file it sent.
-    fn store(&mut self, act: &str, arg: String, value: String) {
-        match act {
-            "images" => {
-                self.model.store = true;
-                self.read_images();
-            }
-            "images-close" => self.model.store = false,
-            "image-delete" => {
-                if let Some(path) = self.model.stored.find(&arg).map(|image| image.path.clone()) {
-                    self.ask(|manager| async move { Answer::Used(arg, used(&manager, path).await) });
+                if let Some(form) = self.model.import.as_mut().and_then(|import| import.form.as_mut()).filter(|_| import) {
+                    told = said.is_some();
+                    form.stop(said);
+                }
+                if !told {
+                    self.fail(error);
                 }
             }
-            "image-delete-confirmed" => {
-                self.model.dialog = None;
-                self.spawn(async move {
-                    let deleted = tokio::task::spawn_blocking(move || images::delete(&images::directory(), &arg)).await;
-                    Answer::ImageDeleted(deleted.map_err(io::Error::other).and_then(|deleted| deleted).map_err(|error| error.to_string()))
-                });
-            }
-            "uploaded" => {
-                self.come = Some((arg, value));
-                self.read_images();
-            }
-            "upload-failed" => {
-                if self.shared.uploads.is_lost(&arg) {
-                    self.fail(self.shared.words().image_lost(&arg));
-                } else if self.model.uploads.iter().any(|upload| upload.name == arg) && self.model.new.is_none() && self.model.section != Section::Hardware {
-                    // Its line says why, and nothing that is open has it.
-                    self.model.store = true;
-                }
-            }
-            "upload-stop" => {
-                if let Ok(id) = arg.parse() {
-                    self.shared.uploads.remove(id);
-                }
-            }
-            _ => tracing::warn!("the page asked for {act:?}"),
-        }
-    }
-
-    fn images_read(&mut self, stored: Stored) {
-        let again = self.questions.images.answered();
-        self.model.set_stored(stored);
-        if again {
-            // What has come since may not be among these.
-            self.read_images();
-            return;
-        }
-        let Some((field, name)) = self.come.take() else { return };
-        if field.starts_with("new/") {
-            self.edit(&field, &name);
-        } else if let Some((uuid, field)) = field.split_once('/')
-            // The person may be at another machine by now.
-            && self.model.selected.as_deref() == Some(uuid)
-            && let Some(path) = self.model.stored.find(&name).map(|image| image.path.to_string_lossy().into_owned())
-        {
-            self.edit(field, &path);
         }
     }
 
@@ -566,6 +526,7 @@ impl Tab {
             self.model.selected = Some(uuid);
             self.model.guest = None;
             self.model.form = None;
+            self.model.drop_question();
             self.applied = false;
             self.model.picture += 1;
         }
@@ -686,6 +647,16 @@ impl Tab {
                     self.read_facts();
                 }
             }
+            Change::Snapshots(uuid) => {
+                if self.model.selected.as_ref() == Some(uuid) {
+                    self.read_snapshots();
+                }
+            }
+            Change::Import(path, done, total) => {
+                if let Some(form) = self.model.import.as_mut().and_then(|import| import.form.as_mut()) {
+                    form.take_progress(path, *done, *total);
+                }
+            }
             Change::Daemon => self.start(),
         }
     }
@@ -750,14 +721,17 @@ impl Tab {
                     self.read_choices();
                 }
             }
-            Answer::Images(stored) => self.images_read(stored),
-            Answer::Used(name, used) => self.model.dialog = Some(Dialog::DeleteImage { name, used }),
-            Answer::ImageDeleted(deleted) => {
+            Answer::Stored(store, stored) => self.stored_read(store, stored),
+            Answer::Used(name, used) => self.model.dialog = Some(Dialog::DeleteFile { store: Store::Images, name, used }),
+            Answer::Deleted(store, deleted) => {
                 if let Err(error) = deleted {
                     self.fail(error);
                 }
-                self.read_images();
+                self.read_stored(store);
             }
+            Answer::Snapshots(uuid, snapshots) => self.snapshots_read(uuid, snapshots),
+            Answer::SnapshotDone { uuid, restores, done } => self.snapshot_done(&uuid, restores, done),
+            Answer::Inspected(asking, plan) => self.inspected(asking, plan.map(|plan| *plan)),
             Answer::Made(asking, made) => self.made(asking, made),
             Answer::Applied(uuid, done) => self.applied(&uuid, done),
             Answer::Done(done) => {
@@ -942,24 +916,6 @@ async fn read_facts(manager: &ManagerProxy<'static>, uuid: &str) -> zbus::Result
         storage: manager.machine_storage(uuid).await?,
         folders: manager.machine_folders(uuid).await?,
     })
-}
-
-/// The machines that have `image` in a drive. One that cannot be read is passed over: the answer
-/// is a word of warning.
-async fn used(manager: &ManagerProxy<'static>, image: PathBuf) -> Vec<String> {
-    let mut drives = Vec::new();
-    for machine in manager.list_machines().await.unwrap_or_default() {
-        if let Ok(storage) = manager.machine_storage(&machine.uuid).await {
-            drives.push((machine.name, storage.cds));
-        }
-    }
-    // By where they lead: a link on the way makes two names of one file.
-    let same = move || {
-        let image = image.canonicalize().unwrap_or(image);
-        let has = |cds: &[CdInfo]| cds.iter().any(|cd| !cd.iso.is_empty() && Path::new(&cd.iso).canonicalize().is_ok_and(|iso| iso == image));
-        drives.into_iter().filter(|(_, cds)| has(cds)).map(|(name, _)| name).collect()
-    };
-    tokio::task::spawn_blocking(same).await.unwrap_or_default()
 }
 
 /// The daemon's refusal in words for a person.

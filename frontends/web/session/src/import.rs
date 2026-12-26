@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The Import dialog: a file of `~/.qvirt/import`, and once the daemon has read it the windows'
+//! `qvirt_ui::import::ImportForm`. Its fields are `import/file`, `import/name`, `import/group`
+//! and `import/link`.
+
+use qvirt_lib::vbox::{ImportNote, ImportPlan, NOTE_FOLDER_READ_ONLY, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
+use qvirt_lib::ImportOptions;
+use qvirt_ui::import::ImportForm;
+
+use crate::model::Model;
+use crate::store::Stored;
+
+#[derive(Default)]
+pub struct Import {
+    /// The file, by its name in the list.
+    pub file: Option<String>,
+    /// The daemon is reading it.
+    pub reading: bool,
+    pub form: Option<ImportForm>,
+    /// Why there is no form.
+    pub refused: Option<String>,
+}
+
+impl Import {
+    pub fn busy(&self) -> bool {
+        self.form.as_ref().is_some_and(|form| form.busy)
+    }
+}
+
+impl Model {
+    pub fn open_import(&mut self) {
+        if self.import.is_none() && self.machines.is_some() {
+            self.import = Some(Import::default());
+        }
+    }
+
+    /// Chooses the file `name`, or none; its path when the daemon is to read it.
+    pub fn choose_import(&mut self, name: &str) -> Option<String> {
+        let import = self.import.as_mut().filter(|import| !import.busy())?;
+        let item = self.imports.find(name);
+        *import = Import { file: item.map(|item| item.name.clone()), reading: item.is_some(), ..Import::default() };
+        item.map(|item| item.path.to_string_lossy().into_owned())
+    }
+
+    /// The daemon's answer about the chosen file.
+    pub fn import_read(&mut self, plan: Result<ImportPlan, String>) {
+        let Self { import: Some(import), imports, .. } = self else { return };
+        import.reading = false;
+        let Some(item) = import.file.as_ref().and_then(|name| imports.find(name)) else { return };
+        match plan {
+            Ok(mut plan) => {
+                leave_folders(&mut plan);
+                import.form = Some(ImportForm::new(item.path.clone(), plan));
+            }
+            Err(error) => import.refused = Some(error),
+        }
+    }
+
+    /// Puts what the browser sent into `field`; whether it was taken.
+    pub fn edit_import(&mut self, field: &str, value: &str) -> bool {
+        let Some(form) = self.import.as_mut().and_then(|import| import.form.as_mut()).filter(|form| !form.busy) else { return false };
+        match field {
+            "name" => value.clone_into(&mut form.name),
+            "group" => value.clone_into(&mut form.group),
+            "link" if form.can_link() => form.link = value == "on",
+            _ => return false,
+        }
+        true
+    }
+
+    /// The file and the options of the machine to be made; the fields wait for the daemon.
+    pub fn submit_import(&mut self) -> Option<(String, ImportOptions)> {
+        let form = self.import.as_mut()?.form.as_mut().filter(|form| !form.busy)?;
+        let options = ImportOptions { folders: Some(false), ..form.options()? };
+        form.start();
+        Some((form.path.to_string_lossy().into_owned(), options))
+    }
+
+    /// Takes what there is in the directory now; a file that is gone is no longer chosen.
+    pub fn set_imports(&mut self, stored: Stored) {
+        if let Some(import) = self.import.as_mut().filter(|import| !import.busy())
+            && import.file.as_ref().is_some_and(|name| stored.find(name).is_none())
+        {
+            *import = Import::default();
+        }
+        self.imports = stored;
+    }
+}
+
+/// `VirtualBox`'s shared folders stay behind, as the import is asked to leave them: the page
+/// gives a guest no directory it does not show.
+fn leave_folders(plan: &mut ImportPlan) {
+    if plan.folders.is_empty() {
+        return;
+    }
+    plan.notes.retain(|note| ![NOTE_FOLDERS_MOUNT, NOTE_FOLDER_READ_ONLY].contains(&note.code.as_str()));
+    plan.notes.push(ImportNote { code: NOTE_SHARED_FOLDERS.into(), detail: plan.folders.len().to_string() });
+    plan.folders.clear();
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::path::PathBuf;
+
+    use qvirt_lib::State;
+    use qvirt_lib::folder::FolderInfo;
+    use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
+
+    use super::Import;
+    use crate::model::Model;
+    use crate::model::tests::{machine, model};
+    use crate::store::{Item, Stored};
+
+    pub fn plan() -> ImportPlan {
+        ImportPlan {
+            name: "Win <10>".into(),
+            os: "windows10".into(),
+            memory_mib: 4096,
+            cpus: 2,
+            disks: vec![ImportDisk { source: "/home/olha/.qvirt/import/win/win.vdi".into(), format: "vdi".into(), bus: "sata".into(), size: 40 << 30, used: 15 << 30, reserved: 0 }],
+            folders: vec![FolderInfo { path: "/home/olha/docs".into(), tag: "docs".into(), read_only: false, state: "ready".into() }],
+            notes: vec![ImportNote { code: NOTE_FOLDERS_MOUNT.into(), detail: String::new() }],
+            ..ImportPlan::default()
+        }
+    }
+
+    /// The dialog is open, with two files to choose from.
+    pub fn opened() -> Model {
+        let mut model = model("/");
+        model.set_machines(vec![machine("web", State::Running, "")]);
+        model.open_import();
+        let item = |name: &str| Item { name: name.into(), path: PathBuf::from("/home/olha/.qvirt/import").join(name), size: 1 << 30 };
+        model.set_imports(Stored { items: vec![item("web.ova"), item("win/win.vbox")], free: 1 << 40 });
+        model
+    }
+
+    #[test]
+    fn a_file_is_read_and_then_imported_once() {
+        let mut model = opened();
+        assert_eq!(model.choose_import("/etc/passwd"), None);
+        assert_eq!(model.choose_import("win/win.vbox").as_deref(), Some("/home/olha/.qvirt/import/win/win.vbox"));
+        assert!(model.submit_import().is_none() && !model.edit_import("name", "x"));
+        model.import_read(Ok(plan()));
+        // The folders stay behind and the page says so.
+        let codes = |model: &Model| -> Vec<String> {
+            let form = model.import.as_ref().and_then(|import| import.form.as_ref()).expect("a form");
+            assert_eq!(form.plan.folders, []);
+            form.plan.notes.iter().map(|note| note.code.clone()).collect()
+        };
+        assert_eq!(codes(&model), [NOTE_SHARED_FOLDERS]);
+        assert!(model.edit_import("name", "Work") && model.edit_import("link", "on") && !model.edit_import("folders", "on"));
+        let (path, options) = model.submit_import().expect("options");
+        assert!(path.ends_with("win.vbox"));
+        assert_eq!((options.name.as_deref(), options.link, options.folders), (Some("Work"), Some(true), Some(false)));
+        // While it goes nothing of the dialog moves.
+        assert!(model.submit_import().is_none() && model.choose_import("web.ova").is_none() && !model.edit_import("name", "x"));
+        model.set_imports(Stored::default());
+        assert!(model.import.as_ref().is_some_and(Import::busy));
+    }
+
+    #[test]
+    fn a_refusal_and_a_file_that_goes_leave_no_form() {
+        let mut model = opened();
+        model.choose_import("web.ova");
+        model.import_read(Err("no machine in it".into()));
+        assert!(model.import.as_ref().is_some_and(|import| import.form.is_none() && import.refused.is_some() && !import.reading));
+        model.set_imports(Stored::default());
+        assert!(model.import.as_ref().is_some_and(|import| import.file.is_none() && import.refused.is_none()));
+    }
+}
