@@ -727,8 +727,9 @@ needed; the path to it below is `$ISO`.
     save` and `start` bring it back where it was. `qvirt create` of an ARM template with
     `--firmware bios`, `--disk-bus sata` or `--firmware uefi-secure-boot`, and `qvirt set aarm
     --tpm`, are refused with the NotOnArm text. In the window "Огляд" says "Alpine Linux (ARM
-    64)", "aarch64 virt-11.1" and "QEMU_EFI.fd", the system list of the new machine form has the
-    "(ARM 64)" templates after "Інший Linux", and "Екран" shows the guest.
+    64)", "aarch64 virt-11.1" and "QEMU_EFI.fd", and "Екран" shows the guest; in the new machine
+    form "Архітектура" "ARM 64" leaves the ARM templates and the boards in the system list, "Інший
+    Linux" chosen.
 36. Boards and system images. With `2026-12-16-raspios-trixie-arm64-lite.img.xz`: `qvirt
     templates` lists `rpi3`, `rpi4` and `rpi5` with `board raspi3b` or `raspi4b` and
     `armbian-arm64`. `qvirt create pi --os rpi4` is refused with `a board starts from an image of
