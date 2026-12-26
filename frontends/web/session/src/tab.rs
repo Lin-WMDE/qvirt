@@ -1,0 +1,659 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! One open page: a WebSocket with its own model. What the person does, what the daemon says
+//! and what a question to it came to change the model, one after another; after each the regions
+//! that differ go to the browser.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket};
+use qvirt_lib::stats::{self, MachineStats};
+use qvirt_lib::{DriversStatus, GuestInfo, MachineChanges, MachineInfo, ManagerProxy, OUTDATED, describe};
+use qvirt_ui::sections::{Outdated, Section};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, mpsc};
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+
+use crate::daemon::Change;
+use crate::model::{Action, Dialog, Facts, Loads, Model, place};
+use crate::shared::Shared;
+use crate::view;
+
+/// How many of the machine's last log lines the page shows.
+const LOG_LINES: u32 = 200;
+/// How often the load is read.
+const TICK: Duration = Duration::from_secs(1);
+/// How many ticks pass between two pictures of the screen.
+const PICTURE_TICKS: u32 = 2;
+/// How many ticks pass between two questions to the guest agent: its addresses change seldom,
+/// and a guest without an agent costs the daemon a second's wait each time.
+const GUEST_TICKS: u32 = 5;
+/// How many ticks pass between two questions whether the browser is still there.
+const PING_TICKS: u32 = 30;
+/// How long a browser may say nothing, or take to take what it is sent, before it counts as gone.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+/// What the page sends: what to do and to what.
+#[derive(Deserialize)]
+struct Command {
+    act: String,
+    #[serde(default)]
+    arg: String,
+}
+
+/// What a question to the daemon came to; of a machine, with its uuid.
+enum Answer {
+    Version(Result<String, String>),
+    Machines(Result<Vec<MachineInfo>, String>),
+    Facts(String, Result<Box<Facts>, String>),
+    Log(String, Result<Vec<String>, String>),
+    Drivers(Result<DriversStatus, String>),
+    Stats(String, Result<MachineStats, String>),
+    Guest(String, Result<GuestInfo, String>),
+    /// A machine did what it was told, or not.
+    Done(Result<(), String>),
+    /// Something else was done, or went wrong.
+    Fine,
+    Failed(String),
+}
+
+/// A question that is asked again when it was wanted while its answer was on the way, so that an
+/// old answer never comes after a new one.
+#[derive(Default)]
+struct Question {
+    asked: bool,
+    again: bool,
+}
+
+impl Question {
+    /// Whether to ask now.
+    fn ask(&mut self) -> bool {
+        self.again = self.asked;
+        !std::mem::replace(&mut self.asked, true)
+    }
+
+    /// The answer is there; whether to ask once more.
+    fn answered(&mut self) -> bool {
+        self.asked = false;
+        std::mem::take(&mut self.again)
+    }
+}
+
+#[derive(Default)]
+struct Questions {
+    machines: Question,
+    facts: Question,
+    log: Question,
+    drivers: Question,
+    stats: Question,
+    guest: Question,
+}
+
+/// The load being read: leaving the Overview, choosing another machine or the machine stopping
+/// starts it over, as a curve across a gap would show load that was never measured.
+#[derive(Default)]
+struct Monitor {
+    uuid: Option<String>,
+    last: Option<MachineStats>,
+    /// The last failure, so that one that repeats every second is logged once.
+    error: Option<String>,
+    ticks: u32,
+}
+
+struct Tab {
+    shared: Arc<Shared>,
+    /// `None` when there is no session bus: the page says so and does nothing else.
+    manager: Option<ManagerProxy<'static>>,
+    answers: mpsc::UnboundedSender<Answer>,
+    model: Model,
+    questions: Questions,
+    monitor: Monitor,
+    /// A machine has done what it was told; the others wait for the list that shows it, or for a
+    /// moment they would be told by what it was before.
+    done: bool,
+    /// A machine that could not be read: an error only if it is still in the list.
+    unread: Option<(String, String)>,
+    /// The browser shows the page, not another tab of its own.
+    visible: bool,
+    sent: Sent,
+}
+
+/// What the browser has.
+#[derive(Default)]
+struct Sent {
+    regions: Vec<(&'static str, String)>,
+    title: String,
+    path: String,
+}
+
+/// What goes to the browser: the regions that changed, by the ids of their elements.
+#[derive(Serialize)]
+struct Update<'a> {
+    language: &'static str,
+    regions: Vec<(&'static str, &'a str)>,
+    title: Option<&'a str>,
+    path: Option<&'a str>,
+}
+
+/// Serves the page opened at the address `at` until it is closed.
+pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
+    let (answers, mut answered) = mpsc::unbounded_channel();
+    let mut settings = shared.settings();
+    let mut model = Model::new(shared.account(), at);
+    let daemon = shared.daemon().await;
+    // Without a daemon nobody ever says anything here.
+    let (_silent, mut changes) = broadcast::channel(1);
+    let manager = match daemon {
+        Ok(daemon) => {
+            changes = daemon.changes();
+            Some(daemon.manager.clone())
+        }
+        Err(error) => {
+            tracing::error!("no session bus: {error}");
+            model.dialog = Some(Dialog::Error(describe(&error)));
+            None
+        }
+    };
+    let mut tab = Tab {
+        shared,
+        manager,
+        answers,
+        model,
+        questions: Questions::default(),
+        monitor: Monitor::default(),
+        done: false,
+        unread: None,
+        visible: true,
+        sent: Sent::default(),
+    };
+    tab.start();
+    let mut ticks = interval(TICK);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut heard = Instant::now();
+    let mut quiet: u32 = 0;
+    loop {
+        tokio::select! {
+            message = socket.recv() => {
+                heard = Instant::now();
+                match message {
+                    Some(Ok(Message::Text(text))) => tab.command(text.as_str()),
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    Some(Ok(_)) => {}
+                }
+            }
+            change = changes.recv() => match change {
+                Ok(change) => tab.change(&change),
+                // More at once than the channel holds: anything may have changed.
+                Err(broadcast::error::RecvError::Lagged(_)) => tab.start(),
+                // reason: the daemon's side lives as long as the program.
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            Some(answer) = answered.recv() => tab.answer(answer),
+            _ = ticks.tick() => {
+                quiet = quiet.wrapping_add(1);
+                let gone = quiet.is_multiple_of(PING_TICKS) && (heard.elapsed() > PATIENCE || !send(&mut socket, Message::Ping(Vec::new().into())).await);
+                if gone {
+                    return;
+                }
+                tab.tick();
+            }
+            Ok(()) = settings.changed() => tab.model.account = tab.shared.account(),
+        }
+        tab.follow_load();
+        if let Some(update) = tab.update()
+            && !send(&mut socket, Message::Text(update.into())).await
+        {
+            return;
+        }
+    }
+}
+
+/// Whether the browser took `message`.
+async fn send(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(timeout(PATIENCE, socket.send(message)).await, Ok(Ok(())))
+}
+
+impl Tab {
+    /// Reads everything that does not depend on the selected machine; the rest follows.
+    fn start(&mut self) {
+        self.ask(|manager| async move { Answer::Version(said(manager.version().await)) });
+        self.read_machines();
+        self.read_drivers();
+    }
+
+    /// Asks the daemon in the background; the answer comes to [`Self::answer`].
+    fn ask<F, Fut>(&self, question: F)
+    where
+        F: FnOnce(ManagerProxy<'static>) -> Fut,
+        Fut: Future<Output = Answer> + Send + 'static,
+    {
+        let Some(manager) = self.manager.clone() else { return };
+        self.spawn(question(manager));
+    }
+
+    fn spawn(&self, work: impl Future<Output = Answer> + Send + 'static) {
+        let answers = self.answers.clone();
+        tokio::spawn(async move {
+            // The page may be closed by now.
+            let _ = answers.send(work.await);
+        });
+    }
+
+    fn read_machines(&mut self) {
+        if self.questions.machines.ask() {
+            self.ask(|manager| async move { Answer::Machines(said(manager.list_machines().await)) });
+        }
+    }
+
+    fn read_drivers(&mut self) {
+        if self.questions.drivers.ask() {
+            self.ask(|manager| async move { Answer::Drivers(said(manager.drivers_status().await)) });
+        }
+    }
+
+    fn read_facts(&mut self) {
+        let Some(uuid) = self.model.selected.clone() else { return };
+        if self.questions.facts.ask() {
+            self.ask(|manager| async move {
+                let facts = read_facts(&manager, &uuid).await;
+                Answer::Facts(uuid, said(facts).map(Box::new))
+            });
+        }
+    }
+
+    fn read_log(&mut self) {
+        let Some(uuid) = self.model.selected.clone().filter(|_| self.model.section == Section::Log) else { return };
+        if self.questions.log.ask() {
+            self.ask(|manager| async move {
+                let log = manager.log(&uuid, LOG_LINES).await;
+                Answer::Log(uuid, said(log))
+            });
+        }
+    }
+
+    fn read_stats(&mut self) {
+        let Some(uuid) = self.monitor.uuid.clone() else { return };
+        // A slow answer is not asked for twice.
+        if !self.questions.stats.asked && self.questions.stats.ask() {
+            self.ask(|manager| async move {
+                let stats = manager.machine_stats(&uuid).await;
+                Answer::Stats(uuid, said(stats))
+            });
+        }
+    }
+
+    fn read_guest(&mut self) {
+        let Some(uuid) = self.monitor.uuid.clone() else { return };
+        if self.questions.guest.ask() {
+            self.ask(|manager| async move {
+                let guest = manager.guest_info(&uuid).await;
+                Answer::Guest(uuid, said(guest))
+            });
+        }
+    }
+
+    /// What the selected machine is, and its log when it is open.
+    fn read_selected(&mut self) {
+        self.read_facts();
+        self.read_log();
+    }
+
+    fn command(&mut self, text: &str) {
+        let Ok(Command { act, arg }) = serde_json::from_str(text) else {
+            tracing::warn!("the page sent no command");
+            return;
+        };
+        match act.as_str() {
+            "go" => self.go(&arg),
+            "visible" => self.visible = arg == "on",
+            "refresh" => self.read_log(),
+            "close" => self.model.dialog = None,
+            "language" => self.set_language(&arg),
+            "keep-running" => self.keep_running(arg == "on"),
+            "restart" => self.restart(),
+            "eject" => self.eject(&arg),
+            "delete-confirmed" => {
+                self.model.dialog = None;
+                self.act(Action::Delete, arg);
+            }
+            act => match Action::of(act) {
+                Some(Action::Delete) => {
+                    if let Some(name) = self.model.machine(&arg).filter(|_| self.model.takes(Action::Delete, &arg)).map(|machine| machine.name.clone()) {
+                        self.model.dialog = Some(Dialog::Delete { uuid: arg, name });
+                    }
+                }
+                Some(action) => self.act(action, arg),
+                None => tracing::warn!("the page asked for {act:?}"),
+            },
+        }
+    }
+
+    /// Shows the machine and the section of the address `at`; the browser is there already.
+    fn go(&mut self, at: &str) {
+        at.clone_into(&mut self.sent.path);
+        let (uuid, section) = place(at);
+        let there = uuid.filter(|uuid| self.model.machine(uuid).is_some());
+        self.model.section = section;
+        if there.is_some() && there != self.model.selected {
+            self.model.selected = there;
+            self.model.guest = None;
+            self.model.picture += 1;
+        }
+        self.model.log = None;
+        self.read_selected();
+    }
+
+    /// Tells the machine `uuid` to do `action`; the others wait for it.
+    fn act(&mut self, action: Action, uuid: String) {
+        if !self.model.takes(action, &uuid) {
+            return;
+        }
+        self.model.busy = true;
+        let shared = Arc::clone(&self.shared);
+        let answers = self.answers.clone();
+        self.ask(|manager| async move {
+            if action == Action::Start
+                && let Err(error) = shared.keep_machines().await
+            {
+                // The machine starts all the same.
+                let _ = answers.send(Answer::Failed(error));
+            }
+            let done = match action {
+                Action::Start => manager.start(&uuid).await,
+                Action::Resume => manager.resume(&uuid).await,
+                Action::Pause => manager.pause(&uuid).await,
+                Action::Save => manager.save_state(&uuid).await,
+                Action::Shutdown => manager.shutdown(&uuid).await,
+                Action::PowerOff => manager.power_off(&uuid).await,
+                Action::Discard => manager.discard_state(&uuid).await,
+                Action::Delete => manager.delete_machine(&uuid).await,
+            };
+            Answer::Done(said(done))
+        });
+    }
+
+    /// Takes the image out of a drive, `<uuid>/<drive>`: every drive goes, as the page shows
+    /// them, with that one empty.
+    fn eject(&mut self, drive: &str) {
+        let Some((uuid, index)) = drive.split_once('/').and_then(|(uuid, index)| Some((uuid.to_owned(), index.parse::<usize>().ok()?))) else { return };
+        if self.model.selected.as_ref() != Some(&uuid) || !self.model.takes_images() {
+            return;
+        }
+        let Some(mut cds) = self.model.facts().map(|facts| facts.storage.cds.clone()) else { return };
+        let Some(cd) = cds.get_mut(index) else { return };
+        cd.iso.clear();
+        self.model.busy = true;
+        self.ask(|manager| async move {
+            let changes = MachineChanges { cds: Some(cds), ..MachineChanges::default() };
+            Answer::Done(said(manager.update_machine(&uuid, changes).await))
+        });
+    }
+
+    /// The program starts itself anew in the other language: the interface text has one for the
+    /// whole program.
+    fn set_language(&mut self, language: &str) {
+        let Some(language) = qvirt_web_text::known(language).filter(|language| *language != self.model.account.language) else { return };
+        match self.shared.change(|settings| settings.language = Some(language.to_owned())) {
+            Ok(()) => self.shared.restart(),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn keep_running(&mut self, on: bool) {
+        let shared = Arc::clone(&self.shared);
+        if let Err(error) = shared.change(|settings| settings.keep_running = on) {
+            self.fail(error);
+            return;
+        }
+        self.spawn(async move {
+            let done = if on { shared.keep_machines().await } else { shared.release_machines().await };
+            done.err().map_or(Answer::Fine, Answer::Failed)
+        });
+    }
+
+    /// Starts the daemon and this program anew, both from the files an update brought.
+    fn restart(&mut self) {
+        self.model.dialog = None;
+        let shared = Arc::clone(&self.shared);
+        self.spawn(async move {
+            let status = tokio::task::spawn_blocking(|| {
+                std::process::Command::new("systemctl").args(["--user", "restart", "qvirtd.service"]).stdin(std::process::Stdio::null()).status()
+            });
+            match status.await {
+                Ok(Ok(status)) if status.success() => {
+                    shared.restart();
+                    Answer::Fine
+                }
+                Ok(Ok(status)) => Answer::Failed(format!("systemctl --user restart qvirtd.service: {status}")),
+                Ok(Err(error)) => Answer::Failed(format!("systemctl: {error}")),
+                Err(error) => Answer::Failed(error.to_string()),
+            }
+        });
+    }
+
+    fn change(&mut self, change: &Change) {
+        match change {
+            Change::Machines => self.read_machines(),
+            Change::Drivers => self.read_drivers(),
+            Change::Folders(uuid) => {
+                if self.model.selected.as_ref() == Some(uuid) {
+                    self.read_facts();
+                }
+            }
+            Change::Daemon => self.start(),
+        }
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        match answer {
+            Answer::Version(Ok(build)) if build != qvirt_lib::BUILD => {
+                tracing::warn!("the daemon is of build {build}, this page of {}", qvirt_lib::BUILD);
+                self.model.dialog = Some(Dialog::Outdated(Outdated::side()));
+            }
+            Answer::Version(Ok(_)) | Answer::Fine => {}
+            Answer::Version(Err(error)) | Answer::Failed(error) => self.fail(error),
+            Answer::Machines(machines) => self.machines_read(machines),
+            Answer::Facts(uuid, facts) => {
+                let again = self.questions.facts.answered();
+                match facts {
+                    Ok(facts) => {
+                        if self.model.selected.as_ref() == Some(&uuid) {
+                            self.model.facts = Some((uuid, *facts));
+                        }
+                    }
+                    Err(error) => self.fail_unless_gone(uuid, error),
+                }
+                if again {
+                    self.read_facts();
+                }
+            }
+            Answer::Log(uuid, log) => {
+                let again = self.questions.log.answered();
+                match log {
+                    Ok(lines) => self.model.log = Some((uuid, lines)),
+                    Err(error) => self.fail_unless_gone(uuid, error),
+                }
+                if again {
+                    self.read_log();
+                }
+            }
+            Answer::Drivers(status) => {
+                let again = self.questions.drivers.answered();
+                match status {
+                    Ok(status) => self.model.drivers = Some(status),
+                    Err(error) => tracing::warn!("no state of the drivers image: {error}"),
+                }
+                if again {
+                    self.read_drivers();
+                }
+            }
+            Answer::Stats(uuid, reading) => {
+                self.questions.stats.answered();
+                if self.monitor.uuid.as_ref() == Some(&uuid) {
+                    self.load_read(&uuid, reading);
+                }
+            }
+            Answer::Guest(uuid, guest) => {
+                let again = self.questions.guest.answered();
+                self.model.guest = match guest {
+                    Ok(guest) => Some((uuid, guest)),
+                    Err(error) => {
+                        tracing::debug!("no guest information: {error}");
+                        None
+                    }
+                };
+                if again {
+                    self.read_guest();
+                }
+            }
+            Answer::Done(done) => {
+                self.done = true;
+                if let Err(error) = done {
+                    self.fail(error);
+                }
+                self.read_machines();
+            }
+        }
+    }
+
+    fn machines_read(&mut self, machines: Result<Vec<MachineInfo>, String>) {
+        if self.questions.machines.answered() {
+            // A newer list is wanted already.
+            self.read_machines();
+            return;
+        }
+        if std::mem::take(&mut self.done) {
+            self.model.busy = false;
+        }
+        let machines = match machines {
+            Ok(machines) => machines,
+            Err(error) => {
+                self.unread = None;
+                self.fail(error);
+                return;
+            }
+        };
+        self.model.set_machines(machines);
+        // A picture of a state that is over does not stay.
+        self.model.picture += 1;
+        if let Some((uuid, error)) = self.unread.take() {
+            if self.model.machine(&uuid).is_some() {
+                self.fail(error);
+            }
+            // What cannot be read is not read over and over.
+            if self.model.selected.as_ref() == Some(&uuid) {
+                return;
+            }
+        }
+        self.read_selected();
+    }
+
+    fn load_read(&mut self, uuid: &str, reading: Result<MachineStats, String>) {
+        let reading = match reading {
+            Ok(reading) => reading,
+            Err(error) => {
+                // The machine may be stopping, so this is no message.
+                if self.monitor.error.as_ref() != Some(&error) {
+                    tracing::warn!("no load for {uuid}: {error}");
+                    self.monitor.error = Some(error);
+                }
+                return;
+            }
+        };
+        self.monitor.error = None;
+        let previous = self.monitor.last.replace(reading);
+        let given = self.model.facts().map(|facts| (facts.details.cpus, facts.details.memory_mib));
+        // A restart sends the counters back: the reading only starts the next interval.
+        if let Some(load) = previous.zip(given).and_then(|(previous, (cpus, memory))| stats::load(&previous, &reading, cpus, memory)) {
+            self.model.loads.push(load);
+        }
+    }
+
+    /// The load of the machine the page shows now, from the beginning when that is another one.
+    fn follow_load(&mut self) {
+        let wanted = self.model.live().filter(|_| self.visible).map(str::to_owned);
+        if self.monitor.uuid != wanted {
+            self.monitor = Monitor { uuid: wanted, ..Monitor::default() };
+            self.model.loads = Loads::default();
+            self.read_stats();
+            self.read_guest();
+        }
+    }
+
+    fn tick(&mut self) {
+        if self.monitor.uuid.is_none() {
+            return;
+        }
+        self.monitor.ticks += 1;
+        self.read_stats();
+        if self.monitor.ticks.is_multiple_of(PICTURE_TICKS) {
+            self.model.picture += 1;
+        }
+        if self.monitor.ticks.is_multiple_of(GUEST_TICKS) {
+            self.read_guest();
+        }
+    }
+
+    fn fail(&mut self, error: String) {
+        self.model.dialog = Some(if error == OUTDATED { Dialog::Outdated(Outdated::side()) } else { Dialog::Error(error) });
+    }
+
+    /// A machine could not be read: the list is read again, and the error shown only if the
+    /// machine is still in it.
+    fn fail_unless_gone(&mut self, uuid: String, error: String) {
+        self.unread = Some((uuid, error));
+        self.read_machines();
+    }
+
+    /// What differs from what the browser has, as it takes it.
+    fn update(&mut self) -> Option<String> {
+        let regions = view::regions(&self.model, self.shared.words());
+        let (title, path) = (view::title(&self.model), self.model.path());
+        let had = |id: &str| self.sent.regions.iter().find(|(known, _)| *known == id).map(|(_, html)| html.as_str());
+        let update = Update {
+            language: self.shared.language(),
+            regions: regions.iter().filter(|(id, html)| had(id) != Some(html.as_str())).map(|(id, html)| (*id, html.as_str())).collect(),
+            title: (title != self.sent.title).then_some(title.as_str()),
+            // The address stays what the person opened until there is a list to look it up in.
+            path: (self.model.machines.is_some() && path != self.sent.path).then_some(path.as_str()),
+        };
+        if update.regions.is_empty() && update.title.is_none() && update.path.is_none() {
+            return None;
+        }
+        // reason: strings and nothing else.
+        let text = serde_json::to_string(&update).expect("an update is JSON");
+        self.sent = Sent { regions: regions.into(), title, path };
+        Some(text)
+    }
+}
+
+async fn read_facts(manager: &ManagerProxy<'static>, uuid: &str) -> zbus::Result<Facts> {
+    Ok(Facts {
+        details: manager.machine_details(uuid).await?,
+        networks: manager.machine_networks(uuid).await?,
+        storage: manager.machine_storage(uuid).await?,
+        folders: manager.machine_folders(uuid).await?,
+    })
+}
+
+/// The daemon's refusal in words for a person.
+fn said<T>(answer: zbus::Result<T>) -> Result<T, String> {
+    answer.map_err(|error| describe(&error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Question;
+
+    #[test]
+    fn a_question_asked_twice_is_answered_by_the_last() {
+        let mut question = Question::default();
+        assert!(question.ask());
+        assert!(!question.ask() && !question.ask());
+        assert!(question.answered());
+        assert!(question.ask());
+        assert!(!question.answered());
+    }
+}

@@ -1,0 +1,2 @@
+# The server of QVirt in a browser runs as this user, which owns nothing.
+u qvirt-web - "QVirt in a browser" - -

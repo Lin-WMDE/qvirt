@@ -18,6 +18,10 @@ gtk-appid := 'fun.wmde.QVirt.Gtk'
 gtk-manifest := 'frontends/gtk/Cargo.toml'
 gtk-target-dir := env('CARGO_TARGET_DIR', 'frontends/gtk/target')
 
+# QVirt in a browser is a workspace of its own as well, frontends/web; it needs PAM's library.
+web-manifest := 'frontends/web/Cargo.toml'
+web-target-dir := env('CARGO_TARGET_DIR', 'frontends/web/target')
+
 base-dir := absolute_path(clean(rootdir / prefix))
 bin-dir := base-dir / 'bin'
 data-dir := base-dir / 'share'
@@ -27,8 +31,8 @@ lib-dir := base-dir / 'lib'
 [private]
 default: build-release
 
-# Compiles with debug profile: the core, then the windows
-build-debug *args: (build-core args) (build-window args) (build-gtk args)
+# Compiles with debug profile: the core, then the windows and the page
+build-debug *args: (build-core args) (build-window args) (build-gtk args) (build-web args)
 
 # Compiles the daemon, its helper for USB devices, the command line and the MCP server
 build-core *args:
@@ -42,6 +46,10 @@ build-window *args: patch-libcosmic
 build-gtk *args:
     cargo build --manifest-path {{gtk-manifest}} {{args}}
 
+# Compiles QVirt in a browser: the server, the sign-in and the page
+build-web *args:
+    cargo build --manifest-path {{web-manifest}} {{args}}
+
 # Compiles with release profile
 build-release *args: (build-debug '--release' args)
 
@@ -50,6 +58,7 @@ clean:
     cargo clean
     cargo clean --manifest-path {{window-manifest}}
     cargo clean --manifest-path {{gtk-manifest}}
+    cargo clean --manifest-path {{web-manifest}}
 
 # Runs a clippy check of the core
 check *args:
@@ -62,6 +71,10 @@ check-window *args: patch-libcosmic
 # Runs a clippy check of the GTK window
 check-gtk *args:
     cargo clippy --manifest-path {{gtk-manifest}} --all-targets {{args}} -- -W clippy::pedantic
+
+# Runs a clippy check of QVirt in a browser
+check-web *args:
+    cargo clippy --manifest-path {{web-manifest}} --workspace --all-targets {{args}} -- -W clippy::pedantic
 
 # Runs the test suite of the daemon, its USB helper, the command line, the MCP server, the library and what the
 # graphical frontends share (qvirt-ui: the Settings form, the hardware rows, sizes). The WMDE
@@ -76,6 +89,10 @@ test-window *args: patch-libcosmic
 # The GTK window's tests: the screen's fit and key codes.
 test-gtk *args:
     cargo test --manifest-path {{gtk-manifest}} {{args}}
+
+# The tests of QVirt in a browser: the sign-in, what the server lets through, the page.
+test-web *args:
+    cargo test --manifest-path {{web-manifest}} --workspace {{args}}
 
 # Writes the cargo configuration that takes libcosmic and iced from QVIRT_LIBCOSMIC_PATH in
 # place of the git branch the window's manifest names: every crate of that source, or part of
@@ -129,3 +146,17 @@ install-ice:
 install-gtk:
     install -Dm0755 {{ gtk-target-dir / 'release' / 'qvirt-gtk' }} {{ bin-dir / 'qvirt-gtk' }}
     install -Dm0644 frontends/gtk/res/{{gtk-appid}}.desktop {{ data-dir / 'applications' / gtk-appid + '.desktop' }}
+
+# Installs QVirt in a browser: the server and its system unit, the sign-in with its socket and
+# PAM stack, the page's program and its user unit, and the settings: package qvirt-web
+install-web:
+    install -Dm0755 {{ web-target-dir / 'release' / 'qvirt-web' }} {{ bin-dir / 'qvirt-web' }}
+    install -Dm0755 {{ web-target-dir / 'release' / 'qvirt-web-login' }} {{ lib-dir / 'qvirt' / 'qvirt-web-login' }}
+    install -Dm0755 {{ web-target-dir / 'release' / 'qvirt-web-session' }} {{ lib-dir / 'qvirt' / 'qvirt-web-session' }}
+    install -Dm0644 frontends/web/res/qvirt-web.service {{ lib-dir / 'systemd' / 'system' / 'qvirt-web.service' }}
+    install -Dm0644 frontends/web/res/qvirt-web-login.socket {{ lib-dir / 'systemd' / 'system' / 'qvirt-web-login.socket' }}
+    install -Dm0644 frontends/web/res/qvirt-web-login@.service {{ lib-dir / 'systemd' / 'system' / 'qvirt-web-login@.service' }}
+    install -Dm0644 frontends/web/res/qvirt-web-session.service {{ lib-dir / 'systemd' / 'user' / 'qvirt-web-session.service' }}
+    install -Dm0644 frontends/web/res/qvirt-web.sysusers {{ lib-dir / 'sysusers.d' / 'qvirt-web.conf' }}
+    install -Dm0644 frontends/web/res/qvirt-web.pam {{ absolute_path(clean(rootdir / '/etc')) / 'pam.d' / 'qvirt-web' }}
+    install -Dm0644 frontends/web/res/web.toml {{ absolute_path(clean(rootdir / '/etc')) / 'qvirt' / 'web.toml' }}

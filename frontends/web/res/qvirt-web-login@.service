@@ -1,0 +1,12 @@
+[Unit]
+Description=Sign-in of QVirt in a browser
+Documentation=https://github.com/Lin-WMDE/qvirt
+CollectMode=inactive-or-failed
+
+# Root, as every program that signs a user in: PAM reads the passwords and opens the session,
+# into which this process goes over, and the session is the user's, with all they may do.
+[Service]
+ExecStart=/usr/lib/qvirt/qvirt-web-login
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal

@@ -24,6 +24,7 @@ from the daemon and talks to the display directly.
                      forms of a new machine and of its settings
     frontends/wmde/  the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
     frontends/gtk/   the same window on GTK 4 for other desktops       qvirt-gtk
+    frontends/web/   QVirt in a browser, being written                 (none yet)
 
 Installation on Arch Linux: from the package repository `[wmde]`, added as
 https://wmde.fun/install.html#repo says; WMDE itself is not needed. `qvirt-gtk` is the window for any
@@ -45,6 +46,7 @@ The root is QVirt's core, a Cargo workspace that builds anywhere: `just build-co
 The window for WMDE is a workspace of its own and builds only in the WMDE stack, against WMDE's
 local libcosmic: `QVIRT_LIBCOSMIC_PATH=<libcosmic> just build-window` (see the justfile).
 The GTK window is a workspace of its own too and needs GTK 4.10 or newer: `just build-gtk`.
+So is QVirt in a browser, which needs libpam: `just build-web`.
 
 A machine is `~/.qvirt/machines/<uuid>/`: `machine.toml`, the disk and the UEFI variables.
 It may belong to a group, one level, a name.

@@ -19,25 +19,30 @@ equals the version in the root `Cargo.toml`. The builds before the first release
 
 | `just` recipe | What it does |
 |---|---|
-| `build-debug` | `build-core`, `build-window`, then `build-gtk` |
+| `build-debug` | `build-core`, `build-window`, `build-gtk`, then `build-web` |
 | `build-release` | the same with `--release`; the default recipe |
 | `build-core` | `cargo build -p qvirtd -p qvirt-usb -p qvirt -p qvirt-mcp` |
 | `build-window` | `patch-libcosmic`, then `cargo build --manifest-path frontends/wmde/Cargo.toml --config <table>` |
 | `build-gtk` | `cargo build --manifest-path frontends/gtk/Cargo.toml` |
+| `build-web` | `cargo build --manifest-path frontends/web/Cargo.toml`; needs libpam |
 | `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt-usb -p qvirt -p qvirt-mcp -p qvirt-ui`: without the window, so as not to build the whole toolkit in the debug profile; the Settings form's tests are `qvirt-ui`'s |
 | `test-window` | the window built with its tests, libcosmic substituted |
 | `test-gtk` | GTK window tests (the frame's fit, the key code, the load graph's scale and points, the width of the Overview's screen in a low room, that every icon it draws is its own) |
+| `test-web` | the tests of QVirt in a browser (the sign-in, what the server lets through, the page) |
 | `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
+| `check-web` | the same for QVirt in a browser |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
 | `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, `qvirt-usb` with its system unit, activation, bus and polkit files and its group, the application icon |
 | `install-ice` | `wmde-qvirt`, the desktop entry |
 | `install-gtk` | `qvirt-gtk`, its desktop entry |
+| `install-web` | `qvirt-web`, `qvirt-web-login`, `qvirt-web-session`, their units and user, the PAM stack, `web.toml` ([08-web.md](08-web.md)); no package calls it yet |
 | `clean` | `cargo clean` in every workspace |
 
 The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, the window
-`frontends/wmde/target/` and the GTK window `frontends/gtk/target/`.
+`frontends/wmde/target/`, the GTK window `frontends/gtk/target/` and QVirt in a browser
+`frontends/web/target/`.
 
 ## Package contents
 

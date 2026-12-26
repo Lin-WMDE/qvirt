@@ -1,0 +1,12 @@
+# QVirt in a browser: the settings of the server. After a change: systemctl restart qvirt-web
+
+# Where it listens. "127.0.0.1" is this computer alone.
+#address = "0.0.0.0"
+#port = 8420
+
+# Only members of this group sign in; without one, everybody with a password but root.
+#group = "qvirt"
+
+# HTTPS is the business of what stands before the server. If that changes the Host of a request,
+# the names browsers know the server by go here.
+#names = ["vm.example.com"]

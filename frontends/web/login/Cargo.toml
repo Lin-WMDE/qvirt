@@ -1,0 +1,12 @@
+# Root's part of qvirt-web, so as little as does it: no async runtime, no HTTP, no D-Bus. What of
+# libpam it calls it declares itself.
+[package]
+name = "qvirt-web-login"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+qvirt-web-link.workspace = true
+libc.workspace = true

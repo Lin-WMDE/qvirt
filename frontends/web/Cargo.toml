@@ -1,0 +1,53 @@
+# QVirt in a browser, the package qvirt-web: a workspace of its own, apart from QVirt's core in
+# the root, so that the core builds without an HTTP server. Three programs, so that the one the
+# network reaches has no rights of its own:
+#   server   qvirt-web, a system service of the user qvirt-web: answers browsers, keeps who is
+#            signed in and hands their requests on
+#   login    qvirt-web-login, root: checks a name and a password with PAM and starts the third as
+#            that user
+#   session  qvirt-web-session, the signed-in user: a client of qvirtd like the windows, draws
+#            the pages
+# link is what the three say to each other, text what the page says that no window does.
+[workspace]
+resolver = "3"
+members = ["link", "login", "server", "session", "text"]
+
+# Kept with the root's [workspace.package] version. The build the page reports is
+# qvirt_lib::BUILD, which comes from the root's.
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+qvirt-web-link = { path = "link" }
+qvirt-web-text = { path = "text" }
+# The library takes its version and dependencies from the root workspace, its own.
+qvirt-lib = { path = "../../qvirt-lib" }
+# What the graphical frontends share, the interface text among it.
+qvirt-ui = { path = "../../qvirt-ui" }
+# The same versions as the root and the windows.
+zbus = { version = "6.2.1", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time", "io-util"] }
+futures-util = { version = "0.3.31", default-features = false, features = ["std", "sink"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+tracing = "0.1.44"
+libc = "0.2"
+rustix = { version = "1", features = ["net", "process", "stdio"] }
+# HTTP and nothing more: TLS is the business of whoever stands before the server.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query"] }
+hyper = { version = "1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+rust-embed = "8.11.0"
+
+# The WMDE stack's shared release profile, as in the root.
+#  - panic = "abort" drops .eh_frame and .gcc_except_table.
+#  - lto = "fat" with one codegen unit removes what monomorphisation duplicated.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

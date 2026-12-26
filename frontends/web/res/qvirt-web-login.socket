@@ -1,0 +1,11 @@
+[Unit]
+Description=Sign-ins of QVirt in a browser
+Documentation=https://github.com/Lin-WMDE/qvirt
+
+# Every sign-in is a process of its own, for as long as it lasts. Only the server asks for one.
+[Socket]
+ListenStream=/run/qvirt-web-login.sock
+SocketUser=qvirt-web
+SocketMode=0600
+Accept=yes
+MaxConnections=256

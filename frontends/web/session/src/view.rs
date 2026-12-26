@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The page: a frame that is sent once, and the regions in it, each drawn whole from the model
+//! and sent when it differs from what the browser has. A button names what it does in
+//! `data-act` and to what in `data-arg`.
+
+use qvirt_lib::hardware::Board;
+use qvirt_lib::network::Mode;
+use qvirt_lib::{GuestInfo, MachineInfo, State, group};
+use qvirt_ui::sections::{Outdated, Section};
+use qvirt_ui::{fl, names, text, units};
+use qvirt_web_text::{LANGUAGES, Text};
+
+use crate::graph::{self, Kind};
+use crate::html::Html;
+use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
+
+const MIB: u64 = 1024 * 1024;
+
+/// The regions by the ids of their elements, in the order they are sent: the ones in the page's
+/// section after the section.
+pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 8] {
+    let draw = |region: fn(&mut Html, &Model, &Text)| {
+        let mut html = Html::default();
+        region(&mut html, model, words);
+        html.finish()
+    };
+    [
+        ("strip", draw(strip)),
+        ("account", draw(account)),
+        ("list", draw(list)),
+        ("tabs", draw(tabs)),
+        ("page", draw(page)),
+        ("screen", draw(screen)),
+        ("load", draw(load)),
+        ("dialog", draw(dialog)),
+    ]
+}
+
+/// The title of the browser's tab.
+pub fn title(model: &Model) -> String {
+    model.selected().map_or_else(|| "QVirt".to_owned(), |machine| fl!("window-title", name = machine.name.clone(), state = text::state_name(machine.state())))
+}
+
+/// The frame of the page, the same for every address; its script fetches the regions.
+pub fn frame(language: &str, words: &Text) -> String {
+    let mut html = Html::default();
+    html.tag("html", &[("lang", language)], |html| {
+        html.tag("head", &[], |html| {
+            html.void("meta", &[("charset", "utf-8")]);
+            html.void("meta", &[("name", "viewport"), ("content", "width=device-width, initial-scale=1")]);
+            html.words("title", &[], "QVirt");
+            html.void("link", &[("rel", "icon"), ("href", "/static/icon/fun.wmde.QVirt.svg")]);
+            html.void("link", &[("rel", "stylesheet"), ("href", "/static/app.css")]);
+            html.void("link", &[("rel", "stylesheet"), ("href", "/static/icons.css")]);
+            html.tag("script", &[("src", "/static/app.js"), ("defer", "")], |_| {});
+        });
+        html.tag("body", &[], |html| {
+            html.tag("header", &[], |html| {
+                html.void("img", &[("class", "logo"), ("src", "/static/icon/fun.wmde.QVirt.svg"), ("alt", "QVirt"), ("width", "24"), ("height", "24")]);
+                html.tag("div", &[("id", "strip"), ("role", "toolbar")], |_| {});
+                html.tag("div", &[("id", "account")], |_| {});
+            });
+            html.words("p", &[("id", "offline"), ("role", "status")], &words.no_connection());
+            html.tag("noscript", &[], |html| {
+                html.words("p", &[], &words.no_script());
+            });
+            html.tag("div", &[("id", "body")], |html| {
+                html.tag("nav", &[("id", "list")], |_| {});
+                html.tag("main", &[], |html| {
+                    html.tag("div", &[("id", "tabs")], |_| {});
+                    html.tag("div", &[("id", "page")], |_| {});
+                });
+            });
+            html.tag("div", &[("id", "dialog")], |_| {});
+        });
+    });
+    format!("<!DOCTYPE html>\n{}", html.finish())
+}
+
+/// A symbolic icon in the colour of the text round it.
+fn symbol(html: &mut Html, name: &str) {
+    html.tag("span", &[("class", &format!("icon i-{name}")), ("aria-hidden", "true")], |_| {});
+}
+
+/// A machine's icon; the common one for a name that is none.
+fn machine_icon(html: &mut Html, name: &str, size: &str) {
+    let name = if qvirt_lib::icons::known(name) { name } else { qvirt_lib::icons::FALLBACK };
+    html.void("img", &[("src", &format!("/static/icon/{name}.svg")), ("alt", ""), ("width", size), ("height", size)]);
+}
+
+/// The actions over everything, for the selected machine; the names of the common ones go when
+/// the page is narrow.
+fn strip(html: &mut Html, model: &Model, _: &Text) {
+    let Some(machine) = model.selected() else { return };
+    let action = |html: &mut Html, action: Action, icon: &str, named: bool| {
+        let name = action.name();
+        let mut attributes = vec![("class", "flat"), ("data-act", action.id()), ("data-arg", machine.uuid.as_str()), ("title", name.as_str())];
+        if !model.takes(action, &machine.uuid) {
+            attributes.push(("disabled", ""));
+        }
+        if !named {
+            attributes.push(("aria-label", name.as_str()));
+        }
+        html.tag("button", &attributes, |html| {
+            symbol(html, icon);
+            if named {
+                html.words("span", &[("class", "name")], &name);
+            }
+        });
+    };
+    let separator = |html: &mut Html| {
+        html.tag("span", &[("class", "separator")], |_| {});
+    };
+    let start = if machine.state() == Some(State::Paused) { Action::Resume } else { Action::Start };
+    action(html, start, "media-playback-start", true);
+    action(html, Action::Pause, "media-playback-pause", true);
+    action(html, Action::Save, "document-save", true);
+    action(html, Action::Shutdown, "system-shutdown", true);
+    separator(html);
+    action(html, Action::PowerOff, "process-stop", false);
+    action(html, Action::Discard, "edit-clear", false);
+    html.tag("span", &[("class", "spring")], |_| {});
+    action(html, Action::Delete, "edit-delete", true);
+}
+
+/// Who is signed in, and behind it a menu: the language, the machines after the sign-out and
+/// the sign-out.
+fn account(html: &mut Html, model: &Model, words: &Text) {
+    let account = &model.account;
+    let who = format!("{}@{}", account.user, account.host);
+    html.tag("button", &[("class", "flat"), ("popovertarget", "menu"), ("title", &words.account())], |html| {
+        html.words("span", &[("class", "name")], &who);
+        symbol(html, "go-down");
+    });
+    html.tag("div", &[("id", "menu"), ("popover", "auto")], |html| {
+        html.words("p", &[("class", "heading")], &words.language());
+        for (id, name) in LANGUAGES {
+            let chosen = if id == account.language { "true" } else { "false" };
+            html.words("button", &[("class", "flat item"), ("role", "radio"), ("aria-checked", chosen), ("lang", id), ("data-act", "language"), ("data-arg", id)], name);
+        }
+        html.void("hr", &[]);
+        if let Some(keep) = account.keep_running {
+            let (now, next) = if keep { ("true", "off") } else { ("false", "on") };
+            html.words(
+                "button",
+                &[("class", "flat item"), ("role", "checkbox"), ("aria-checked", now), ("data-act", "keep-running"), ("data-arg", next)],
+                &words.keep_running(),
+            );
+            html.void("hr", &[]);
+        }
+        html.tag("form", &[("method", "post"), ("action", "/logout")], |html| {
+            html.words("button", &[("class", "flat item")], &words.sign_out());
+        });
+    });
+}
+
+/// The machines by their groups.
+fn list(html: &mut Html, model: &Model, _: &Text) {
+    let Some(machines) = &model.machines else { return };
+    for (name, members) in group::arrange(machines) {
+        if !name.is_empty() {
+            html.words("h2", &[], name);
+        }
+        for machine in members {
+            let selected = model.selected.as_ref() == Some(&machine.uuid);
+            let (id, at) = (format!("machine-{}", machine.uuid), address(&machine.uuid, model.section));
+            let mut attributes = vec![("id", id.as_str()), ("href", at.as_str()), ("title", machine.name.as_str())];
+            if selected {
+                attributes.push(("aria-current", "page"));
+            }
+            html.tag("a", &attributes, |html| {
+                machine_icon(html, &machine.icon, "24");
+                html.tag("span", &[], |html| {
+                    html.words("span", &[("class", "line")], &machine.name);
+                    html.words("span", &[("class", "line quiet")], &text::summary(machine));
+                });
+            });
+        }
+    }
+}
+
+fn tabs(html: &mut Html, model: &Model, _: &Text) {
+    let Some(machine) = model.selected() else { return };
+    for (section, _) in SECTIONS {
+        let at = address(&machine.uuid, section);
+        let mut attributes = vec![("href", at.as_str())];
+        if section == model.section {
+            attributes.push(("aria-current", "page"));
+        }
+        html.words("a", &attributes, &section.name());
+    }
+}
+
+fn page(html: &mut Html, model: &Model, _: &Text) {
+    let loading = |html: &mut Html| {
+        html.words("p", &[("class", "alone")], &fl!("loading"));
+    };
+    let Some(machine) = model.selected() else {
+        if model.machines.is_some() {
+            html.words("p", &[("class", "alone middle")], &fl!("no-machines"));
+        } else {
+            loading(html);
+        }
+        return;
+    };
+    match (model.section, model.facts()) {
+        (Section::Log, _) => log(html, model, machine),
+        (_, Some(facts)) => overview(html, model, machine, facts),
+        (_, None) => loading(html),
+    }
+}
+
+fn log(html: &mut Html, model: &Model, machine: &MachineInfo) {
+    html.tag("div", &[("class", "log")], |html| {
+        html.words("button", &[("data-act", "refresh"), ("data-arg", &machine.uuid)], &fl!("refresh"));
+        let lines = match model.log() {
+            None => fl!("loading"),
+            Some([]) => fl!("log-empty"),
+            Some(lines) => lines.join("\n"),
+        };
+        html.words("pre", &[("data-end", ""), ("tabindex", "0")], &lines);
+    });
+}
+
+/// The Overview: what the machine is on the left, its screen and its load on the right.
+fn overview(html: &mut Html, model: &Model, machine: &MachineInfo, facts: &Facts) {
+    html.tag("div", &[("class", "overview")], |html| {
+        html.tag("div", &[("class", "facts")], |html| {
+            html.tag("div", &[("class", "head")], |html| {
+                machine_icon(html, &machine.icon, "48");
+                html.tag("div", &[], |html| {
+                    html.words("h1", &[], &machine.name);
+                    html.words("p", &[], &text::summary(machine));
+                });
+            });
+            section(html, &fl!("group-system"), |html| system(html, model.guest(), facts));
+            section(html, &fl!("group-storage"), |html| storage(html, model, machine, facts));
+            section(html, &fl!("group-devices"), |html| devices(html, facts));
+        });
+        html.tag("div", &[("class", "live")], |html| {
+            // Regions of their own, which change every second or so.
+            html.tag("div", &[("id", "screen"), ("data-own", "")], |_| {});
+            html.tag("div", &[("id", "load"), ("data-own", "")], |_| {});
+        });
+    });
+}
+
+fn section(html: &mut Html, title: &str, lines: impl FnOnce(&mut Html)) {
+    html.words("h2", &[], title);
+    html.tag("dl", &[], lines);
+}
+
+fn line(html: &mut Html, name: &str, value: &str) {
+    html.words("dt", &[], name);
+    html.words("dd", &[], value);
+}
+
+fn is_board(facts: &Facts) -> bool {
+    names::details_hardware(&facts.details).board != Board::Generic
+}
+
+fn system(html: &mut Html, guest: Option<&GuestInfo>, facts: &Facts) {
+    let details = &facts.details;
+    let hardware = names::details_hardware(details);
+    line(html, &fl!("field-os"), &text::os_name(&details.os));
+    // The guest's addresses, from its agent; a guest without one has no line.
+    if let Some(guest) = guest.filter(|guest| !guest.addresses.is_empty()) {
+        line(html, &fl!("field-addresses"), &guest.addresses.join(", "));
+    }
+    line(html, &fl!("field-cpus"), &details.cpus.to_string());
+    line(html, &fl!("field-memory-size"), &units::size(u64::from(details.memory_mib) * MIB));
+    if is_board(facts) {
+        // A board starts the kernel on its card and has no TPM.
+        line(html, &fl!("field-board"), names::board(hardware.board));
+        line(html, &fl!("field-firmware"), &fl!("boot-from-card"));
+        return;
+    }
+    // A BIOS machine has no UEFI code: it boots QEMU's SeaBIOS.
+    let file = if details.firmware.is_empty() { "SeaBIOS".to_owned() } else { text::file_name(&details.firmware) };
+    line(html, &fl!("field-firmware"), &format!("{}, {file}", names::firmware(hardware.firmware)));
+    line(html, &fl!("field-machine-type"), &format!("{} {}", details.arch, details.machine_type));
+    line(html, "TPM 2.0", &if details.tpm { fl!("on") } else { fl!("off") });
+}
+
+fn storage(html: &mut Html, model: &Model, machine: &MachineInfo, facts: &Facts) {
+    let drives = &facts.storage;
+    if drives.disks.is_empty() {
+        line(html, &fl!("field-disk-size"), &fl!("no-disk"));
+    }
+    for (index, disk) in drives.disks.iter().enumerate() {
+        let label = if drives.disks.len() > 1 { fl!("device-disk-n", number = (index + 1).to_string()) } else { fl!("field-disk-size") };
+        line(html, &label, &text::disk_line(disk));
+    }
+    for (index, cd) in drives.cds.iter().enumerate() {
+        let label = if drives.cds.len() > 1 { fl!("device-cd-n", number = (index + 1).to_string()) } else { fl!("field-iso") };
+        if cd.drivers {
+            line(html, &label, &text::drivers_text(model.drivers.as_ref()));
+            continue;
+        }
+        if cd.iso.is_empty() {
+            line(html, &label, &fl!("no-iso"));
+            continue;
+        }
+        html.words("dt", &[], &label);
+        html.tag("dd", &[], |html| {
+            html.text(&text::file_name(&cd.iso));
+            let (name, drive) = (fl!("iso-eject"), format!("{}/{index}", machine.uuid));
+            let mut attributes = vec![("class", "flat small"), ("data-act", "eject"), ("data-arg", drive.as_str()), ("title", name.as_str()), ("aria-label", name.as_str())];
+            if !model.takes_images() {
+                attributes.push(("disabled", ""));
+            }
+            html.tag("button", &attributes, |html| symbol(html, "media-eject"));
+        });
+    }
+    for folder in text::folder_lines(&facts.folders) {
+        html.words("dt", &[], &folder.label);
+        html.tag("dd", &[], |html| {
+            html.text(&folder.value);
+            if let Some(problem) = folder.problem {
+                html.text(" ");
+                html.words("span", &[("class", "warning")], &problem);
+            }
+        });
+    }
+}
+
+fn devices(html: &mut Html, facts: &Facts) {
+    let board = is_board(facts);
+    let cards = &facts.networks;
+    if cards.is_empty() {
+        line(html, &fl!("field-network"), &names::network_mode(Mode::None));
+    }
+    for (index, info) in cards.iter().enumerate() {
+        let label = if cards.len() > 1 { fl!("field-network-n", number = (index + 1).to_string()) } else { fl!("field-network") };
+        for (name, value) in text::network_lines(info, label, board) {
+            line(html, &name, &value);
+        }
+    }
+    if !board {
+        let hardware = names::details_hardware(&facts.details);
+        line(html, &fl!("field-video"), names::video(hardware.video));
+        line(html, &fl!("field-usb"), names::usb(hardware.usb));
+    }
+}
+
+/// The machine's screen in small, over the words for why there is none.
+fn screen(html: &mut Html, model: &Model, _: &Text) {
+    let Some(machine) = model.selected().filter(|_| model.section == Section::Overview && model.facts().is_some()) else { return };
+    let (words, picture) = match machine.state() {
+        Some(State::Running | State::Paused) => (fl!("waiting-screen"), Some("live")),
+        Some(State::Saved) => (fl!("machine-saved"), Some("saved")),
+        Some(State::Stopped) | None => (fl!("machine-stopped"), None),
+    };
+    html.words("p", &[], &words);
+    if let Some(kind) = picture {
+        html.void("img", &[("src", &format!("/shot/{}/{kind}?{}", machine.uuid, model.picture)), ("alt", &fl!("section-screen"))]);
+    }
+}
+
+/// The last second's load in words and the last minute's in graphs; empty while there is none.
+fn load(html: &mut Html, model: &Model, _: &Text) {
+    let Some(facts) = model.facts().filter(|_| model.section == Section::Overview) else { return };
+    let current = model.loads.current.as_ref();
+    let words = |words: &dyn Fn(&qvirt_lib::stats::Load) -> Vec<String>| current.map(words).unwrap_or_default();
+    // reason: a share of 0..=1 as a whole percent.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let cpu = words(&|load| vec![fl!("percent", value = ((load.cpu * 100.0).round() as u32))]);
+    let given = u64::from(facts.details.memory_mib) * MIB;
+    let memory = words(&|load| vec![fl!("memory-of", used = units::size(load.memory_bytes), total = units::size(given))]);
+    let disk = words(&|load| {
+        let (read, write) = (units::rate(load.disk_read_per_second), units::rate(load.disk_write_per_second));
+        vec![format!("{},", fl!("disk-read", read = read)), fl!("disk-write", write = write)]
+    });
+    let lines = [(fl!("load-cpu"), Kind::Cpu, cpu), (fl!("load-memory"), Kind::Memory, memory), (fl!("load-disk"), Kind::Disk, disk)];
+    for ((name, kind, values), samples) in lines.into_iter().zip(&model.loads.graphs) {
+        html.tag("div", &[("class", "line")], |html| {
+            html.words("span", &[], &name);
+            graph::draw(html, kind, samples);
+            html.words("span", &[("class", "value")], &values.join(" "));
+        });
+    }
+}
+
+fn dialog(html: &mut Html, model: &Model, _: &Text) {
+    let Some(dialog) = &model.dialog else { return };
+    let (title, body) = match dialog {
+        Dialog::Delete { name, .. } => (fl!("delete-title", name = name.clone()), fl!("delete-body")),
+        Dialog::Error(error) => (fl!("error-title"), error.clone()),
+        Dialog::Outdated(Outdated::Window) => (fl!("outdated-title"), fl!("outdated-window")),
+        Dialog::Outdated(Outdated::Daemon) => (fl!("outdated-title"), fl!("outdated-daemon")),
+    };
+    html.tag("dialog", &[("aria-labelledby", "dialog-title")], |html| {
+        html.words("h1", &[("id", "dialog-title")], &title);
+        html.words("p", &[], &body);
+        html.tag("div", &[("class", "buttons")], |html| {
+            let mut button = |class: &str, act: &str, arg: &str, name: &str| {
+                html.words("button", &[("class", class), ("data-act", act), ("data-arg", arg)], name);
+            };
+            match dialog {
+                Dialog::Delete { uuid, .. } => {
+                    button("", "close", "", &fl!("cancel"));
+                    button("destructive", "delete-confirmed", uuid, &fl!("delete"));
+                }
+                Dialog::Error(_) => button("suggested", "close", "", &fl!("ok")),
+                Dialog::Outdated(_) => button("suggested", "restart", "", &fl!("restart")),
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use qvirt_lib::State;
+    use qvirt_ui::sections::Section;
+    use qvirt_web_text::Text;
+
+    use super::{frame, regions, title};
+    use crate::model::Dialog;
+    use crate::model::tests::{machine, model};
+
+    #[test]
+    fn every_region_has_its_place_in_the_page() {
+        let model = model("/");
+        let page = frame("en", &Text::new("en"));
+        for (id, _) in regions(&model, &Text::new("en")) {
+            // The Overview brings the places of its own two.
+            assert!(page.contains(&format!("id=\"{id}\"")) != matches!(id, "screen" | "load"), "{id}");
+        }
+        assert!(page.starts_with("<!DOCTYPE html>") && page.contains("lang=\"en\""));
+    }
+
+    #[test]
+    fn a_machine_s_name_stays_words_everywhere() {
+        let mut model = model("/");
+        let name = "<img src=x onerror=alert(1)>";
+        model.set_machines(vec![machine(name, State::Stopped, name)]);
+        model.section = Section::Log;
+        model.log = Some((format!("uuid-{name}"), vec![name.to_owned()]));
+        model.dialog = Some(Dialog::Delete { uuid: name.to_owned(), name: name.to_owned() });
+        for (id, html) in regions(&model, &Text::new("en")) {
+            assert!(!html.contains("<img src=x"), "{id}: {html}");
+        }
+        assert_eq!(title(&model), format!("{name} [Stopped] - QVirt"));
+    }
+
+    #[test]
+    fn a_button_a_machine_does_not_take_is_off() {
+        let mut model = model("/");
+        model.set_machines(vec![machine("a", State::Stopped, "")]);
+        let strip = |model: &_| regions(model, &Text::new("en"))[0].1.clone();
+        let off = |html: &str, act: &str| html.split("<button").find(|button| button.contains(&format!("data-act=\"{act}\""))).is_some_and(|button| button.contains(" disabled"));
+        let html = strip(&model);
+        assert!(!off(&html, "start") && off(&html, "pause") && !off(&html, "delete"), "{html}");
+        model.set_machines(vec![machine("a", State::Paused, "")]);
+        let html = strip(&model);
+        assert!(!html.contains("data-act=\"start\"") && !off(&html, "resume") && off(&html, "delete"), "{html}");
+    }
+}

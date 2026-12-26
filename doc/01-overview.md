@@ -20,7 +20,7 @@ libcosmic application id is taken on the bus by an application with the `single-
 
 ## Crates and packages
 
-Three Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-usb`,
+Four Cargo workspaces. The core is the root `Cargo.toml`: `qvirt-lib`, `qvirtd`, `qvirt-usb`,
 `qvirt-cli`, `qvirt-mcp` and `qvirt-ui`, what the graphical frontends share without a toolkit; it builds
 anywhere and has neither libcosmic nor GTK in its graph. The window for WMDE is its own workspace in
 `frontends/wmde/Cargo.toml` (listed in `exclude` of the root one) with its own `Cargo.lock`; it
@@ -28,7 +28,8 @@ takes `qvirt-lib` and `qvirt-ui` by the paths `../../qvirt-lib` and `../../qvirt
 `wmde`, and builds only with the override to the local libcosmic WMDE (`QVIRT_LIBCOSMIC_PATH`,
 [04-build-and-verify.md](04-build-and-verify.md)). The GTK window is its own workspace in
 `frontends/gtk/Cargo.toml` (also in `exclude`) with its own `Cargo.lock`: `qvirt-lib` and `qvirt-ui` by path and
-gtk4-rs from crates.io ([07-gtk.md](07-gtk.md)).
+gtk4-rs from crates.io ([07-gtk.md](07-gtk.md)). QVirt in a browser is the fourth, `frontends/web/Cargo.toml`,
+in the same way ([08-web.md](08-web.md)).
 
 | Directory | Crate | Binary | Package |
 |---|---|---|---|
@@ -38,10 +39,11 @@ gtk4-rs from crates.io ([07-gtk.md](07-gtk.md)).
 | `qvirt-cli/` | `qvirt` | `qvirt` | `qvirt` |
 | `frontends/wmde/` | `wmde-qvirt` | `wmde-qvirt` | `wmde-qvirt` |
 | `frontends/gtk/` | `qvirt-gtk` | `qvirt-gtk` | `qvirt-gtk` |
+| `frontends/web/` | `qvirt-web` and four more | `qvirt-web`; `qvirt-web-login` and `qvirt-web-session`, in `/usr/lib/qvirt` | none yet |
 
 The interface lives in `frontends/<environment>`; the crate and binary of the WMDE interface are
 `wmde-qvirt`, of the GTK one `qvirt-gtk`. The modules of `frontends/gtk/` are in
-[07-gtk.md](07-gtk.md).
+[07-gtk.md](07-gtk.md), those of `frontends/web/` in [08-web.md](08-web.md).
 
 | Module | Contents |
 |---|---|

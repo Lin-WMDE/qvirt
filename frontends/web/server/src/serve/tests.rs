@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The server with a session behind it, over real sockets.
+
+use std::io::{Read, Write};
+use std::net::TcpStream as StdTcpStream;
+use std::os::unix::net::UnixStream as StdUnixStream;
+use std::sync::Arc;
+
+use qvirt_web_link::{Config, take};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::{Server, own_address, run};
+use crate::sessions::Session;
+
+/// A session that answers every request with `answer` and hands over what it was asked.
+fn session(link: StdUnixStream, answer: &'static str, asked: std::sync::mpsc::Sender<String>) {
+    std::thread::spawn(move || {
+        while let Ok(Some(connection)) = take(&link) {
+            let mut connection = StdUnixStream::from(connection);
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && connection.read(&mut byte).is_ok_and(|read| read == 1) {
+                request.push(byte[0]);
+            }
+            let _ = asked.send(String::from_utf8_lossy(&request).into_owned());
+            let _ = connection.write_all(answer.as_bytes());
+            if answer.starts_with("HTTP/1.1 101") {
+                let mut words = [0; 5];
+                if connection.read_exact(&mut words).is_ok() {
+                    words.reverse();
+                    let _ = connection.write_all(&words);
+                }
+            }
+        }
+    });
+}
+
+/// A server and the secret of a browser signed in to a session that answers `answer`.
+async fn server(answer: &'static str) -> (String, String, std::sync::mpsc::Receiver<String>) {
+    let server = Server::new(Config::default());
+    let (ours, theirs) = StdUnixStream::pair().expect("a pair");
+    let (asked, requests) = std::sync::mpsc::channel();
+    session(theirs, answer, asked);
+    let secret = server.sessions.add(Session::new(1000, ours).expect("a session")).expect("signed in");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = own_address(listener.local_addr().expect("an address")).replace("http://", "");
+    tokio::spawn(run(Arc::clone(&server), listener));
+    (address, secret, requests)
+}
+
+/// Sends `request`, with `{host}` in it filled in, and reads the answer to its end.
+async fn send(address: &str, request: &str) -> String {
+    let (address, request) = (address.to_owned(), request.replace("{host}", address));
+    tokio::task::spawn_blocking(move || {
+        let mut stream = StdTcpStream::connect(address).expect("connected");
+        stream.write_all(request.as_bytes()).expect("asked");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("answered");
+        answer
+    })
+    .await
+    .expect("sent")
+}
+
+const PAGE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: a=b\r\nContent-Length: 4\r\n\r\npage";
+
+#[tokio::test]
+async fn a_page_comes_from_the_session_of_who_is_signed_in() {
+    let (address, secret, requests) = server(PAGE).await;
+    let answer = send(&address, &format!("GET /m/1/log HTTP/1.1\r\nHost: {{host}}\r\nCookie: qvirt-session={secret}\r\nConnection: close\r\n\r\n")).await;
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("page"), "{answer}");
+    assert!(!answer.contains("a=b") && answer.contains("content-security-policy:"), "{answer}");
+    let asked = requests.recv().expect("asked");
+    assert!(asked.starts_with("GET /m/1/log HTTP/1.1") && !asked.contains(&secret), "{asked}");
+}
+
+#[tokio::test]
+async fn who_is_not_signed_in_gets_the_sign_in() {
+    let (address, _, requests) = server(PAGE).await;
+    let ask = |rest: &str| format!("GET /m/1/log HTTP/1.1\r\nHost: {{host}}\r\nConnection: close\r\n{rest}\r\n");
+    let answer = send(&address, &ask("Accept: text/html\r\n")).await;
+    assert!(answer.starts_with("HTTP/1.1 303") && answer.contains("location: /login?next=/m/1/log"), "{answer}");
+    let answer = send(&address, &ask("Cookie: qvirt-session=0000\r\n")).await;
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    let answer = send(&address, "GET /login HTTP/1.1\r\nHost: {host}\r\nAccept-Language: uk\r\nConnection: close\r\n\r\n").await;
+    assert!(answer.contains("name=\"password\"") && answer.contains("lang=\"uk\""), "{answer}");
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn another_page_changes_nothing() {
+    let (address, secret, requests) = server(PAGE).await;
+    let post = |path: &str, origin: &str| {
+        format!("POST {path} HTTP/1.1\r\nHost: {{host}}\r\nOrigin: {origin}\r\nCookie: qvirt-session={secret}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    };
+    for path in ["/logout", "/login", "/m/1"] {
+        assert!(send(&address, &post(path, "http://evil.example")).await.starts_with("HTTP/1.1 403"), "{path}");
+    }
+    let socket = format!("GET /ws HTTP/1.1\r\nHost: {{host}}\r\nOrigin: http://evil.example\r\nCookie: qvirt-session={secret}\r\nConnection: close, Upgrade\r\nUpgrade: websocket\r\n\r\n");
+    assert!(send(&address, &socket).await.starts_with("HTTP/1.1 403"));
+    assert!(requests.try_recv().is_err());
+    // The server's own page does: the browser is signed out.
+    let answer = send(&address, &post("/logout", "http://{host}")).await;
+    assert!(answer.starts_with("HTTP/1.1 303") && answer.contains("Max-Age=0"), "{answer}");
+    assert!(send(&address, &post("/m/1", "http://{host}")).await.starts_with("HTTP/1.1 401"));
+}
+
+#[tokio::test]
+async fn a_websocket_goes_through_both_ways() {
+    let (address, secret, _requests) = server("HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: x\r\n\r\n").await;
+    let request = format!("GET /ws HTTP/1.1\r\nHost: {{host}}\r\nOrigin: http://{{host}}\r\nCookie: qvirt-session={secret}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nabcde");
+    let answer = send(&address, &request).await;
+    assert!(answer.starts_with("HTTP/1.1 101") && answer.ends_with("edcba"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_sign_out_closes_the_pages_that_are_open() {
+    let (address, secret, _requests) = server("HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: x\r\n\r\n").await;
+    let mut page = tokio::net::TcpStream::connect(&address).await.expect("connected");
+    let open = format!("GET /ws HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nCookie: qvirt-session={secret}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
+    page.write_all(open.as_bytes()).await.expect("asked");
+    assert!(page.read(&mut [0; 1024]).await.expect("opened") > 0);
+    let post = format!("POST /logout HTTP/1.1\r\nHost: {{host}}\r\nOrigin: http://{{host}}\r\nCookie: qvirt-session={secret}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    assert!(send(&address, &post).await.starts_with("HTTP/1.1 303"));
+    let end = tokio::time::timeout(std::time::Duration::from_secs(5), page.read(&mut [0; 1024])).await.expect("closed in time");
+    assert!(end.is_err() || end.is_ok_and(|read| read == 0));
+}
+
+#[tokio::test]
+async fn a_program_of_a_session_goes_nowhere() {
+    let (address, secret, _requests) = server("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 7\r\n\r\nalert()").await;
+    let answer = send(&address, &format!("GET /m/x HTTP/1.1\r\nHost: {{host}}\r\nCookie: qvirt-session={secret}\r\nConnection: close\r\n\r\n")).await;
+    assert!(answer.starts_with("HTTP/1.1 502") && !answer.contains("alert"), "{answer}");
+}
+
+#[test]
+fn a_server_for_everybody_is_at_localhost_too() {
+    assert_eq!(own_address("0.0.0.0:8420".parse().expect("an address")), "http://127.0.0.1:8420");
+    assert_eq!(own_address("[::]:8420".parse().expect("an address")), "http://[::1]:8420");
+    assert_eq!(own_address("192.0.2.1:80".parse().expect("an address")), "http://192.0.2.1:80");
+}

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The users of this computer, who need no password: whoever connects to the server's socket is
+//! named by the kernel. A session of theirs offers itself there, `qvirt-web open` asks there for
+//! the page's address.
+
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use qvirt_web_link::account;
+use qvirt_web_link::{Answer, OFFER, OPEN};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+
+use crate::serve::Server;
+use crate::sessions::Session;
+
+/// How long one may take to say what it wants.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The socket at `path`, for everybody on this computer.
+pub fn listen(path: &Path) -> io::Result<UnixListener> {
+    // One of a server that did not end by itself; nobody else writes in the directory.
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    Ok(listener)
+}
+
+/// Answers on `listener` for as long as the program runs; `address` is the page's.
+pub async fn run(server: Arc<Server>, listener: UnixListener, address: String) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let (server, address) = (Arc::clone(&server), address.clone());
+                tokio::spawn(async move {
+                    match tokio::time::timeout(PATIENCE, answer(&server, stream, &address)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => eprintln!("<4>a user of this computer got no answer: {error}"),
+                        Err(_) => eprintln!("<4>a user of this computer said nothing"),
+                    }
+                });
+            }
+            Err(error) => {
+                eprintln!("<4>a user of this computer was not answered: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+async fn answer(server: &Server, mut stream: UnixStream, address: &str) -> io::Result<()> {
+    let uid = stream.peer_cred()?.uid();
+    let wish = stream.read_u8().await?;
+    let account = account::find_uid(uid)?;
+    let allowed = match account {
+        Some(account) => account.may_sign_in(&server.config.group)?,
+        None => false,
+    };
+    if !allowed {
+        return stream.write_u8(Answer::NotAllowed.byte()).await;
+    }
+    match wish {
+        OFFER => {
+            stream.write_u8(Answer::Welcome.byte()).await?;
+            server.sessions.offer(Session::new(uid, stream.into_std()?)?);
+            Ok(())
+        }
+        OPEN => match server.sessions.ticket(uid)? {
+            Some(ticket) => {
+                stream.write_u8(Answer::Welcome.byte()).await?;
+                stream.write_all(format!("{address}/open/{ticket}").as_bytes()).await
+            }
+            None => stream.write_u8(Answer::Failed.byte()).await,
+        },
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "an unknown wish")),
+    }
+}
