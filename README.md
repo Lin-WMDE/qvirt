@@ -26,7 +26,8 @@ from the daemon and talks to the display directly.
     frontends/gtk/   the same window on GTK 4 for other desktops       qvirt-gtk
 
 Installation on Arch Linux: from the package repository `[wmde]`, added as
-https://wmde.fun/install.html#repo says; WMDE itself is not needed. `qvirt-gtk` is the window for any
+https://wmde.fun/install.html#repo says; WMDE itself is not needed. The processor must have AVX2 (the
+x86-64-v3 level), which the packages for Fedora and Ubuntu do without. `qvirt-gtk` is the window for any
 desktop, `wmde-qvirt` the one for WMDE. Both bring `qvirt`, which alone is the daemon, the command line
 and the MCP server:
 
