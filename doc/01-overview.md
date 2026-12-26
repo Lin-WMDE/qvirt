@@ -1300,7 +1300,10 @@ closes and the list selects the new machine.
 The form "Нова віртуальна машина" (`create-title`) is a `WindowType::fixed` window without the
 minimize button, one per application, in two modes: basic (`CREATE_WINDOW`, `CREATE_SIZE` 520x500)
 and expert (`CREATE_EXPERT_WINDOW`, `CREATE_EXPERT_SIZE` 560x760). The content is in a scroll, at
-the bottom a row of buttons.
+the bottom a row of buttons. Between them, seen however far the content is scrolled, are the reason
+for a gray `create` that the fields do not show themselves (`Form::obstacle`) and under it the
+daemon's refusal; each takes the width of the window and wraps, the scroll gives way, and without
+them there is no row.
 
 Basic mode:
 
@@ -1316,9 +1319,8 @@ Under the fields are two `text::caption` rows: `template-summary` (the memory, p
 disk of the template, "{ memory } памʼяті, { N } процесор/процесори/процесорів, диск { size }", the
 sizes through `qvirt_ui::units::size`) and the template hardware in one line `names::hardware`. Basic
 mode sends neither numbers nor hardware: `CreateOptions` carries `group`, `iso` and `image`, the
-rest the daemon takes from the template. A board's template without a system image shows
-`board-needs-image` under the fields and does not let the machine be created; its summary line is
-the board, "Raspberry Pi 4 Model B, SD, USB, USB Ethernet".
+rest the daemon takes from the template. A board's template without a system image does not let the
+machine be created, the reason is `board-needs-image`; its summary line is the board, "Raspberry Pi 4 Model B, SD, USB, USB Ethernet".
 
 Expert mode adds to the same fields:
 
@@ -1358,11 +1360,11 @@ next form opens in it. The form fields are kept between modes.
 
 `create` is available when no call is in progress, the name is not empty after trimming, in expert
 mode the three numbers are integers greater than zero, and the hardware does not conflict
-(`Form::request`, `Form::conflict`). On a conflict `Conflict::UefiWithIde`, the text `conflict-uefi-ide`
-is shown under the fields: "UEFI не працює з диском IDE: такий диск дає старий чипсет i440FX, який
+(`Form::request`, `Form::conflict`). On a conflict `Conflict::UefiWithIde` the reason is
+`conflict-uefi-ide`: "UEFI не працює з диском IDE: такий диск дає старий чипсет i440FX, який
 тут завантажується лише з BIOS." The group name is sent as entered, the daemon brings it to one
 form. `cancel` closes the window, also while `CreateMachine` goes on, which it does not stop. The
-answer carries the form's window (`Message::Created`): a refusal is shown as text in that form, a
+answer carries the form's window (`Message::Created`): a refusal is shown in that form over the buttons, a
 success closes it and the list selects the new machine; a form closed since takes nothing of it -
 a success reads the list again, a refusal is the error dialog.
 

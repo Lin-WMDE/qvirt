@@ -225,6 +225,15 @@ impl Form {
         if self.expert { self.hardware.conflict() } else { None }
     }
 
+    /// Why "Створити" is gray, where the fields do not show it themselves: said by the buttons.
+    #[must_use]
+    pub fn obstacle(&self) -> Option<String> {
+        if self.board() && self.image.is_none() {
+            return Some(fl!("board-needs-image"));
+        }
+        self.conflict().map(crate::names::conflict)
+    }
+
     /// The request, or `None` while the name is empty, an expert number is not a positive whole
     /// number or the hardware is impossible. The basic mode sends no numbers and no hardware:
     /// the daemon takes the template's.
@@ -265,9 +274,26 @@ impl Form {
 
 #[cfg(test)]
 mod tests {
+    use qvirt_lib::hardware::{DiskBus, Firmware};
     use qvirt_lib::template::find;
 
     use super::{Form, Platform, platforms};
+
+    #[test]
+    fn a_gray_create_says_why() {
+        let mut form = Form::new(String::new(), true);
+        form.name = "one".to_owned();
+        assert_eq!((form.obstacle(), form.request().is_some()), (None, true));
+        (form.hardware.firmware, form.hardware.disk_bus) = (Firmware::Uefi, DiskBus::Ide);
+        assert!(form.obstacle().is_some() && form.request().is_none());
+        // The basic mode takes the template's hardware.
+        form.expert = false;
+        assert_eq!((form.obstacle(), form.request().is_some()), (None, true));
+        form.set_template(find("rpi4").unwrap());
+        assert!(form.obstacle().is_some() && form.request().is_none());
+        form.image = Some("/images/raspios.img".into());
+        assert_eq!((form.obstacle(), form.request().is_some()), (None, true));
+    }
 
     fn id(form: &Form) -> &'static str {
         form.template.id

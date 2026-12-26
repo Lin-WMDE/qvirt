@@ -262,6 +262,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `disk_totals_sum_every_drive` | `qvirtd/src/proc.rs` | `disk_totals` sums all devices, without `stats` - skipped, not an array - zeros |
 | `drives_are_told_apart_by_node_name_and_device_id` | `qvirtd/src/proc.rs` | `drive_activity`: a disk by node name, CD drives by `qdev` and with a foreign node name, firmware dropped, order `disk`, `cd`, `drivers`; disks `disk` and `disk2` are summed into `disk`, CD drives `cdrom` and `cdrom1` into `cd`, the node `disk-file` is not counted; an empty CD drive without `stats` gives zeros; not an array gives empty |
 | `the_architecture_comes_first_and_lists_its_systems` | `qvirt-ui/src/create.rs` | the architectures are x86-64, x86 (32-bit) and ARM 64; `debian` is x86-64, `windowsxp` 32-bit, `rpi4` ARM 64; a new form is x86-64 with `linux`, its list x86-64 alone; to ARM 64 Debian goes to `debian-arm64` and the list holds "Debian" without "ARM" and `rpi5`; without a namesake `rpi3` goes to `linux` on x86-64, `windows11` to `linux-arm64`; Windows 10 to `windows10-32`, Debian on 32-bit to the first of the list; a system taken by its template, as an image names one, takes its architecture along |
+| `a_gray_create_says_why` | `qvirt-ui/src/create.rs` | `obstacle` and `request`: UEFI with IDE in expert mode, a board without an image; none in basic mode, with an image, and for a form that can go |
 | `a_machine_s_buses_are_the_first_of_all` | `qvirt-ui/src/fields.rs` | `MACHINE_BUSES` is `DiskBus::ALL` without its last, `sd`, so a position in it is one in `DiskBus::ALL` |
 | `every_line_of_the_journal_has_its_priority` | `qvirt-ui/src/log.rs` | an error's line starts with `<3>`, a warning's with `<4>`, both lines of a warning of two, then `<6>` and `<7>`; no colour codes |
 | `the_journal_s_stream_is_told_by_device_and_inode` | `qvirt-ui/src/log.rs` | `JOURNAL_STREAM` names the standard error only when both its numbers do; anything but `device:inode` names nothing |
@@ -507,8 +508,10 @@ needed; the path to it below is `$ISO`.
     `UEFI + Secure Boot, SATA, Intel e1000e, VGA, USB 3, TPM 2.0`. "Експертний режим" - the window
     becomes taller, the fields "Памʼять, МБ", "Процесори", "Диск, ГБ" and seven hardware fields are
     filled from the template; choose `IDE` in "Шина диска" with "Прошивка" `UEFI + Secure Boot` -
-    under the fields the text "UEFI не працює з диском IDE: ...", "Створити" is unavailable;
-    "Прошивка" `BIOS` - the text is gone, "Створити" is available. Close the form and open it
+    over the buttons, seen without scrolling, the text "UEFI не працює з диском IDE: ...",
+    "Створити" is unavailable; "Прошивка" `BIOS` - the text is gone and the fields take its place,
+    "Створити" is available. With the name of a machine there is "Створити" shows the refusal `a
+    machine named ... exists` in the same place, in both modes. Close the form and open it
     again - it opens in expert mode; after restarting `wmde-qvirt` - in basic mode. Creating in
     expert mode with changed memory gives a machine with this number in "Огляд"; in basic mode,
     with the numbers of the template.

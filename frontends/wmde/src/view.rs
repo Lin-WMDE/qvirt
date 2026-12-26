@@ -1188,9 +1188,6 @@ impl App {
                     .width(Length::Fixed(240.0)),
             ));
         let mut content: Vec<Element<'a, Message>> = vec![system.into()];
-        if form.board() && form.image.is_none() {
-            content.push(widget::text::body(fl!("board-needs-image")).into());
-        }
         if form.expert {
             let hardware = form.hardware;
             // A board's memory and processors are the board's.
@@ -1208,9 +1205,6 @@ impl App {
                     .into(),
             );
             content.push(fields::rows(hardware, Some(Message::FormHardware)).into());
-            if let Some(conflict) = form.conflict() {
-                content.push(widget::text::body(names::conflict(conflict)).into());
-            }
         } else {
             // What the template gives, so the basic mode hides nothing it decides.
             let template = form.template;
@@ -1229,9 +1223,6 @@ impl App {
                 .into(),
             );
         }
-        if let Some(error) = &form.error {
-            content.push(widget::text::body(error.as_str()).into());
-        }
         let buttons = widget::row::with_children(vec![
             widget::button::text(if form.expert { fl!("basic-mode") } else { fl!("expert-mode") })
                 .on_press_maybe((!form.busy).then_some(Message::FormExpert))
@@ -1246,12 +1237,14 @@ impl App {
         ])
         .spacing(spacing.space_xs)
         .align_y(Alignment::Center);
-        let body = widget::column::with_children(vec![
-            widget::scrollable(widget::column::with_children(content).spacing(spacing.space_s))
-                .height(Length::Fill)
-                .into(),
-            buttons.into(),
-        ])
+        let mut body: Vec<Element<'a, Message>> =
+            vec![widget::scrollable(widget::column::with_children(content).spacing(spacing.space_s)).height(Length::Fill).into()];
+        // Why "Створити" is gray and the daemon's refusal: over the buttons, where they are seen
+        // however far the fields are scrolled.
+        body.extend(form.obstacle().map(|obstacle| widget::text::body(obstacle).width(Length::Fill).into()));
+        body.extend(form.error.as_deref().map(|error| widget::text::body(error).width(Length::Fill).into()));
+        body.push(buttons.into());
+        let body = widget::column::with_children(body)
         .spacing(spacing.space_s)
         .padding(spacing.space_m)
         .height(Length::Fill);
