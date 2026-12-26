@@ -60,8 +60,8 @@ pub(super) struct ConsoleWindow {
     pub(super) view: ScreenView,
     lights: Lights,
     pub(super) console: Console,
-    /// The menu bar over the screen, and what it and the fitting keep.
-    pub(super) bar: gtk::PopoverMenuBar,
+    /// The place of the menu bar over the screen, and what the menus and the fitting keep.
+    pub(super) menu_place: gtk::Box,
     pub(super) menu: WindowMenu,
 }
 
@@ -582,9 +582,9 @@ impl App {
         margins(&status, SPACE_XXS, SPACE_XS);
         status.append(&row.widget);
         // The menus come with the window's first `sync_window_menus`.
-        let bar = gtk::PopoverMenuBar::from_model(None::<&gtk::gio::MenuModel>);
+        let menu_place = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.append(&bar);
+        content.append(&menu_place);
         content.append(&view);
         content.append(&status);
         let mut builder = gtk::ApplicationWindow::builder()
@@ -644,7 +644,7 @@ impl App {
             view,
             lights: row,
             console,
-            bar,
+            menu_place,
             menu,
         });
         let weak = Rc::downgrade(self);
