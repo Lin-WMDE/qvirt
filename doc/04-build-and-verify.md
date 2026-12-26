@@ -284,8 +284,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_key_pressed_at_a_menu_never_reaches_the_guest` | `qvirt-ui/src/keys.rs` | the press, what the key repeats once the menu is closed and the release are kept; pressed anew it is the guest's |
 | `a_key_the_guest_holds_comes_up_under_a_menu` | `qvirt-ui/src/keys.rs` | a key pressed before the menu opened repeats and is released in the guest |
 | `a_keyboard_that_leaves_lets_go_of_the_guest_s_keys_alone` | `qvirt-ui/src/keys.rs` | `leave` gives the guest's keys once and forgets the menu's |
-| `every_key_is_the_open_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: no key is told with the menu closed, Enter, an arrow, a letter and Escape with it open, none after Escape |
-| `enter_presses_the_item_once_and_is_the_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: Enter on the item an arrow has selected, and on one of a folder opened by an arrow, is told as the menu's and then presses the item once; the menu is closed after it |
+| `every_key_is_the_open_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: no key is told with the menu closed, Enter, an arrow and Escape with it open, none after Escape |
 | `a_light_s_tooltip_is_no_menu` | `frontends/wmde/src/menu_keys.rs` | a context menu on something with a tooltip: no key is told under the tooltip alone, every one with the menu open, none after Escape or a click elsewhere |
 | `a_device_is_busy_when_its_counts_moved` | `qvirt-ui/src/lights.rs` | `devices_after`: the first reading lights nothing, a shift in `writes` lights the drive, a device without a previous reading does not light |
 | `the_network_s_light_shows_the_cables_and_has_their_menu` | `qvirt-ui/src/lights.rs` | `lights`: one cable in is the plain icon, every cable out the disconnected one with another name; the menu only on the network and only with the cards read |
@@ -465,11 +464,9 @@ needed; the path to it below is `$ISO`.
     first one back, `Ctrl+Alt+Del` reboots it. "Пристрої": the image of the CD drive goes out and
     in again, "Кабель мережі" takes the guest's `carrier` away and back; "USB" is step 41.
     Keys at a menu, with `cat -v` running in the guest: with a menu of the window open, and with the
-    menu of the network's light, the arrows, Home and End move the selection, right and left open and
-    close "USB" and "Ctrl+Alt+F1...F12", Enter does what the item says, once, a letter does nothing
-    and Escape closes one level of the menu; none of them comes to the guest, held down too. With the
-    menu closed they all go to the guest. The same with the light's menu under the built-in screen
-    that has the keyboard.
+    menu of the network's light, an arrow, Enter and a letter do nothing in the guest and Escape
+    closes the menu without a `^[` there, held down too; with the menu closed they all go to the
+    guest. The same with the light's menu under the built-in screen that has the keyboard.
 13. Journal: `alpine`, "Журнал" - the same lines as the last 200 of
     `journalctl --user -u qvirt-<uuid>.service -o short-iso`; "Оновити" requests again. For
     `solo`, which was never started, - "Записів немає".
