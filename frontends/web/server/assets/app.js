@@ -11,6 +11,12 @@ let sent = 0;
 // How many files are on their way, and those that did not get there while nobody was told.
 let uploads = 0;
 const lost = [];
+// What shows the screen of a machine, `screen.js`, once there was one.
+let screens;
+
+// A window with the screen of a machine and nothing else.
+document.body.classList.toggle("window", location.pathname.endsWith("/window"));
+document.body.classList.toggle("unfilling", !document.fullscreenEnabled);
 
 function send(act, arg = "", value = "") {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -125,6 +131,29 @@ function show({ heard, language, theme, regions, title, path }) {
             end.scrollTop = end.scrollHeight;
         }
     }
+    showScreen();
+}
+
+// noVNC comes with the first screen.
+async function showScreen() {
+    if (screens || document.querySelector("[data-screen], [data-view]")) {
+        screens ??= import("/static/screen.js").catch(() => null);
+        const there = await screens;
+        if (there) {
+            there.follow(document.querySelector("[data-screen]"));
+        } else {
+            // It did not come: once more with the next picture of the page.
+            screens = undefined;
+        }
+    }
+}
+
+// Shows the machine and the section of the address `path`.
+function go(path) {
+    if (path !== location.pathname) {
+        history.pushState(null, "", path);
+    }
+    send("go", path);
 }
 
 function connect() {
@@ -142,6 +171,7 @@ function connect() {
             send("visible", "off");
         }
         tell();
+        screens?.then((there) => there?.measure());
     };
     socket.onmessage = ({ data }) => show(JSON.parse(data));
     socket.onclose = async () => {
@@ -168,10 +198,12 @@ document.addEventListener("click", (event) => {
             // The tabs may still be those of the machine before a click on another.
             path = location.pathname.split("/", 3).concat(path.split("/").pop()).join("/");
         }
-        if (path !== location.pathname) {
-            history.pushState(null, "", path);
-        }
-        send("go", path);
+        go(path);
+        return;
+    }
+    const view = event.target.closest("[data-view]");
+    if (view) {
+        screens?.then((there) => there?.view(view.dataset.view));
         return;
     }
     const upload = event.target.closest("[data-upload]");
@@ -186,6 +218,9 @@ document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-act]");
     if (button) {
         send(button.dataset.act, button.dataset.arg, button.dataset.value);
+        if (button.dataset.act === "keys") {
+            screens?.then((there) => there?.use());
+        }
     }
 });
 
@@ -272,7 +307,7 @@ document.addEventListener("visibilitychange", () => send("visible", document.hid
 for (const [event, there] of [["load", true], ["error", false]]) {
     document.addEventListener(event, ({ target }) => {
         if (target.matches?.("#screen img")) {
-            target.parentElement.classList.toggle("shown", there);
+            target.closest("#screen").classList.toggle("shown", there);
         }
     }, true);
 }

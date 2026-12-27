@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The files of the page, in the program: its script and style, and the icons, which are those
-//! the GTK window carries.
+//! The files of the page, in the program: its scripts and style, noVNC, and the icons, which are
+//! those the GTK window carries.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn the_page_has_its_files() {
-        for name in ["app.js", "app.css"] {
+        for name in ["app.js", "app.css", "screen.js", "novnc/core/rfb.js", "novnc/vendor/pako/lib/zlib/inflate.js", "novnc/LICENSE.txt"] {
             assert!(Files::get(name).is_some(), "{name}");
         }
         assert!(Icons::get("computer.svg").is_some() && Logo::get("fun.wmde.QVirt.svg").is_some());

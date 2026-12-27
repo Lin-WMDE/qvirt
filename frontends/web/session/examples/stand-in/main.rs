@@ -7,22 +7,26 @@
 //!
 //! `cargo run -p qvirt-web-session --example stand-in`
 
+mod screen;
+
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use qvirt_lib::bridge::{BridgeInfo, Bridges, HELPERS, helper};
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::network::{Forward, NetworkInfo};
 use qvirt_lib::snapshot::{SnapshotInfo, SnapshotSettings, Snapshots};
-use qvirt_lib::stats::MachineStats;
+use qvirt_lib::stats::{DeviceActivity, MachineStats};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
 use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_FOLDERS_MOUNT, NOTE_SNAPSHOTS};
 use qvirt_lib::windows::{FolderDrive, GuestFolders, GuestFoldersState};
 use qvirt_lib::{BUILD, BUS_NAME, CreateOptions, DriversStatus, GuestInfo, ImportOptions, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State, template};
 use zbus::fdo::{Error, Result};
 use zbus::object_server::SignalEmitter;
+
+use screen::Screen;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -38,6 +42,7 @@ struct Machine {
     then: HashMap<String, Storage>,
     /// How the shared folders stand in the guest.
     guest: GuestFoldersState,
+    screen: Arc<Screen>,
 }
 
 impl Machine {
@@ -87,6 +92,7 @@ impl Machine {
             snapshots: Snapshots::default(),
             then: HashMap::new(),
             guest: if os.starts_with("windows") { GuestFoldersState::Unconnected } else { GuestFoldersState::Other },
+            screen: Screen::new(name),
         }
     }
 
@@ -127,6 +133,7 @@ impl Machine {
         put(&mut self.details.hyperv, changes.hyperv);
         put(&mut self.details.sync_time, changes.sync_time);
         put(&mut self.details.agent_shutdown, changes.agent_shutdown);
+        put(&mut self.details.fit_screen, changes.fit_screen);
         put(&mut self.storage.disks, changes.disks);
         put(&mut self.storage.cds, changes.cds);
         put(&mut self.networks, changes.networks);
@@ -202,7 +209,12 @@ impl StandIn {
     async fn turn(&self, uuid: &str, state: State, signals: &SignalEmitter<'_>) -> Result<()> {
         // A real one takes a moment too.
         tokio::time::sleep(Duration::from_millis(400)).await;
-        self.with(uuid, |machine| state.as_str().clone_into(&mut machine.info.state))?;
+        self.with(uuid, |machine| {
+            state.as_str().clone_into(&mut machine.info.state);
+            if !state.alive() {
+                machine.screen.close();
+            }
+        })?;
         Ok(Self::state_changed(signals, uuid, state.as_str()).await?)
     }
 }
@@ -284,6 +296,23 @@ impl StandIn {
 
     async fn pause(&self, uuid: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<()> {
         self.turn(uuid, State::Paused, &signals).await
+    }
+
+    fn reset(&self, uuid: &str) -> Result<()> {
+        self.with(uuid, |machine| screen::write(&machine.info.name, "reset"))
+    }
+
+    fn open_display(&self, uuid: &str) -> Result<zbus::OwnedFd> {
+        let screen = self.with(uuid, |machine| machine.info.state().is_some_and(State::alive).then(|| Arc::clone(&machine.screen)))?;
+        let screen = screen.ok_or_else(|| Error::Failed("the machine is not running".into()))?;
+        Ok(screen.open()?.into())
+    }
+
+    /// The disk works every other second, the network each time it is asked.
+    fn device_activity(&self, uuid: &str) -> Result<Vec<DeviceActivity>> {
+        let time = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let device = |device: &str, reads| DeviceActivity { device: device.into(), reads, writes: 0 };
+        self.with(uuid, |_| vec![device("disk", time / 2000 * 1000 + (time % 2000).min(1000)), device("cd", 1), device("network", time)])
     }
 
     async fn save_state(&self, uuid: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<()> {
@@ -408,6 +437,8 @@ impl StandIn {
         let memory = self.with(uuid, |machine| {
             let memory = machine.snapshots.with_id(id).map(|snapshot| snapshot.memory_bytes > 0);
             id.clone_into(&mut machine.snapshots.current);
+            // It is another QEMU afterwards.
+            machine.screen.close();
             memory
         })?;
         let memory = memory.ok_or_else(|| Error::Failed(format!("there is no snapshot {id}")))?;

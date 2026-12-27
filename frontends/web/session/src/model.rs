@@ -3,6 +3,8 @@
 //! What one page knows and shows: the machines, the chosen one and its section. The same rules
 //! as the windows have, without anything of how it is drawn or read.
 
+use std::collections::BTreeSet;
+
 use qvirt_lib::bridge::Bridges;
 use qvirt_lib::folder::FolderInfo;
 use qvirt_lib::group::arrange;
@@ -14,6 +16,8 @@ use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, State};
 use qvirt_ui::create;
 use qvirt_ui::fl;
 use qvirt_ui::guest_folders::Watch;
+use qvirt_ui::lights;
+use qvirt_ui::screen_menu::{self, Fit, Menu, ScreenMenu};
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::settings::{Device, SettingsForm};
 use qvirt_ui::snapshots::Question;
@@ -26,13 +30,17 @@ use crate::store::{Store, Stored};
 use crate::upload::Upload;
 
 /// The sections the page has, left to right, by their names in its address.
-pub const SECTIONS: [(Section, &str); 5] = [
+pub const SECTIONS: [(Section, &str); 6] = [
     (Section::Overview, "overview"),
+    (Section::Screen, "screen"),
     (Section::Log, "log"),
     (Section::Settings, "settings"),
     (Section::Hardware, "hardware"),
     (Section::Snapshots, "snapshots"),
 ];
+
+/// The Screen section alone, in a window of the browser, by its name in the address.
+const WINDOW: &str = "window";
 
 /// What a machine can be told to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +48,7 @@ pub enum Action {
     Start,
     Resume,
     Pause,
+    Reset,
     Save,
     Shutdown,
     PowerOff,
@@ -48,8 +57,8 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 8] =
-        [Action::Start, Action::Resume, Action::Pause, Action::Save, Action::Shutdown, Action::PowerOff, Action::Discard, Action::Delete];
+    pub const ALL: [Action; 9] =
+        [Action::Start, Action::Resume, Action::Pause, Action::Reset, Action::Save, Action::Shutdown, Action::PowerOff, Action::Discard, Action::Delete];
 
     /// Its name in what the page and the server say to each other.
     pub fn id(self) -> &'static str {
@@ -57,6 +66,7 @@ impl Action {
             Self::Start => "start",
             Self::Resume => "resume",
             Self::Pause => "pause",
+            Self::Reset => "reset-machine",
             Self::Save => "save",
             Self::Shutdown => "shutdown",
             Self::PowerOff => "power-off",
@@ -75,7 +85,7 @@ impl Action {
             Self::Start | Self::Delete => &[State::Stopped, State::Saved],
             Self::Resume => &[State::Paused],
             Self::Pause | Self::Shutdown => &[State::Running],
-            Self::Save | Self::PowerOff => &[State::Running, State::Paused],
+            Self::Reset | Self::Save | Self::PowerOff => &[State::Running, State::Paused],
             Self::Discard => &[State::Saved],
         }
     }
@@ -85,6 +95,7 @@ impl Action {
             Self::Start => fl!("start"),
             Self::Resume => fl!("resume"),
             Self::Pause => fl!("pause"),
+            Self::Reset => fl!("menu-reset"),
             Self::Save => fl!("save-state"),
             Self::Shutdown => fl!("shutdown"),
             Self::PowerOff => fl!("power-off"),
@@ -147,12 +158,16 @@ pub struct Account {
     pub keep_running: Option<bool>,
 }
 
+// reason: each is a fact of its own.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Model {
     pub account: Account,
     /// `None` until the daemon answered.
     pub machines: Option<Vec<MachineInfo>>,
     pub selected: Option<String>,
     pub section: Section,
+    /// The page is a window with the screen of the selected machine and nothing else.
+    pub alone: bool,
     /// Of the machine named with them, as are the guest and the log.
     pub facts: Option<(String, Facts)>,
     pub guest: Option<(String, GuestInfo)>,
@@ -184,6 +199,10 @@ pub struct Model {
     /// The Import dialog while it is open, see `import.rs`.
     pub import: Option<Import>,
     pub loads: Loads,
+    /// What the devices of the machine named with them did at the last look.
+    pub devices: Option<(String, Vec<lights::Device>)>,
+    /// The machines whose keyboard and mouse a window took from the pages.
+    pub lost: BTreeSet<String>,
     /// Moves when the picture of the screen is to be read again.
     pub picture: u64,
     /// A machine was told something and has not done it yet.
@@ -200,6 +219,7 @@ impl Model {
             machines: None,
             selected,
             section,
+            alone: path.split('/').nth(3) == Some(WINDOW),
             facts: None,
             guest: None,
             log: None,
@@ -218,6 +238,8 @@ impl Model {
             expert: false,
             import: None,
             loads: Loads::default(),
+            devices: None,
+            lost: BTreeSet::new(),
             picture: 0,
             busy: false,
             dialog: None,
@@ -259,9 +281,47 @@ impl Model {
         self.guest.as_ref().filter(|(of, _)| Some(of) == self.selected.as_ref()).map(|(_, guest)| guest)
     }
 
+    /// What the devices of the selected machine did, once it is known.
+    pub fn lights(&self) -> &[lights::Device] {
+        self.devices.as_ref().filter(|(of, _)| Some(of) == self.lit()).map_or(&[], |(_, devices)| devices)
+    }
+
+    /// Whether the cable of each network card of the selected machine is in.
+    pub fn cables(&self) -> Vec<bool> {
+        self.facts().map(|facts| facts.networks.iter().map(|card| card.link).collect()).unwrap_or_default()
+    }
+
+    /// Whether the screen of the selected machine is to follow the page.
+    pub fn fit(&self) -> Fit {
+        match self.facts().map(|facts| &facts.details) {
+            Some(details) if screen_menu::fit_supported(details) => if details.fit_screen { Fit::On } else { Fit::Off },
+            _ => Fit::Unsupported,
+        }
+    }
+
+    /// The menus over the screen of `machine`, the selected one, without what a page cannot do.
+    pub fn menus(&self, machine: &MachineInfo) -> Vec<Menu> {
+        let cds = self.facts().map(|facts| facts.storage.cds.as_slice()).unwrap_or_default();
+        let menu = ScreenMenu { state: machine.state(), busy: self.busy, fullscreen: false, fit: self.fit(), cds, cables: &self.cables(), usb: None };
+        let mut menus = menu.menus();
+        if !self.alone {
+            // There is no window to bring back.
+            for menu in &mut menus {
+                if let Some(attach) = menu.items.iter().position(|item| matches!(item, screen_menu::Item::Button { action: screen_menu::Action::Attach, enabled: true, .. })) {
+                    menu.items.truncate(attach.saturating_sub(1));
+                }
+            }
+        }
+        menus
+    }
+
     /// The list as the daemon has it now. The chosen machine stays while it is there, else the
     /// first of the list is chosen; whether another one is.
     pub fn set_machines(&mut self, machines: Vec<MachineInfo>) -> bool {
+        if self.alone {
+            self.machines = Some(machines);
+            return false;
+        }
         let there = |uuid: &String| machines.iter().any(|machine| machine.uuid == *uuid);
         let selected = self.selected.clone().filter(there).or_else(|| arrange(&machines).first().and_then(|(_, members)| members.first()).map(|machine| machine.uuid.clone()));
         self.machines = Some(machines);
@@ -290,7 +350,12 @@ impl Model {
         !self.busy && matches!(self.selected().and_then(MachineInfo::state), Some(State::Stopped | State::Running | State::Paused))
     }
 
-    /// The machine whose load and screen the page shows: it has a QEMU and the Overview is open.
+    /// The machine whose devices the page watches: it has a QEMU and its screen is open.
+    pub fn lit(&self) -> Option<&String> {
+        self.selected().filter(|machine| self.section == Section::Screen && machine.state().is_some_and(State::alive)).map(|machine| &machine.uuid)
+    }
+
+    /// The machine whose load and screen in small the page shows: it has a QEMU and the Overview is open.
     pub fn live(&self) -> Option<&str> {
         let machine = self.selected().filter(|machine| self.section == Section::Overview && machine.state().is_some_and(State::alive))?;
         Some(&machine.uuid)
@@ -307,6 +372,7 @@ impl Model {
     /// The address of what the page shows.
     pub fn path(&self) -> String {
         match &self.selected {
+            Some(uuid) if self.alone => format!("/m/{uuid}/{WINDOW}"),
             Some(uuid) if self.machines.is_some() => address(uuid, self.section),
             _ => "/".to_owned(),
         }
@@ -323,7 +389,10 @@ pub fn address(uuid: &str, section: Section) -> String {
 pub fn place(path: &str) -> (Option<String>, Section) {
     let mut parts = path.strip_prefix("/m/").unwrap_or_default().split('/');
     let uuid = parts.next().filter(|uuid| !uuid.is_empty()).map(str::to_owned);
-    let section = parts.next().and_then(|id| SECTIONS.iter().find(|(_, known)| *known == id)).map_or(SECTIONS[0].0, |(section, _)| *section);
+    let section = match parts.next() {
+        Some(WINDOW) => Section::Screen,
+        id => id.and_then(|id| SECTIONS.iter().find(|(_, known)| *known == id)).map_or(SECTIONS[0].0, |(section, _)| *section),
+    };
     (uuid, section)
 }
 
@@ -357,6 +426,10 @@ pub mod tests {
         assert_eq!(place("/m/5f0c"), (Some("5f0c".to_owned()), Section::Overview));
         assert_eq!(place("/m/5f0c/nothing"), (Some("5f0c".to_owned()), Section::Overview));
         assert_eq!(place("/"), (None, Section::Overview));
+        assert_eq!(place("/m/5f0c/screen"), (Some("5f0c".to_owned()), Section::Screen));
+        // The same alone, in a window of its own.
+        assert_eq!(place("/m/5f0c/window"), (Some("5f0c".to_owned()), Section::Screen));
+        assert!(model("/m/5f0c/window").alone && !model("/m/5f0c/screen").alone);
         assert_eq!(address("5f0c", Section::Log), "/m/5f0c/log");
     }
 
@@ -383,8 +456,8 @@ pub mod tests {
             Action::ALL.into_iter().filter(|action| model.takes(*action, &format!("uuid-{}", state.as_str()))).map(Action::id).collect()
         };
         assert_eq!(takes(&model, State::Stopped), ["start", "delete"]);
-        assert_eq!(takes(&model, State::Running), ["pause", "save", "shutdown", "power-off"]);
-        assert_eq!(takes(&model, State::Paused), ["resume", "save", "power-off"]);
+        assert_eq!(takes(&model, State::Running), ["pause", "reset-machine", "save", "shutdown", "power-off"]);
+        assert_eq!(takes(&model, State::Paused), ["resume", "reset-machine", "save", "power-off"]);
         assert_eq!(takes(&model, State::Saved), ["start", "discard", "delete"]);
         assert!(!model.takes(Action::Start, "uuid-gone"));
         model.busy = true;

@@ -16,26 +16,29 @@ use crate::form_view;
 use crate::html::Html;
 use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
 use crate::settings::Theme;
-use crate::{import_view, new_view, pick_view, snapshots_view, store_view};
+use crate::{import_view, new_view, pick_view, screen_view, snapshots_view, store_view};
 
 const MIB: u64 = 1024 * 1024;
 
 /// The regions by the ids of their elements, in the order they are sent: the ones in the page's
 /// section after the section.
-pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 14] {
+pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 15] {
     let draw = |region: fn(&mut Html, &Model, &Text)| {
         let mut html = Html::default();
         region(&mut html, model, words);
         html.finish()
     };
+    // A window with the screen of a machine has nothing round it.
+    let round = |region: fn(&mut Html, &Model, &Text)| if model.alone { String::new() } else { draw(region) };
     [
-        ("strip", draw(strip)),
-        ("account", draw(account)),
-        ("list", draw(list)),
-        ("tabs", draw(tabs)),
+        ("strip", round(strip)),
+        ("account", round(account)),
+        ("list", round(list)),
+        ("tabs", round(tabs)),
         ("page", draw(page)),
         ("screen", draw(screen)),
         ("load", draw(load)),
+        ("lights", draw(screen_view::lights)),
         ("icons", draw(form_view::icon_choice)),
         ("bar", draw(form_view::bar)),
         // One over the other when more than one is open.
@@ -243,7 +246,9 @@ fn page(html: &mut Html, model: &Model, words: &Text) {
         html.words("p", &[("class", "alone")], &fl!("loading"));
     };
     let Some(machine) = model.selected() else {
-        if model.machines.is_some() {
+        if model.machines.is_some() && model.alone {
+            html.words("p", &[("class", "alone middle")], &words.machine_gone());
+        } else if model.machines.is_some() {
             html.tag("div", &[("class", "alone middle")], |html| {
                 html.words("p", &[], &fl!("no-machines"));
                 html.words("button", &[("data-act", "new")], &fl!("new-machine"));
@@ -255,6 +260,7 @@ fn page(html: &mut Html, model: &Model, words: &Text) {
     };
     match (model.section, model.facts(), model.form()) {
         (Section::Log, ..) => log(html, model, machine),
+        (Section::Screen, ..) => screen_view::section(html, model, words, machine),
         (Section::Settings, _, Some(form)) => form_view::settings(html, model, machine, form),
         (Section::Hardware, _, Some(form)) => form_view::hardware(html, model, words, machine, form),
         (Section::Overview, Some(facts), _) => overview(html, model, machine, facts),
@@ -405,8 +411,16 @@ fn screen(html: &mut Html, model: &Model, _: &Text) {
         Some(State::Stopped) | None => (fl!("machine-stopped"), None),
     };
     html.words("p", &[], &words);
-    if let Some(kind) = picture {
-        html.void("img", &[("src", &format!("/shot/{}/{kind}?{}", machine.uuid, model.picture)), ("alt", &fl!("section-screen"))]);
+    let Some(kind) = picture else { return };
+    let source = format!("/shot/{}/{kind}?{}", machine.uuid, model.picture);
+    let picture = |html: &mut Html| {
+        html.void("img", &[("src", &source), ("alt", &fl!("section-screen"))]);
+    };
+    if kind == "live" {
+        // The one to use is a section of its own.
+        html.tag("a", &[("href", &address(&machine.uuid, Section::Screen)), ("title", &fl!("section-screen"))], picture);
+    } else {
+        picture(html);
     }
 }
 
@@ -494,8 +508,9 @@ mod tests {
         let model = model("/");
         let page = frame("en", Theme::Dark, &Text::new("en"));
         for (id, _) in regions(&model, &Text::new("en")) {
-            // The Overview brings the places of its own two, the Settings that of the icons.
-            assert!(page.contains(&format!("id=\"{id}\"")) != matches!(id, "screen" | "load" | "icons"), "{id}");
+            // The Overview brings the places of its own two, the Screen that of the lights, the
+            // Settings that of the icons.
+            assert!(page.contains(&format!("id=\"{id}\"")) != matches!(id, "screen" | "load" | "lights" | "icons"), "{id}");
         }
         assert!(page.starts_with("<!DOCTYPE html>") && page.contains("lang=\"en\" data-theme=\"dark\""));
     }

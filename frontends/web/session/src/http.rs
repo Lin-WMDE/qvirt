@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What the session answers the server: the page, its WebSocket, the pictures of screens and the
-//! files a browser sends.
+//! What the session answers the server: the page, its WebSocket and those of the screens, the
+//! pictures of screens and the files a browser sends.
 //! Who may ask is the server's to know; nobody else has a way here.
 
 use std::os::fd::OwnedFd;
@@ -21,7 +21,7 @@ use tokio::net::UnixStream;
 
 use crate::shared::Shared;
 use crate::store::Store;
-use crate::{tab, view};
+use crate::{screen, tab, view};
 
 /// The largest message of a page: a command is some words.
 const MESSAGE: usize = 64 * 1024;
@@ -31,6 +31,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/", get(page))
         .route("/m/{*place}", get(page))
         .route("/ws", get(socket))
+        .route("/screen/{uuid}", get(screen))
         .route("/shot/{uuid}/{kind}", get(shot))
         .route("/image/{name}", put(|state, name, headers, body| file(Store::Images, state, name, headers, body)))
         .route("/import/{name}", put(|state, name, headers, body| file(Store::Imports, state, name, headers, body)))
@@ -66,6 +67,19 @@ struct Opened {
 
 async fn socket(State(shared): State<Arc<Shared>>, Query(Opened { at }): Query<Opened>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.max_message_size(MESSAGE).on_upgrade(async move |socket| tab::run(shared, socket, &at).await)
+}
+
+/// The screen of a machine to see and to use, by a WebSocket that speaks RFB.
+async fn screen(State(shared): State<Arc<Shared>>, Path(uuid): Path<String>, upgrade: WebSocketUpgrade) -> Response {
+    let Ok(daemon) = shared.daemon().await else { return StatusCode::NOT_FOUND.into_response() };
+    match shared.screens.open(daemon, &uuid).await {
+        Ok(screen) => upgrade.max_message_size(MESSAGE).on_upgrade(async move |socket| screen::show(screen, socket).await),
+        Err(error) => {
+            // The page asks again for as long as the machine runs.
+            tracing::debug!("no screen of {uuid}: {error}");
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }
 }
 
 /// The screen of a machine in PNG: `live` as it is now, `saved` as it was saved.

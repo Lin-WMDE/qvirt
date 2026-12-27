@@ -195,7 +195,7 @@ header {
     color: var(--quiet);
 }
 
-#menu .item {
+button.item {
     position: relative;
     display: flex;
     justify-content: flex-start;
@@ -205,7 +205,8 @@ header {
     white-space: normal;
 }
 
-#menu [aria-checked="true"]::before {
+.item[aria-checked="true"]::before,
+.screen:fullscreen .item[data-view="fullscreen"]::before {
     content: "";
     position: absolute;
     left: 10px;
@@ -406,12 +407,171 @@ main {
     visibility: hidden;
 }
 
+#screen a {
+    position: absolute;
+    inset: 0;
+}
+
 #screen.shown img {
     visibility: visible;
 }
 
 .live {
     container-type: inline-size;
+}
+
+/* The Screen */
+
+.screen {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px 24px;
+}
+
+.picture {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: grid;
+    place-items: center;
+}
+
+/* Until noVNC has the size of the screen. */
+.picture:has(canvas:not([width="0"])) p {
+    display: none;
+}
+
+#console {
+    position: absolute;
+    inset: 0;
+}
+
+/* The machine tells nothing of its pointer, and noVNC would hide this one. */
+#console canvas {
+    cursor: default !important;
+}
+
+.under {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+}
+
+.under p {
+    flex: 1 1 200px;
+}
+
+.held, .screen:has(canvas:focus) .free {
+    display: none;
+}
+
+.screen:has(canvas:focus) .held {
+    display: inline;
+}
+
+#lights {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.light {
+    display: inline-flex;
+    padding: 4px 2px;
+    color: var(--quiet);
+}
+
+.light.busy {
+    color: var(--link);
+}
+
+button.light {
+    min-height: 0;
+    padding: 4px 2px;
+}
+
+.menus {
+    flex: none;
+    display: flex;
+    padding: 0 4px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--layer);
+}
+
+/* Not every browser lets a part of a page fill the display. */
+.unfilling [data-view="fullscreen"] {
+    display: none;
+}
+
+/* In the page the buttons under the screen and those of the machine are enough. */
+body:not(.window) .screen:not(:fullscreen) > .menus {
+    display: none;
+}
+
+.popup.menu {
+    width: max-content;
+    min-width: 200px;
+    max-width: min(400px, 100vw - 16px);
+    padding: 4px;
+}
+
+.menu summary {
+    padding: 6px 8px;
+}
+
+.menu summary:hover {
+    background: var(--hover);
+}
+
+.menu details .item {
+    padding-left: 36px;
+}
+
+.menu details .item::before {
+    margin-left: 8px;
+}
+
+/* The menus wait behind the upper edge while the screen fills the display. */
+.screen:fullscreen {
+    padding: 0;
+    background: #000000;
+}
+
+.screen:fullscreen > .under {
+    display: none;
+}
+
+.screen:fullscreen > .menus {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    z-index: 1;
+    translate: -50% calc(4px - 100%);
+    border: 1px solid var(--rule);
+    border-top: 0;
+}
+
+.screen:fullscreen > .menus:is(:hover, :focus-within, :has(:popover-open)) {
+    translate: -50% 0;
+}
+
+/* A window with the screen alone. */
+.window :is(header, #list, #tabs) {
+    display: none;
+}
+
+.window .screen {
+    gap: 0;
+    padding: 0;
+}
+
+.window .under {
+    padding: 0 8px;
 }
 
 #load .line {

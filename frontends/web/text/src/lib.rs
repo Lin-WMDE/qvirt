@@ -300,6 +300,16 @@ impl Text {
     }
 
     #[must_use]
+    pub fn machine_gone(&self) -> String {
+        fl!(self.0, "machine-gone")
+    }
+
+    #[must_use]
+    pub fn screen_lost(&self) -> String {
+        fl!(self.0, "screen-lost")
+    }
+
+    #[must_use]
     pub fn no_connection(&self) -> String {
         fl!(self.0, "no-connection")
     }

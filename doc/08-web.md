@@ -14,11 +14,11 @@ daemon like the windows. It is for a computer without a desktop and for the mach
 - **HTTP alone.** HTTPS is the business of what stands before the server. A proxy that keeps the `Host`
   of a request needs no setting; for one that does not, the names browsers use go into `names`.
 - **The page has no logic.** The user's process draws HTML and sends what changed; `app.js` puts it in
-  its place and sends back what was clicked. There is no npm and no JavaScript of others.
+  its place and sends back what was clicked. There is no npm. The one JavaScript of others is noVNC, the screen of
+  a machine, whose files lie in `server/assets/novnc/` as released.
 
-It has the sections "Огляд", "Журнал", "Налаштування", "Обладнання" and "Знімки", the actions on a machine, the New
-dialog and the Import dialog so far. The screen and the USB devices of the host are not there yet, and neither is the
-package: the PKGBUILD does not build `qvirt-web`.
+It has every section of the windows, the actions on a machine, the New dialog and the Import dialog. The USB devices of the
+host are not there yet, and neither is the package: the PKGBUILD does not build `qvirt-web`.
 
 ## Programs
 
@@ -46,8 +46,8 @@ without a port, and nobody else on the computer can reach it.
 |---|---|
 | `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
 | `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
-| `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the script and the style |
-| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `pick.rs` and `pick_view.rs` the choice of a disk or a folder, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in.rs` a pretended daemon |
+| `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the scripts, the style and noVNC |
+| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `pick.rs` and `pick_view.rs` the choice of a disk or a folder, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `screen.rs` the screens of machines, `rfb.rs` the protocol noVNC speaks, `screen_view.rs` what is round a screen, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in/` a pretended daemon |
 | `text/` | the page's own strings and the choice of a language |
 
 The five are one workspace of its own, `frontends/web/Cargo.toml` (in `exclude` of the root one), with its own
@@ -194,15 +194,15 @@ All text goes into the HTML through `Html` in `session/src/html.rs`, which escap
 
 ## The page
 
-The body is made of regions, elements with an id: `strip`, `account`, `list`, `tabs`, `page`, `screen`,
-`load`, `icons`, `bar`, and over the page `new`, `images`, `import`, `pick` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
+The body is made of regions, elements with an id: `strip`, `account`, `list`, `tabs`, `page`, `screen` (the small picture in
+the Overview), `load`, `lights`, `icons`, `bar`, and over the page `new`, `images`, `import`, `pick` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
 from what the browser has, as JSON over the WebSocket: `heard`, `language`, `theme`, `regions` (pairs of an id and its HTML),
 `title`, `path`. `morph` in `app.js` changes the elements in place, so the focus, a selection and a scrolled
 place survive.
 
 A click on an element with `data-act` sends its `data-act` and `data-arg`. `tab.rs` runs it, one action at a
 time: until the daemon has answered and the list is read again, the strip is off. The address of a page is
-`/m/<uuid>/<overview|log|settings|hardware|snapshots>`; a link inside the page goes over the WebSocket and changes the history.
+`/m/<uuid>/<overview|screen|log|settings|hardware|snapshots>`, or `/m/<uuid>/window` for the screen alone; a link inside the page goes over the WebSocket and changes the history.
 A tab leads to its section of the machine in the address bar: right after a click on another machine the tabs may
 still be drawn for the one before.
 
@@ -210,7 +210,9 @@ still be drawn for the one before.
 |---|---|
 | the list, the drivers, the shared folders | on the daemon's signals |
 | the load | every second |
-| the picture of the screen, `/shot/<uuid>/live`, the daemon's screenshot | every two seconds |
+| the small picture of the screen, `/shot/<uuid>/live`, the daemon's screenshot | every two seconds |
+| the screen | as it changes, 30 times a second at most, by a WebSocket of its own |
+| the lights under it | four times a second while "Екран" is open |
 | the guest agent | every five seconds in the Overview, once in the Settings |
 | the bridges | when "Обладнання" is opened and at every choice of a device there |
 | the images | then, when the New dialog or the list of the images is opened, and after an upload or a deletion |
@@ -223,6 +225,38 @@ An open page asks only for the selected machine. When the connection is lost the
 again, at longer and longer intervals; when the session is over it goes to the sign-in. A change of the
 language and an update of the package start `qvirt-web-session` anew in its place, with the same connection
 to the server: `qvirt-ui` has one language for the whole program.
+
+### The screen
+
+    noVNC --RFB over /screen/<uuid>--> qvirt-web-session --D-Bus over a socket of its own--> QEMU
+
+The session is one more client of `OpenDisplay`, like a window (`qvirt_lib::display`), and speaks the server's side of
+RFB to the browser (`rfb.rs`). QEMU's own VNC server is not used, and the daemon knows nothing of browsers.
+
+- **One screen for all pages of a session.** `Screens` keeps a connection to a machine's QEMU while a page shows it; each page
+  has a WebSocket. A page gets a picture when it asks for one, always the newest, so a slow browser skips some and does not
+  fall behind.
+- **What changed is sent**, in tiles of 64 pixels, as ZRLE: the one encoding there is. A tile of up to 16 colours goes as a
+  palette, the others as they are, everything through zlib at its fastest.
+- **Keys go by their place on the keyboard**, by the numbers of QEMU's extension of RFB. The guest has the layout; the browser's
+  plays no part. A key with no place, as those of a phone's keyboard, does not get there.
+- **QEMU listens to the client that came last.** When a window opens the machine's screen, the page goes on seeing it,
+  but its keyboard and mouse get nowhere: the page says so. A click or a key on the page's screen opens it anew and takes
+  them back; the click counts. A window that lost them this way has to open its screen again. The Overview shows a picture
+  and takes nothing.
+- **"Підгонка розміру екрана" is the page's size** (`qvirt_ui::screen_size`, as in the windows): the browser tells the size of the
+  place it has, the session asks the guest for it. Of several pages the one used last counts.
+- **What a page held down is let go of** when it leaves, so no key stays pressed in the guest.
+- **A window of its own** is `/m/<uuid>/window`: the screen, the windows' four menus over it and the lights under it. "Відкріпити" opens it and
+  puts the page to the Overview; "Повернути в головне вікно" brings the page back to the screen. While the screen fills the display
+  the menus wait behind the upper edge.
+- **What a browser keeps for itself**, as Ctrl+W or Alt+Tab, is in the menu "Введення". Over HTTPS some browsers give a page that
+  fills the display every key. The right Ctrl gives the keyboard back to the page.
+- **An image for a drive** is one of `~/.qvirt/iso`, in the menu "Пристрої".
+
+noVNC is 1.7.0, `core/` and the parts of `vendor/pako/` it imports, unchanged; `novnc/README.md` says where from. A new version is
+the same files of its archive. `screen.js` is ours: it makes the connection, makes it again when it breaks while the machine
+runs, and measures.
 
 ### The settings of a machine
 
@@ -333,8 +367,9 @@ for nobody else: with other users' passwords, root's, an account PAM makes root 
 should be, random bytes, a second sign-in behind the first, many addresses, and a count that cannot be written.
 
 The rest is tried in a container with systemd of its own, never on a computer with machines: a sign-in
-starts the user's real daemon. `session/examples/stand-in.rs` goes there as `/usr/bin/qvirtd`. It has machines in
-every state, one that does not start, names with `<` and `&`, and no QEMU. What to go through:
+starts the user's real daemon. `session/examples/stand-in` goes there as `/usr/bin/qvirtd`. It has machines in
+every state, one that does not start, names with `<` and `&`, and no QEMU, but a screen as QEMU's, which writes the keys and
+the pointer it gets to `input.log` in the home directory. What to go through:
 
 - a wrong password, an unknown name, root, an account without a shell, an expired one: all refused, the first
   two after the same time;
@@ -374,5 +409,9 @@ every state, one that does not start, names with `<` and `&`, and no QEMU. What 
   connected with two pages open, and refused, which the stand-in does for a folder named `refused`;
 - snapshots: of a machine that runs and of one that is off, one named `refused`, going back with and without a snapshot
   before it, a change of the settings that was not applied, a deletion asked for in two pages;
+- the screen: the picture, the pointer, the keys, each chord; two pages at one machine, one of them closed with a key held down;
+  a second client of `OpenDisplay` while a page is open, then a click on the page; the size of the guest's screen after the window's, with
+  two pages of different sizes and with the switch off; a machine stopped, started and gone back to a snapshot with its screen open; bytes that
+  are no RFB; with a real guest the same, the whole display and a window of its own;
 - a sign-in and the actions in a real browser, not only with a client that sets `Origin` by itself; light and
   dark, wide and narrow, both languages.

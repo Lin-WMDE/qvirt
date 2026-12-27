@@ -6,6 +6,7 @@
 
 mod files;
 mod guest_folders;
+mod screen;
 mod snapshots;
 
 use std::future::Future;
@@ -15,7 +16,7 @@ use std::time::Duration;
 use axum::extract::ws::{Message, WebSocket};
 use qvirt_lib::bridge::Bridges;
 use qvirt_lib::snapshot::Snapshots;
-use qvirt_lib::stats::{self, MachineStats};
+use qvirt_lib::stats::{self, DeviceActivity, MachineStats};
 use qvirt_lib::vbox::ImportPlan;
 use qvirt_lib::windows::GuestFolders;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineChanges, MachineInfo, ManagerProxy, OUTDATED, describe};
@@ -33,11 +34,14 @@ use crate::shared::Shared;
 use crate::store::{Store, Stored};
 use crate::view;
 use files::Used;
+use screen::Place;
 
 /// How many of the machine's last log lines the page shows.
 const LOG_LINES: u32 = 200;
 /// How often the load is read.
 const TICK: Duration = Duration::from_secs(1);
+/// How often the lights under the screen are read, as in the windows.
+const LIGHTS: Duration = Duration::from_millis(250);
 /// How many ticks pass between two pictures of the screen.
 const PICTURE_TICKS: u32 = 2;
 /// How many ticks pass between two questions to the guest agent: its addresses change seldom,
@@ -67,6 +71,7 @@ enum Answer {
     Drivers(Result<DriversStatus, String>),
     Stats(String, Result<MachineStats, String>),
     Guest(String, Result<GuestInfo, String>),
+    Devices(String, Result<Vec<DeviceActivity>, String>),
     Bridges(Result<Bridges, String>),
     Stored(Store, Stored),
     /// The machines that have the file `name`, asked before it is deleted.
@@ -121,6 +126,7 @@ struct Questions {
     drivers: Question,
     stats: Question,
     guest: Question,
+    devices: Question,
     bridges: Question,
     stored: [Question; Store::ALL.len()],
     snapshots: Question,
@@ -145,6 +151,8 @@ struct Tab {
     model: Model,
     questions: Questions,
     monitor: Monitor,
+    /// What there is of the page for the guest's screen.
+    room: Place,
     /// A machine has done what it was told; the others wait for the list that shows it, or for a
     /// moment they would be told by what it was before.
     done: bool,
@@ -195,7 +203,9 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
     let mut uploads = shared.uploads.follow();
     // Those of now are news to this page.
     uploads.mark_changed();
+    let mut lost = shared.screens.lost();
     let mut model = Model::new(shared.account(), at);
+    model.lost.clone_from(&lost.borrow_and_update());
     let daemon = shared.daemon().await;
     // Without a daemon nobody ever says anything here.
     let (_silent, mut changes) = broadcast::channel(1);
@@ -211,6 +221,7 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
         }
     };
     let mut tab = Tab {
+        room: Place::new(Arc::clone(&shared)),
         shared,
         manager,
         answers,
@@ -232,6 +243,8 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
     tab.start();
     let mut ticks = interval(TICK);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut lights = interval(LIGHTS);
+    lights.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut heard = Instant::now();
     let mut quiet: u32 = 0;
     loop {
@@ -260,6 +273,8 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
                 }
                 tab.tick();
             }
+            _ = lights.tick(), if tab.watches_lights() => tab.read_lights(),
+            Ok(()) = lost.changed() => tab.model.lost.clone_from(&lost.borrow_and_update()),
             Ok(()) = settings.changed() => tab.model.account = tab.shared.account(),
             Ok(()) = uploads.changed() => {
                 let now = uploads.borrow_and_update().clone();
@@ -279,6 +294,7 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
         }
         tab.follow_load();
         tab.follow_guest_folders();
+        tab.follow_room();
         if let Some(update) = tab.update()
             && !send(&mut socket, Message::Text(update.into())).await
         {
@@ -382,6 +398,8 @@ impl Tab {
                 }
                 self.read_stored(Store::Images);
             }
+            // For the drives in its menu.
+            Section::Screen => self.read_stored(Store::Images),
             Section::Snapshots => self.read_snapshots(),
             _ => {}
         }
@@ -409,7 +427,12 @@ impl Tab {
             "theme" => self.set_theme(&arg),
             "keep-running" => self.keep_running(arg == "on"),
             "restart" => self.restart(),
-            "eject" => self.eject(&arg),
+            "eject" => self.change_image(&arg, ""),
+            "insert" => self.change_image(&arg, &value),
+            "cable" => self.turn_cable(&arg),
+            "fit" => self.turn_fit(&arg),
+            "keys" => self.chord(&arg, &value),
+            "room" => self.room.measure(&arg, &value),
             "edit" => {
                 // The machine may have changed its state under the field.
                 if !self.edit(&arg, &value) {
@@ -568,6 +591,7 @@ impl Tab {
                 Action::Start => manager.start(&uuid).await,
                 Action::Resume => manager.resume(&uuid).await,
                 Action::Pause => manager.pause(&uuid).await,
+                Action::Reset => manager.reset(&uuid).await,
                 Action::Save => manager.save_state(&uuid).await,
                 Action::Shutdown => manager.shutdown(&uuid).await,
                 Action::PowerOff => manager.power_off(&uuid).await,
@@ -588,21 +612,30 @@ impl Tab {
         }
     }
 
-    /// Takes the image out of a drive, `<uuid>/<drive>`: every drive goes, as the page shows
-    /// them, with that one empty.
-    fn eject(&mut self, drive: &str) {
-        let Some((uuid, index)) = drive.split_once('/').and_then(|(uuid, index)| Some((uuid.to_owned(), index.parse::<usize>().ok()?))) else { return };
-        if self.model.selected.as_ref() != Some(&uuid) || !self.model.takes_images() {
+    /// Which device of the selected machine `<uuid>/<index>` is.
+    fn device_of(&self, id: &str) -> Option<usize> {
+        let (uuid, index) = id.split_once('/')?;
+        index.parse().ok().filter(|_| self.model.selected.as_deref() == Some(uuid))
+    }
+
+    /// Puts the image `iso`, one of those the page has, into a drive, `<uuid>/<drive>`, or takes
+    /// out what is in it: every drive goes, as the page shows them, with that one changed.
+    fn change_image(&mut self, drive: &str, iso: &str) {
+        let Some(index) = self.device_of(drive).filter(|_| self.model.takes_images()) else { return };
+        if !iso.is_empty() && !self.model.images().iter().any(|image| image.as_os_str() == iso) {
             return;
         }
         let Some(mut cds) = self.model.facts().map(|facts| facts.storage.cds.clone()) else { return };
-        let Some(cd) = cds.get_mut(index) else { return };
-        cd.iso.clear();
+        let Some(cd) = cds.get_mut(index).filter(|cd| !cd.drivers) else { return };
+        iso.clone_into(&mut cd.iso);
+        self.update_machine(MachineChanges { cds: Some(cds), ..MachineChanges::default() });
+    }
+
+    /// Changes the selected machine; the others wait for it.
+    fn update_machine(&mut self, changes: MachineChanges) {
+        let Some(uuid) = self.model.selected.clone() else { return };
         self.model.busy = true;
-        self.ask(|manager| async move {
-            let changes = MachineChanges { cds: Some(cds), ..MachineChanges::default() };
-            Answer::Done(said(manager.update_machine(&uuid, changes).await))
-        });
+        self.ask(|manager| async move { Answer::Done(said(manager.update_machine(&uuid, changes).await)) });
     }
 
     /// The program starts itself anew in the other language: the interface text has one for the
@@ -728,6 +761,7 @@ impl Tab {
                     self.read_guest();
                 }
             }
+            Answer::Devices(uuid, devices) => self.devices_read(uuid, devices),
             Answer::Bridges(bridges) => {
                 let again = self.questions.bridges.answered();
                 match bridges {
