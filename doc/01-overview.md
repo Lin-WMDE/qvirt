@@ -39,7 +39,7 @@ in the same way ([08-web.md](08-web.md)).
 | `qvirt-cli/` | `qvirt` | `qvirt` | `qvirt` |
 | `frontends/wmde/` | `wmde-qvirt` | `wmde-qvirt` | `wmde-qvirt` |
 | `frontends/gtk/` | `qvirt-gtk` | `qvirt-gtk` | `qvirt-gtk` |
-| `frontends/web/` | `qvirt-web` and four more | `qvirt-web`; `qvirt-web-login` and `qvirt-web-session`, in `/usr/lib/qvirt` | none yet |
+| `frontends/web/` | `qvirt-web` and four more | `qvirt-web`; `qvirt-web-login` and `qvirt-web-session`, in `/usr/lib/qvirt` | `qvirt-web` |
 
 The interface lives in `frontends/<environment>`; the crate and binary of the WMDE interface are
 `wmde-qvirt`, of the GTK one `qvirt-gtk`. The modules of `frontends/gtk/` are in

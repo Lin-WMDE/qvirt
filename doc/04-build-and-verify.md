@@ -2,14 +2,14 @@
 
 ## Build
 
-One PKGBUILD yields all three packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk')`, source
-`git+https://github.com/Lin-WMDE/qvirt.git#branch=master`. `build()` runs `just build-core`
-and `just build-gtk` with `-C target-cpu=x86-64` at the end of `RUSTFLAGS`, so `qvirt` and `qvirt-gtk`
-run on any x86_64 processor, and `just build-window` with `x86-64-v3`, the level of WMDE: `wmde-qvirt`
-needs AVX2. `check()` runs `just test` with the core's level, in the debug profile, apart from what the
+One PKGBUILD yields all four packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk' 'qvirt-web')`,
+source `git+https://github.com/Lin-WMDE/qvirt.git#branch=master`. `build()` runs `just build-core`,
+`just build-gtk` and `just build-web` with `-C target-cpu=x86-64` at the end of `RUSTFLAGS`, so `qvirt`,
+`qvirt-gtk` and `qvirt-web` run on any x86_64 processor, and `just build-window` with `x86-64-v3`, the level of WMDE: `wmde-qvirt`
+needs AVX2. `check()` runs `just test` and `just test-web` with the core's level, in the debug profile, apart from what the
 packages take. The packages are built by the WMDE build: it substitutes the local
 QVirt tree and sets `QVIRT_LIBCOSMIC_PATH` to its own libcosmic. The GTK window needs GTK 4,
-`gtk4` in `makedepends` and in the WMDE build image.
+`gtk4` in `makedepends` and in the WMDE build image; QVirt in a browser needs `pam`.
 
 The version is QVirt's own, not that of the WMDE stack:
 `<major>.<minor>.<release>.<commits since tag pre-<version>>.g<hash>`. The prefix in `pkgver()`
@@ -37,7 +37,7 @@ equals the version in the root `Cargo.toml`. The builds before the first release
 | `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, `qvirt-usb` with its system unit, activation, bus and polkit files and its group, the application icon |
 | `install-ice` | `wmde-qvirt`, the desktop entry |
 | `install-gtk` | `qvirt-gtk`, its desktop entry |
-| `install-web` | `qvirt-web`, `qvirt-web-login`, `qvirt-web-session`, their units and user, the PAM stack, `web.toml` ([08-web.md](08-web.md)); no package calls it yet |
+| `install-web` | `qvirt-web`, `qvirt-web-login`, `qvirt-web-session`, their units, user and preset, the PAM stack `pam` names (`arch`, `fedora`, `debian`; `just pam=fedora install-web`), `web.toml` ([08-web.md](08-web.md)) |
 | `clean` | `cargo clean` in every workspace |
 
 The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, the window
@@ -51,6 +51,7 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, t
 | `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/lib/qvirt/qvirt-usb`, `usr/lib/systemd/system/qvirt-usb.service`, `usr/share/dbus-1/system-services/fun.wmde.QVirtUsb.service`, `usr/share/dbus-1/system.d/fun.wmde.QVirtUsb.conf`, `usr/share/polkit-1/actions/fun.wmde.QVirt.policy`, `usr/share/polkit-1/rules.d/fun.wmde.QVirt.rules`, `usr/lib/sysusers.d/qvirt-usb.conf`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
 | `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop` |
 | `qvirt-gtk` | `usr/bin/qvirt-gtk`, `usr/share/applications/fun.wmde.QVirt.Gtk.desktop` |
+| `qvirt-web` | `usr/bin/qvirt-web`, `usr/lib/qvirt/qvirt-web-login`, `usr/lib/qvirt/qvirt-web-session`, in `usr/lib/systemd/system` `qvirt-web.service`, `qvirt-web-login.socket` and `qvirt-web-login@.service`, in `usr/lib/systemd/user` `qvirt-web-session.service`, `qvirt-web-mcp.service` and its link in `default.target.wants`, `usr/lib/systemd/system-preset/80-qvirt-web.preset`, `usr/lib/sysusers.d/qvirt-web.conf`; `etc/pam.d/qvirt-web` and `etc/qvirt/web.toml`, both in `backup`; the scripts of `qvirt-web.install` |
 
 The application icon is `qvirt`'s: every graphical frontend wears it and depends on `qvirt`, and a
 file has one package.
@@ -60,6 +61,7 @@ file has one package.
 | `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `virtiofsd`, `curl`, `xz`, `polkit`, `qemu-hw-usb-host`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
 | `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `noto-fonts`, `wayland`; optional `wmde-icons-base` |
 | `qvirt-gtk` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `glib2`, `gtk4` |
+| `qvirt-web` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `pam`, `systemd` |
 
 WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
 
@@ -69,28 +71,31 @@ WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
 - the dependency of `wmde-qvirt` on `qvirt=`.
 
 Its section `qvirt-gtk` checks the files of `qvirt-gtk` and its dependencies on `qvirt=` and `gtk4`,
-and that the icon `fun.wmde.QVirt.svg` is in exactly one of the three packages.
+and that the icon `fun.wmde.QVirt.svg` is in exactly one of the three packages. Its section `qvirt-web` checks
+the files, the dependencies on `qvirt=` and `pam`, and that the package enables its service.
 
 The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check verifies `Name` and
 `Name[uk]` of the desktop entry, the absence of the brand in the names, and `WMDE;` in `Keywords`.
 
 ## Packages for Fedora and Ubuntu
 
-`packaging/` builds `qvirt` and `qvirt-gtk` as rpm and deb, in containers of the distributions, out of a
+`packaging/` builds `qvirt`, `qvirt-gtk` and `qvirt-web` as rpm and deb, in containers of the distributions, out of a
 clean `git archive` of a commit. `wmde-qvirt` is not among them.
 
 | Command, in `packaging/` | What it does |
 |---|---|
-| `make rpm`, `make deb` | build with the distribution's own Rust, `just test`, pack; the packages come to `target/packages/fedora` and `target/packages/ubuntu` |
-| `make check-rpm`, `make check-deb` | install them in fresh containers, Fedora 45, Ubuntu 26.04 and 26.10, and check what QVirt needs of the system (`check.sh`) |
+| `make rpm`, `make deb` | build with the distribution's own Rust, `just test` and `just test-web`, pack; the packages come to `target/packages/fedora` and `target/packages/ubuntu` |
+| `make check-rpm`, `make check-deb` | install them in fresh containers, Fedora 45, Ubuntu 26.04 and 26.10, and check what QVirt needs of the system, and that `qvirt-web` is enabled and answers (`check.sh`) |
 | `make version` | the version the packages get, the same as in the Arch package; it needs the tag `pre-<version>` |
 
-The dependencies of the rpm are in `qvirt.spec`, those of the deb in `build.sh`. A change of the
+The dependencies of the rpm are in `qvirt.spec`, those of the deb in `build.sh`. What the installation of
+`qvirt-web` starts and its removal stops is in the scriptlets of `qvirt.spec`, in `packaging/deb/` and, for
+Arch, in `qvirt-web.install` ([08-web.md](08-web.md), "The package"). A change of the
 package contents above goes there too.
 
 The workflow `.github/workflows/packages.yml` runs the same commands on GitHub:
 
-- the tag `<version>` makes a draft of the release with the four packages, the text of
+- the tag `<version>` makes a draft of the release with the six packages, the text of
   `packaging/notes/<version>.md` and the checksums (`packaging/notes.sh`). Without that file, or with
   another version in `Cargo.toml`, it stops before the build. A person publishes the draft;
 - a branch `release-*`, or a run by hand, does the same but for the draft: the packages stay as files of

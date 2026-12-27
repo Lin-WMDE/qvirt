@@ -21,7 +21,7 @@ daemon like the windows. It is for a computer without a desktop and for the mach
   answers there.
 
 It has every section of the windows, the actions on a machine, the New dialog and the Import dialog. The USB devices of the
-host are not there yet, and neither is the package: the PKGBUILD does not build `qvirt-web`.
+host are not there yet.
 
 ## Programs
 
@@ -86,11 +86,21 @@ others wait in the order they came, for 30 seconds at most. The answer is one of
 `NotAllowed` (root, the group, what PAM's account stack says), `Expired`, `Later` (too many attempts) and `Failed`. A wrong name takes as long as a wrong password and reads the same. An expired password is changed
 at the computer: the page does not ask for a new one.
 
-`/etc/pam.d/qvirt-web` looks at the password itself, with `pam_systemd_home` and `pam_unix`, and includes
-`system-remote-login` for the account and the session. It leaves out `system-auth`'s `pam_faillock`, which
-locks an account for the whole computer, `sudo` and the console too: three guesses from the network would do
-it. What an administrator adds to `system-auth`, the passwords of a directory for one, has to be added
-here as well. The names of the stacks are Arch's; other distributions have others.
+`/etc/pam.d/qvirt-web` is a file of the distribution's own, `frontends/web/res/pam/`:
+
+| System | The password | The account and the session |
+|---|---|---|
+| Arch | the file's own `pam_systemd_home` and `pam_unix`, not `system-auth` | `system-remote-login` |
+| Fedora | `password-auth`, as for SSH | the same, with `pam_selinux` round it |
+| Ubuntu | `common-auth`, as for SSH | `common-account`, `common-session` |
+
+Arch's `system-auth` has `pam_faillock`, which locks an account for the whole computer, `sudo` and the console
+too: three guesses from the network would do it. What an administrator adds to `system-auth` there, the
+passwords of a directory for one, has to be added to this file as well. Fedora and Ubuntu have no
+`pam_faillock` in these stacks unless an administrator turns it on, for SSH then too, and `authselect` and
+`pam-auth-update` write a directory's passwords into them. `pam_unix` has `nullok` there; the helper asks PAM with
+`PAM_DISALLOW_NULL_AUTHTOK`, so an account without a password does not sign in anywhere. An account
+whose shell is not in `/etc/shells` does not either.
 
 Without a password: `qvirt-web open`. The kernel names the user at the other end of
 `/run/qvirt-web/local.sock` (`SO_PEERCRED`). The command starts `qvirt-web-session.service` in the user's
@@ -406,6 +416,23 @@ draws no SVG without its namespace, which some of the files lack: `assets::pictu
 Under 1240 px the names of the actions go, under 860 the screen stands over the details, under 600 the list
 stands over the page.
 
+## The package
+
+`qvirt-web` depends on `qvirt` of the same build. Its contents are in [04-build-and-verify.md](04-build-and-verify.md).
+
+- **The installation enables and starts the server**: whoever installs it wants it. On Arch `qvirt-web.install` does,
+  on Ubuntu `packaging/deb/qvirt-web.postinst`; on Fedora the package brings a preset,
+  `80-qvirt-web.preset`, since that is what decides there. In a system that is being installed and does not run yet it is
+  only enabled.
+- **An upgrade restarts it, if it runs.** The three programs are of one build. Whoever is signed in by password signs in
+  again; the machines and the keys of agents go on. A server an administrator has disabled stays so.
+- **The removal stops it and the agents of all users.** The keys stay in the users' directories. The marks of browsers in
+  `/var/lib/qvirt-web-login` stay as well, but for `apt purge`.
+- **`/etc/qvirt/web.toml` and `/etc/pam.d/qvirt-web` are the administrator's**: an upgrade leaves a changed one alone.
+
+The port is not opened in a firewall. Ubuntu and Arch have none running by default; that of Fedora Server lets
+nothing through to 8420 until it is told to (`README.md`).
+
 ## Verification
 
 `just test-web` runs the tests, `just check-web` clippy. They need neither the bus nor PAM: the server's
@@ -415,6 +442,11 @@ talk to it over real sockets with a pretended session, the page's look at the HT
 pretended computer in place of PAM, and holds that a program is started for the user whose password was right and
 for nobody else: with other users' passwords, root's, an account PAM makes root of, fields that are not what they
 should be, random bytes, a second sign-in behind the first, many addresses, and a count that cannot be written.
+
+The packages are tried in containers of Arch, Fedora 45, Ubuntu 26.04 and 26.10 with systemd and without a network, with the real
+`qvirtd` and no machine started: the installation, sign-ins with the system's PAM (wrong, unknown, root, no shell, expired,
+no password), the session in `loginctl`, a machine made in the shell on the page, a key; the upgrade from another build, with a
+changed `web.toml` and with the service disabled; the removal, after which no process is left; the installation again.
 
 The rest is tried in a container with systemd of its own, never on a computer with machines: a sign-in
 starts the user's real daemon. `session/examples/stand-in` goes there as `/usr/bin/qvirtd`. It has machines in
