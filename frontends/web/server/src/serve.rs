@@ -88,7 +88,8 @@ pub fn router(server: Arc<Server>) -> Router {
 pub async fn run(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
     let tidying = Arc::clone(&server);
     tokio::spawn(async move {
-        let mut timer = tokio::time::interval(TIDY);
+        // At first there is nothing to look at.
+        let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + TIDY, TIDY);
         loop {
             timer.tick().await;
             tidying.sessions.tidy(Instant::now());
