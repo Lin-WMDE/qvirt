@@ -154,7 +154,12 @@ impl Tab {
                     // A machine that does not run is given it for later, which takes no password.
                     let asking = if alive { shared.passwords.begin(&manager, &uuid, &page).await.map(Some) } else { Ok(None) };
                     match asking {
-                        Ok(_asking) => manager.attach_usb(&uuid, &port).await,
+                        // The daemon may be waiting for a password asked on the desktop. A page
+                        // that is closed meanwhile asks nobody any more, and another one can.
+                        Ok(_asking) => tokio::select! {
+                            done = manager.attach_usb(&uuid, &port) => done,
+                            () = page.closed() => return Answer::Fine,
+                        },
                         Err(error) => return Answer::Failed(unavailable(&error, shared.words())),
                     }
                 }
