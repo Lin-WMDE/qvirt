@@ -88,8 +88,8 @@ The workflow `.github/workflows/packages.yml` runs the same commands on GitHub:
 - the tag `<version>` makes a draft of the release with the four packages, the text of
   `packaging/notes/<version>.md` and the checksums (`packaging/notes.sh`). Without that file, or with
   another version in `Cargo.toml`, it stops before the build. A person publishes the draft;
-- a branch `release-*`, or a run by hand, builds and checks the packages and leaves them as files of the
-  run.
+- a branch `release-*`, or a run by hand, does the same but for the draft: the packages stay as files of
+  the run, the text is in its log. The notes have to be there for it too.
 
 The steps of a release: the version in the root `Cargo.toml` and in `PKGBUILD`, the notes, then the tag. The
 tag `pre-<version>` has to be on GitHub before it.

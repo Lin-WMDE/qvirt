@@ -1,6 +1,6 @@
 # The packages for Fedora and Ubuntu, see packaging/Makefile. The tag of a release, the version
 # itself, makes a draft of the release with them, which a person reads and publishes. A branch
-# `release-*` and a run by hand only build and check them.
+# `release-*` and a run by hand do everything but the draft.
 name: Packages
 
 on:
@@ -19,7 +19,9 @@ jobs:
     timeout-minutes: 90
     strategy:
       matrix:
-        kind: [rpm, deb]
+        include:
+          - {kind: rpm, system: fedora}
+          - {kind: deb, system: ubuntu}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,14 +40,12 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.kind }}
-          path: |
-            target/packages/fedora/*.rpm
-            target/packages/ubuntu/*.deb
+          # One pattern: with two the artifact keeps the directories.
+          path: target/packages/${{ matrix.system }}/*.${{ matrix.kind }}
           if-no-files-found: error
 
   draft:
     name: Draft of the release
-    if: github.ref_type == 'tag'
     needs: packages
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -59,10 +59,15 @@ jobs:
         with:
           path: packages
           merge-multiple: true
+      - name: Text
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          sh packaging/notes.sh "$version" packages > notes.md
+          cat notes.md
       - name: Draft
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sh packaging/notes.sh "$GITHUB_REF_NAME" packages > notes.md
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "QVirt $GITHUB_REF_NAME" --notes-file notes.md packages/*

@@ -3,8 +3,8 @@
 #   notes.sh <version> <directory with the packages alone>
 set -eu
 
-here=$(dirname "$0")
-cat "$here/notes/$1.md"
+# Before the first word, so that a file it cannot read stops it.
+sums=$(cd "$2" && sha256sum -- *)
+cat "$(dirname "$0")/notes/$1.md"
 printf '\n**SHA256**\n\n'
-cd "$2"
-sha256sum -- * | sed 's/^/    /'
+printf '%s\n' "$sums" | sed 's/^/    /'
