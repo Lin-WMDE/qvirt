@@ -859,17 +859,19 @@ last: `Agent::program` asks again until the agent knows no such `pid`, `MAX_FORG
 most. When the agent falls silent in between, the answer there is stands: the program may have
 turned the guest off.
 
-## Screen, keys and clicks
+## Screen, keys and the mouse
 
-`CaptureScreen` and `Click` take the screen from QMP `screendump` with `format: png` into
+`CaptureScreen` and the calls that take a point of the screen (`Click`, `MovePointer`, `Drag`,
+`Scroll`) take the screen from QMP `screendump` with `format: png` into
 `$XDG_RUNTIME_DIR/qvirt/<uuid>/screendump-<N>.png` (`Shared::screendump`; `N` from the counter
 `Shared::next_dump`, so two dumps at once do not mix). The file is read and removed whatever
 happened; a removal that fails is an `error` line. `MachineScreenshot` stays the picture of a saved
 machine.
 
-`SendKeys` and `Click` go only to a running guest (`Shared::input`: no QEMU or a paused guest - a
-refusal) and hold `Live::input` for the whole call, so the keys and clicks of two calls do not
-interleave.
+`SendKeys`, the four calls above and `Hold`, `Release` and `ReleaseAll` go only to a running guest
+(`Shared::input`: no QEMU or a paused guest - a refusal). `qvirtd/src/input.rs` has the machine's
+keyboard and mouse: each `Live` has an `Input`, and each of these calls takes its `Turn` for the
+whole call, so the keys and clicks of two calls do not interleave.
 
 - **Keys.** Every name of every chord passes `keymap::key` before anything is sent
   (`key_numbers`): up to `MAX_CHORDS` (4096) chords of 1 to `MAX_CHORD_KEYS` (16) keys. Each chord
@@ -878,14 +880,57 @@ interleave.
   of 10 ms (`KEY_EVENT`). The next chord waits `chord_time`: two events per key and two more.
   QEMU's keyboard queue drops what goes past 1024 events, and `input-send-event`, which gives a
   batch at once, would overflow the guest's PS/2 queue; `send-key` with these pauses does neither.
-- **Clicks.** The screen size is the PNG header of a fresh screen dump (`png_size`: width and height
-  of `IHDR`); a point off it is a refusal. QMP `input-send-event` with the `abs` axes `x` and `y`
-  scaled to 0-0x7fff (`pointer_axis`, the scaling QEMU gives a display's pointer), then for each
-  of `count` presses a `btn` event down and one up, each in a call of its own after `CLICK_STEP`
-  (20 ms): in one batch a pointer that reports its state, the USB tablet among them, would show
-  neither. QEMU gives the events to the absolute pointer the guest switched on last: the
-  machine's `usb-tablet`, or the VMware mouse of a q35 machine (`vmport`) when the guest drives
-  it, as a Linux guest does; either one lands on the same point.
+- **Points.** The screen size is the PNG header of a fresh screen dump (`png_size`: width and height
+  of `IHDR`), one for the whole call (`Shared::points`); a point off it is a refusal. QMP
+  `input-send-event` with the `abs` axes `x` and `y` scaled to 0-0x7fff (`Point::on_screen`, the
+  scaling QEMU gives a display's pointer) leads the pointer there.
+- **The pointer led without a click.** `MovePointer` puts it `ASIDE` of the point first and on the
+  point `CLICK_STEP` later (`Turn::hover`). To a program of the guest the first event is a pointer
+  that enters, and a tooltip waits for one that moves on the button.
+- **Clicks.** The pointer goes to the point, then for each of `count` presses a `btn` event down and
+  one up, each in a call of its own after `CLICK_STEP` (20 ms): in one batch a pointer that reports
+  its state, the USB tablet among them, would show neither. QEMU gives the events to the absolute
+  pointer the guest switched on last: the machine's `usb-tablet`, or the VMware mouse of a q35
+  machine (`vmport`) when the guest drives it, as a Linux guest does; either one lands on the same
+  point.
+- **The wheel.** `wheel-up` and `wheel-down` are buttons to QEMU; a click of the wheel is a press and
+  a release in one `input-send-event`, the next one `CLICK_STEP` later. The USB tablet has no
+  horizontal wheel.
+- **A drag.** The pointer goes to the first point, the button goes down, the pointer stands for
+  `DRAG_REST` (200 ms), goes to the second point in steps, one every `DRAG_STEP` (16 ms) for as long
+  as the call says, stands again and the button goes up. A program takes a pointer that is at its
+  goal at once for no drag, or drops at the place where it was before. The way starts and ends
+  slowly (`Point::on_way`): in equal steps the first one of a long way leaves the title bar it
+  started on, and the window does not follow. `MovePointer`, and a `Click` or a `Scroll` elsewhere,
+  with a mouse button held lead the pointer in the same way from where the daemon led it last
+  (`Down::pointer`), in `DRAG_MS`.
+
+### What is held down
+
+`Hold` presses a key or a button by `input-send-event` and no release follows. The daemon keeps the
+list (`Down::held`), the client does not: every `qvirt` is a client of its own. `HeldInput` tells
+what is held, and `qvirt` prints it after each command of input.
+
+- **`send-key` lets go of every key it presses**, one that was down before it too. So a chord is sent
+  without its held keys (`Down::free`): Alt+Tab with Alt held is Tab. A chord of held keys alone is a
+  refusal: a key that is down cannot go down.
+- **What is held is let go of by itself:**
+  - `HELD_FOR` (2 minutes) after the last call of input, by a wait each `Turn` leaves behind when
+    something is held at its end (`Input::let_go_when_idle`). A picture of the screen is no input;
+  - before `Pause`, `SaveState` and `CreateSnapshot` stop the guest, and before `Reset` and
+    `Shutdown` (`Shared::let_go`). QEMU drops input for a guest that stands, and the guest would
+    go on from the pause, the saved state or the snapshot with the key down and nobody left who
+    knows of it. The guard these calls hold keeps anything from going down until the guest stands.
+    They do not wait for a call of input to end: `Input::down` is locked for one press or release,
+    `Input::turn` for the whole call. A drag cut short by them ends at once with an error, as each of
+    its steps looks whether a button is still down;
+  - when the daemon ends by SIGTERM: the machines run on, and the next daemon knows of nothing held.
+    One that is killed leaves the keys down.
+  - `RestoreSnapshot` and `PowerOff` need nothing: the QEMU ends with what it held, and a snapshot
+    has nothing held.
+- **A guest QEMU itself has stopped** - the host has no room for its disk - keeps what was held: it
+  hears no release until it goes on, and then it gets it, before it is given other input
+  (`Input::went_on`, called at QEMU's `RESUME`).
 
 ## The virtio-win image
 

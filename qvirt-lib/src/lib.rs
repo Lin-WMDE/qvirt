@@ -18,6 +18,7 @@ pub mod framebuffer;
 pub mod group;
 pub mod hardware;
 pub mod icons;
+pub mod input;
 pub mod iso;
 pub mod keymap;
 pub mod network;
@@ -553,12 +554,43 @@ pub trait Manager {
     fn capture_screen(&self, uuid: &str) -> zbus::Result<Vec<u8>>;
 
     /// Presses chords on a running machine's keyboard, one after another: the keys of each in
-    /// order, let go in reverse. Keys are named as [`keymap::key`] takes them.
+    /// order, let go in reverse. Keys are named as [`keymap::key`] takes them. A key that is held
+    /// ([`ManagerProxy::hold`]) stays down through a chord it is in.
     fn send_keys(&self, uuid: &str, chords: &[Vec<String>]) -> zbus::Result<()>;
 
     /// Clicks `button` (`left`, `middle`, `right`) `count` times (1 to 3) at a point of a running
     /// machine's screen, in its pixels as [`ManagerProxy::capture_screen`] shows them.
     fn click(&self, uuid: &str, x: u32, y: u32, button: &str, count: u32) -> zbus::Result<()>;
+
+    /// Leads the pointer to a point of a running machine's screen, in the pixels of
+    /// [`ManagerProxy::capture_screen`], and leaves it there. With a mouse button held
+    /// ([`ManagerProxy::hold`]) it goes there as in [`ManagerProxy::drag`], for half a second.
+    fn move_pointer(&self, uuid: &str, x: u32, y: u32) -> zbus::Result<()>;
+
+    /// Drags from one point of a running machine's screen to another with `button` (one of
+    /// [`input::BUTTONS`]): presses it at `from`, leads the pointer to `to` for `duration`
+    /// milliseconds (100 to 10000, [`input::DRAG_MS`] as a rule) and lets go there.
+    fn drag(&self, uuid: &str, from: (u32, u32), to: (u32, u32), button: &str, duration: u32) -> zbus::Result<()>;
+
+    /// Turns the mouse wheel `count` clicks (1 to 100) `up` or `down` at a point of a running
+    /// machine's screen.
+    fn scroll(&self, uuid: &str, x: u32, y: u32, direction: &str, count: u32) -> zbus::Result<()>;
+
+    /// Presses keys, then mouse buttons where the pointer is, and leaves them down for the input
+    /// that follows, whichever client gives it. One that is held already stays. They are let go
+    /// of by [`ManagerProxy::release`] and [`ManagerProxy::release_all`]; by the daemon after
+    /// two minutes without input, and before the machine is paused, reset, saved, shut down or
+    /// has a snapshot taken.
+    fn hold(&self, uuid: &str, keys: &[String], buttons: &[String]) -> zbus::Result<()>;
+
+    /// Lets go of what [`ManagerProxy::hold`] holds; what is not held is a refusal.
+    fn release(&self, uuid: &str, keys: &[String], buttons: &[String]) -> zbus::Result<()>;
+
+    /// Lets go of everything [`ManagerProxy::hold`] holds, if anything.
+    fn release_all(&self, uuid: &str) -> zbus::Result<()>;
+
+    /// What is held down in a machine with a QEMU now, see [`input::HeldInput`].
+    fn held_input(&self, uuid: &str) -> zbus::Result<input::HeldInput>;
 
     /// Starts a program in the guest by its agent, with `input` on its standard input, and
     /// returns its process id there; [`ManagerProxy::guest_exec_status`] follows it.
