@@ -1532,8 +1532,13 @@ one that had it lets go of its keys first.
 
 - A click on the frame (`on_press` of `mouse_area`, `Message::Capture`) grabs the keyboard; the
   click itself also goes to the guest. A screen window grabs it with the focus too, without a click
-  (`Message::Focused`): when it opens, and when the focus comes back to it, be it from another
-  window, from the Start menu or after the compositor has moved the window.
+  (`Message::Focused`): when it opens, and when the focus comes back to it, unless right Ctrl gave
+  the keyboard to the host (`App::handed_back`). Then it stays there until a click on the frame or
+  until another window has been the active one (`Message::Deactivated`, the toplevel's `activated`
+  state gone). The focus alone does not tell that: the compositor takes it and gives it back around
+  its Start menu, its window menu and a move of the window by Alt with a drag, with the window
+  active all along. A full screen window is active in `wmde-comp` only while it has the focus, so
+  there the Start menu counts as another window.
 - While the keyboard is grabbed, `core.set_keyboard_nav(false)`: the libcosmic navigation keys (Tab,
   Shift+Tab, Escape, F11, Ctrl+F) are not taken by the window.
 - `App::keyboard_hint` says who has it: `screen-hint-captured` or `screen-hint-click`, under the
@@ -1558,6 +1563,12 @@ one that had it lets go of its keys first.
   focus comes after the click, and once more with the first key. A compositor that takes the
   shortcuts back leaves the keyboard with the guest and is not asked before the next grab; one
   without the protocol keeps its shortcuts all along.
+- The shortcuts are not asked for while Alt or Win is down since before the focus: with the window
+  switcher that shows no list (`window_switcher.style: None`) every Tab of Alt+Tab gives the focus
+  to the next window, and the round would end at the first screen window. The toolkit tells the
+  modifiers right after the focus (`Message::Modifiers`), so the request waits for that word; with
+  one of the two down it is made at its release in the window. The guest hears neither the press,
+  which came before the focus, nor the release: `Console::key` drops one without a press.
 - libcosmic's Escape and F11 do not act in a screen window with the keyboard at the host either:
   `App::on_escape` and `App::on_fullscreen` do nothing while one has the focus
   (`App::console_focused`), so its Escape closes no dialog and its F11 does not maximize the main

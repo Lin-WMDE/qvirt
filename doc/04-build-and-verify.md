@@ -337,6 +337,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `the_shortcuts_go_with_the_keyboard` | `frontends/wmde/src/shortcuts.rs` | `Shortcuts`: asked for once with the keyboard and given back once with it; a key and the focus without the grab ask for nothing |
 | `the_shortcuts_go_from_one_screen_to_another` | `frontends/wmde/src/shortcuts.rs` | asked for anew for each screen the keyboard goes to, and once more with the first key there |
 | `a_request_before_the_focus_is_made_again` | `frontends/wmde/src/shortcuts.rs` | asked for again with the focus, and once more with the first key |
+| `alt_tab_passes_a_screen_by` | `frontends/wmde/src/shortcuts.rs` | with Alt down as the focus comes, nothing asked for by it, by a key or by the loss of the focus; asked for by the release of Alt in the window |
 | `shortcuts_taken_back_are_left_alone` | `frontends/wmde/src/shortcuts.rs` | not asked for again until the next grab |
 | `a_light_s_tooltip_is_no_menu` | `frontends/wmde/src/menu_keys.rs` | a context menu on something with a tooltip: no key is told under the tooltip alone, every one with the menu open, none after Escape or a click elsewhere |
 | `a_device_is_busy_when_its_counts_moved` | `qvirt-ui/src/lights.rs` | `devices_after`: the first reading lights nothing, a shift in `writes` lights the drive, a device without a previous reading does not light |
@@ -512,10 +513,15 @@ needed; the path to it below is `$ISO`.
     the window opens and whenever the focus comes to it, by its title too, and the line under the
     frame says "Клавіатура в машині. Правий Ctrl - повернути."; the same in full screen. After right
     Ctrl it says "Клацніть по екрану, щоб керувати машиною", nothing typed reaches the guest, and
-    Alt+Tab, Win, Alt+Space and Alt with a drag are the host's; a click on the frame gives the guest
-    the keyboard again, one on the menu bar does not. A dialog over the main window takes the
-    keyboard from the built-in screen and not from the screen window. "Повернути" closes the window and the screen is built-in again; the
-    window's close button does the same.
+    Alt+Tab, Win, Alt+Space and Alt with a drag are the host's, one after another: the Start menu
+    and the window menu closed by Escape, and the window moved, leave the keyboard with the host. A
+    click on the frame gives the guest the keyboard again, and so does Alt+Tab to another window and
+    back; a click on the menu bar does not. With `(style: None)` in
+    `~/.config/wmde/fun.wmde.Comp/v1/window_switcher` (put it back afterwards) Alt held and Tab
+    pressed several times goes round every window, the screen window among them; Alt let go of on
+    the screen window, the next Alt+Tab is the guest's. A dialog over the main window takes the
+    keyboard from the built-in screen and not from the screen window. "Повернути" closes the window
+    and the screen is built-in again; the window's close button does the same.
     The menus of the screen window act on its machine, with another one selected in the list too.
     "Машина": "Пауза" and "Продовжити", "Скинути", the save, the shutdown and the power-off, each
     gray in a state that has no such action. "Вигляд": "На весь екран" and back; with "Підгонка
