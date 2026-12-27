@@ -5,7 +5,8 @@
 //! somebody may have broken into.
 //!
 //! An attempt is written down before the password is looked at and struck out when it was right:
-//! many at once are no way past the count. Attempts are counted for an hour by the address they
+//! many at once are no way past the count. The time is read when it is written down: a process that
+//! was kept waiting has no older one. Attempts are counted for an hour by the address they
 //! come from, by the account and in all. The account's own count alone would let anybody keep its
 //! owner out, so a browser that has signed in before is told apart: it has a mark, a random
 //! number, and attempts with the mark count for that browser and for nothing else. Whoever
@@ -16,7 +17,7 @@
 //! `/etc/pam.d/qvirt-web` leaves that module out.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Write};
 use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -144,18 +145,19 @@ impl Limits {
     /// # Errors
     ///
     /// It could not be written down, and then the password must not be looked at.
-    pub fn charge(&self, who: &Who, now: Now) -> io::Result<Counted> {
+    pub fn charge(&self, who: &Who, clock: impl Fn() -> Now) -> io::Result<Counted> {
         if let (Some(uid), Some(mark)) = (who.uid, who.mark) {
-            match self.charge_mark(uid, mark, now) {
+            match self.charge_mark(uid, mark, &clock) {
                 Ok(true) => return Ok(Counted::Charged(Charge::Mark(mark.to_owned()))),
                 Ok(false) => {}
                 // It counts as any other browser then.
                 Err(error) => eprintln!("<4>{}: {error}", self.browsers.display()),
             }
         }
-        let attempt = Attempt { at: now.running, address: network(who.address), name: who.name.chars().take(NAME).collect() };
         change(&self.attempts, |Attempts { attempt: attempts }| {
-            attempts.retain(|known| known.at <= now.running && now.running - known.at < WINDOW);
+            let now = clock();
+            let attempt = Attempt { at: now.running, address: network(who.address), name: who.name.chars().take(NAME).collect() };
+            attempts.retain(|known| now.running.saturating_sub(known.at) < WINDOW);
             let wait = [
                 (full(attempts, PER_ADDRESS, |known| known.address == attempt.address), Reach::Address),
                 (full(attempts, PER_ACCOUNT, |known| known.name == attempt.name), Reach::Account),
@@ -170,8 +172,9 @@ impl Limits {
     }
 
     /// Whether `mark` is one of the account `uid`, with an attempt left; it is one fewer then.
-    fn charge_mark(&self, uid: u32, mark: &str, now: Now) -> io::Result<bool> {
+    fn charge_mark(&self, uid: u32, mark: &str, clock: impl Fn() -> Now) -> io::Result<bool> {
         change(&self.browsers, |Browsers { browser: browsers }| {
+            let now = clock();
             browsers.retain(|known| now.calendar.saturating_sub(known.used) < KEPT && known.wrong < PER_MARK);
             let known = browsers.iter_mut().find(|known| known.uid == uid && known.mark == mark);
             known.map(|known| known.wrong += 1).is_some()
@@ -180,7 +183,7 @@ impl Limits {
 
     /// The password was right: the attempt does not count, those before it still do. The mark of
     /// the browser from here on, of the account `uid`.
-    pub fn welcome(&self, charge: Charge, uid: u32, now: Now) -> io::Result<String> {
+    pub fn welcome(&self, charge: Charge, uid: u32, clock: impl Fn() -> Now) -> io::Result<String> {
         let mark = match charge {
             Charge::Mark(mark) => mark,
             Charge::Attempt(attempt) => {
@@ -200,7 +203,7 @@ impl Limits {
                 let Some(oldest) = oldest else { break };
                 browsers.remove(oldest);
             }
-            browsers.push(Known { uid, mark: mark.clone(), used: now.calendar, wrong: 0 });
+            browsers.push(Known { uid, mark: mark.clone(), used: clock().calendar, wrong: 0 });
         })?;
         Ok(mark)
     }
@@ -237,21 +240,28 @@ fn new_mark() -> io::Result<String> {
 }
 
 /// Reads the file `path`, has `change` change what is in it and writes it, one process at a time.
+/// The new file takes the place of the old one when it is whole: with no room left, what was
+/// there stays.
+///
+/// # Errors
+///
+/// It cannot be read or written, or there is something else in it. It never begins anew by itself:
+/// who could bring that about would have the attempts forgotten.
 fn change<T: Default + Serialize + DeserializeOwned, R>(path: &Path, change: impl FnOnce(&mut T) -> R) -> io::Result<R> {
-    let mut file: File = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path)?;
-    // Until the file is closed.
-    file.lock()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    let mut value = toml::from_str(&text).unwrap_or_else(|error| {
-        eprintln!("<4>{} begins anew: {error}", path.display());
-        T::default()
-    });
+    let open = |extension: &str, empty| OpenOptions::new().write(true).create(true).truncate(empty).mode(0o600).open(path.with_extension(extension));
+    let turn = open("lock", false)?;
+    // Until it is closed.
+    turn.lock()?;
+    let mut value = match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|error| io::Error::other(format!("{} is damaged: {}", path.display(), error.message())))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => T::default(),
+        Err(error) => return Err(error),
+    };
     let result = change(&mut value);
     let text = toml::to_string(&value).map_err(io::Error::other)?;
-    file.rewind()?;
-    file.write_all(text.as_bytes())?;
-    file.set_len(text.len() as u64)?;
+    let mut new = open("new", true)?;
+    new.write_all(text.as_bytes())?;
+    std::fs::rename(path.with_extension("new"), path)?;
     Ok(result)
 }
 
@@ -295,7 +305,7 @@ pub mod tests {
     }
 
     fn charge(own: &Own, who: &Who, now: Now) -> Option<Charge> {
-        match own.limits.charge(who, now).expect("counted") {
+        match own.limits.charge(who, || now).expect("counted") {
             Counted::Charged(charge) => Some(charge),
             Counted::Later(..) => None,
         }
@@ -311,7 +321,7 @@ pub mod tests {
         for at in 0..PER_ADDRESS {
             assert!(charge(&own, &who(&format!("user{at}"), "192.0.2.7", None), NOW).is_some());
         }
-        let Counted::Later(wait, reach) = own.limits.charge(&who("olha", "192.0.2.7", None), later(60)).expect("counted") else { panic!("one too many") };
+        let Counted::Later(wait, reach) = own.limits.charge(&who("olha", "192.0.2.7", None), || later(60)).expect("counted") else { panic!("one too many") };
         assert_eq!((wait.as_secs(), reach), (WINDOW - 60, Reach::Address));
         assert!(charge(&own, &who("olha", "192.0.2.8", None), later(60)).is_some());
         assert!(charge(&own, &who("olha", "192.0.2.7", None), later(WINDOW)).is_some());
@@ -331,11 +341,11 @@ pub mod tests {
     fn guesses_of_others_do_not_keep_a_known_browser_out() {
         let own = Own::new("known");
         let first = charge(&own, &who("olha", "198.51.100.1", None), NOW).expect("the first sign-in");
-        let mark = own.limits.welcome(first, 1000, NOW).expect("a mark");
+        let mark = own.limits.welcome(first, 1000, || NOW).expect("a mark");
         for at in 0..PER_ACCOUNT {
             assert!(charge(&own, &who("olha", &format!("192.0.2.{at}"), None), NOW).is_some());
         }
-        let refused = own.limits.charge(&who("olha", "203.0.113.1", None), NOW).expect("counted");
+        let refused = own.limits.charge(&who("olha", "203.0.113.1", None), || NOW).expect("counted");
         assert!(matches!(refused, Counted::Later(_, Reach::Account)), "the account has no attempts left");
         assert!(charge(&own, &who("petro", "203.0.113.1", None), NOW).is_some(), "another one has");
         // Even from an address that has none left.
@@ -343,14 +353,14 @@ pub mod tests {
             charge(&own, &who("ivan", "192.0.2.200", None), NOW);
         }
         let known = charge(&own, &who("olha", "192.0.2.200", Some(&mark)), NOW).expect("the owner");
-        assert_eq!(own.limits.welcome(known, 1000, NOW).expect("a mark"), mark);
+        assert_eq!(own.limits.welcome(known, 1000, || NOW).expect("a mark"), mark);
     }
 
     #[test]
     fn a_mark_is_good_for_some_guesses_and_for_its_account_alone() {
         let own = Own::new("mark");
         let first = charge(&own, &who("olha", "198.51.100.1", None), NOW).expect("the first sign-in");
-        let mark = own.limits.welcome(first, 1000, NOW).expect("a mark");
+        let mark = own.limits.welcome(first, 1000, || NOW).expect("a mark");
         let marked = |uid, mark| matches!(charge(&own, &Who { uid, ..who("x", "192.0.2.1", Some(mark)) }, NOW), Some(Charge::Mark(_)));
         assert!(!marked(Some(1001), &mark) && !marked(None, &mark) && !marked(Some(1000), "0"));
         for _ in 0..PER_MARK {
@@ -368,7 +378,7 @@ pub mod tests {
         // Whoever has an account does not win guesses at another by signing in to their own.
         for _ in 0..3 {
             let right = charge(&own, &who("petro", "192.0.2.7", None), NOW).expect("the last one");
-            own.limits.welcome(right, 1001, NOW).expect("a mark");
+            own.limits.welcome(right, 1001, || NOW).expect("a mark");
         }
         assert!(charge(&own, &who("olha", "192.0.2.7", None), NOW).is_some());
         assert!(charge(&own, &who("petro", "192.0.2.7", None), NOW).is_none());
@@ -381,13 +391,13 @@ pub mod tests {
             let address = format!("10.0.{}.{}", at / 250, at % 250);
             assert!(charge(&own, &who(&format!("{at}{}", "x".repeat(4000)), &address, None), NOW).is_some());
         }
-        assert!(matches!(own.limits.charge(&who("olha", "192.0.2.7", None), NOW).expect("counted"), Counted::Later(_, Reach::Everybody)));
+        assert!(matches!(own.limits.charge(&who("olha", "192.0.2.7", None), || NOW).expect("counted"), Counted::Later(_, Reach::Everybody)));
         assert!(std::fs::metadata(own.dir.join("attempts")).expect("the file").len() < 200_000);
         for _ in 0..MARKS + 3 {
-            let mark = own.limits.welcome(Charge::Mark("old".into()), 1000, NOW).expect("a mark");
+            let mark = own.limits.welcome(Charge::Mark("old".into()), 1000, || NOW).expect("a mark");
             assert_eq!(mark, "old");
         }
-        let marks: Vec<_> = (0..=MARKS).map(|at| own.limits.welcome(Charge::Mark(at.to_string()), 1000, later(at as u64)).expect("a mark")).collect();
+        let marks: Vec<_> = (0..=MARKS).map(|at| own.limits.welcome(Charge::Mark(at.to_string()), 1000, || later(at as u64)).expect("a mark")).collect();
         let has = |mark: &str, now| matches!(charge(&own, &who("olha", "192.0.2.7", Some(mark)), now), Some(Charge::Mark(_)));
         assert!(!has("old", NOW) && !has(&marks[0], NOW) && has(&marks[1], NOW) && has(&marks[MARKS], NOW));
         assert!(!has(&marks[2], later(KEPT + 2)), "not used for so long");
@@ -420,6 +430,49 @@ pub mod tests {
     fn what_cannot_be_written_down_is_no_attempt() {
         let own = Own::new("unwritable");
         std::fs::create_dir(own.dir.join("attempts")).expect("in the way");
-        assert!(own.limits.charge(&who("olha", "192.0.2.7", None), NOW).is_err());
+        assert!(own.limits.charge(&who("olha", "192.0.2.7", None), || NOW).is_err());
+    }
+
+    #[test]
+    fn an_older_time_forgets_nothing() {
+        let own = Own::new("older");
+        for at in 0..PER_ACCOUNT {
+            assert!(charge(&own, &who("olha", &format!("192.0.2.{at}"), None), later(WINDOW)).is_some());
+        }
+        // Whoever comes with the time of an hour ago.
+        assert!(charge(&own, &who("petro", "198.51.100.1", None), NOW).is_some());
+        assert!(charge(&own, &who("olha", "198.51.100.2", None), later(WINDOW)).is_none());
+    }
+
+    #[test]
+    fn the_time_is_that_of_the_turn() {
+        let own = Own::new("turn");
+        let turn = std::fs::File::create(own.dir.join("attempts.lock")).expect("the lock");
+        turn.lock().expect("locked");
+        let time = std::sync::atomic::AtomicU64::new(0);
+        let clock = || later(time.load(std::sync::atomic::Ordering::SeqCst));
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| own.limits.charge(&who("olha", "192.0.2.7", None), clock).expect("counted"));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            time.store(500, std::sync::atomic::Ordering::SeqCst);
+            drop(turn);
+            let Counted::Charged(Charge::Attempt(attempt)) = waiting.join().expect("counted") else { panic!("the first one") };
+            assert_eq!(attempt.at, NOW.running + 500);
+        });
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_begun_anew() {
+        let own = Own::new("damaged");
+        let file = own.dir.join("attempts");
+        assert!(charge(&own, &who("olha", "192.0.2.7", None), NOW).is_some());
+        let whole = std::fs::read(&file).expect("the file");
+        std::fs::write(&file, &whole[..whole.len() - 3]).expect("cut off");
+        assert!(own.limits.charge(&who("olha", "192.0.2.7", None), || NOW).is_err());
+        std::fs::write(&file, &whole).expect("whole again");
+        // No room for the new one: the old one stays.
+        std::fs::create_dir(own.dir.join("attempts.new")).expect("in the way");
+        assert!(own.limits.charge(&who("olha", "192.0.2.7", None), || NOW).is_err());
+        assert_eq!(std::fs::read(&file).expect("the file"), whole);
     }
 }

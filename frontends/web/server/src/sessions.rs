@@ -183,8 +183,13 @@ impl Sessions {
         Ok(Some(secret))
     }
 
-    /// The session a ticket is for; it is good once, and for its own user `uid` alone.
-    pub fn redeem(&self, ticket: &str, uid: u32) -> Option<Arc<Session>> {
+    /// The session a ticket is for; it is good once, and for its own user alone. Whose browser it
+    /// is `owner` says, which is asked for a ticket there is and for no other: it takes its time.
+    pub fn redeem(&self, ticket: &str, owner: impl FnOnce() -> Option<u32>) -> Option<Arc<Session>> {
+        if !lock(&self.tickets).contains_key(ticket) {
+            return None;
+        }
+        let uid = owner()?;
         let mut tickets = lock(&self.tickets);
         let (of, _) = tickets.get(ticket).filter(|(of, since)| *of == uid && since.elapsed() < TICKET)?;
         let session = lock(&self.local).get(of).cloned();
@@ -264,12 +269,12 @@ mod tests {
         let (mine, _process) = session(1000);
         sessions.offer(mine);
         let ticket = sessions.ticket(1000).expect("asked").expect("a ticket");
-        assert!(sessions.redeem(&ticket, 1001).is_none());
-        assert!(sessions.redeem(&ticket, 1000).is_some());
-        assert!(sessions.redeem(&ticket, 1000).is_none());
+        assert!(sessions.redeem(&ticket, || Some(1001)).is_none() && sessions.redeem(&ticket, || None).is_none());
+        assert!(sessions.redeem(&ticket, || Some(1000)).is_some());
+        assert!(sessions.redeem(&ticket, || panic!("asked for no ticket")).is_none());
         let old = sessions.ticket(1000).expect("asked").expect("a ticket");
         sessions.tidy(Instant::now() + TICKET);
-        assert!(sessions.redeem(&old, 1000).is_none());
+        assert!(sessions.redeem(&old, || Some(1000)).is_none());
     }
 
     #[test]

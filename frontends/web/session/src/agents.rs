@@ -124,20 +124,43 @@ async fn lookup(headers: &HeaderMap) -> io::Result<Option<Key>> {
     tokio::task::spawn_blocking(move || keys::find(&keys::directory(), &secret)).await?
 }
 
-/// What an agent with `key` may do. The files of the computer it may give a machine are those the
-/// page has.
+/// Whose files an agent with `key` may give a machine: those the page has. With a key for one group
+/// the images alone: of the rest nobody knows which machines they are for, and a guest that is given
+/// a disk of another group's reads it.
+fn stores(key: &Key) -> &'static [Store] {
+    match key {
+        Key { manage: false, .. } => &[],
+        Key { group: Some(_), .. } => &[Store::Images],
+        Key { group: None, .. } => &Store::ALL,
+    }
+}
+
+/// What an agent with `key` may do.
 fn policy(key: Key) -> io::Result<Policy> {
-    let allow_dirs = if key.manage {
-        Store::ALL
-            .iter()
-            .map(|store| {
-                let directory = store.directory();
-                store::make(&directory)?;
-                directory.canonicalize()
-            })
-            .collect::<io::Result<Vec<PathBuf>>>()?
-    } else {
-        Vec::new()
-    };
+    let allow_dirs = stores(&key)
+        .iter()
+        .map(|store| {
+            let directory = store.directory();
+            store::make(&directory)?;
+            directory.canonicalize()
+        })
+        .collect::<io::Result<Vec<PathBuf>>>()?;
     Ok(Policy { guest: key.guest, manage: key.manage, group: key.group, allow_dirs })
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::stores;
+    use crate::keys::Key;
+    use crate::store::Store;
+
+    #[test]
+    fn a_key_for_a_group_reaches_no_disk_of_another() {
+        let key = |manage, group: Option<&str>| Key { name: "x".into(), guest: true, manage, group: group.map(str::to_owned), created: Timestamp::UNIX_EPOCH };
+        assert_eq!(stores(&key(true, None)), Store::ALL);
+        assert_eq!((stores(&key(true, Some("Work"))), stores(&key(true, Some("")))), (&[Store::Images][..], &[Store::Images][..]));
+        assert!(stores(&key(false, None)).is_empty() && stores(&key(false, Some("Work"))).is_empty());
+    }
 }

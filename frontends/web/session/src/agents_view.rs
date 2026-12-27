@@ -170,7 +170,9 @@ fn fields(html: &mut Html, machines: &[MachineInfo], agents: &Agents, page: &Tex
         let label = page.agent_machines();
         row(html, "label", "agent/group", &label, None, |html| select(html, "agent/group", &label, &options, chosen));
     }
-    for (field, name, more, on) in [("agent/guest", page.agent_guest(), page.agent_guest_hint(), agents.guest), ("agent/manage", page.agent_manage(), page.agent_manage_hint(), agents.manage)] {
+    // As `agents::stores` has it.
+    let manage = if agents.group.is_some() { page.agent_manage_group_hint() } else { page.agent_manage_hint() };
+    for (field, name, more, on) in [("agent/guest", page.agent_guest(), page.agent_guest_hint(), agents.guest), ("agent/manage", page.agent_manage(), manage, agents.manage)] {
         row(html, "label", field, &name, Some(&more), |html| {
             let mut attributes = vec![("type", "checkbox"), ("role", "switch"), ("data-edit", field)];
             attributes.extend(on.then_some(("checked", "")));
@@ -258,6 +260,11 @@ mod tests {
         let html = drawn(&model);
         assert!(html.contains("data-arg=\"0a\"") && html.contains("&gt;, work inside the guests<") && html.contains("never used") && !html.contains("<b>") && !html.contains("<Servers>"), "{html}");
         assert!(html.contains("value=\"in/&lt;Servers&gt;\"") && html.contains("value=\"none\"") && html.contains("disabled"), "{html}");
+        assert!(html.contains("only those the page shows"), "{html}");
+        for group in ["<Servers>", ""] {
+            model.agents.as_mut().expect("open").group = Some(group.into());
+            assert!(drawn(&model).contains("only the images"), "{group}");
+        }
 
         model.agents.as_mut().expect("open").made(Some("qvirt_1000_5".into()));
         let html = drawn(&model);

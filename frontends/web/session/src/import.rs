@@ -2,7 +2,10 @@
 
 //! The Import dialog: a file of `~/.qvirt/import`, and once the daemon has read it the windows'
 //! `qvirt_ui::import::ImportForm`. Its fields are `import/file`, `import/name`, `import/group`
-//! and `import/link`.
+//! and `import/link`. A machine somebody sent may name any file of the user's as its disk or its
+//! CD, and would have it: the page imports what came with the machine.
+
+use std::path::{Component, Path, PathBuf};
 
 use qvirt_lib::vbox::{ImportNote, ImportPlan, NOTE_FOLDER_READ_ONLY, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
 use qvirt_lib::ImportOptions;
@@ -88,6 +91,31 @@ impl Model {
     }
 }
 
+/// Holds the import of `file` to the files of its own directory, and for a CD drive to `images`: the
+/// daemon takes no other after this, should the machine's file say something else by then.
+///
+/// # Errors
+///
+/// The file it would take from elsewhere.
+pub fn hold(plan: &mut ImportPlan, file: &Path, images: &Path) -> Result<(), PathBuf> {
+    // One that is not there is for the daemon to miss, but it must not lead elsewhere either.
+    let real = |path: &Path| path.canonicalize().ok().or_else(|| (!path.components().any(|part| part == Component::ParentDir)).then(|| path.to_path_buf()));
+    let within = |path: &Path, directory: &Path| real(directory).is_some_and(|directory| path.starts_with(directory));
+    let own = file.parent().unwrap_or(file);
+    let held: Result<Vec<String>, PathBuf> = plan
+        .sources
+        .iter()
+        // The shared folders stay behind.
+        .filter(|source| plan.folders.iter().all(|folder| folder.path != **source))
+        .map(|source| {
+            let path = real(Path::new(source)).filter(|path| within(path, own) || plan.cds.contains(source) && within(path, images));
+            path.map(|path| path.to_string_lossy().into_owned()).ok_or_else(|| source.into())
+        })
+        .collect();
+    plan.sources = held?;
+    Ok(())
+}
+
 /// `VirtualBox`'s shared folders stay behind, as the import is asked to leave them: the page
 /// gives a guest no directory it does not show.
 fn leave_folders(plan: &mut ImportPlan) {
@@ -107,7 +135,7 @@ pub mod tests {
     use qvirt_lib::folder::FolderInfo;
     use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_FOLDERS_MOUNT, NOTE_SHARED_FOLDERS};
 
-    use super::Import;
+    use super::{Import, hold};
     use crate::model::Model;
     use crate::model::tests::{machine, model};
     use crate::store::{Item, Store, Stored};
@@ -167,5 +195,36 @@ pub mod tests {
         assert!(model.import.as_ref().is_some_and(|import| import.form.is_none() && import.refused.is_some() && !import.reading));
         model.set_stored(Store::Imports, Stored::default());
         assert!(model.import.as_ref().is_some_and(|import| import.file.is_none() && import.refused.is_none()));
+    }
+
+    #[test]
+    fn a_machine_takes_what_came_with_it() {
+        let home = std::env::temp_dir().join(format!("qvirt-web-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for directory in ["import/win/disks", "import/other", "iso", "Documents"] {
+            std::fs::create_dir_all(home.join(directory)).expect("a directory");
+        }
+        for file in ["import/win/disks/win.vdi", "import/other/other.vdi", "iso/linux.iso", "Documents/passwords.kdbx"] {
+            std::fs::write(home.join(file), "x").expect("a file");
+        }
+        std::os::unix::fs::symlink(home.join("Documents/passwords.kdbx"), home.join("import/win/link.iso")).expect("a link");
+        let path = |path: &str| home.join(path).to_string_lossy().into_owned();
+        let held = |disk: &str, cd: &str, folder: &str| {
+            let mut plan = ImportPlan { sources: vec![path(disk), path(cd), path(folder)], cds: vec![path(cd)], ..plan() };
+            plan.folders[0].path = path(folder);
+            hold(&mut plan, &home.join("import/win/win.vbox"), &home.join("iso")).map(|()| plan.sources)
+        };
+        let (disk, docs) = ("import/win/disks/win.vdi", "Documents");
+        assert_eq!(held(disk, "import/win/../../iso/linux.iso", docs), Ok(vec![path(disk), path("iso/linux.iso")]));
+        assert_eq!(held(disk, "import/win/gone.iso", docs), Ok(vec![path(disk), path("import/win/gone.iso")]));
+        for elsewhere in ["import/win/../../Documents/passwords.kdbx", "Documents/passwords.kdbx", "import/win/link.iso", "import/other/other.vdi", "import/win/../../gone.iso"] {
+            assert_eq!(held(disk, elsewhere, docs), Err(path(elsewhere).into()));
+            assert_eq!(held(elsewhere, "import/win/gone.iso", docs), Err(path(elsewhere).into()));
+        }
+        // The images are for drives.
+        assert_eq!(held("iso/linux.iso", "import/win/gone.iso", docs), Err(path("iso/linux.iso").into()));
+        // A file that is called a shared folder too is left out, and the daemon refuses it.
+        assert_eq!(held(disk, "Documents/passwords.kdbx", "Documents/passwords.kdbx"), Ok(vec![path(disk)]));
+        std::fs::remove_dir_all(&home).expect("removed");
     }
 }

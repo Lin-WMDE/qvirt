@@ -14,7 +14,8 @@ use qvirt_web_link::{Answer, Config, Reach, SignIn, take};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::{Server, own_address, run};
+use super::{Server, connection, own_address, router, run};
+use crate::door::Room;
 use crate::sessions::Session;
 
 /// A session that answers every request with `answer` and hands over what it was asked.
@@ -209,6 +210,10 @@ async fn who_was_told_to_wait_starts_no_program_of_root_s() {
         assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("in 10 min"), "{answer}");
     }
     assert_eq!(asked.load(Ordering::SeqCst), 1);
+    // Nobody is asked about a name no account has.
+    let answer = send(&address, &form("-x%0Arefused+sign-in+from+192.0.2.1", "")).await;
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
     // The mark is for qvirt-web-login to judge.
     let known = form("olha", &format!("Cookie: qvirt-known={}\r\n", "a".repeat(64)));
     assert!(send(&address, &known).await.starts_with("HTTP/1.1 429"));
@@ -249,6 +254,46 @@ async fn an_address_has_so_many_connections() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let mut instead = tokio::net::TcpStream::connect(&address).await.expect("connected");
     assert!(!refused(&mut instead).await);
+}
+
+#[tokio::test]
+async fn a_connection_ends_when_it_is_to_make_room() {
+    let server = Server::new(Config::default());
+    let (ours, theirs) = StdUnixStream::pair().expect("a pair");
+    session(theirs, PAGE, std::sync::mpsc::channel().0);
+    let secret = server.sessions.add(Session::new(1000, ours).expect("a session")).expect("signed in");
+    let room = Room::new(Vec::new());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = listener.local_addr().expect("an address");
+    let open = async || {
+        let browser = tokio::net::TcpStream::connect(address).await.expect("connected");
+        let (stream, far) = listener.accept().await.expect("accepted");
+        let place = room.enter(room.place().await.expect("a place"), far.ip()).expect("a place");
+        tokio::spawn(connection(stream, router(Arc::clone(&server)), place));
+        browser
+    };
+    let (mut known, mut stranger) = (open().await, open().await);
+    let ask = async |browser: &mut tokio::net::TcpStream, cookie: &str| {
+        browser.write_all(format!("GET / HTTP/1.1\r\nHost: {address}\r\nCookie: qvirt-session={cookie}\r\n\r\n").as_bytes()).await.expect("asked");
+        let mut answer = [0; 1024];
+        let read = browser.read(&mut answer).await.expect("answered");
+        String::from_utf8_lossy(&answer[..read]).into_owned()
+    };
+    assert!(ask(&mut known, &secret).await.starts_with("HTTP/1.1 200"));
+    assert!(ask(&mut stranger, "x").await.starts_with("HTTP/1.1 401"));
+    // Every other place is taken by somebody who is signed in.
+    let mut others = Vec::new();
+    while let Ok(Some(place)) = tokio::time::timeout(Duration::from_millis(50), room.place()).await {
+        let far = format!("198.51.{}.{}", others.len() / 100, others.len() % 100);
+        let other = room.enter(place, far.parse().expect("an address")).expect("a place");
+        other.known();
+        others.push(other);
+    }
+    // One more came than there was room for, in place of the stranger.
+    assert_eq!(others.len(), 1023);
+    let ended = async |browser: &mut tokio::net::TcpStream| matches!(tokio::time::timeout(Duration::from_millis(50), browser.read(&mut [0])).await, Ok(Ok(0) | Err(_)));
+    assert!(ended(&mut stranger).await && !ended(&mut known).await);
+    assert!(ask(&mut known, &secret).await.starts_with("HTTP/1.1 200"));
 }
 
 #[tokio::test]

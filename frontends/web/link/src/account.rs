@@ -10,6 +10,25 @@ use std::ptr;
 /// The most bytes an entry of the databases may take.
 const MAX_ENTRY: usize = 1024 * 1024;
 
+/// The group of the settings is not there: nobody is in it.
+#[derive(Debug)]
+struct NoGroup(CString);
+
+impl std::fmt::Display for NoGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "there is no group {}", self.0.to_string_lossy())
+    }
+}
+
+impl std::error::Error for NoGroup {}
+
+/// Whether `error`, of [`Account::may_sign_in`], is that there is no such group, and not that the
+/// databases did not say.
+#[must_use]
+pub fn is_no_group(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(<dyn std::error::Error + Send + Sync>::is::<NoGroup>)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub name: CString,
@@ -100,7 +119,7 @@ impl Account {
     /// Whether the account is in the group `name`, by its own group or another.
     fn is_in(&self, name: &CStr) -> io::Result<bool> {
         let Some(wanted) = group(name)? else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, format!("there is no group {}", name.to_string_lossy())));
+            return Err(io::Error::other(NoGroup(name.to_owned())));
         };
         let mut groups: Vec<libc::gid_t> = vec![0; 64];
         loop {
@@ -157,14 +176,15 @@ impl Account {
 
 #[cfg(test)]
 mod tests {
-    use super::{find, find_uid};
+    use super::{find, find_uid, is_no_group};
 
     #[test]
     fn root_is_found_and_nobody_else_is_made_up() {
         let root = find(c"root").expect("the database").expect("root");
         assert_eq!((root.uid, root.gid), (0, 0));
         assert!(root.is_in(c"root").expect("the groups"));
-        assert!(root.is_in(c"no-such-group-here").is_err());
+        assert!(root.is_in(c"no-such-group-here").is_err_and(|error| is_no_group(&error)));
+        assert!(!is_no_group(&std::io::ErrorKind::NotFound.into()));
         assert!(!root.may_sign_in("").expect("the groups") && !root.may_sign_in("root").expect("the groups"));
         assert_eq!(find(c"no-such-user-here").expect("the database"), None);
         assert_eq!(find_uid(0).expect("the database"), Some(root));

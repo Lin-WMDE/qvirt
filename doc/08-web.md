@@ -61,7 +61,8 @@ The six are one workspace of its own, `frontends/web/Cargo.toml` (in `exclude` o
 ## Settings
 
 The server's are in `/etc/qvirt/web.toml`; a word it does not know keeps it from starting. The port
-and the address count after `systemctl restart qvirt-web`, the group for the next sign-in by password.
+and the address count after `systemctl restart qvirt-web`. A new group counts for the next sign-in by password at once, for
+`qvirt-web open` and the agents after the restart as well. A group that is gone from the computer is found out within a minute.
 
 | Key | Without it | Meaning |
 |---|---|---|
@@ -69,7 +70,7 @@ and the address count after `systemctl restart qvirt-web`, the group for the nex
 | `port` | `8420` | the port, one under 1024 too |
 | `group` | everybody but root | only members of the group sign in; with one that does not exist, nobody |
 | `names` | none | names of the server besides the `Host` a request comes with |
-| `proxies` | none | the addresses of what stands before the server; their `X-Forwarded-For` says where a browser is, for the log and the count of attempts. Without it all browsers behind a proxy have the proxy's address and share its attempts and its connections |
+| `proxies` | none | the addresses of what stands before the server; their `X-Forwarded-For` says where a browser is, for the log and the count of attempts. Without it all browsers behind a proxy have the proxy's address and share its attempts and its connections. With `127.0.0.1` every program of this computer passes for the proxy, whoever's it is, and says what address it likes: it can use up the attempts of others, and the log names those. On a computer with users who are not trusted the proxy belongs on another one |
 
 A user's are in `~/.qvirt/web.toml`: `language`, `theme` (`browser`, `light`, `dark`), `keep_running`, and
 `lingering`, which the page writes for itself. They are chosen in the menu under the user's name.
@@ -106,7 +107,8 @@ Without a password: `qvirt-web open`. The kernel names the user at the other end
 `/run/qvirt-web/local.sock` (`SO_PEERCRED`). The command starts `qvirt-web-session.service` in the user's
 systemd, which offers its session to the server, and gets an address with a ticket: good once, for a
 minute, and only for a connection from this computer by the same user, as `/proc/net/tcp` tells it. On a
-desktop `xdg-open` opens it.
+desktop `xdg-open` opens it. The command takes nothing from the server but an address of that form: it goes to the
+terminal and to a program of the user's.
 
 A browser is known by the cookie `qvirt-session`, 256 random bits, `HttpOnly` and `SameSite=Lax`, `Secure` when
 the proxy says `X-Forwarded-Proto: https`. Every sign-in by password has a session of its own; the browsers that
@@ -115,9 +117,14 @@ page open, or when its browser has signed out; an open page keeps it. The sign-o
 that browser at once.
 
 **A cookie knows no ports.** Browsers send `qvirt-session` to every web server of the same host name, whatever
-its port. Another web service on the computer, one of another user for instance, reads it when somebody who is signed
-in opens a page of that service, and can then act for them until they sign out. Against it helps a name of its
-own for `qvirt-web`, behind a proxy.
+its port, and take one from it. Another web service on the computer, one of another user for instance or one a guest has
+behind a port forward, can when somebody opens a page of it:
+
+- read the cookie of whoever is signed in, and act for them until they sign out;
+- put its own user's in place of it. The next page of `qvirt-web` is then from a session of that user, whose process
+  they may have replaced: it can look like the sign-in and be given the password.
+
+Against both helps a name of its own for `qvirt-web`, behind a proxy.
 
 ### Attempts
 
@@ -126,13 +133,15 @@ two seconds, `pam_unix`'s delay.
 
 | What | How many | Then |
 |---|---|---|
-| from one address, of IPv6 from one /64 | 10 an hour | `Later`, with the time until the oldest is an hour old |
+| from one address, of IPv6 from one /64; the whole of 127.0.0.0/8 is one, with `::1` | 10 an hour | `Later`, with the time until the oldest is an hour old |
 | at one account, from everywhere | 30 an hour | the same, whether there is such an account or not |
 | in all | 1000 an hour | the same |
 | in a row from a browser that has signed in to the account before | 10 | it counts as any other browser |
 
 - **An attempt counts before the password is looked at** and is struck out when it was right. So many at
   once are no way past the count, and signing in to an account of one's own wins no guesses at another.
+- **The time is read when the attempt is written down**, under the lock on the file: a helper that a server kept waiting
+  has no older one, by which the attempts since would be forgotten. An attempt that seems to come from the future counts.
 - **Guesses of others do not keep the owner out.** A browser gets a mark at its first sign-in, 256 random
   bits in the cookie `qvirt-known` (90 days, for `/login` alone). Attempts with it count for that browser and for
   nothing else. A browser without one waits while somebody guesses at the account from many addresses;
@@ -150,7 +159,9 @@ two seconds, `pam_unix`'s delay.
   address waits for a second.
 
 The attempts are in `/run/qvirt-web-login/attempts` and end with a restart of the computer, the marks in
-`/var/lib/qvirt-web-login/browsers`; both are root's alone. An attempt that cannot be written down is refused.
+`/var/lib/qvirt-web-login/browsers`; both are root's alone. A file is written beside the old one and takes its place
+whole, so one that makes no sense comes from elsewhere: it is not begun anew, and every sign-in is refused until it is
+removed, as the log says. An attempt that cannot be written down is refused too.
 
 An account has 24 sessions by password at most, counted by the helper with locks on the files
 `/run/qvirt-web-login/session-<uid>-<n>`; the next one is `Failed`, and the log says why. The server keeps 16 browsers
@@ -164,8 +175,8 @@ What a server that somebody has broken into can do is what `qvirt-web-login` let
 
 | The server sends | The helper |
 |---|---|
-| a length, at most 4096, and five fields | reads those bytes and no more, for ten seconds a read; anything else is no sign-in: refused, no password looked at |
-| the name | looks the account up itself. Root is refused before the password is looked at. After it, whom PAM names counts, not whom the server named: that account is looked up anew, and root and the group of the settings are checked on it |
+| a length, at most 4096, and five fields | reads those bytes and no more, for ten seconds in all; anything else is no sign-in: refused, no password looked at |
+| the name | refuses one with a control character, before PAM: a module may write it into the log, where a line break makes another line. Looks the account up itself. Root is refused before the password is looked at. After it, whom PAM names counts, not whom the server named: that account is looked up anew, and root and the group of the settings are checked on it |
 | the password | asks PAM, once; it answers one question, so a stack with a second factor lets nobody in. An empty one is none |
 | the address | takes an IP address or refuses. Whether it is true it cannot know, so it bears only the count by address and what PAM and the log are told; the counts by account and in all hold without it. A rule of `pam_access` by address holds only as far as the server is honest |
 | the language | takes two small letters or refuses: it is the one word of the server's that becomes an argument of a program |
@@ -200,8 +211,12 @@ stops them.
 | In the dialog | Option of `qvirt-mcp` |
 |---|---|
 | Work inside the guests | `--guest` |
-| Manage the machines | `--manage`, with `--allow-dir` for the four directories of "The files" and no other |
+| Manage the machines | `--manage`, with `--allow-dir` for the four directories of "The files" and no other; with a group, for `~/.qvirt/iso` alone |
 | Machines | `--group`; "No group" is an empty one |
+
+A key for a group has the images alone because nobody knows of the other files which machines they are for: a guest of the
+group that is given `~/.qvirt/disks` as a shared folder reads the disks of all others. So such an agent imports no
+machine and gives none a disk that is there, nor a folder but that of the images; the user does it in the page.
 
 "Agents (MCP)" in the menu under the user's name lists the keys, makes and revokes them. A new key is shown once,
 with the settings most MCP clients take as they are:
@@ -224,7 +239,7 @@ with the settings most MCP clients take as they are:
   the server is gone it asks for the next one, at first every second, then more rarely, up to once a minute, and starts
   itself anew when there is one: an update may have brought another program.
 - **A user who may not sign in has no agents.** The group of the settings is checked when the process offers itself and
-  every minute after.
+  every minute after; when there is no such group, nobody is in it.
 - **A request stands by itself.** There are no sessions of MCP: `GET` and `DELETE` are 405. The answer is an event
   stream with a sign of life every 15 seconds, for tools that take their time. 4 MiB of a request are read.
 - **No page is an agent.** A request with an `Origin` that is not the server's own is a 403. A cookie does not open `/mcp`,
@@ -238,11 +253,14 @@ with the settings most MCP clients take as they are:
   same reason: with `no-referrer` browsers send the page's own forms with `Origin: null`.
 - Of a session's answer only a few headers pass, and only the types `text/html`, `text/plain`, `application/json`
   and `image/png`: a session cannot set cookies for the server or give a browser a script. An agent gets
-  `application/json`, `text/event-stream` and `text/plain`.
+  `application/json`, `text/event-stream` and `text/plain`. The type goes to the browser in the server's words, not in the
+  session's: of `text/html;a, text/javascript` a browser takes the last.
 - Every answer has a `Content-Security-Policy` that allows the server's own script and style and no
   inline ones, and forbids frames.
-- At most 1024 connections, open pages among them, and 128 from one address, of IPv6 from one /64; the addresses
-  of `proxies` have only the first limit. 30 seconds for the headers of a request and 30 for the sign-in
+- At most 1024 connections, open pages among them, and 128 from one address, of IPv6 from one /64 and of this computer
+  from all of 127.0.0.0/8; the addresses of `proxies` have only the first limit. When all are taken, the oldest of those
+  nobody has signed in on, by the page or with a key, is closed for the next one: whoever holds hundreds of them from many addresses
+  keeps out neither those who are signed in nor for long those who sign in. 30 seconds for the headers of a request and 30 for the sign-in
   form, of which 16 KiB are read. 16 browsers of one user.
 - The size of an uploaded file has no limit but the user's disk, as with any file the user writes; it is refused
   without a `Content-Length`.
@@ -305,6 +323,8 @@ RFB to the browser (`rfb.rs`). QEMU's own VNC server is not used, and the daemon
   and takes nothing.
 - **"Підгонка розміру екрана" is the page's size** (`qvirt_ui::screen_size`, as in the windows): the browser tells the size of the
   place it has, the session asks the guest for it. Of several pages the one used last counts.
+- **A screen of more than 7680x4320 pixels is not shown**, and the page says so: a guest may ask for any size, and every
+  picture is copied for the session.
 - **What a page held down is let go of** when it leaves, so no key stays pressed in the guest.
 - **A window of its own** is `/m/<uuid>/window`: the screen, the windows' four menus over it and the lights under it. "Відкріпити" opens it and
   puts the page to the Overview; "Повернути в головне вікно" brings the page back to the screen. While the screen fills the display
@@ -361,6 +381,10 @@ machine, a refusal stands in the dialog, and a dialog that is closed stops nothi
 
 - **Shared folders stay behind** (`ImportOptions::folders` false), with a note that says so: a file somebody sent must not
   open a directory of the user's to a guest.
+- **A machine takes what came with it** (`import::hold`): its disks have to lie in the directory of its file, the image
+  in a drive there or in `~/.qvirt/iso`. A `.vbox` may name any file of the computer, and the guest would read it. With another
+  one the dialog names the file and imports nothing; the windows and `qvirt import` do. The daemon gets the list
+  (`ImportOptions::sources`) and holds to it, should the file be another by then.
 - **A machine of several files** (`.ovf`, `.vbox`) lies in the directory or in one of its own there, put in by other means
   than the page. The page takes only an `.ova`, which is one file, and deletes nothing else.
 
@@ -455,11 +479,14 @@ the pointer it gets to `input.log` in the home directory. What to go through:
 
 - a wrong password, an unknown name, root, an account without a shell, an expired one: all refused, the first
   two after the same time;
+- a name with a line break: refused, and no line of the log begins with what stands after it;
 - guesses: the eleventh from one address is told to wait, the owner's browser still gets in, `faillock --user` has
   nothing and `su` works; with `proxies`, `X-Forwarded-For` counts, without it does not;
 - the socket of `qvirt-web-login` as the user `qvirt-web`: the same guesses at once from invented addresses, and
-  what is no sign-in; `ps` shows no program of anybody; hundreds of connections at once, after which the socket is
+  what is no sign-in; a sign-in kept open and finished after the thirtieth guess, which forgives none; a full `/run`, after which
+  the count is what it was; `ps` shows no program of anybody; hundreds of connections at once, after which the socket is
   still active;
+- 1024 connections from many addresses that say nothing, while a page loads and somebody signs in;
 - 200 connections from one address, of which 128 stay, and a sign-in form a letter a second, cut off after 30
   seconds; `/login` from another address answers meanwhile;
 - a server with `LimitNOFILE=60` and more connections than that: a signed-in page gets a 503, and the same cookie
@@ -484,7 +511,7 @@ the pointer it gets to `input.log` in the home directory. What to go through:
   disk, without `Origin`, without `Content-Length`; a gigabyte, with the memory of both programs before and after; the sign-out and
   a change of the language meanwhile, after which no `.upload-` stays; the deletion of an image a machine has in a drive;
 - an import: an `.ova` sent by the page, files put into the directory, a `.vbox` with its disks in a directory of its own, a
-  link to a file elsewhere, one called `broken` (the stand-in refuses it), the dialog closed while it goes;
+  link to a file elsewhere, a `.vbox` that names a disk and an image elsewhere, one called `broken` (the stand-in refuses it), the dialog closed while it goes;
 - a disk there is: sent by the page and put into the directory, one called `broken.qcow2` (the stand-in refuses it), one
   chosen twice, the deletion of one a machine has, of a part of it, of one only a snapshot has, of a link;
 - a shared folder: chosen, its path changed, a name that leads elsewhere, its switch sent by hand; in the machine `windows`

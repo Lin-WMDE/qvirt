@@ -211,9 +211,9 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str, origin: S
     let mut uploads = shared.uploads.follow();
     // Those of now are news to this page.
     uploads.mark_changed();
-    let mut lost = shared.screens.lost();
+    let mut troubles = shared.screens.troubles();
     let mut model = Model::new(shared.account(), at, origin);
-    model.lost.clone_from(&lost.borrow_and_update());
+    model.troubles.clone_from(&troubles.borrow_and_update());
     let daemon = shared.daemon().await;
     // Without a daemon nobody ever says anything here.
     let (_silent, mut changes) = broadcast::channel(1);
@@ -282,7 +282,7 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str, origin: S
                 tab.tick();
             }
             _ = lights.tick(), if tab.watches_lights() => tab.read_lights(),
-            Ok(()) = lost.changed() => tab.model.lost.clone_from(&lost.borrow_and_update()),
+            Ok(()) = troubles.changed() => tab.model.troubles.clone_from(&troubles.borrow_and_update()),
             Ok(()) = settings.changed() => tab.model.account = tab.shared.account(),
             Ok(()) = uploads.changed() => {
                 let now = uploads.borrow_and_update().clone();

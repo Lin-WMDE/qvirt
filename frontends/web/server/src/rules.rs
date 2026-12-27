@@ -15,16 +15,16 @@ use axum::http::{HeaderMap, HeaderValue};
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; \
                       connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
-/// What a session may answer with. No type a browser runs is among them, and with `nosniff` it
-/// runs no other.
-const TYPES: [&str; 4] = ["text/html", "text/plain", "application/json", "image/png"];
+/// What a session may answer with, as the browser is told it. No type a browser runs is among
+/// them, and with `nosniff` it runs no other.
+const TYPES: [&str; 4] = ["text/html; charset=utf-8", "text/plain; charset=utf-8", "application/json", "image/png"];
 
 /// The headers of a session's answer that go on to the browser.
 const PASSED: [HeaderName; 5] = [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CACHE_CONTROL, header::CONTENT_DISPOSITION, header::ETAG];
 
 /// What agents are answered with, and the headers of it: `WWW-Authenticate` says that a key is
 /// missing, `Allow` what one may ask.
-const AGENT_TYPES: [&str; 3] = ["application/json", "text/event-stream", "text/plain"];
+const AGENT_TYPES: [&str; 3] = ["application/json", "text/event-stream", "text/plain; charset=utf-8"];
 const AGENT_PASSED: [HeaderName; 4] = [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::WWW_AUTHENTICATE, header::ALLOW];
 
 /// The headers of a session's answer that open a WebSocket.
@@ -112,22 +112,21 @@ pub fn passed_to_agent(answer: &HeaderMap) -> Option<HeaderMap> {
     of_types(answer, &AGENT_PASSED, &AGENT_TYPES)
 }
 
-fn of_types(answer: &HeaderMap, names: &[HeaderName], types: &[&str]) -> Option<HeaderMap> {
+/// The headers of `names`, with the type written as in `types`: in the session's own words there
+/// may be another one after a comma, and that is the one a browser would take.
+fn of_types(answer: &HeaderMap, names: &[HeaderName], types: &[&'static str]) -> Option<HeaderMap> {
     let mut headers = HeaderMap::new();
     for name in names {
         if let Some(value) = answer.get(name) {
             headers.insert(name.clone(), value.clone());
         }
     }
-    let known = match headers.get(header::CONTENT_TYPE) {
-        Some(value) => {
-            let value = value.to_str().unwrap_or_default();
-            let kind = value.split(';').next().unwrap_or_default().trim();
-            types.iter().any(|known| known.eq_ignore_ascii_case(kind))
-        }
-        None => true,
-    };
-    known.then_some(headers)
+    if let Some(value) = headers.get_mut(header::CONTENT_TYPE) {
+        let kind = |text: &str| text.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+        let said = kind(value.to_str().unwrap_or_default());
+        *value = HeaderValue::from_static(types.iter().find(|known| kind(known) == said)?);
+    }
+    Some(headers)
 }
 
 #[cfg(test)]
@@ -206,6 +205,13 @@ mod tests {
         let page = [("content-type", "text/html; charset=utf-8"), ("set-cookie", "qvirt-session=x"), ("content-security-policy", "none")];
         let page = passed(&headers(&page), false).expect("a page");
         assert_eq!(page.len(), 1);
+        // A browser takes the last of several types.
+        for said in ["text/html;a, text/javascript", "TEXT/HTML", "text/html; charset=utf-7"] {
+            assert_eq!(passed(&headers(&[("content-type", said)]), false).expect("a page")["content-type"], "text/html; charset=utf-8", "{said}");
+        }
+        for said in ["text/html, text/javascript", "", ";text/html"] {
+            assert!(passed(&headers(&[("content-type", said)]), false).is_none(), "{said}");
+        }
         let mut page = page;
         protect(&mut page);
         assert!(page["content-security-policy"].to_str().is_ok_and(|policy| policy.contains("script-src 'self';")));

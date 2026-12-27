@@ -25,6 +25,8 @@ const FORMAT: u32 = 0x2002_0888;
 #[zbus::proxy(interface = "org.qemu.Display1.Listener", default_service = "org.qemu", default_path = "/org/qemu/Display1/Listener")]
 trait Listener {
     fn scanout(&self, width: u32, height: u32, stride: u32, pixman_format: u32, data: &Bytes) -> zbus::Result<()>;
+    #[allow(clippy::too_many_arguments)] // QEMU's signature
+    fn update(&self, x: i32, y: i32, width: i32, height: i32, stride: u32, pixman_format: u32, data: &Bytes) -> zbus::Result<()>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +113,11 @@ impl Screen {
             };
             if shown.replace(picture) != Some(picture) {
                 let (width, height) = picture.size;
+                if picture.size == LARGE {
+                    // Too long for a message: it comes in rows, as QEMU sends a text mode.
+                    listener.update(0, 4319, 64, 1, 256, FORMAT, Bytes::new(&[255; 256])).await?;
+                    continue;
+                }
                 listener.scanout(width, height, width * 4, FORMAT, Bytes::new(&pixels(picture))).await?;
             }
         }
@@ -134,6 +141,9 @@ fn pixels(picture: Picture) -> Vec<u8> {
     };
     (0..height).flat_map(|y| (0..width).flat_map(move |x| colour(x, y))).collect()
 }
+
+/// More than a page shows.
+const LARGE: (u32, u32) = (7681, 4320);
 
 struct Vm;
 
@@ -192,8 +202,14 @@ struct Keyboard(Inputs);
 
 #[interface(name = "org.qemu.Display1.Keyboard")]
 impl Keyboard {
+    /// F12 makes the screen larger than a page shows, F11 as it was.
     fn press(&self, keycode: u32) {
         write(&self.0.name, &format!("key {keycode} down"));
+        match keycode {
+            87 => lock(&self.0.picture).size = (1024, 768),
+            88 => lock(&self.0.picture).size = LARGE,
+            _ => {}
+        }
     }
 
     fn release(&self, keycode: u32) {

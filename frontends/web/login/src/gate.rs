@@ -86,7 +86,8 @@ impl Wish {
         // It becomes an argument of a program: a language and nothing else.
         let is_language = language.len() == 2 && language.bytes().all(|letter| letter.is_ascii_lowercase());
         let is_mark = mark.len() == MARK && mark.bytes().all(|letter| letter.is_ascii_hexdigit());
-        if !is_language || !(mark.is_empty() || is_mark) {
+        // A module of PAM may write the name into the log, and a line break in it is another line.
+        if !is_language || !(mark.is_empty() || is_mark) || user.contains(char::is_control) {
             return None;
         }
         Some(Self { user: CString::new(user).ok()?, password, remote: remote.parse().ok()?, language, mark: is_mark.then_some(mark) })
@@ -96,7 +97,7 @@ impl Wish {
     /// and no quote to end them early.
     pub fn told(&self) -> String {
         let user = self.user.to_string_lossy();
-        let user: String = user.chars().take(64).map(|letter| if letter.is_control() || letter == '"' { '?' } else { letter }).collect();
+        let user: String = user.chars().take(64).map(|letter| if letter == '"' { '?' } else { letter }).collect();
         format!("{}, user \"{user}\"", self.remote)
     }
 }
@@ -141,11 +142,11 @@ impl<S> Admitted<S> {
 }
 
 /// Lets the user in or not.
-pub fn decide<C: Computer>(computer: &C, limits: &Limits, wish: Wish, now: Now) -> Result<Admitted<C::Session>, Refusal> {
+pub fn decide<C: Computer>(computer: &C, limits: &Limits, wish: Wish, clock: impl Fn() -> Now) -> Result<Admitted<C::Session>, Refusal> {
     let asked = computer.account(&wish.user).map_err(|error| failed("the account", &error))?;
     let name = asked.as_ref().map_or_else(|| wish.user.to_string_lossy().to_lowercase(), |account| account.name.to_string_lossy().into_owned());
     let who = Who { name: &name, uid: asked.as_ref().map(|account| account.uid), address: wish.remote, mark: wish.mark.as_deref() };
-    let charge = match limits.charge(&who, now).map_err(|error| failed("the count of attempts", &error))? {
+    let charge = match limits.charge(&who, &clock).map_err(|error| failed("the count of attempts", &error))? {
         Counted::Charged(charge) => charge,
         Counted::Later(wait, reach) => return Err(Refusal::Later(wait, reach)),
     };
@@ -160,7 +161,7 @@ pub fn decide<C: Computer>(computer: &C, limits: &Limits, wish: Wish, now: Now) 
     }
     let place = limits.place(account.uid).map_err(|error| failed("the count of sessions", &error))?;
     let place = place.ok_or_else(|| Refusal::Failed("the account has too many sessions that have not ended".to_owned()))?;
-    let mark = limits.welcome(charge, account.uid, now).unwrap_or_else(|error| {
+    let mark = limits.welcome(charge, account.uid, &clock).unwrap_or_else(|error| {
         // The user is let in all the same; the browser is a new one the next time.
         eprintln!("<4>the browser is not remembered: {error}");
         "0".repeat(MARK)

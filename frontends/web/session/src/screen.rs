@@ -33,6 +33,9 @@ use crate::rfb::{self, Encoder, Message, Reader};
 
 /// How often the guest's screen is looked at, as the windows do.
 const TICK: Duration = Duration::from_millis(33);
+/// The most pixels of a screen that is shown, 7680x4320: a guest may ask for more, and every picture
+/// of it is copied.
+const LARGEST: u64 = 7680 * 4320;
 /// How long QEMU may take to open a screen.
 const OPENING: Duration = Duration::from_secs(10);
 /// How long the first picture of a screen that is open may take.
@@ -51,12 +54,21 @@ pub struct Screens {
     open: Mutex<HashMap<String, Weak<Screen>>>,
     /// One screen is opened at a time: two pages of one machine have one.
     opening: tokio::sync::Mutex<()>,
-    /// The machines whose keyboard and mouse somebody else took.
-    lost: Arc<watch::Sender<BTreeSet<String>>>,
+    /// What is wrong with the screens, by their machines.
+    troubles: Arc<watch::Sender<BTreeSet<(String, Trouble)>>>,
     /// How many pages there were.
     pages: AtomicU64,
     /// The rooms of the pages by their numbers.
     rooms: Arc<Mutex<HashMap<u64, Room>>>,
+}
+
+/// What a page says of a screen it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Trouble {
+    /// Somebody else took the keyboard and the mouse.
+    Lost,
+    /// It has more than [`LARGEST`] pixels.
+    Large,
 }
 
 /// The size a page has for the screen of a machine that is to fit it.
@@ -116,7 +128,7 @@ impl Screens {
             holds: true,
             pointer: None,
             frames: sender,
-            lost: Arc::clone(&self.lost),
+            troubles: Arc::clone(&self.troubles),
             rooms: Arc::clone(&self.rooms),
             follow: Follow::default(),
             fits: false,
@@ -130,9 +142,9 @@ impl Screens {
         lock(&self.open).get(uuid).and_then(Weak::upgrade).filter(|screen| !screen.orders.is_closed())
     }
 
-    /// The machines whose keyboard and mouse somebody else took, for a page to follow.
-    pub fn lost(&self) -> watch::Receiver<BTreeSet<String>> {
-        self.lost.subscribe()
+    /// What is wrong with the screens, for a page to follow.
+    pub fn troubles(&self) -> watch::Receiver<BTreeSet<(String, Trouble)>> {
+        self.troubles.subscribe()
     }
 
     /// Presses the keys of W3C `codes` in order and lets them go in the reverse, on the machine
@@ -230,7 +242,7 @@ struct Keeper {
     /// Where the pointer is, for a guest that did not hear of it while they were not.
     pointer: Option<Input>,
     frames: watch::Sender<Option<Arc<Frame>>>,
-    lost: Arc<watch::Sender<BTreeSet<String>>>,
+    troubles: Arc<watch::Sender<BTreeSet<(String, Trouble)>>>,
     rooms: Arc<Mutex<HashMap<u64, Room>>>,
     follow: Follow,
     /// The guest's screen follows a page.
@@ -258,7 +270,7 @@ impl Keeper {
                         break;
                     }
                     self.holds = false;
-                    self.lost.send_modify(|lost| { lost.insert(self.uuid.clone()); });
+                    self.is(Trouble::Lost, true);
                 }
                 // The connection does not tell of the end any more.
                 change = changes.recv(), if !self.holds => match change {
@@ -273,7 +285,8 @@ impl Keeper {
                 _ = ticks.tick() => self.look(),
             }
         }
-        self.found();
+        self.is(Trouble::Lost, false);
+        self.is(Trouble::Large, false);
     }
 
     /// Whether the machine has a QEMU.
@@ -295,7 +308,7 @@ impl Keeper {
             self.hold = Hold::take(&self.manager, &self.uuid).await?;
             self.holds = true;
             self.follow = Follow::default();
-            self.found();
+            self.is(Trouble::Lost, false);
             if let Some(pointer) = self.pointer {
                 // Else the click would be where the other window left the pointer.
                 self.hold.drawn().await;
@@ -308,13 +321,18 @@ impl Keeper {
         Ok(())
     }
 
-    fn found(&self) {
-        self.lost.send_if_modified(|lost| lost.remove(&self.uuid));
+    fn is(&self, trouble: Trouble, there: bool) {
+        let trouble = (self.uuid.clone(), trouble);
+        self.troubles.send_if_modified(|troubles| if there { troubles.insert(trouble) } else { troubles.remove(&trouble) });
     }
 
     /// Takes the picture if it changed, and has the guest's screen follow the page.
     fn look(&mut self) {
-        if let Some(frame) = self.hold.display.take_frame().filter(|frame| frame.width > 0 && frame.height > 0) {
+        let (width, height) = self.hold.display.size();
+        let large = u64::from(width) * u64::from(height) > LARGEST;
+        self.is(Trouble::Large, large);
+        if !large
+            && let Some(frame) = self.hold.display.take_frame().filter(|frame| frame.width > 0 && frame.height > 0) {
             self.frames.send_replace(Some(Arc::new(frame)));
         }
         let room = lock(&self.rooms).values().filter(|room| room.uuid == self.uuid).max_by_key(|room| room.used).map(|room| room.size);

@@ -230,6 +230,11 @@ impl Text {
     }
 
     #[must_use]
+    pub fn agent_manage_group_hint(&self) -> String {
+        fl!(self.0, "agent-manage-group-hint")
+    }
+
+    #[must_use]
     pub fn agent_create(&self) -> String {
         fl!(self.0, "agent-create")
     }
@@ -422,6 +427,16 @@ impl Text {
     #[must_use]
     pub fn machine_gone(&self) -> String {
         fl!(self.0, "machine-gone")
+    }
+
+    #[must_use]
+    pub fn import_outside(&self, file: &str) -> String {
+        fl!(self.0, "import-outside", file = file)
+    }
+
+    #[must_use]
+    pub fn screen_large(&self) -> String {
+        fl!(self.0, "screen-large")
     }
 
     #[must_use]

@@ -5,6 +5,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use qvirt_lib::storage::Storage;
 use qvirt_lib::vbox::ImportPlan;
@@ -162,7 +163,14 @@ impl Tab {
         if let Some(path) = self.model.choose_import(name) {
             let asking = self.asking();
             self.importing = Some(asking);
-            self.ask(|manager| async move { Answer::Inspected(asking, said(manager.inspect_import(&path).await).map(Box::new)) });
+            let shared = Arc::clone(&self.shared);
+            self.ask(|manager| async move {
+                let plan = said(manager.inspect_import(&path).await).and_then(|mut plan| {
+                    let held = crate::import::hold(&mut plan, Path::new(&path), &Store::Images.directory());
+                    held.map(|()| Box::new(plan)).map_err(|file| shared.words().import_outside(&file.to_string_lossy()))
+                });
+                Answer::Inspected(asking, plan)
+            });
         }
     }
 

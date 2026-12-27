@@ -26,6 +26,7 @@ use crate::agents_view::Agents;
 use crate::graph::Samples;
 use crate::import::Import;
 use crate::pick::Pick;
+use crate::screen::Trouble;
 use crate::settings::Theme;
 use crate::store::{Store, Stored};
 use crate::upload::Upload;
@@ -208,8 +209,8 @@ pub struct Model {
     pub loads: Loads,
     /// What the devices of the machine named with them did at the last look.
     pub devices: Option<(String, Vec<lights::Device>)>,
-    /// The machines whose keyboard and mouse a window took from the pages.
-    pub lost: BTreeSet<String>,
+    /// What is wrong with the screens of machines.
+    pub troubles: BTreeSet<(String, Trouble)>,
     /// Moves when the picture of the screen is to be read again.
     pub picture: u64,
     /// A machine was told something and has not done it yet.
@@ -248,7 +249,7 @@ impl Model {
             origin,
             loads: Loads::default(),
             devices: None,
-            lost: BTreeSet::new(),
+            troubles: BTreeSet::new(),
             picture: 0,
             busy: false,
             dialog: None,

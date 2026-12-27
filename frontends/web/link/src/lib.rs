@@ -223,10 +223,13 @@ impl Reach {
     }
 }
 
-/// What counts as one address: of IPv6 the network, as whoever has one has all of it.
+/// What counts as one address: of IPv6 the network, as whoever has one has all of it, and so has
+/// a user of this computer the whole of 127.0.0.0/8.
 #[must_use]
 pub fn network(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
+        IpAddr::V4(address) if address.is_loopback() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(Ipv6Addr::LOCALHOST) => Ipv4Addr::LOCALHOST.into(),
         IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() >> 64 << 64)),
         address @ IpAddr::V4(_) => address,
     }
@@ -329,6 +332,7 @@ mod tests {
         let of = |address: &str| network(address.parse().expect("an address")).to_string();
         assert_eq!((of("2001:db8:1:2:ffff::1").as_str(), of("2001:db8:1:3::1").as_str()), ("2001:db8:1:2::", "2001:db8:1:3::"));
         assert_eq!((of("::ffff:192.0.2.7").as_str(), of("192.0.2.7").as_str()), ("192.0.2.7", "192.0.2.7"));
+        assert!(["127.0.0.1", "127.9.8.7", "::1", "::ffff:127.0.0.2"].iter().all(|address| of(address) == "127.0.0.1"));
     }
 
     #[test]

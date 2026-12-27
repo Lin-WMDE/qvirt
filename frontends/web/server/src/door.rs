@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! How many come in at once. Whoever is in the network may open connections and ask for
-//! sign-ins without end; what one address does must not keep the others out. [`Room`] counts the
-//! connections, [`Door`] lets the sign-ins through to `qvirt-web-login`, each a process of root's:
+//! sign-ins without end; what one address does must not keep the others out, nor what many do those
+//! who are signed in. [`Room`] counts the connections, [`Door`] lets the sign-ins through to `qvirt-web-login`, each a process of root's:
 //! one at a time from an address, and none whose answer is known to be "later".
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use qvirt_web_link::{Reach, network};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::login::Problem;
 use crate::rules;
@@ -46,22 +47,36 @@ pub struct Room {
     proxies: Vec<IpAddr>,
     /// When the log last said that an address has all it may have.
     told: Mutex<Option<Instant>>,
+    /// The connections nobody has signed in on, in the order they came, and what ends each.
+    strangers: Mutex<BTreeMap<u64, Arc<Notify>>>,
+    /// How many connections there were.
+    count: AtomicU64,
 }
 
 /// A connection's place, kept for as long as it is open.
 pub struct Place {
     room: Arc<Room>,
     from: IpAddr,
+    number: u64,
+    end: Arc<Notify>,
     _in_all: OwnedSemaphorePermit,
 }
 
 impl Room {
     pub fn new(proxies: Vec<IpAddr>) -> Arc<Self> {
-        Arc::new(Self { places: Arc::new(Semaphore::new(CONNECTIONS)), by_address: Mutex::default(), proxies, told: Mutex::default() })
+        Arc::new(Self { places: Arc::new(Semaphore::new(CONNECTIONS)), by_address: Mutex::default(), proxies, told: Mutex::default(), strangers: Mutex::default(), count: AtomicU64::default() })
     }
 
-    /// Waits until there is a place for one more connection.
+    /// Waits until there is a place for one more connection. When all are taken, the oldest of
+    /// those nobody has signed in on makes room: they are cheap to have, and would keep everybody
+    /// out.
     pub async fn place(&self) -> Option<OwnedSemaphorePermit> {
+        if let Ok(place) = Arc::clone(&self.places).try_acquire_owned() {
+            return Some(place);
+        }
+        if let Some((_, end)) = lock(&self.strangers).pop_first() {
+            end.notify_one();
+        }
         Arc::clone(&self.places).acquire_owned().await.ok()
     }
 
@@ -76,7 +91,9 @@ impl Room {
             return None;
         }
         *has += 1;
-        Some(Arc::new(Place { room: Arc::clone(self), from, _in_all: place }))
+        let (number, end) = (self.count.fetch_add(1, Ordering::Relaxed), Arc::new(Notify::new()));
+        lock(&self.strangers).insert(number, Arc::clone(&end));
+        Some(Arc::new(Place { room: Arc::clone(self), from, number, end, _in_all: place }))
     }
 
     /// Says it in the log, once a minute at most.
@@ -89,8 +106,21 @@ impl Room {
     }
 }
 
+impl Place {
+    /// Somebody who is signed in asked for something on the connection: it makes room for nobody.
+    pub fn known(&self) {
+        lock(&self.room.strangers).remove(&self.number);
+    }
+
+    /// What tells the connection to end and make room for another.
+    pub fn end(&self) -> Arc<Notify> {
+        Arc::clone(&self.end)
+    }
+}
+
 impl Drop for Place {
     fn drop(&mut self) {
+        self.known();
         let mut by_address = lock(&self.room.by_address);
         if let Some(has) = by_address.get_mut(&self.from) {
             *has -= 1;
@@ -125,8 +155,8 @@ pub struct Door {
     later: Mutex<HashMap<Whom, Later>>,
 }
 
-/// The leave to ask `qvirt-web-login` once. The fields go in their order: the place in the queue
-/// last, when nothing else holds it.
+/// The leave to ask `qvirt-web-login` once. The fields go in their order: the queue last, when
+/// nothing else holds it.
 pub struct Turn {
     check: OwnedSemaphorePermit,
     _own: OwnedSemaphorePermit,
@@ -206,7 +236,8 @@ impl Turn {
     /// The sign-in is over; `problem` is what `qvirt-web-login` had against it.
     pub async fn over(self, problem: Option<Problem>) {
         let Some(Problem::Later(seconds, reach)) = problem else { return };
-        let Self { check, _own, queue, user, marked } = self;
+        // They go in the reverse order, the queue last here too.
+        let Self { queue, _own, check, user, marked } = self;
         let whom = match reach {
             Reach::Address => Whom::Address(queue.from),
             Reach::Account => Whom::Account(user),
@@ -229,7 +260,7 @@ mod tests {
 
     use qvirt_web_link::Reach;
 
-    use super::{AGAIN, CHECKS, CONNECTIONS, Door, PATIENCE, PAUSE, PER_ADDRESS, Room, Turn, lock};
+    use super::{AGAIN, CHECKS, CONNECTIONS, Door, PATIENCE, PAUSE, PER_ADDRESS, Place, Room, Turn, lock};
     use crate::login::Problem;
 
     fn address(at: usize) -> IpAddr {
@@ -258,9 +289,32 @@ mod tests {
         while held.len() < CONNECTIONS {
             held.push(enter(&proxy.to_string()).await.expect("a place"));
         }
+        // The oldest nobody has signed in on is to make room, and there is a place once it has.
+        held[0].known();
+        assert!(tokio::time::timeout(Duration::from_millis(50), room.place()).await.is_err());
+        let told = async |place: &Arc<Place>| tokio::time::timeout(Duration::from_millis(5), place.end().notified()).await.is_ok();
+        assert!(!told(&held[0]).await && told(&held[1]).await && !told(&held[2]).await);
+        held.remove(1);
+        assert!(enter("192.0.2.9").await.is_some());
+        // With nobody but those who are signed in, whoever comes waits.
+        held.push(enter("192.0.2.9").await.expect("a place"));
+        for place in &held {
+            place.known();
+        }
         assert!(tokio::time::timeout(Duration::from_millis(50), room.place()).await.is_err());
         held.clear();
-        assert!(lock(&room.by_address).is_empty());
+        assert!(lock(&room.by_address).is_empty() && lock(&room.strangers).is_empty());
+    }
+
+    #[tokio::test]
+    async fn this_computer_is_one_address() {
+        let room = Room::new(Vec::new());
+        let enter = async |far: String| room.enter(room.place().await.expect("a place"), far.parse().expect("an address"));
+        let mut held = Vec::new();
+        for at in 0..PER_ADDRESS {
+            held.push(enter(format!("127.0.{at}.2")).await.expect("a place"));
+        }
+        assert!(enter("127.1.1.1".into()).await.is_none() && enter("::1".into()).await.is_none() && enter("::ffff:127.0.0.1".into()).await.is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -324,6 +378,8 @@ mod tests {
             assert!(waited.await.expect("waited"));
         }
         assert!(lock(&door.queues).is_empty());
+        at_once(&door, 2).await.expect("a turn").over(Some(Problem::Later(600, Reach::Address))).await;
+        assert!(lock(&door.queues).is_empty(), "nobody waited");
     }
 
     #[tokio::test(start_paused = true)]

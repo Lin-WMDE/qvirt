@@ -19,7 +19,7 @@ use axum::routing::{any, get, post};
 use axum::{Extension, Router};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use qvirt_web_link::{AGENTS_PATH, Answer, Config, LOGIN_SOCKET, MARK, SignIn, key};
+use qvirt_web_link::{AGENTS_PATH, Answer, Config, LOGIN_SOCKET, MARK, SignIn, account, key};
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 
@@ -93,12 +93,13 @@ pub async fn run(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
             timer.tick().await;
             tidying.sessions.tidy(Instant::now());
             let server = Arc::clone(&tidying);
-            // The accounts may be another computer's. One that does not answer changes nothing.
+            // The accounts may be another computer's. One that does not answer changes nothing; a
+            // group that is gone has nobody in it.
             let checked = tokio::task::spawn_blocking(move || {
                 server.sessions.check_agents(|uid| {
                     local::is_allowed(uid, &server.config.group).unwrap_or_else(|error| {
-                        eprintln!("<4>whether the user {uid} may sign in is not known: {error}");
-                        true
+                        eprintln!("<4>whether the user {uid} may sign in: {error}");
+                        !account::is_no_group(&error)
                     })
                 });
             });
@@ -124,15 +125,19 @@ pub async fn run(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
     }
 }
 
-/// One connection of a browser, to its end; a WebSocket on it lives on by itself and keeps its
-/// `place`.
+/// One connection of a browser, to its end or until it is to make room for another; a WebSocket on
+/// it lives on by itself and keeps its `place`.
 async fn connection(stream: TcpStream, router: Router, place: Arc<Place>) {
     let (Ok(far), Ok(near)) = (stream.peer_addr(), stream.local_addr()) else { return };
     let _ = stream.set_nodelay(true);
+    let end = place.end();
     let service = TowerToHyperService::new(router.layer(Extension(ConnectInfo(Ends { far, near }))).layer(Extension(place)));
     let served = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(PATIENCE).max_buf_size(KEPT_AT_ONCE).serve_connection(TokioIo::new(stream), service).with_upgrades();
-    // A browser that goes away in the middle is nothing to report.
-    let _ = served.await;
+    tokio::select! {
+        // A browser that goes away in the middle is nothing to report.
+        _ = served => {}
+        () = end.notified() => {}
+    }
 }
 
 /// What holds for every request: one that changes something, and a WebSocket, come from the
@@ -196,6 +201,10 @@ async fn sign_in(State(server): State<Arc<Server>>, ConnectInfo(ends): ConnectIn
     let language = language(&headers);
     let user = form.user.trim().to_owned();
     let refuse = |status: StatusCode, problem: Problem| (status, Html(login::page(language, &host(), &user, next, Some(problem)))).into_response();
+    if user.contains(char::is_control) {
+        // No account has such a name, and `qvirt-web-login` takes none.
+        return refuse(StatusCode::FORBIDDEN, Problem::Refused(Answer::Wrong));
+    }
     let remote = rules::client(&headers, ends.far.ip(), &server.config.proxies);
     // What is no mark is not worth a word: the browser is a new one then.
     let mark = rules::cookie(&headers, KNOWN).filter(|mark| mark.len() == MARK && mark.bytes().all(|letter| letter.is_ascii_hexdigit()));
@@ -266,7 +275,7 @@ async fn sign_out(State(server): State<Arc<Server>>, headers: HeaderMap) -> Resp
 
 /// `qvirt-web open`: the ticket in the address, from a browser of its own user on this computer.
 async fn open(State(server): State<Arc<Server>>, ConnectInfo(ends): ConnectInfo<Ends>, Path(ticket): Path<String>, headers: HeaderMap) -> Response {
-    let session = peer::owner(ends.far, ends.near).and_then(|uid| server.sessions.redeem(&ticket, uid));
+    let session = server.sessions.redeem(&ticket, || peer::owner(ends.far, ends.near));
     match session.map(|session| server.sessions.add(session)) {
         Some(Ok(secret)) => signed_in(&secret, &headers, "/"),
         // An old ticket: the password lets in all the same.
@@ -280,6 +289,7 @@ async fn hand_on(State(server): State<Arc<Server>>, Extension(place): Extension<
     let Some((session, signed_in)) = server.session(request.headers()) else {
         return nobody(&request, upgrade);
     };
+    place.known();
     let (stream, in_use) = match session.connect() {
         Ok(connected) => connected,
         // It takes no more for now, or the server has no descriptors: no reason to sign anybody out.
@@ -330,7 +340,7 @@ async fn hand_on(State(server): State<Arc<Server>>, Extension(place): Extension<
 
 /// A request of an agent: its key says whose machines it is for, and a process of that user
 /// whether there is such a key. To a wrong one the answer is the same, whoever it names.
-async fn agent(State(server): State<Arc<Server>>, request: Request) -> Response {
+async fn agent(State(server): State<Arc<Server>>, Extension(place): Extension<Arc<Place>>, request: Request) -> Response {
     let key = request.headers().get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(key::read);
     let refused = || (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")]).into_response();
     let Some(session) = key.and_then(|(_, uid)| server.sessions.agents_of(uid)) else { return refused() };
@@ -353,7 +363,10 @@ async fn agent(State(server): State<Arc<Server>>, request: Request) -> Response 
     };
     match rules::passed_to_agent(answer.headers()) {
         Some(_) if answer.status() == StatusCode::UNAUTHORIZED => refused(),
-        Some(headers) => (answer.status(), headers, Body::new(answer.into_body())).into_response(),
+        Some(headers) => {
+            place.known();
+            (answer.status(), headers, Body::new(answer.into_body())).into_response()
+        }
         None => StatusCode::BAD_GATEWAY.into_response(),
     }
 }

@@ -12,14 +12,14 @@ mod limits;
 mod pam;
 
 use std::ffi::{CStr, CString};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use qvirt_web_link::account::{self, Account};
 use qvirt_web_link::{Answer, CONFIG, Config, SignIn};
@@ -37,7 +37,7 @@ const JOURNAL_PROGRAM: &str = "/usr/bin/systemd-cat";
 /// `qvirt-web-login@.service`.
 const RUNTIME: &str = "/run/qvirt-web-login";
 const STATE: &str = "/var/lib/qvirt-web-login";
-/// How long the server may take to say who signs in.
+/// How long the server may take to say who signs in, all of it.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
@@ -55,7 +55,7 @@ fn run() -> io::Result<()> {
     let mut server = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     let limits = Limits::new(Path::new(RUNTIME), Path::new(STATE));
     let config = Config::load(Path::new(CONFIG));
-    let Some((admitted, mut child)) = attend(&mut server, &System { config }, &limits, Now::read(), start)? else { return Ok(()) };
+    let Some((admitted, mut child)) = attend(&mut server, &System { config }, &limits, Now::read, start)? else { return Ok(()) };
     // The session is alone at this end: it ends when the server lets go.
     drop(server);
     let status = child.wait()?;
@@ -65,17 +65,30 @@ fn run() -> io::Result<()> {
     Ok(())
 }
 
+/// What is read from the server until a moment: each byte on its own could be waited for without end.
+struct Until<'a>(&'a UnixStream, Instant);
+
+impl Read for Until<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(buffer)
+    }
+}
+
 /// One sign-in of the server's: reads it, decides, has `start` start the session of whoever is
 /// admitted and says what it came to. Whatever does not end in an [`Admitted`] starts nothing.
 fn attend<C: Computer, P>(
     server: &mut UnixStream,
     computer: &C,
     limits: &Limits,
-    now: Now,
+    clock: impl Fn() -> Now,
     start: impl FnOnce(&mut Admitted<C::Session>, &str, &UnixStream) -> Result<P, Refusal>,
 ) -> io::Result<Option<(Admitted<C::Session>, P)>> {
-    server.set_read_timeout(Some(PATIENCE))?;
-    let wish = SignIn::read(server).map(Wish::of);
+    let wish = SignIn::read(&mut Until(server, Instant::now() + PATIENCE)).map(Wish::of);
     server.set_read_timeout(None)?;
     let Ok(Some(wish)) = wish else {
         eprintln!("<4>the server sent what is no sign-in");
@@ -83,7 +96,7 @@ fn attend<C: Computer, P>(
         return Ok(None);
     };
     let (told, language) = (wish.told(), wish.language.clone());
-    let started = decide(computer, limits, wish, now).and_then(|mut admitted| {
+    let started = decide(computer, limits, wish, clock).and_then(|mut admitted| {
         let program = start(&mut admitted, &language, server)?;
         Ok((admitted, program))
     });

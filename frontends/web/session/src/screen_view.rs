@@ -11,6 +11,7 @@ use qvirt_web_text::Text;
 
 use crate::html::Html;
 use crate::model::{Action, Model};
+use crate::screen::Trouble;
 use crate::view::symbol;
 
 /// The chords a browser or the system under it takes for itself, with their W3C codes: beside
@@ -50,7 +51,10 @@ pub fn section(html: &mut Html, model: &Model, words: &Text, machine: &MachineIn
         });
         html.tag("div", &[("class", "under")], |html| {
             html.tag("p", &[("class", "quiet"), ("role", "status")], |html| {
-                if model.lost.contains(&machine.uuid) {
+                let is = |trouble| model.troubles.contains(&(machine.uuid.clone(), trouble));
+                if is(Trouble::Large) {
+                    html.words("span", &[("class", "warning")], &words.screen_large());
+                } else if is(Trouble::Lost) {
                     html.words("span", &[("class", "warning")], &words.screen_lost());
                 } else {
                     html.words("span", &[("class", "free")], &fl!("screen-hint-click"));
@@ -188,6 +192,7 @@ mod tests {
     use crate::form::tests::facts;
     use crate::model::Model;
     use crate::model::tests::{machine, model};
+    use crate::screen::Trouble;
     use crate::store::{Item, Store, Stored};
     use crate::view::regions;
 
@@ -244,8 +249,12 @@ mod tests {
     fn who_lost_the_keyboard_is_told_and_the_lights_show_what_is_busy() {
         let mut model = shown("/m/uuid-a/screen", State::Running);
         assert!(!region(&model, "page").contains("another window"));
-        model.lost.insert("uuid-a".to_owned());
+        model.troubles.insert(("uuid-b".to_owned(), Trouble::Lost));
+        assert!(!region(&model, "page").contains("another window"));
+        model.troubles.insert(("uuid-a".to_owned(), Trouble::Lost));
         assert!(region(&model, "page").contains("another window"));
+        model.troubles.insert(("uuid-a".to_owned(), Trouble::Large));
+        assert!(region(&model, "page").contains("too large for the page"));
         assert_eq!(region(&model, "lights"), "");
         let device = |name: &str, busy| Device { name: name.into(), reads: 1, writes: 1, busy };
         model.devices = Some(("uuid-a".to_owned(), vec![device("disk", true), device("network", false)]));

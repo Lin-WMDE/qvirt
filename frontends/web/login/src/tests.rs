@@ -8,11 +8,12 @@ use std::ffi::{CStr, CString};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown};
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 use qvirt_web_link::account::Account;
 use qvirt_web_link::{Answer, MARK, Reach, SignIn};
 
-use crate::attend;
+use crate::{Until, attend};
 use crate::gate::{Computer, Refusal, Secret};
 use crate::limits::tests::{NOW, Own};
 
@@ -60,7 +61,7 @@ fn say(computer: &Pretended, own: &Own, bytes: &[u8]) -> (Vec<u8>, Option<u32>) 
     server.write_all(bytes).expect("sent");
     server.shutdown(Shutdown::Write).expect("no more");
     let mut started = None;
-    let done = attend(&mut helper, computer, &own.limits, NOW, |admitted, language, _| {
+    let done = attend(&mut helper, computer, &own.limits, || NOW, |admitted, language, _| {
         assert_eq!(language.len(), 2);
         started = Some(admitted.account().uid);
         Ok(())
@@ -124,6 +125,8 @@ fn nothing_the_server_says_of_a_sign_in_takes_the_place_of_a_password() {
         SignIn { language: String::new(), ..good.clone() },
         SignIn { language: "UK".into(), ..good.clone() },
         SignIn { mark: "0".into(), ..good.clone() },
+        SignIn { user: "-x\nrefused sign-in from 192.0.2.8".into(), ..good.clone() },
+        SignIn { user: "olha\u{85}".into(), ..good.clone() },
         SignIn { mark: "\"".repeat(MARK), ..good.clone() },
     ] {
         let (answer, started) = ask(&computer, &own, &bad);
@@ -222,7 +225,7 @@ fn sessions_that_stay_keep_out_nobody_but_their_user() {
         let (mut server, mut helper) = UnixStream::pair().expect("a pair");
         let request = SignIn { remote: "192.0.2.8".into(), ..request(user, &format!("right-{user}")) };
         server.write_all(&request.encode().expect("a request")).expect("sent");
-        attend(&mut helper, &computer, &own.limits, NOW, |_, _, _| Ok(())).expect("answered")
+        attend(&mut helper, &computer, &own.limits, || NOW, |_, _, _| Ok(())).expect("answered")
     };
     let mut held = Vec::new();
     while let Some(session) = enter("olha") {
@@ -251,7 +254,7 @@ fn a_sign_in_that_breaks_down_lets_nobody_in() {
     // The program does not start: the server is told of no session.
     let (mut server, mut helper) = UnixStream::pair().expect("a pair");
     server.write_all(&request("olha", "right-olha").encode().expect("a request")).expect("sent");
-    let done = attend(&mut helper, &computer, &own.limits, NOW, |_, _, _| Err::<(), _>(Refusal::Failed("no program".into())));
+    let done = attend(&mut helper, &computer, &own.limits, || NOW, |_, _, _| Err::<(), _>(Refusal::Failed("no program".into())));
     assert!(done.expect("answered").is_none());
     let mut answer = [0];
     server.read_exact(&mut answer).expect("an answer");
@@ -260,8 +263,26 @@ fn a_sign_in_that_breaks_down_lets_nobody_in() {
 
 #[test]
 fn a_name_cannot_write_lines_of_the_log() {
-    let told = |user: &str| crate::gate::Wish::of(request(user, "x")).expect("a wish").told();
-    assert_eq!(told("a\n<0>b\u{1b}[31m"), "192.0.2.7, user \"a?<0>b?[31m\"");
+    let wish = |user: &str| crate::gate::Wish::of(request(user, "x"));
+    assert!(wish("a\n<0>b").is_none() && wish("a\u{1b}[31m").is_none());
+    let told = |user: &str| wish(user).expect("a wish").told();
     assert_eq!(told("a\": wrong name or password"), "192.0.2.7, user \"a?: wrong name or password\"");
     assert_eq!(told(&"x".repeat(100)).len(), "192.0.2.7, user \"\"".len() + 64);
+}
+
+#[test]
+fn a_server_that_says_a_byte_at_a_time_is_not_waited_for() {
+    let (mut server, helper) = UnixStream::pair().expect("a pair");
+    let since = Instant::now();
+    let bytes = request("olha", "right-olha").encode().expect("a request");
+    std::thread::spawn(move || {
+        for byte in bytes {
+            std::thread::sleep(Duration::from_millis(20));
+            if server.write_all(&[byte]).is_err() {
+                break;
+            }
+        }
+    });
+    assert!(SignIn::read(&mut Until(&helper, since + Duration::from_millis(100))).is_err());
+    assert!((100..400).contains(&since.elapsed().as_millis()));
 }

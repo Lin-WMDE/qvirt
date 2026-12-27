@@ -154,7 +154,8 @@ impl Machine {
     }
 }
 
-/// What an import of the file `path` would make; one called `broken` is refused.
+/// What an import of the file `path` would make; one called `broken` is refused, `far disk` has a disk
+/// and `far cd` an image that did not come with it.
 fn plan(path: &str) -> Result<ImportPlan> {
     let path = Path::new(path);
     let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -162,6 +163,17 @@ fn plan(path: &str) -> Result<ImportPlan> {
         return Err(Error::Failed(format!("{}: there is no <machine> in it", path.display())));
     }
     let foreign = path.extension().is_some_and(|extension| extension == "vbox");
+    let beside = |file: &str| path.with_file_name(file).display().to_string();
+    let docs = "/home/olha/docs";
+    let mut cds = vec![String::new()];
+    let mut sources = if foreign { vec![docs.to_owned(), beside("disk.vdi")] } else { vec![path.display().to_string()] };
+    if name == "far disk" {
+        sources.push(beside("../../disks/other.qcow2"));
+    }
+    if name == "far cd" {
+        cds.push("/etc/hostname".into());
+        sources.push("/etc/hostname".into());
+    }
     let note = |code: &str| ImportNote { code: code.into(), detail: String::new() };
     let disk = |file: &str| ImportDisk { source: format!("{}/{file}", path.display()), format: "vmdk".into(), bus: "sata".into(), size: 40 * GIB, used: 3 * GIB, reserved: 0 };
     Ok(ImportPlan {
@@ -176,9 +188,10 @@ fn plan(path: &str) -> Result<ImportPlan> {
         usb: "xhci".into(),
         clock: "localtime".into(),
         disks: vec![disk("disk001.vmdk"), disk("a disk with a long name of its own <2>.vmdk")],
-        cds: vec![String::new()],
+        cds,
         networks: vec![NetworkInfo { mode: "nat".into(), nic: "e1000".into(), nat_net: "10.0.2.0/24".into(), link: true, ..NetworkInfo::default() }],
-        folders: if foreign { vec![FolderInfo { path: "/home/olha/docs".into(), tag: "docs".into(), read_only: false, state: "ready".into() }] } else { Vec::new() },
+        folders: if foreign { vec![FolderInfo { path: docs.into(), tag: "docs".into(), read_only: false, state: "ready".into() }] } else { Vec::new() },
+        sources,
         notes: if foreign { vec![note(NOTE_SNAPSHOTS), note(NOTE_FOLDERS_MOUNT)] } else { Vec::new() },
         ..ImportPlan::default()
     })
@@ -363,6 +376,10 @@ impl StandIn {
     /// Takes a few seconds, as a copy of disks does.
     async fn import_machine(&self, path: &str, options: ImportOptions, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<String> {
         let plan = plan(path)?;
+        let left = |source: &str| options.folders == Some(false) && plan.folders.iter().any(|folder| folder.path == source);
+        if let Some(other) = plan.sources.iter().filter(|source| !left(source)).find(|source| options.sources.as_ref().is_some_and(|sources| !sources.contains(source))) {
+            return Err(Error::Failed(format!("the import would take {other}")));
+        }
         let total: u64 = plan.disks.iter().map(|disk| disk.used).sum();
         for step in 0..=10 {
             Self::import_progress(&signals, path, total / 10 * step, total).await?;
