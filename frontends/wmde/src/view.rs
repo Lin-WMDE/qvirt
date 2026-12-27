@@ -964,14 +964,9 @@ impl App {
                 .into(),
             ]),
             Screen::Embedded(console) => {
-                let hint = if self.captured {
-                    fl!("screen-hint-captured")
-                } else {
-                    fl!("screen-hint-click")
-                };
                 // The screen's own tools sit under it, apart from the machine's buttons.
                 let tools = widget::row::with_children(vec![
-                    widget::text::caption(hint).width(Length::Fill).into(),
+                    self.keyboard_hint(Target::Embedded),
                     self.lights(console, Target::Embedded),
                     widget::button::standard(fl!("ctrl-alt-del"))
                         .on_press(Message::CtrlAltDel)
@@ -1338,6 +1333,13 @@ impl App {
         id: window::Id,
         console: &'a Console,
     ) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let screen = Target::Window(id);
+        // As under the embedded screen: who has the keyboard, then the lights of the devices.
+        let status = widget::row::with_children(vec![self.keyboard_hint(screen), self.lights(console, screen)])
+            .spacing(spacing.space_xs)
+            .align_y(Alignment::Center)
+            .padding([spacing.space_xxs, spacing.space_xs]);
         CONSOLE_WINDOW.view(
             &self.core,
             id,
@@ -1345,17 +1347,20 @@ impl App {
             move |action| Message::Window(id, action),
             widget::column::with_children(vec![
                 self.screen_menu_bar(id, console),
-                frame(console, Target::Window(id)),
-                // The window's status line: the lights of the machine's devices.
-                widget::container(self.lights(console, Target::Window(id)))
-                    .padding([cosmic::theme::spacing().space_xxs, cosmic::theme::spacing().space_xs])
-                    .into(),
+                frame(console, screen),
+                status.into(),
             ]),
         )
     }
 }
 
 impl App {
+    /// Who has the keyboard, the machine of `screen` or the host, and how to change it.
+    fn keyboard_hint(&self, screen: Target) -> Element<'static, Message> {
+        let hint = if self.keyboard == Some(screen) { fl!("screen-hint-captured") } else { fl!("screen-hint-click") };
+        widget::text::caption(hint).width(Length::Fill).into()
+    }
+
     /// The lights of the machine's devices, `qvirt_ui::lights`: the icon in the text colour when
     /// idle, in the colour of accent text, which stands out on a dark theme too, while the device
     /// is busy; its name in a tooltip. The right button on the network's opens the menu of the
@@ -1516,13 +1521,11 @@ fn frame(console: &Console, target: Target) -> Element<'_, Message> {
         // No `on_enter`: the move that brings the pointer in would publish only it and not the
         // position, and a click right after would land where the guest's pointer was before.
         // A move over the picture says the pointer is inside.
-        let mut area = widget::mouse_area(image)
+        let area = widget::mouse_area(image)
+            .on_press(Message::Capture(target))
             .on_move(move |point| target.pointer(Point::new(point.x / scale, point.y / scale)))
             .on_exit(target.outside())
             .on_scroll(move |delta| target.scroll(delta));
-        if matches!(target, Target::Embedded) {
-            area = area.on_press(Message::Capture);
-        }
         widget::container(area).center(Length::Fill).into()
     })
     .into()

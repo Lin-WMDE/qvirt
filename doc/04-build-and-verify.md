@@ -335,6 +335,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `every_key_is_the_open_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: no key is told with the menu closed, Enter, an arrow, a letter and Escape with it open, none after Escape |
 | `enter_presses_the_item_once_and_is_the_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: Enter on the item an arrow has selected, and on one of a folder opened by an arrow, is told as the menu's and then presses the item once; the menu is closed after it |
 | `the_shortcuts_go_with_the_keyboard` | `frontends/wmde/src/shortcuts.rs` | `Shortcuts`: asked for once with the keyboard and given back once with it; a key and the focus without the grab ask for nothing |
+| `the_shortcuts_go_from_one_screen_to_another` | `frontends/wmde/src/shortcuts.rs` | asked for anew for each screen the keyboard goes to, and once more with the first key there |
 | `a_request_before_the_focus_is_made_again` | `frontends/wmde/src/shortcuts.rs` | asked for again with the focus, and once more with the first key |
 | `shortcuts_taken_back_are_left_alone` | `frontends/wmde/src/shortcuts.rs` | not asked for again until the next grab |
 | `a_light_s_tooltip_is_no_menu` | `frontends/wmde/src/menu_keys.rs` | a context menu on something with a tooltip: no key is told under the tooltip alone, every one with the menu open, none after Escape or a click elsewhere |
@@ -507,7 +508,13 @@ needed; the path to it below is `$ISO`.
 12. Detach: "Відкріпити" - the screen moves to a window titled `alpine`, with the page "Екран в
     окремому вікні", "Повернути" and "Ctrl+Alt+Del". In the screen window the typed text goes to
     the guest without a click; a key held down in the screen window does not repeat in the guest
-    after the focus leaves it. "Повернути" closes the window and the screen is built-in again; the
+    after the focus leaves it. The keyboard there, with the shortcuts of step 7: the guest has it as
+    the window opens and whenever the focus comes to it, by its title too, and the line under the
+    frame says "Клавіатура в машині. Правий Ctrl - повернути."; the same in full screen. After right
+    Ctrl it says "Клацніть по екрану, щоб керувати машиною", nothing typed reaches the guest, and
+    Alt+Tab, Win, Alt+Space and Alt with a drag are the host's; a click on the frame gives the guest
+    the keyboard again, one on the menu bar does not. A dialog over the main window takes the
+    keyboard from the built-in screen and not from the screen window. "Повернути" closes the window and the screen is built-in again; the
     window's close button does the same.
     The menus of the screen window act on its machine, with another one selected in the list too.
     "Машина": "Пауза" and "Продовжити", "Скинути", the save, the shutdown and the power-off, each

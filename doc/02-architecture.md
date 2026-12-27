@@ -1503,8 +1503,8 @@ screen into a new window `CONSOLE_WINDOW` titled with the machine name and sets 
 display connection is the same, there is no new `OpenDisplay`. The embedded screen is not opened
 for a machine that already has a window, so a machine has one screen window.
 
-The screen window releases the keys held in the guest (`Console::release_keys`) when it loses focus
-and when it closes: by the cross, by the "Повернути" button (`Message::Attach` closes the window) or
+The screen window gives the keyboard back (`App::release_keyboard`) when it loses focus and when it
+closes: by the cross, by the "Повернути" button (`Message::Attach` closes the window) or
 because the machine stopped running (`App::close_stopped_windows`). A closed window of the selected
 machine (`Detached`) returns the `Console` to the embedded screen on the same connection if the
 machine is running and the "Екран" page is open; otherwise the screen is `Closed`; then
@@ -1521,37 +1521,45 @@ machine is running and the "Екран" page is open; otherwise the screen is `C
 | Pointer | a `mouse_area` on the picture; the position is divided by the scale and goes as `MouseMove` in frame pixels. For the embedded screen - without a keyboard grab |
 | Mouse buttons | the subscription `event::listen_with` with the `window::Id` of the window; the left, middle and right buttons reach the guest, and only while the pointer is over the picture (`Console::pointer_inside`: set by every movement over the picture, cleared by the exit from `mouse_area`; there is no `on_enter` entry - a movement that brings the pointer in would publish only an entry without a position, and a click right after it would land where the guest pointer was before). For the embedded screen - without a keyboard grab |
 | Wheel | `on_scroll` of `mouse_area`; in lines - the rounded absolute value of `y`, at least one click, in pixels - one click per event; `y > 0` is `WHEEL_UP`, otherwise `WHEEL_DOWN`; a click is a press and a release |
-| Keys | the same subscription, `KeyPressed` and `KeyReleased` with the physical key. The screen window gives the guest every key that reaches it; the embedded screen - only while the keyboard is grabbed; neither gives those pressed while a menu is open. A key without a code is dropped |
+| Keys | the same subscription, `KeyPressed` and `KeyReleased` with the physical key. A screen gives them to the guest while it has the keyboard, but those pressed while a menu is open. A key without a code is dropped |
 | "Ctrl+Alt+Del" | `Console::ctrl_alt_del`: presses of `ControlLeft`, `AltLeft`, `Delete`, then releases in reverse order; the button is under the embedded screen and in the page while the screen is detached |
 
 ### Keyboard grab
 
-The embedded screen receives keys only after the grab (`App::captured`).
+One screen at a time has the keyboard, the embedded one or a window's (`App::keyboard`, a
+`Target`); with none the keys are the host's. `App::take_keyboard` gives it to a screen, and the
+one that had it lets go of its keys first.
 
 - A click on the frame (`on_press` of `mouse_area`, `Message::Capture`) grabs the keyboard; the
-  click itself also goes to the guest. While the keyboard is grabbed, `core.set_keyboard_nav(false)`:
-  the libcosmic navigation keys (Tab, Shift+Tab, Escape, F11, Ctrl+F) are not taken by the window,
-  and the hint under the screen is `screen-hint-captured`.
-- The keyboard is returned by `App::release_keyboard`: it is called by a right Ctrl press, the main
-  window losing focus (`window::Event::Unfocused`), a page change, a machine change, the closing of
-  the embedded screen, "Відкріпити" and a dialog over the main window (`App::dialog_open`), whose keys
-  would go to the guest behind it. It releases in the guest every key the guest holds
-  (`Console::release_keys`) and turns `keyboard_nav` back on.
-- The right Ctrl never goes from the embedded screen to the guest: with the keyboard grabbed its
-  press returns the keyboard to the window, the release is dropped.
+  click itself also goes to the guest. A screen window grabs it with the focus too, without a click
+  (`Message::Focused`): when it opens, and when the focus comes back to it, be it from another
+  window, from the Start menu or after the compositor has moved the window.
+- While the keyboard is grabbed, `core.set_keyboard_nav(false)`: the libcosmic navigation keys (Tab,
+  Shift+Tab, Escape, F11, Ctrl+F) are not taken by the window.
+- `App::keyboard_hint` says who has it: `screen-hint-captured` or `screen-hint-click`, under the
+  embedded screen and at the left of a screen window's status line.
+- The keyboard is returned by `App::release_keyboard`: it is called by a right Ctrl press and by the
+  screen's window losing the focus (`window::Event::Unfocused`); for the embedded screen also by a
+  page change, a machine change, its closing, "Відкріпити" and a dialog over the main window
+  (`App::dialog_open`), whose keys would go to the guest behind it; for a screen window by its
+  closing. It names the screen that is to give the keyboard up and does nothing when another one has
+  it: what happens in the main window takes no keyboard from a screen window. It releases in the
+  guest every key the guest holds (`Console::release_keys`) and turns `keyboard_nav` back on.
+- The right Ctrl never goes to the guest: with the keyboard grabbed its press returns the keyboard,
+  the release is dropped.
 - The compositor's own shortcuts go to the guest with the keyboard, Alt+Tab, Win and Alt with a
   click among them (`Shortcuts` in `frontends/wmde/src/shortcuts.rs`). `App::update` compares
-  `captured` with it after every message, so no way the keyboard leaves by is left out, and asks by
-  `keyboard-shortcuts-inhibit` (iced's `inhibit_shortcuts`). iced asks for the surface that has the
-  focus as it knows it then, and drops the request without a word when none has; the click that
-  grabs may be the one that brings the focus, and the answer (`ShortcutsInhibited`) names no
-  surface. So the window asks again when it gets the focus, and once more with the first key. A
-  compositor that takes the shortcuts back leaves the keyboard with the guest and is not asked
-  before the next grab; one without the protocol keeps its shortcuts all along.
-- A screen window does not ask for the shortcuts: it has no key that gives the keyboard back, and
-  with Alt+Tab in the guest nothing on the keyboard would lead out of it.
-- A screen window gives every key to the guest, and libcosmic's navigation keys do not act for it:
-  `App::on_escape` and `App::on_fullscreen` do nothing while a screen window has the focus
+  `App::keyboard` with it after every message, so no way the keyboard leaves by is left out, and
+  asks by `keyboard-shortcuts-inhibit` (iced's `inhibit_shortcuts`). iced keeps one request for the
+  program, a new one in the place of the old, so the keyboard that goes from screen to screen asks
+  anew. It asks for the surface that has the focus as it knows it then, and drops the request
+  without a word when none has; the keyboard is grabbed with the focus or by the click that brings
+  it, and the answer (`ShortcutsInhibited`) names no surface. So the window asks again when the
+  focus comes after the click, and once more with the first key. A compositor that takes the
+  shortcuts back leaves the keyboard with the guest and is not asked before the next grab; one
+  without the protocol keeps its shortcuts all along.
+- libcosmic's Escape and F11 do not act in a screen window with the keyboard at the host either:
+  `App::on_escape` and `App::on_fullscreen` do nothing while one has the focus
   (`App::console_focused`), so its Escape closes no dialog and its F11 does not maximize the main
   window.
 - A mouse press on the main window while a dialog is up (`App::dialog_open`) does not go to the

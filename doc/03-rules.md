@@ -190,21 +190,21 @@
   `/org/qemu/Display1/Listener`.
 - **The own end of the listener starts to be built before the `RegisterListener` call, not after**
   (`Display::connect`).
-- **The right Ctrl is reserved for the window.** From the built-in screen it never goes to the
-  guest: while the keyboard is captured, pressing it returns the keyboard to the window. The screen
-  window has no capture and passes all keys to the guest, the right Ctrl too, but those pressed while
-  a menu is open.
+- **The right Ctrl is reserved for the window.** It never goes to the guest, from the built-in
+  screen or from a screen window: while the guest has the keyboard, pressing it returns the keyboard
+  to the host. With Alt+Tab in the guest too it is the one way out by the keyboard.
 - **A menu in a window with a screen is drawn in `MenuKeys`**, or the keys pressed while it is open
   go to the guest. Neither the event's status nor the menu's closing tells them.
-- **The keyboard leaves the guest only together with releasing the held keys.** The built-in screen
-  gives it up only through `App::release_keyboard`, which calls `Console::release_keys`; the screen
-  window calls `release_keys` itself on losing focus and on closing. A new path by which the keyboard
-  leaves a machine goes through the same: a key released when the pointer is no longer over the guest
-  would stay pressed in it.
-- **Capture and libcosmic navigation change as a pair:** capture sets `captured` and turns
-  `keyboard_nav` off, `release_keyboard` clears `captured` and turns `keyboard_nav` on.
-- **The compositor's shortcuts are asked for and given back in `App::update` alone,** by `captured`.
-  A request beside it would leave the desktop without Alt+Tab once the guest has lost the keyboard.
+- **The keyboard leaves the guest only together with releasing the held keys.** Every screen gives
+  it up only through `App::release_keyboard`, which calls `Console::release_keys`, and names itself
+  there: a call for the built-in screen takes nothing from a screen window. A new path by which the
+  keyboard leaves a machine goes through the same: a key released when the pointer is no longer over
+  the guest would stay pressed in it.
+- **`App::keyboard` and libcosmic navigation change as a pair:** `take_keyboard` sets the screen and
+  turns `keyboard_nav` off, `release_keyboard` clears it and turns `keyboard_nav` on. Nothing else
+  writes either.
+- **The compositor's shortcuts follow `App::keyboard` in `App::update` alone.** Given back anywhere
+  else they would stay with the guest on the way that was forgotten, and the desktop without Alt+Tab.
 - **`wmde-qvirt` opens the machine display only for the built-in screen** (`App::sync_screen`). The
   screen window receives an already open `Console` through "Відкріпити" and makes no `OpenDisplay` of
   its own; a machine has at most one screen window.

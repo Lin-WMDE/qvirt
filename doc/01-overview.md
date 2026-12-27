@@ -1377,9 +1377,10 @@ a success reads the list again, a refusal is the error dialog.
 
 The screen window is `CONSOLE_WINDOW` = `WindowType::normal` 1024x800, minimum 320x240, with all
 three buttons; the title is the machine name, and a machine renamed while the window is open
-gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line: the
-indicators (`App::lights`), the network's with its menu, with a `space_xxs` padding on top and
-bottom and `space_xs` on the sides.
+gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line, in full screen too: at
+the left who has the keyboard, `screen-hint-captured` or `screen-hint-click` as under the embedded
+screen (`App::keyboard_hint`), at the right the indicators (`App::lights`), the network's with its
+menu, with a `space_xxs` padding on top and bottom and `space_xs` on the sides.
 
 Above the frame is the menu bar, `qvirt_ui::screen_menu::ScreenMenu::menus` drawn with
 libcosmic's `menu::bar` as overlays in the window (no popups), each item a `MenuAct(Target,
