@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The keys pressed while a menu of a guest's screen is open. The toolkit's menus know Escape
-//! alone and say nothing of the rest, a context menu not even of Escape, so the event's status
-//! does not tell which keys are not the guest's.
+//! The keys pressed while a menu of a guest's screen is open. The toolkit's menus take the arrows,
+//! Home, End, Enter and Escape and let the other keys by, a letter among them, so the event's
+//! status does not tell which keys are not the guest's.
 
 use cosmic::Element;
 use cosmic::iced::advanced::widget::{Operation, Tree, tree};
-use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
+use cosmic::iced::advanced::{Clipboard, Layout, Overlay, Shell, Widget, layout, mouse, overlay, renderer};
 use cosmic::iced::keyboard::{self, key};
 use cosmic::iced::{Event, Length, Rectangle, Size, Vector};
 
@@ -82,13 +82,6 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for MenuKeys<'_, 
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        // Asked before the menu hears the key: Escape closes it.
-        if let Event::Keyboard(keyboard::Event::KeyPressed { physical_key, .. }) = event
-            && self.may_be_open
-            && self.menu.as_widget_mut().overlay(tree, layout, renderer, viewport, Vector::ZERO).is_some()
-        {
-            shell.publish((self.pressed)(*physical_key));
-        }
         self.menu
             .as_widget_mut()
             .update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
@@ -126,7 +119,71 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for MenuKeys<'_, 
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, cosmic::Theme, cosmic::Renderer>> {
-        self.menu.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)
+        let menu = self.menu.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)?;
+        if !self.may_be_open {
+            return Some(menu);
+        }
+        Some(overlay::Element::new(Box::new(OpenMenu { menu, pressed: &*self.pressed })))
+    }
+}
+
+/// The open menu. The key is told from here and not from the widget under it: an event the menu
+/// captures does not come to the widgets any more.
+struct OpenMenu<'a, Message> {
+    menu: overlay::Element<'a, Message, cosmic::Theme, cosmic::Renderer>,
+    pressed: &'a dyn Fn(key::Physical) -> Message,
+}
+
+impl<Message> Overlay<Message, cosmic::Theme, cosmic::Renderer> for OpenMenu<'_, Message> {
+    fn layout(&mut self, renderer: &cosmic::Renderer, bounds: Size) -> layout::Node {
+        self.menu.as_overlay_mut().layout(renderer, bounds)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut cosmic::Renderer,
+        theme: &cosmic::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        self.menu.as_overlay().draw(renderer, theme, style, layout, cursor);
+    }
+
+    fn operate(&mut self, layout: Layout<'_>, renderer: &cosmic::Renderer, operation: &mut dyn Operation) {
+        self.menu.as_overlay_mut().operate(layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &cosmic::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        // Before the menu hears the key: Enter and Escape close it.
+        if let Event::Keyboard(keyboard::Event::KeyPressed { physical_key, .. }) = event {
+            shell.publish((self.pressed)(*physical_key));
+        }
+        self.menu.as_overlay_mut().update(event, layout, cursor, renderer, clipboard, shell);
+    }
+
+    fn mouse_interaction(&self, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &cosmic::Renderer) -> mouse::Interaction {
+        self.menu.as_overlay().mouse_interaction(layout, cursor, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        layout: Layout<'b>,
+        renderer: &cosmic::Renderer,
+    ) -> Option<overlay::Element<'b, Message, cosmic::Theme, cosmic::Renderer>> {
+        self.menu.as_overlay_mut().overlay(layout, renderer)
+    }
+
+    fn index(&self) -> f32 {
+        self.menu.as_overlay().index()
     }
 }
 
@@ -139,11 +196,12 @@ impl<'a, Message: 'a> From<MenuKeys<'a, Message>> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::time::Instant;
 
     use cosmic::iced::core::renderer::Headless;
     use cosmic::iced::keyboard::{self, key};
     use cosmic::iced::runtime::user_interface::{Cache, UserInterface};
-    use cosmic::iced::{Event, Font, Pixels, Point, Size, futures, mouse};
+    use cosmic::iced::{Event, Font, Pixels, Point, Size, futures, mouse, window};
     use cosmic::widget::{self, menu};
     use cosmic::Element;
 
@@ -153,6 +211,7 @@ mod tests {
     enum Message {
         Root,
         Item,
+        Inner,
         Light(bool),
         Key(key::Physical),
     }
@@ -191,7 +250,7 @@ mod tests {
 
         fn view(&self) -> Element<'static, Message> {
             let items = || {
-                let folder = menu::Item::Folder("Folder", vec![menu::Item::Button("Inner", None, Message::Item)]);
+                let folder = menu::Item::Folder("Folder", vec![menu::Item::Button("Inner", None, Message::Inner)]);
                 menu::items(&HashMap::new(), vec![menu::Item::Button("Item", None, Message::Item), folder])
             };
             let title = menu::root("Menu").on_press(Message::Root);
@@ -240,12 +299,14 @@ mod tests {
         fn click(&mut self, button: mouse::Button) {
             self.send(Event::Mouse(mouse::Event::ButtonPressed(button)));
             self.send(Event::Mouse(mouse::Event::ButtonReleased(button)));
+            // A menu places its items in the first frame after it opens, and only then has them.
+            self.send(Event::Window(window::Event::RedrawRequested(Instant::now())));
         }
 
-        /// Whether `code` pressed now is a menu's.
-        fn taken(&mut self, code: key::Code, named: key::Named) -> bool {
+        /// The messages of `code` pressed now.
+        fn press(&mut self, code: key::Code, named: key::Named) -> Vec<Message> {
             let key = keyboard::Key::Named(named);
-            let messages = self.send(Event::Keyboard(keyboard::Event::KeyPressed {
+            self.send(Event::Keyboard(keyboard::Event::KeyPressed {
                 key: key.clone(),
                 modified_key: key,
                 physical_key: key::Physical::Code(code),
@@ -253,8 +314,12 @@ mod tests {
                 modifiers: keyboard::Modifiers::default(),
                 text: None,
                 repeat: false,
-            }));
-            messages.contains(&Message::Key(key::Physical::Code(code)))
+            }))
+        }
+
+        /// Whether `code` pressed now is a menu's.
+        fn taken(&mut self, code: key::Code, named: key::Named) -> bool {
+            self.press(code, named).contains(&Message::Key(key::Physical::Code(code)))
         }
 
         fn enter(&mut self) -> bool {
@@ -275,8 +340,27 @@ mod tests {
         screen.click(mouse::Button::Left);
         assert!(screen.enter());
         assert!(screen.taken(key::Code::ArrowDown, key::Named::ArrowDown));
+        assert!(screen.taken(key::Code::KeyA, key::Named::F35), "a key the menu lets by");
         assert!(screen.escape(), "the key that closes the menu");
         assert!(!screen.escape() && !screen.enter(), "the menu is closed");
+    }
+
+    #[test]
+    fn enter_presses_the_item_once_and_is_the_menu_s() {
+        let enter = Message::Key(key::Physical::Code(key::Code::Enter));
+        let mut screen = Screen::new();
+        screen.point(BAR);
+        screen.click(mouse::Button::Left);
+        assert!(screen.taken(key::Code::ArrowDown, key::Named::ArrowDown));
+        // The key is told first: the window hears whose it is before what the item does.
+        assert_eq!(screen.press(key::Code::Enter, key::Named::Enter), [enter, Message::Item]);
+        assert!(!screen.enter(), "the item closed the menu");
+        // The folder is the last item, and an arrow opens it.
+        screen.click(mouse::Button::Left);
+        assert!(screen.taken(key::Code::End, key::Named::End));
+        assert!(screen.taken(key::Code::ArrowRight, key::Named::ArrowRight));
+        assert_eq!(screen.press(key::Code::Enter, key::Named::Enter), [enter, Message::Inner]);
+        assert!(!screen.enter());
     }
 
     #[test]

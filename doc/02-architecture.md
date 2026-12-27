@@ -1551,16 +1551,17 @@ The embedded screen receives keys only after the grab (`App::captured`).
 
 A key pressed while a menu of the screen is open - the menu bar's of the screen window, or the
 cables' of the network's light, there and under the embedded screen - does not go to the guest,
-whether the menu has a use for it or not. The menus of libcosmic know Escape alone; an arrow or
-Enter does nothing in them and would act in the guest unseen.
+whether the menu has a use for it or not. The menus of libcosmic are walked with the arrows, Home,
+End, Enter and Escape; any other key does nothing in them and would act in the guest unseen.
 
-- The status of the event does not tell such a key: a menu bar captures Escape and lets the others
-  by, a context menu lets Escape by too. So both menus are drawn in `MenuKeys`
-  (`frontends/wmde/src/menu_keys.rs`), which looks at each press whether the menu has its overlay,
-  before the menu hears the key and Escape closes it, and sends `Message::MenuKey`. The message is
-  handled before the `Message::Key` of the same press, which comes through the subscription. A
-  tooltip is an overlay too, so for the light the window also keeps whether its menu is open
-  (`Message::LightMenu`).
+- The status of the event does not tell such a key: a menu captures its own keys and lets a letter
+  or a function key by. So both menus are drawn in `MenuKeys` (`frontends/wmde/src/menu_keys.rs`),
+  which puts its own overlay around the menu's. The overlay sends `Message::MenuKey` for each press
+  before the menu hears the key, for Enter and Escape close it. The widget under the overlay would
+  not do: what the menu captures does not come to the widgets. The message is handled before the
+  `Message::Key` of the same press, which comes through the subscription whether the event was
+  captured or not. A tooltip is an overlay too, so for the light the window also keeps whether its
+  menu is open (`Message::LightMenu`).
 - `Keys` gives a key from its press to its release to one of the two. What a key repeats after it
   closed the menu, and its release, are not the guest's; a key the guest got before the menu opened
   is released in the guest under the menu, or it would stay pressed there.
