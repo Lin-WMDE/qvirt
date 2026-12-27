@@ -410,6 +410,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_node_that_is_not_the_disk_is_no_claim` | `qvirt-usb/src/take.rs` | `claim`: a node that is no disk is refused, one that is not there is to be looked at again |
 | `a_password_is_for_one_device_in_one_port_of_one_caller` | `qvirt-usb/src/main.rs` | `Grant` and `Callers`: another port, product or caller has none, a caller that left is forgotten |
 | `a_caller_has_one_question_at_a_time` | `qvirt-usb/src/main.rs` | `Callers::question`: one per caller, 16 in all |
+| `a_question_is_over_when_its_caller_takes_it_back_or_leaves` | `qvirt-usb/src/main.rs` | `Callers::take_back` and `Question::over`: the caller's own question only, not the next one and not another caller's; what was allowed stays; a caller forgotten |
 | `what_is_installed_names_the_service_as_it_is` | `qvirt-usb/src/main.rs` | the unit, the activation, bus and polkit files name what the program has; the policy asks everybody for an administrator's password; the rule without a password is of this action, the group `qvirt-usb`, the local and active session, and the group is made empty |
 | `devices_cross_the_bus_as_documented` | `qvirt-lib/src/usb.rs` | the signatures of `HostDevice` and `MachineDevice`, the strings of the states and kinds |
 | `a_guest_has_the_ports_its_own_devices_leave` | `qvirt-lib/src/usb.rs` | `guest_ports`: x86, ARM, USB 1.1, a board |
@@ -419,6 +420,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `what_the_host_has_mounted_of_a_disk` | `qvirtd/src/usb.rs` | `mounts` of a `mountinfo`: a space in the path, btrfs, `sdab1` that is not of `sda`, `mmcblk0p1` |
 | `the_ports_beside_a_state_are_read_as_written` | `qvirtd/src/usb.rs` | `noted_ports`: a file and none |
 | `a_device_qemu_does_not_take_leaves_no_descriptor_there` | `qvirtd/src/usb.rs` | `in_qemu` and `plug` with a QEMU of the test: the port, the arguments of `device_add`, `remove-fd` after a refusal |
+| `a_device_taken_away_takes_its_password_window_along` | `qvirtd/src/usb.rs` | `Way::take` with a stand-in for the helper whose window nobody answers: `Cancel` ends it, a password given at the last moment brings the device all the same, and taken away before the question nobody is asked |
+| `a_machine_that_ends_takes_the_password_window_of_its_device_along` | `qvirtd/src/manager/usb.rs` | `Shared::attach` with stand-ins for QEMU, the helper and two sticks of the host: QEMU ends under the password window, the question is taken back, the turn is free, neither stick counts as failed and the next start asks again |
 | `a_device_plugged_in_is_seen_also_on_a_new_bus` | `qvirtd/src/usb.rs` | `Watch` on a temporary directory: a node, a new bus, a node in it, one that goes; nothing twice |
 | `usb_devices_are_tables_of_their_own` | `qvirtd/src/machine.rs` | `[[usb]]` to TOML and back, no table without devices |
 | `the_menu_gives_a_device_and_takes_it_away` | `qvirt-ui/src/usb.rs` | `Devices::menu` and `request`: the checks, two alike, a mouse, a device held, one that failed, no place, a password window open |
@@ -1003,6 +1006,11 @@ needed; the path to it below is `$ISO`.
     guest has none; ticked again no password is asked for.
     A keyboard or a mouse of the host is a folder of the menu, with the gray "Хост лишиться без
     нього" over "Підключити до машини", and the page "USB" warns of it too.
+    `qvirt usb NAME --detach PORT` while the password window is open: the window goes away by
+    itself, `--attach` ends with an error, and the next `--attach`, of this device or another, asks
+    at once. The machine is given the device and the window is open: turned off by `stop` and by its
+    guest, `save`, `snapshots --restore`, QEMU killed - the window goes away each time, another
+    machine is given a device at once, and the next start asks for this one again.
     The password refused: the machine runs on, the page "USB" says why, the disk is mounted back. A
     file open on the stick: refused by its path, and the same for a swap, LUKS or btrfs partition of
     root's. A second machine: refused by the first one's name.

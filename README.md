@@ -108,7 +108,7 @@ Details: `doc/08-web.md`.
 MCP server: `qvirt-mcp`, for an AI assistant's MCP client to start. It speaks MCP on stdin and
 stdout and is one more client of the daemon. Without options the assistant sees the machines,
 their screens and logs, and starts, stops, resets, pauses and saves them; `--guest` adds keys, text,
-clicks, and commands and files by the guest agent; `--manage` adds creating, importing,
+the mouse, and commands and files by the guest agent; `--manage` adds creating, importing,
 changing and deleting machines, with files of the host - ISO and system images, VirtualBox
 machines and appliances to import, folders shared for reading - only from the directories given
 by `--allow-dir`, forwards only on 127.0.0.1 and no bridged cards; `--group GROUP` holds the assistant to one group.

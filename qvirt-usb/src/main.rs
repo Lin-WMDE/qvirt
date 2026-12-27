@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! qvirt-usb, qvirtd's helper: a system service under root with one method, `Open`, which gives
-//! the caller a USB device of the host once the user allowed it with a password.
+//! qvirt-usb, qvirtd's helper: a system service under root. Its method `Open` gives the caller a
+//! USB device of the host once the user allowed it with a password, and `Cancel` takes the
+//! question back.
 //!
 //! It takes nothing from the caller but the name of a port. It reads the rest itself, and polkit
 //! asks: neither the caller's environment nor its word about the device counts.
@@ -45,7 +46,9 @@ impl Grant {
 #[derive(Default)]
 struct Caller {
     grants: HashSet<Grant>,
-    asking: bool,
+    /// Its open question, which it takes back by sending true. A caller that is forgotten ends it
+    /// too.
+    asking: Option<watch::Sender<bool>>,
 }
 
 #[derive(Default)]
@@ -90,24 +93,55 @@ impl Callers {
     /// The right to one question, until the result is dropped.
     fn question(self: &Arc<Self>, name: &str) -> Result<Question, Refusal> {
         let mut known = self.known();
-        let open = known.values().filter(|caller| caller.asking).count();
+        let open = known.values().filter(|caller| caller.asking.is_some()).count();
         match known.get_mut(name) {
-            Some(caller) if !caller.asking && open < MAX_QUESTIONS => caller.asking = true,
-            _ => return Err(Refusal::Invalid("a password is being asked for already".to_owned())),
+            Some(caller) if caller.asking.is_none() && open < MAX_QUESTIONS => {
+                let (asking, taken_back) = watch::channel(false);
+                caller.asking = Some(asking);
+                Ok(Question { callers: Arc::clone(self), name: name.to_owned(), taken_back })
+            }
+            _ => Err(Refusal::Invalid("a password is being asked for already".to_owned())),
         }
-        Ok(Question { callers: Arc::clone(self), name: name.to_owned() })
+    }
+
+    /// Takes back the caller's question, if it has one.
+    fn take_back(&self, name: &str) {
+        if let Some(asking) = self.known().get(name).and_then(|caller| caller.asking.as_ref()) {
+            asking.send_replace(true);
+        }
     }
 }
 
 struct Question {
     callers: Arc<Callers>,
     name: String,
+    taken_back: watch::Receiver<bool>,
+}
+
+impl Question {
+    fn is_taken_back(&self) -> bool {
+        *self.taken_back.borrow()
+    }
+
+    /// Waits until the question needs no answer, and says why.
+    async fn over(&self) -> Refusal {
+        let taken_back = self.taken_back.clone().wait_for(|taken_back| *taken_back).await.is_ok();
+        if taken_back { taken_back_by_caller() } else { gone() }
+    }
+}
+
+fn taken_back_by_caller() -> Refusal {
+    Refusal::Denied("whoever asked for the device does not want it any more".to_owned())
+}
+
+fn gone() -> Refusal {
+    Refusal::Denied("whoever asked for the device is gone".to_owned())
 }
 
 impl Drop for Question {
     fn drop(&mut self) {
         if let Some(caller) = self.callers.known().get_mut(&self.name) {
-            caller.asking = false;
+            caller.asking = None;
         }
     }
 }
@@ -139,7 +173,7 @@ impl Helper {
                 callers.forget(&caller);
             });
         }
-        let _question = self.callers.question(caller)?;
+        let question = self.callers.question(caller)?;
         let (host, at) = (self.host.clone(), port.clone());
         let device = apart(move || host.device(&at).map_err(|error| take::lost(&at, &error))).await?;
         polkit::may_ask(bus, caller, &device).await?;
@@ -147,12 +181,14 @@ impl Helper {
         let opened = apart(move || take::open(host, given, &port)).await?;
         let grant = Grant::of(&opened.device);
         let what = format!("{} {:04x}:{:04x}", grant.port, grant.vendor, grant.product);
+        if question.is_taken_back() {
+            return Err(taken_back_by_caller());
+        }
         if !self.callers.is_allowed(caller, &grant) {
-            polkit::ask(bus, caller, &opened.device, left(bus, caller)).await?;
+            polkit::ask(bus, caller, &opened.device, question.over()).await?;
             self.callers.allow(caller, grant.clone());
         }
         // Whoever left meanwhile was forgotten, and what it was allowed with it.
-        let gone = || Refusal::Denied("whoever asked for the device is gone".to_owned());
         if !self.callers.is_allowed(caller, &grant) {
             return Err(gone());
         }
@@ -168,6 +204,16 @@ impl Helper {
         let descriptor = taken.give().ok_or_else(gone)?;
         tracing::info!("{what} is given to {caller}");
         Ok(descriptor.into())
+    }
+
+    /// Takes back the question the caller's `Open` asks the user now: the password window goes away
+    /// and that `Open` is refused. Without a question there is nothing to do. What the user has
+    /// allowed the caller stays allowed.
+    #[allow(clippy::needless_pass_by_value)] // the macro gives the header itself
+    fn cancel(&self, #[zbus(header)] header: Header<'_>) {
+        if let Some(caller) = header.sender() {
+            self.callers.take_back(caller.as_str());
+        }
     }
 }
 
@@ -229,11 +275,13 @@ async fn serve() -> zbus::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use qvirt_usb::{BUS_NAME, OBJECT_PATH};
     use zbus::object_server::Interface;
 
-    use super::{Callers, Grant, Helper};
+    use super::{Callers, Grant, Helper, Question};
+    use crate::take::Refusal;
 
     /// Whose members polkit asks no password of.
     const GROUP: &str = "qvirt-usb";
@@ -274,6 +322,32 @@ mod tests {
             })
             .collect();
         assert_eq!(questions.len(), super::MAX_QUESTIONS);
+    }
+
+    #[tokio::test]
+    async fn a_question_is_over_when_its_caller_takes_it_back_or_leaves() {
+        let callers = Arc::new(Callers::default());
+        let why = async |question: &Question| match tokio::time::timeout(Duration::from_millis(50), question.over()).await {
+            Ok(Refusal::Denied(why)) => why,
+            other => format!("{other:?}"),
+        };
+        callers.meet(":1.5");
+        callers.meet(":1.6");
+        callers.allow(":1.5", grant("1-6", 1));
+        // Nothing to take back: the next question stands.
+        callers.take_back(":1.5");
+        callers.take_back(":1.7");
+        let (question, other) = (callers.question(":1.5").unwrap(), callers.question(":1.6").unwrap());
+        assert!(!question.is_taken_back() && why(&question).await.contains("Elapsed"));
+        callers.take_back(":1.5");
+        assert!(question.is_taken_back() && why(&question).await.contains("does not want it"));
+        assert!(!other.is_taken_back() && why(&other).await.contains("Elapsed"), "somebody else's");
+        drop(question);
+        // A new question is not taken back, and what was allowed still is.
+        let question = callers.question(":1.5").unwrap();
+        assert!(!question.is_taken_back() && callers.is_allowed(":1.5", &grant("1-6", 1)));
+        callers.forget(":1.5");
+        assert!(why(&question).await.contains("is gone"));
     }
 
     #[test]
