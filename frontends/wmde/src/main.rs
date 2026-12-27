@@ -28,8 +28,9 @@ use std::time::Duration;
 
 use cosmic::ApplicationExt;
 use cosmic::app::{Core, Settings, Task, WindowAction, WindowType};
+use cosmic::cctk::sctk::reexports::csd_frame::WindowState;
 use cosmic::iced::event::PlatformSpecific;
-use cosmic::iced::event::wayland::Event as WaylandEvent;
+use cosmic::iced::event::wayland::{Event as WaylandEvent, WindowEvent};
 use cosmic::iced::futures::{SinkExt, StreamExt, stream};
 use cosmic::iced::keyboard::{self, key};
 use cosmic::iced::{Point, Size, Subscription, event, mouse, window};
@@ -324,6 +325,11 @@ pub enum Message {
     Button(window::Id, mouse::Button, bool),
     Focused(window::Id),
     Unfocused(window::Id),
+    /// Another window is the active one now, not this. The focus alone does not say so: the
+    /// compositor takes it for its own menus and for as long as it moves the window.
+    Deactivated(window::Id),
+    /// Whether Alt or Win is down.
+    Modifiers(bool),
     /// The compositor took its shortcuts back.
     ShortcutsTaken,
     /// A click on a screen: the keyboard goes to its machine.
@@ -409,6 +415,9 @@ struct App {
     screen: Screen,
     /// The screen the keyboard goes to, if to any.
     keyboard: Option<Target>,
+    /// The window whose keyboard right Ctrl gave to the host. It stays there until a click on the
+    /// screen or until another window has been the active one.
+    handed_back: Option<window::Id>,
     /// The compositor's shortcuts, which go there with it.
     shortcuts: Shortcuts,
     /// Screens in windows of their own.
@@ -962,6 +971,7 @@ impl App {
             self.release_keyboard(other);
         }
         self.keyboard = Some(screen);
+        self.handed_back = None;
         self.core.set_keyboard_nav(false);
     }
 
@@ -1978,13 +1988,14 @@ impl App {
                 if physical == key::Physical::Code(key::Code::ControlRight) {
                     if pressed {
                         self.release_keyboard(screen);
+                        self.handed_back = Some(id);
                     }
                     return Task::none();
                 }
                 if let Some(console) = self.console_mut(screen) {
                     console.key(physical, pressed);
                 }
-                return shortcuts::request(self.shortcuts.key());
+                return shortcuts::request(self.shortcuts.key(physical, pressed));
             }
             Message::MenuKey(screen, physical) => {
                 // Without the keyboard a screen hears no key, nor its release.
@@ -2009,13 +2020,19 @@ impl App {
                     console.button(button, pressed);
                 }
             }
-            Message::Focused(id) => match self.screen_of(id) {
-                // The click that brought the focus was heard before it.
-                Some(screen) if self.keyboard == Some(screen) => return shortcuts::request(self.shortcuts.focused()),
+            Message::Focused(id) => {
+                self.shortcuts.focused();
                 // A window of its own gives the guest the keyboard without a click.
-                Some(screen @ Target::Window(_)) => self.take_keyboard(screen),
-                _ => {}
-            },
+                if self.windows.contains_key(&id) && self.handed_back != Some(id) {
+                    self.take_keyboard(Target::Window(id));
+                }
+            }
+            Message::Deactivated(id) => {
+                if self.handed_back == Some(id) {
+                    self.handed_back = None;
+                }
+            }
+            Message::Modifiers(held) => return shortcuts::request(self.shortcuts.modifiers(held)),
             Message::ShortcutsTaken => {
                 tracing::info!("the compositor took its shortcuts back");
                 self.shortcuts.taken_back();
@@ -2147,6 +2164,7 @@ impl cosmic::Application for App {
             device: settings::Device::Disk(0),
             screen: Screen::Closed,
             keyboard: None,
+            handed_back: None,
             shortcuts: Shortcuts::default(),
             windows: HashMap::new(),
             select_after_list: None,
@@ -2259,6 +2277,14 @@ impl cosmic::Application for App {
                 }
                 cosmic::iced::Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
                 cosmic::iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
+                cosmic::iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                    Some(Message::Modifiers(modifiers.alt() || modifiers.logo()))
+                }
+                cosmic::iced::Event::PlatformSpecific(PlatformSpecific::Wayland(WaylandEvent::Window(WindowEvent::WindowState(state))))
+                    if !state.contains(WindowState::ACTIVATED) =>
+                {
+                    Some(Message::Deactivated(id))
+                }
                 cosmic::iced::Event::PlatformSpecific(PlatformSpecific::Wayland(WaylandEvent::ShortcutsInhibited(false))) => {
                     Some(Message::ShortcutsTaken)
                 }
