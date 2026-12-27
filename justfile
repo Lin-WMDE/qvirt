@@ -21,6 +21,8 @@ gtk-target-dir := env('CARGO_TARGET_DIR', 'frontends/gtk/target')
 # QVirt in a browser is a workspace of its own as well, frontends/web; it needs PAM's library.
 web-manifest := 'frontends/web/Cargo.toml'
 web-target-dir := env('CARGO_TARGET_DIR', 'frontends/web/target')
+# Whose PAM stacks the sign-in includes, a file of frontends/web/res/pam: arch, fedora or debian.
+pam := 'arch'
 
 base-dir := absolute_path(clean(rootdir / prefix))
 bin-dir := base-dir / 'bin'
@@ -147,8 +149,9 @@ install-gtk:
     install -Dm0755 {{ gtk-target-dir / 'release' / 'qvirt-gtk' }} {{ bin-dir / 'qvirt-gtk' }}
     install -Dm0644 frontends/gtk/res/{{gtk-appid}}.desktop {{ data-dir / 'applications' / gtk-appid + '.desktop' }}
 
-# Installs QVirt in a browser: the server and its system unit, the sign-in with its socket and
-# PAM stack, the page's program and its user unit, and the settings: package qvirt-web
+# Installs QVirt in a browser: the server with its system unit, user and preset, the sign-in with its
+# socket and the PAM stack of `pam`, the page's program with its user units, and the settings:
+# package qvirt-web
 install-web:
     install -Dm0755 {{ web-target-dir / 'release' / 'qvirt-web' }} {{ bin-dir / 'qvirt-web' }}
     install -Dm0755 {{ web-target-dir / 'release' / 'qvirt-web-login' }} {{ lib-dir / 'qvirt' / 'qvirt-web-login' }}
@@ -161,5 +164,6 @@ install-web:
     install -dm0755 {{ lib-dir / 'systemd' / 'user' / 'default.target.wants' }}
     ln -sf ../qvirt-web-mcp.service {{ lib-dir / 'systemd' / 'user' / 'default.target.wants' / 'qvirt-web-mcp.service' }}
     install -Dm0644 frontends/web/res/qvirt-web.sysusers {{ lib-dir / 'sysusers.d' / 'qvirt-web.conf' }}
-    install -Dm0644 frontends/web/res/qvirt-web.pam {{ absolute_path(clean(rootdir / '/etc')) / 'pam.d' / 'qvirt-web' }}
+    install -Dm0644 frontends/web/res/qvirt-web.preset {{ lib-dir / 'systemd' / 'system-preset' / '80-qvirt-web.preset' }}
+    install -Dm0644 frontends/web/res/pam/{{pam}} {{ absolute_path(clean(rootdir / '/etc')) / 'pam.d' / 'qvirt-web' }}
     install -Dm0644 frontends/web/res/web.toml {{ absolute_path(clean(rootdir / '/etc')) / 'qvirt' / 'web.toml' }}

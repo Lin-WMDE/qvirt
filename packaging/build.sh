@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs inside a builder container: unpacks QVirt's source, builds the core and the GTK window,
-# runs the core's tests, stages the packages qvirt and qvirt-gtk through the justfile's
-# install recipes and packs them as rpm or deb.
+# Runs inside a builder container: unpacks QVirt's source, builds the core, the GTK window
+# and QVirt in a browser, runs the tests of the first and the last, stages the packages qvirt,
+# qvirt-gtk and qvirt-web through the justfile's install recipes and packs them as rpm or deb.
 #   build.sh <rpm|deb> <source tar> <output dir>     (VERSION and NOCHECK come from the env)
 set -euo pipefail
 
@@ -13,24 +13,37 @@ trap 'rm -rf "$work"' EXIT
 tar -xf "$src" -C "$work"
 cd "$work/qvirt"
 
+case $kind in
+rpm) pam=fedora ;;
+deb) pam=debian ;;
+*)
+    echo "build.sh: rpm or deb, not $kind" >&2
+    exit 1
+    ;;
+esac
+
 # The daemon and the window carry the build and tell a daemon of another build by it.
 export QVIRT_BUILD="$VERSION"
 just build-core --release
 just build-gtk --release
+just build-web --release
 if [ -z "${NOCHECK:-}" ]; then
     just test
+    just test-web
 fi
 
 stage=$work/stage
 just rootdir="$stage/qvirt" prefix=/usr install-qvirt
 just rootdir="$stage/qvirt-gtk" prefix=/usr install-gtk
-strip --strip-unneeded "$stage"/qvirt/usr/bin/* "$stage"/qvirt/usr/lib/qvirt/* "$stage"/qvirt-gtk/usr/bin/*
+just rootdir="$stage/qvirt-web" prefix=/usr pam=$pam install-web
+strip --strip-unneeded "$stage"/qvirt/usr/bin/* "$stage"/qvirt/usr/lib/qvirt/* "$stage"/qvirt-gtk/usr/bin/* \
+    "$stage"/qvirt-web/usr/bin/* "$stage"/qvirt-web/usr/lib/qvirt/*
 
 mkdir -p "$out"
 
 case $kind in
 rpm)
-    for p in qvirt qvirt-gtk; do
+    for p in qvirt qvirt-gtk qvirt-web; do
         install -Dm0644 LICENSE "$stage/$p/usr/share/licenses/$p/LICENSE"
     done
     rpmbuild -bb --quiet \
@@ -48,7 +61,7 @@ deb)
     # deb <name> <depends> <recommends> <summary> <description>
     deb() {
         local name=$1 depends=$2 recommends=$3 summary=$4 description=$5
-        local root=$stage/$name shlibs size bin
+        local root=$stage/$name shlibs size bin script
         local -a elves=()
         install -Dm0644 LICENSE "$root/usr/share/doc/$name/copyright"
         for bin in "$root"/usr/bin/* "$root"/usr/lib/qvirt/*; do
@@ -79,6 +92,12 @@ deb)
                 "$(cd "$root/usr/lib/sysusers.d" && echo *.conf)" > "$root/DEBIAN/postinst"
             chmod 0755 "$root/DEBIAN/postinst"
         fi
+        # A package with a service has scripts of its own.
+        for script in postinst prerm postrm; do
+            [ ! -f "/pkg/deb/$name.$script" ] || install -m0755 "/pkg/deb/$name.$script" "$root/DEBIAN/$script"
+        done
+        # What an administrator changes there stays over an upgrade.
+        [ ! -d "$root/etc" ] || (cd "$root" && find etc -type f | sed 's,^,/,') > "$root/DEBIAN/conffiles"
         dpkg-deb --root-owner-group -Zxz --build "$root" "$out/${name}_${VERSION}-1_amd64.deb" >/dev/null
     }
 
@@ -96,10 +115,13 @@ deb)
         "" \
         "QVirt window on GTK 4" \
         "The window of QVirt on GTK 4, under X11 or Wayland: lists the machines, shows their screens and edits their settings."
-    ;;
-*)
-    echo "build.sh: rpm or deb, not $kind" >&2
-    exit 1
+    # Who signs in gets a session of logind, libpam-systemd, and in it the session bus that starts
+    # qvirtd, dbus-user-session.
+    deb qvirt-web \
+        "qvirt (= $VERSION-1), systemd, libpam-runtime, libpam-systemd, dbus-user-session" \
+        "" \
+        "QVirt in a browser, and MCP over HTTP for AI assistants" \
+        "A server at port 8420 for the accounts of the computer, each with their own machines: lists them, shows their screens, edits their settings and makes new ones."
     ;;
 esac
 

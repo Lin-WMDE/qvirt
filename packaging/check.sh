@@ -19,10 +19,12 @@ check() {
     if "$@" >/dev/null 2>&1; then echo "ok    $*"; else echo "FAIL  $*"; fail=1; fi
 }
 
-for bin in qvirtd qvirt qvirt-mcp qvirt-gtk; do
+for bin in qvirtd qvirt qvirt-mcp qvirt-gtk qvirt-web; do
     check sh -c "! ldd /usr/bin/$bin | grep -q 'not found'"
 done
-check sh -c "! ldd /usr/lib/qvirt/qvirt-usb | grep -q 'not found'"
+for bin in qvirt-usb qvirt-web-login qvirt-web-session; do
+    check sh -c "! ldd /usr/lib/qvirt/$bin | grep -q 'not found'"
+done
 qvirt --version
 check sh -c 'qemu-system-x86_64 -display help | grep -qx dbus'
 check sh -c 'qemu-system-x86_64 -device help | grep -q "\"virtio-vga\""'
@@ -47,6 +49,21 @@ check sh -c 'command -v pkaction'
 # The group that gives them without a password: there, with nobody in it.
 check sh -c 'getent group qvirt-usb | grep -q ":$"'
 check test -f /usr/share/polkit-1/rules.d/fun.wmde.QVirt.rules
+# QVirt in a browser: its user, the service enabled by the installation, and a PAM stack whose every
+# include and module this system has.
+check sh -c 'getent passwd qvirt-web'
+check sh -c 'systemctl is-enabled qvirt-web.service | grep -qx enabled'
+check test -f /usr/lib/systemd/user/qvirt-web-mcp.service
+for name in $(sed -n -E 's/^@include +//p; s/^[a-z]+ +(include|substack) +//p' /etc/pam.d/qvirt-web | sort -u); do
+    check test -f "/etc/pam.d/$name"
+done
+for name in $(grep -oE 'pam_[a-z0-9_]+\.so' /etc/pam.d/qvirt-web | sort -u); do
+    check sh -c "ls /usr/lib64/security/$name /usr/lib/x86_64-linux-gnu/security/$name"
+done
+# The server answers, with the settings of the package, and sends whoever has not signed in to do so.
+check sh -c '/usr/bin/qvirt-web serve & sleep 1
+    curl -s -o /dev/null -w "%{http_code} %{redirect_url}" http://127.0.0.1:8420/ | grep -q "^303 .*/login"; got=$?
+    kill $!; exit $got'
 # QEMU starts a q35 machine with the D-Bus display and a virtio-vga card, then quits.
 check sh -c 'printf "%s\n" "{\"execute\":\"qmp_capabilities\"}" "{\"execute\":\"quit\"}" \
     | timeout 30 qemu-system-x86_64 -machine q35 -accel tcg -nodefaults -S \

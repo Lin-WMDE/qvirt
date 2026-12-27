@@ -1,0 +1,2 @@
+# Whoever installs QVirt in a browser wants it to work: the package enables it.
+enable qvirt-web.service

@@ -2,26 +2,28 @@
 #
 # Builds QVirt, Lin-WMDE/qvirt (branch master), for the WMDE package repository.
 #
-# QVirt manages virtual machines on QEMU, without libvirt. One repository, three packages:
+# QVirt manages virtual machines on QEMU, without libvirt. One repository, four packages:
 #   qvirt       the daemon qvirtd, which owns every machine, its helper qvirt-usb, a system
 #               service, the command line qvirt and the MCP server qvirt-mcp for AI assistants
 #   wmde-qvirt  the window for WMDE on libcosmic, a client of the daemon
 #   qvirt-gtk   the window on GTK 4 for other desktops, under X11 or Wayland, a client of the
 #               daemon too
-# Only the WMDE front end carries the wmde- prefix: the daemon, the command line and the GTK
-# window are meant for any desktop.
+#   qvirt-web   QVirt in a browser: a server for the accounts of the computer, and MCP over HTTP
+#               for their AI assistants
+# Only the WMDE front end carries the wmde- prefix: the daemon, the command line, the GTK window
+# and the server are meant for any desktop, the last one for none too.
 #
 # The WMDE window builds only in the WMDE stack: against WMDE's local libcosmic, whose path
 # comes in QVIRT_LIBCOSMIC_PATH (build-packages.sh sets it; see the justfile). The core needs
-# nothing of WMDE, the GTK window GTK 4 alone.
+# nothing of WMDE, the GTK window GTK 4 alone, the server PAM.
 pkgbase=wmde-qvirt
-pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk')
+pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk' 'qvirt-web')
 pkgver=0.1.0
 pkgrel=1
 arch=('x86_64')
 url="https://github.com/Lin-WMDE/qvirt"
 license=('GPL-3.0-only')
-makedepends=('rust' 'cargo' 'just' 'git' 'wayland' 'clang' 'lld' 'pkgconf' 'gtk4')
+makedepends=('rust' 'cargo' 'just' 'git' 'wayland' 'clang' 'lld' 'pkgconf' 'gtk4' 'pam')
 source=("$pkgbase::git+https://github.com/Lin-WMDE/qvirt.git#branch=master")
 sha256sums=('SKIP')
 
@@ -53,10 +55,11 @@ build() {
   # The build the daemon and the windows carry (qvirt_lib::BUILD): a window tells a daemon of
   # another build by it.
   export QVIRT_BUILD="$pkgver"
-  # The core and the GTK window are for any desktop and run on any x86_64 processor. The WMDE
-  # window, against QVIRT_LIBCOSMIC_PATH, has the level of WMDE, which needs AVX2 and BMI2.
+  # The core, the GTK window and the server are for any desktop and run on any x86_64 processor.
+  # The WMDE window, against QVIRT_LIBCOSMIC_PATH, has the level of WMDE, which needs AVX2 and BMI2.
   _just x86-64 build-core --release
   _just x86-64 build-gtk --release
+  _just x86-64 build-web --release
   _just x86-64-v3 build-window --release
 }
 
@@ -66,9 +69,11 @@ check() {
   # groups and the order the list shows them in, the frame buffer, the key table, the command
   # line's arguments, the MCP server's tools and limits, that the daemon and its clients agree
   # on the bus name, the object path and the interface, and what the graphical frontends share
-  # (qvirt-ui): the settings form, the hardware rows, sizes and the drive lights. At the core's
-  # level, and in the debug profile: what build() made for the packages stays as it is.
+  # (qvirt-ui): the settings form, the hardware rows, sizes and the drive lights. Of QVirt in a
+  # browser: who is let in, what the server lets through, the page. At the core's level, and in
+  # the debug profile: what build() made for the packages stays as it is.
   _just x86-64 test
+  _just x86-64 test-web
 }
 
 package_qvirt() {
@@ -121,5 +126,20 @@ package_qvirt-gtk() {
   cd "$srcdir/$pkgbase"
   # installs /usr/bin/qvirt-gtk and the desktop entry; its icon comes with qvirt
   just rootdir="$pkgdir" prefix=/usr install-gtk
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+package_qvirt-web() {
+  pkgdesc="QVirt in a browser, and MCP over HTTP for AI assistants"
+  # pam: the accounts of the computer sign in with their passwords. systemd: the server is a system
+  # service, a sign-in a session of logind, and the user's daemon runs in the user's manager.
+  depends=("qvirt=$pkgver-$pkgrel" 'glibc' 'gcc-libs' 'pam' 'systemd')
+  backup=('etc/pam.d/qvirt-web' 'etc/qvirt/web.toml')
+  # enables and starts the server
+  install=qvirt-web.install
+  cd "$srcdir/$pkgbase"
+  # installs /usr/bin/qvirt-web with its system unit, user and preset, qvirt-web-login and
+  # qvirt-web-session in /usr/lib/qvirt with theirs, the PAM stack and the settings
+  just rootdir="$pkgdir" prefix=/usr pam=arch install-web
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

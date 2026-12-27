@@ -1,0 +1,16 @@
+#%PAM-1.0
+# Sign-ins of QVirt in a browser. The stacks are those of SSH: what pam-auth-update sets up, a
+# directory for one, holds here too. How many attempts there are, qvirt-web-login counts itself.
+auth       required     pam_shells.so
+auth       requisite    pam_nologin.so
+@include common-auth
+@include common-account
+@include common-password
+session    [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session    required     pam_loginuid.so
+session    [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session    optional     pam_keyinit.so force revoke
+session    required     pam_limits.so
+session    required     pam_env.so readenv=1
+session    required     pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-session
