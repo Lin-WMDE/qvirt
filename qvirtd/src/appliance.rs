@@ -3,10 +3,13 @@
 //! An appliance (`.ova`, `.ovf`) for import: its descriptor read out of its archive or from
 //! beside its disks, its manifest's sums found for the descriptor and the disks and checked,
 //! and the name QEMU reads a disk by. A disk in an `.ova` is read where it is, through QEMU's
-//! `raw` driver with the offset and size of its bytes in the archive: nothing is unpacked.
+//! `raw` driver with the offset and size of its bytes in the archive: nothing is unpacked. The
+//! archive is opened once, and what is checked is what is copied: see [`Archive`].
 
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
@@ -18,9 +21,47 @@ use tokio::process::Command;
 /// Far more than any appliance's descriptor or manifest.
 const MAX_TEXT: u64 = 16 << 20;
 
+/// The archive of an appliance, open from when it is read until its disks are copied. The copies
+/// take minutes, and by then its name may lead to another file, whose disks nobody has checked.
+pub struct Archive(std::fs::File);
+
+impl Archive {
+    /// The name every program of the user opens this very file by, a deleted one too.
+    pub fn path(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), self.0.as_raw_fd()))
+    }
+
+    /// Whether `member` is a sparse VMDK that is a disk by itself. One whose header gives no
+    /// size has a descriptor in it instead, which names the files of the disk: QEMU opens them,
+    /// whatever files of the host they are, before it says anything of the image.
+    ///
+    /// # Errors
+    ///
+    /// What the disk is refused for; in words for the daemon's refusal.
+    pub fn sparse_vmdk(&self, member: &Member) -> Result<(), String> {
+        // The magic, the version and the flags, 4 bytes each, then the size in sectors.
+        let mut header = [0u8; 20];
+        if member.size >= header.len() as u64 {
+            self.0.read_exact_at(&mut header, member.offset).map_err(|error| format!("cannot read {}: {error}", member.name))?;
+        }
+        if &header[..4] != b"KDMV" {
+            return Err(format!("{} in the archive is no VMDK image QVirt takes", member.name));
+        }
+        if header[12..] == [0; 8] {
+            return Err(not_alone(&member.name));
+        }
+        Ok(())
+    }
+}
+
+/// The refusal of the disk `name` of an archive that has parts elsewhere.
+pub fn not_alone(name: &str) -> String {
+    format!("{name}: its parts are other files: a disk in an archive stands alone")
+}
+
 /// A file of an appliance whose sum its manifest gives.
 pub struct Check {
-    /// The file, or the archive it is in.
+    /// The file, or the archive it is in by [`Archive::path`].
     pub path: PathBuf,
     pub within: Option<Member>,
     /// Its name in the manifest.
@@ -41,10 +82,23 @@ pub struct Import {
     pub plan: vbox::Plan,
     /// An appliance's, whose disks are always copied; else a VirtualBox machine's.
     pub appliance: bool,
+    /// The archive of an `.ova`.
+    pub archive: Option<Archive>,
     /// The descriptor's sum, when the manifest gives it.
     pub descriptor: Option<Check>,
     /// The disks' sums the manifest gives.
     pub disks: Vec<Check>,
+}
+
+impl Import {
+    /// The name QEMU reads `disk` of the plan by: its file, or its bytes in the open archive. A
+    /// format driver is given beside it (`-f vmdk`).
+    pub fn qemu_name(&self, disk: &vbox::SourceDisk) -> PathBuf {
+        match (&self.archive, &disk.within) {
+            (Some(archive), Some(member)) => qemu_name(&archive.path(), member),
+            _ => disk.path.clone(),
+        }
+    }
 }
 
 /// The text of `size` bytes at `offset` of `file`, a descriptor or a manifest.
@@ -92,10 +146,6 @@ fn signed() -> vbox::ImportNote {
 }
 
 fn read_ova(path: &Path) -> Result<Import, String> {
-    // QEMU is given the archive's path in JSON.
-    if path.to_str().is_none() {
-        return Err(format!("{} is no path in UTF-8, which QEMU is given an archive's", path.display()));
-    }
     let mut file = std::fs::File::open(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     let members = ova::index(&mut file)?;
     let ends = |member: &Member, extension: &str| member.name.to_ascii_lowercase().ends_with(extension);
@@ -111,8 +161,10 @@ fn read_ova(path: &Path) -> Result<Import, String> {
     if members.iter().any(|member| ends(member, ".cert")) {
         plan.notes.push(signed());
     }
-    let disks = plan.disks.iter().filter_map(|disk| disk.within.as_ref()).filter_map(|member| check(&sums, &member.name, path, Some(member))).collect();
-    Ok(Import { descriptor: check(&sums, &descriptor.name, path, Some(descriptor)), disks, plan, appliance: true })
+    let archive = Archive(file);
+    let held = archive.path();
+    let disks = plan.disks.iter().filter_map(|disk| disk.within.as_ref()).filter_map(|member| check(&sums, &member.name, &held, Some(member))).collect();
+    Ok(Import { descriptor: check(&sums, &descriptor.name, &held, Some(descriptor)), disks, plan, appliance: true, archive: Some(archive) })
 }
 
 fn read_ovf(path: &Path) -> Result<Import, String> {
@@ -150,26 +202,21 @@ fn read_ovf(path: &Path) -> Result<Import, String> {
             check(&sums, &sum.file, &disk.path, None)
         })
         .collect();
-    Ok(Import { descriptor: check(&sums, &name, path, None), disks, plan, appliance: true })
+    Ok(Import { descriptor: check(&sums, &name, path, None), disks, plan, appliance: true, archive: None })
 }
 
-/// The name QEMU reads a disk by: its file, or, for one in an archive, a `json:` name of the
-/// archive's bytes at its offset. A format driver is given beside it (`-f vmdk`).
-pub fn qemu_name(path: &Path, within: Option<&Member>) -> PathBuf {
-    match within {
-        None => path.to_path_buf(),
-        Some(member) => {
-            let name = serde_json::json!({
-                "file": {
-                    "driver": "raw",
-                    "offset": member.offset,
-                    "size": member.size,
-                    "file": { "driver": "file", "filename": path.to_string_lossy() },
-                },
-            });
-            PathBuf::from(OsString::from(format!("json:{name}")))
-        }
-    }
+/// The name QEMU reads the disk `member` of the archive `path` by: a `json:` name of the
+/// archive's bytes at its offset.
+pub fn qemu_name(path: &Path, member: &Member) -> PathBuf {
+    let name = serde_json::json!({
+        "file": {
+            "driver": "raw",
+            "offset": member.offset,
+            "size": member.size,
+            "file": { "driver": "file", "filename": path.to_string_lossy() },
+        },
+    });
+    PathBuf::from(OsString::from(format!("json:{name}")))
 }
 
 /// Checks the sum of `check`, telling `progress` how many of its bytes are read so far.
@@ -186,9 +233,9 @@ pub async fn verify(program: &Path, check: &Check, mut progress: impl FnMut(u64)
         .map_err(|error| format!("cannot run {}: {error}", program.display()))?;
     let mut stdin = child.stdin.take().ok_or("no input of the sum's program")?;
     let read = async {
-        let mut file = tokio::fs::File::open(&check.path).await.map_err(|error| format!("cannot read {}: {error}", check.path.display()))?;
+        let mut file = tokio::fs::File::open(&check.path).await.map_err(|error| format!("cannot read {}: {error}", check.name))?;
         let offset = check.within.as_ref().map_or(0, |member| member.offset);
-        file.seek(SeekFrom::Start(offset)).await.map_err(|error| format!("cannot read {}: {error}", check.path.display()))?;
+        file.seek(SeekFrom::Start(offset)).await.map_err(|error| format!("cannot read {}: {error}", check.name))?;
         let mut left = check.size();
         let mut buffer = vec![0u8; 1 << 20];
         let mut done = 0;
@@ -221,7 +268,7 @@ pub async fn verify(program: &Path, check: &Check, mut progress: impl FnMut(u64)
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::path::{Path, PathBuf};
 
     use qvirt_lib::ova::Member;
@@ -229,7 +276,7 @@ mod tests {
     use super::{qemu_name, read, verify};
 
     /// An appliance of one IDE disk, `href`.
-    fn descriptor(href: &str) -> String {
+    pub fn descriptor(href: &str) -> String {
         format!(
             r#"<Envelope xmlns="http://schemas.dmtf.org/ovf/envelope/1" xmlns:ovf="http://schemas.dmtf.org/ovf/envelope/1" xmlns:rasd="http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_ResourceAllocationSettingData">
   <References><File ovf:id="file1" ovf:href="{href}"/></References>
@@ -257,6 +304,42 @@ mod tests {
         block
     }
 
+    /// A tar archive of `files`, each a name and its bytes.
+    fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar = Vec::new();
+        for (name, bytes) in files {
+            tar.extend(header(name, bytes.len()));
+            tar.extend(*bytes);
+            tar.resize(tar.len().div_ceil(512) * 512, 0);
+        }
+        tar.extend(vec![0u8; 1024]);
+        tar
+    }
+
+    /// An `.ova` of one disk, `disk`, with its sums; `dir` is a directory for files on the way.
+    pub fn ova(dir: &Path, disk: &[u8]) -> Vec<u8> {
+        let ovf = descriptor("t-disk1.vmdk");
+        let manifest = format!("SHA256(t.ovf)= {}\nSHA256(t-disk1.vmdk)= {}\n", sha256(dir, ovf.as_bytes()), sha256(dir, disk));
+        tar(&[("t.ovf", ovf.as_bytes()), ("t.mf", manifest.as_bytes()), ("t-disk1.vmdk", disk)])
+    }
+
+    /// A VMDK of `size` bytes that begins as a sparse one does and has the descriptor of a disk
+    /// whose only part is the file `part`.
+    pub fn vmdk_of(part: &Path, size: usize) -> Vec<u8> {
+        let mut disk = b"KDMV".to_vec();
+        disk.extend(1u32.to_le_bytes());
+        disk.extend(3u32.to_le_bytes());
+        // The size in sectors, those of a grain, where the descriptor begins and its length.
+        for number in [0u64, 128, 1, 20] {
+            disk.extend(number.to_le_bytes());
+        }
+        disk.resize(512, 0);
+        let part = part.display();
+        disk.extend(format!("# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\ncreateType=\"monolithicFlat\"\n\nRW 128 FLAT \"{part}\" 0\n").bytes());
+        disk.resize(size, 0);
+        disk
+    }
+
     /// The SHA-256 of `bytes`, as sha256sum gives it.
     fn sha256(dir: &Path, bytes: &[u8]) -> String {
         let file = dir.join("sum-input");
@@ -276,13 +359,7 @@ mod tests {
         let manifest = format!("SHA256(t.ovf)= {}\nSHA256(t-disk1.vmdk)= {}\n", sha256(&dir, ovf.as_bytes()), sha256(&dir, &disk));
 
         // An .ova: the descriptor first, then the manifest and the disk.
-        let mut tar = Vec::new();
-        for (name, bytes) in [("t.ovf", ovf.as_bytes()), ("t.mf", manifest.as_bytes()), ("t-disk1.vmdk", disk.as_slice())] {
-            tar.extend(header(name, bytes.len()));
-            tar.extend(bytes);
-            tar.resize(tar.len().div_ceil(512) * 512, 0);
-        }
-        tar.extend(vec![0u8; 1024]);
+        let mut tar = ova(&dir, &disk);
         let ova = dir.join("t.ova");
         std::fs::write(&ova, &tar).unwrap();
         let import = read(&ova).unwrap();
@@ -298,6 +375,15 @@ mod tests {
         tar[usize::try_from(member.offset).unwrap() + 10] ^= 1;
         std::fs::write(&ova, &tar).unwrap();
         assert!(verify(&program, &import.disks[0], |_| {}).await.unwrap_err().contains("does not match"));
+        // Another file by the archive's name is not what was read and checked.
+        tar[usize::try_from(member.offset).unwrap() + 10] ^= 1;
+        std::fs::write(&ova, &tar).unwrap();
+        let import = read(&ova).unwrap();
+        std::fs::write(dir.join("other.ova"), "another file").unwrap();
+        std::fs::rename(dir.join("other.ova"), &ova).unwrap();
+        for check in import.descriptor.iter().chain(&import.disks) {
+            verify(&program, check, |_| {}).await.unwrap();
+        }
 
         // An .ovf with its files beside it.
         std::fs::write(dir.join("t.ovf"), &ovf).unwrap();
@@ -325,9 +411,8 @@ mod tests {
 
     #[test]
     fn a_disk_in_an_archive_is_read_where_it_is() {
-        assert_eq!(qemu_name(Path::new("/vms/disk.vmdk"), None), Path::new("/vms/disk.vmdk"));
         let member = Member { name: "a-disk1.vmdk".into(), offset: 1536, size: 179_712 };
-        let name = qemu_name(Path::new("/vms/my \"a\".ova"), Some(&member));
+        let name = qemu_name(Path::new("/vms/my \"a\".ova"), &member);
         let text = name.to_str().unwrap().strip_prefix("json:").unwrap();
         let json: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(json["file"]["offset"], 1536);
