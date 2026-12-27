@@ -101,7 +101,9 @@ pub fn hold(plan: &mut ImportPlan, file: &Path, images: &Path) -> Result<(), Pat
     // One that is not there is for the daemon to miss, but it must not lead elsewhere either.
     let real = |path: &Path| path.canonicalize().ok().or_else(|| (!path.components().any(|part| part == Component::ParentDir)).then(|| path.to_path_buf()));
     let within = |path: &Path, directory: &Path| real(directory).is_some_and(|directory| path.starts_with(directory));
-    let own = file.parent().unwrap_or(file);
+    // Of a link the file it leads to: that is the one chosen, and the daemon looks beside it.
+    let file = real(file).unwrap_or_else(|| file.to_path_buf());
+    let own = file.parent().unwrap_or(&file);
     let held: Result<Vec<String>, PathBuf> = plan
         .sources
         .iter()
@@ -221,6 +223,17 @@ pub mod tests {
             assert_eq!(held(disk, elsewhere, docs), Err(path(elsewhere).into()));
             assert_eq!(held(elsewhere, "import/win/gone.iso", docs), Err(path(elsewhere).into()));
         }
+        // The file is a link, to a machine that lies elsewhere with its disks.
+        std::fs::create_dir(home.join("vms")).expect("a directory");
+        for file in ["vms/far.vbox", "vms/far.vdi"] {
+            std::fs::write(home.join(file), "x").expect("a file");
+        }
+        std::os::unix::fs::symlink(home.join("vms/far.vbox"), home.join("import/far.vbox")).expect("a link");
+        let far = |disk: &str| {
+            let mut plan = ImportPlan { sources: vec![path(disk)], folders: Vec::new(), ..plan() };
+            hold(&mut plan, &home.join("import/far.vbox"), &home.join("iso")).map(|()| plan.sources)
+        };
+        assert_eq!((far("vms/far.vdi"), far("import/other/other.vdi")), (Ok(vec![path("vms/far.vdi")]), Err(path("import/other/other.vdi").into())));
         // The images are for drives.
         assert_eq!(held("iso/linux.iso", "import/win/gone.iso", docs), Err(path("iso/linux.iso").into()));
         // A file that is called a shared folder too is left out, and the daemon refuses it.

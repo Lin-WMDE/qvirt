@@ -10,9 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use axum::Router;
+use axum::http::StatusCode;
+use hyper_util::rt::TokioIo;
+use hyper_util::service::TowerToHyperService;
 use qvirt_web_link::{Answer, Config, Reach, SignIn, take};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, UnixStream};
 
 use super::{Server, connection, own_address, router, run};
 use crate::door::Room;
@@ -37,6 +41,22 @@ fn session(link: StdUnixStream, answer: &'static str, asked: std::sync::mpsc::Se
                     let _ = connection.write_all(&words);
                 }
             }
+        }
+    });
+}
+
+/// The process of the agents at the other end of `link`, which knows no key.
+fn agents(link: StdUnixStream) {
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        while let Ok(Some(connection)) = take(&link) {
+            let connection = StdUnixStream::from(connection);
+            connection.set_nonblocking(true).expect("a socket");
+            runtime.spawn(async {
+                let stream = TokioIo::new(UnixStream::from_std(connection).expect("a socket"));
+                let nobody = TowerToHyperService::new(Router::new().fallback(async || StatusCode::UNAUTHORIZED));
+                let _ = hyper::server::conn::http1::Builder::new().serve_connection(stream, nobody).await;
+            });
         }
     });
 }
@@ -262,6 +282,9 @@ async fn a_connection_ends_when_it_is_to_make_room() {
     let (ours, theirs) = StdUnixStream::pair().expect("a pair");
     session(theirs, PAGE, std::sync::mpsc::channel().0);
     let secret = server.sessions.add(Session::new(1000, ours).expect("a session")).expect("signed in");
+    let (ours, theirs) = StdUnixStream::pair().expect("a pair");
+    agents(theirs);
+    server.sessions.offer_agents(Session::new(1000, ours).expect("a session"));
     let room = Room::new(Vec::new());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let address = listener.local_addr().expect("an address");
@@ -272,7 +295,7 @@ async fn a_connection_ends_when_it_is_to_make_room() {
         tokio::spawn(connection(stream, router(Arc::clone(&server)), place));
         browser
     };
-    let (mut known, mut stranger) = (open().await, open().await);
+    let (mut known, mut stranger, mut wordy) = (open().await, open().await, open().await);
     let ask = async |browser: &mut tokio::net::TcpStream, cookie: &str| {
         browser.write_all(format!("GET / HTTP/1.1\r\nHost: {address}\r\nCookie: qvirt-session={cookie}\r\n\r\n").as_bytes()).await.expect("asked");
         let mut answer = [0; 1024];
@@ -281,6 +304,14 @@ async fn a_connection_ends_when_it_is_to_make_room() {
     };
     assert!(ask(&mut known, &secret).await.starts_with("HTTP/1.1 200"));
     assert!(ask(&mut stranger, "x").await.starts_with("HTTP/1.1 401"));
+    // A key nobody made and as many headers as there may be: with the one the server adds they are
+    // too many for the process of the agents, which says so before it looks at the key.
+    let more = "X: x\r\n".repeat(98);
+    let key = qvirt_web_link::key::of(1000, [7; 32]);
+    wordy.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {key}\r\n{more}\r\n").as_bytes()).await.expect("asked");
+    let mut answer = [0; 1024];
+    let read = wordy.read(&mut answer).await.expect("answered");
+    assert!(answer[..read].starts_with(b"HTTP/1.1 431"), "{}", String::from_utf8_lossy(&answer[..read]));
     // Every other place is taken by somebody who is signed in.
     let mut others = Vec::new();
     while let Ok(Some(place)) = tokio::time::timeout(Duration::from_millis(50), room.place()).await {
@@ -289,10 +320,10 @@ async fn a_connection_ends_when_it_is_to_make_room() {
         other.known();
         others.push(other);
     }
-    // One more came than there was room for, in place of the stranger.
+    // Two more came than there was room for, in place of those with no key.
     assert_eq!(others.len(), 1023);
     let ended = async |browser: &mut tokio::net::TcpStream| matches!(tokio::time::timeout(Duration::from_millis(50), browser.read(&mut [0])).await, Ok(Ok(0) | Err(_)));
-    assert!(ended(&mut stranger).await && !ended(&mut known).await);
+    assert!(ended(&mut stranger).await && ended(&mut wordy).await && !ended(&mut known).await);
     assert!(ask(&mut known, &secret).await.starts_with("HTTP/1.1 200"));
 }
 

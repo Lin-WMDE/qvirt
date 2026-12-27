@@ -356,7 +356,10 @@ async fn agent(State(server): State<Arc<Server>>, Extension(place): Extension<Ar
     match rules::passed_to_agent(answer.headers()) {
         Some(_) if answer.status() == StatusCode::UNAUTHORIZED => refused(),
         Some(headers) => {
-            place.known();
+            // Any other answer may have come before the key was looked at, from `hyper` for one.
+            if answer.status().is_success() {
+                place.known();
+            }
             (answer.status(), headers, Body::new(answer.into_body())).into_response()
         }
         None => StatusCode::BAD_GATEWAY.into_response(),

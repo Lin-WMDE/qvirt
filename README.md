@@ -91,9 +91,10 @@ of this computer needs no password:
 
     qvirt-web open
 
-The settings are in `/etc/qvirt/web.toml`: the port, the address (`127.0.0.1` for this computer alone) and
-the group whose members sign in. They count after `sudo systemctl restart qvirt-web`. The server speaks
-HTTP; HTTPS is for a proxy before it. On Fedora Server the firewall has to let the port through:
+The settings are in `/etc/qvirt/web.toml`: the port, the address (`127.0.0.1` for this computer
+and its guests with NAT alone) and the group whose members sign in. They count after
+`sudo systemctl restart qvirt-web`. The server speaks HTTP; HTTPS is for a proxy before it. On Fedora
+Server the firewall has to let the port through:
 
     sudo firewall-cmd --permanent --add-port=8420/tcp
     sudo firewall-cmd --reload

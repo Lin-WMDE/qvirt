@@ -71,11 +71,11 @@ and the address count after `systemctl restart qvirt-web`. A new group counts fo
 
 | Key | Without it | Meaning |
 |---|---|---|
-| `address` | `0.0.0.0` | where it listens; `127.0.0.1` is this computer alone |
+| `address` | `0.0.0.0` | where it listens; `127.0.0.1` is this computer alone, and its guests with NAT: what a guest sends to 10.0.2.2 comes from `127.0.0.1` |
 | `port` | `8420` | the port, one under 1024 too |
 | `group` | everybody but root | only members of the group sign in; with one that does not exist, nobody |
 | `names` | none | names of the server besides the `Host` a request comes with |
-| `proxies` | none | the addresses of what stands before the server; their `X-Forwarded-For` says where a browser is, for the log and the count of attempts. Without it all browsers behind a proxy have the proxy's address and share its attempts and its connections. With `127.0.0.1` every program of this computer passes for the proxy, whoever's it is, and says what address it likes: it can use up the attempts of others, and the log names those. On a computer with users who are not trusted the proxy belongs on another one |
+| `proxies` | none | the addresses of what stands before the server; their `X-Forwarded-For` says where a browser is, for the log and the count of attempts. Without it all browsers behind a proxy have the proxy's address and share its attempts and its connections. With `127.0.0.1` every program of this computer passes for the proxy, whoever's it is, and so does every guest with NAT, and says what address it likes: it can use up the attempts of others, and the log names those. On a computer with users or guests who are not trusted the proxy belongs on another one |
 
 A user's are in `~/.qvirt/web.toml`: `language`, `theme` (`browser`, `light`, `dark`), `keep_running`, and
 `lingering`, which the page writes for itself. They are chosen in the menu under the user's name.
@@ -266,7 +266,9 @@ with the settings most MCP clients take as they are:
 - At most 1024 connections, open pages among them, and 128 from one address, of IPv6 from one /64 and of this computer
   from all of 127.0.0.0/8; the addresses of `proxies` have only the first limit. When all are taken, the oldest of those
   nobody has signed in on, by the page or with a key, is closed for the next one: whoever holds hundreds of them from many addresses
-  keeps out neither those who are signed in nor for long those who sign in. 30 seconds for the headers of a request and 30 for the sign-in
+  keeps out nobody who is signed in. Under a stream of new ones, thousands a second, the connection of somebody who signs in
+  may be closed while the password is looked at; they have to try again. Of the agents only an answer to a good key counts as a
+  sign-in. 30 seconds for the headers of a request and 30 for the sign-in
   form, of which 16 KiB are read. 16 browsers of one user.
 - The size of an uploaded file has no limit but the user's disk, as with any file the user writes; it is refused
   without a `Content-Length`.
@@ -492,7 +494,8 @@ the pointer it gets to `input.log` in the home directory. What to go through:
   what is no sign-in; a sign-in kept open and finished after the thirtieth guess, which forgives none; a full `/run`, after which
   the count is what it was; `ps` shows no program of anybody; hundreds of connections at once, after which the socket is
   still active;
-- 1024 connections from many addresses that say nothing, while a page loads and somebody signs in;
+- 1024 connections from many addresses that say nothing, or ask `/mcp` with a wrong key and 100 headers, while a page loads and
+  somebody signs in;
 - 200 connections from one address, of which 128 stay, and a sign-in form a letter a second, cut off after 30
   seconds; `/login` from another address answers meanwhile;
 - a server with `LimitNOFILE=60` and more connections than that: a signed-in page gets a 503, and the same cookie

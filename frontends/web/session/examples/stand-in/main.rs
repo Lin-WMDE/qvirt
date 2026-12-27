@@ -162,6 +162,8 @@ fn plan(path: &str) -> Result<ImportPlan> {
     if name == "broken" {
         return Err(Error::Failed(format!("{}: there is no <machine> in it", path.display())));
     }
+    // Of a link the file it leads to, as the daemon does.
+    let path = &path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let foreign = path.extension().is_some_and(|extension| extension == "vbox");
     let beside = |file: &str| path.with_file_name(file).display().to_string();
     let docs = "/home/olha/docs";

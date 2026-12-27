@@ -261,6 +261,8 @@ fn change<T: Default + Serialize + DeserializeOwned, R>(path: &Path, change: imp
     let text = toml::to_string(&value).map_err(io::Error::other)?;
     let mut new = open("new", true)?;
     new.write_all(text.as_bytes())?;
+    // The name must not get to the disk before what is in the file: a power cut leaves an empty one then.
+    new.sync_all()?;
     std::fs::rename(path.with_extension("new"), path)?;
     Ok(result)
 }
