@@ -14,6 +14,7 @@ mod firmware;
 mod folders;
 mod guard;
 mod hub;
+mod input;
 mod machine;
 mod manager;
 mod proc;
@@ -31,6 +32,7 @@ mod winfsp;
 use std::process::ExitCode;
 
 use qvirt_lib::{BUS_NAME, OBJECT_PATH};
+use tokio::signal::unix::{SignalKind, signal};
 use zbus::fdo::RequestNameFlags;
 
 #[tokio::main(flavor = "current_thread")]
@@ -68,9 +70,10 @@ async fn serve() -> Result<(), String> {
     let manager = manager::Manager::new(conn.clone(), dirs);
     manager.reattach().await;
     manager.watch_usb();
+    let mut ended = signal(SignalKind::terminate()).map_err(|error| format!("cannot wait for SIGTERM: {error}"))?;
     // The object first, the name after it: a caller the name was activated for finds the object.
     conn.object_server()
-        .at(OBJECT_PATH, manager)
+        .at(OBJECT_PATH, manager.clone())
         .await
         .map_err(|error| format!("cannot serve {OBJECT_PATH}: {error}"))?;
     // For good: a second daemon would not see the machines whose only connection the first holds.
@@ -80,8 +83,10 @@ async fn serve() -> Result<(), String> {
     tracing::info!("qvirtd {} serves {BUS_NAME}", qvirt_lib::BUILD);
 
     // Runs until the session ends; systemd stops the unit with SIGTERM.
-    std::future::pending::<()>().await;
-    Ok(())
+    ended.recv().await;
+    manager.let_go().await;
+    // At once, as the signal alone would end it: the runtime would wait for a disk being written.
+    std::process::exit(0);
 }
 
 #[cfg(test)]

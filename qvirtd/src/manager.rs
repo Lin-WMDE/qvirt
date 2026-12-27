@@ -20,6 +20,7 @@ use qvirt_lib::folder::{self, Folder, FolderInfo, FolderState};
 use qvirt_lib::hardware::{Arch, Board, Clock, Conflict, DiskBus, Firmware as Boot, Hardware, Nic, Usb, Video};
 use qvirt_lib::network::{self, Forward, Mode, Network, NetworkInfo};
 use qvirt_lib::boot;
+use qvirt_lib::input::HeldInput;
 use qvirt_lib::snapshot::{SnapshotSettings, Snapshots};
 use qvirt_lib::stats::{DeviceActivity, MachineStats, device};
 use qvirt_lib::storage::{self, Cd, CdInfo, Disk, DiskInfo, Format, GIB, Storage};
@@ -29,14 +30,17 @@ use qvirt_lib::windows::{GuestFolders, GuestFoldersState};
 use qvirt_lib::{icons, template};
 use qvirt_lib::{
     CreateOptions, DriversState, DriversStatus, GuestExecStatus, GuestInfo, ImportOptions, MachineChanges, MachineDetails,
-    MachineInfo, OBJECT_PATH, State, keymap, vbox,
+    MachineInfo, OBJECT_PATH, State, vbox,
 };
 use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use zbus::fdo;
+use zbus::message::Header;
+use zbus::names::UniqueName;
 use zbus::object_server::SignalEmitter;
 
+use crate::input::{self, Down, Input, Point, Turn};
 use crate::machine::{self, Dirs, Firmware, Machine};
 use crate::qga::{self, Agent};
 use crate::qmp::{self, Migration, Qmp};
@@ -63,15 +67,6 @@ const HELPER_START: Duration = Duration::from_secs(2);
 const FOLDER_LOST_DELAY: Duration = Duration::from_secs(3);
 /// How often a migration to or from the saved state is asked how it stands.
 const MIGRATION_POLL: Duration = Duration::from_millis(200);
-/// The most chords one `SendKeys` takes, and the most keys of one chord: a chord of N keys is 2N
-/// events in QEMU's keyboard queue, which drops what goes past 1024.
-const MAX_CHORDS: usize = 4096;
-const MAX_CHORD_KEYS: usize = 16;
-/// How long one key event takes in QEMU's keyboard queue: `send-key` without a hold time spaces
-/// the events by its default delay.
-const KEY_EVENT: Duration = Duration::from_millis(10);
-/// How long the guest gets between the press and the release of a mouse button.
-const CLICK_STEP: Duration = Duration::from_millis(20);
 /// The most a guest file read or written by one call takes, and the piece of it one request to
 /// the agent carries.
 const MAX_GUEST_FILE: usize = 16 << 20;
@@ -89,6 +84,7 @@ const AGENT_SILENCE: Duration = Duration::from_secs(60);
 /// installs something more than [`qga::DATA_TIMEOUT`]. A second question could start it twice.
 const PROGRAM_ANSWER: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
 pub struct Manager {
     shared: Arc<Shared>,
 }
@@ -99,8 +95,7 @@ struct Live {
     paused: bool,
     /// Held for the length of a request to the guest agent: its channel takes one client.
     agent: Arc<Mutex<()>>,
-    /// Held while keys or a click go to the machine, so two requests do not interleave theirs.
-    input: Arc<Mutex<()>>,
+    input: Arc<Input>,
     /// The shared folders whose virtiofsd ended under the machine, by their index.
     lost_folders: BTreeSet<usize>,
     traffic: Arc<Traffic>,
@@ -141,6 +136,8 @@ struct Shared {
     connecting: std::sync::Mutex<HashSet<String>>,
     /// The internal networks whose switch runs.
     hubs: Mutex<HashSet<String>>,
+    /// The clients that hold keys for as long as they are on the bus, each followed there.
+    clients: Mutex<HashSet<String>>,
     usb: usb::Devices,
 }
 
@@ -160,6 +157,7 @@ impl Manager {
                 winfsp: Mutex::new(()),
                 connecting: std::sync::Mutex::default(),
                 hubs: Mutex::new(HashSet::new()),
+                clients: Mutex::default(),
                 usb: usb::Devices::default(),
             }),
         }
@@ -169,6 +167,12 @@ impl Manager {
     pub fn watch_usb(&self) {
         tokio::spawn(self.shared.clone().watch_usb());
         tokio::spawn(self.shared.clone().watch_mounts());
+    }
+
+    /// Lets go of what is held down in the machines: they run on without a daemon who knows of it.
+    pub async fn let_go(&self) {
+        let inputs = self.shared.running.lock().await.values().map(|live| live.input.clone()).collect();
+        input::let_go_at_end(inputs).await;
     }
 
     /// Takes over machines started before this daemon: every one whose monitor answers.
@@ -435,7 +439,7 @@ impl Shared {
         }
         self.adopt_usb(&uuid, &qmp).await;
         let events = qmp.events();
-        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default(), input: Arc::default(), lost_folders: BTreeSet::new(), traffic: Arc::default() });
+        self.running.lock().await.insert(uuid.clone(), Live { qmp: qmp.clone(), paused, agent: Arc::default(), input: Arc::new(Input::new(qmp.clone())), lost_folders: BTreeSet::new(), traffic: Arc::default() });
         if let Some(events) = events {
             tokio::spawn(self.clone().follow(uuid.clone(), qmp.clone(), events));
         }
@@ -476,6 +480,10 @@ impl Shared {
                 "RESUME" => false,
                 _ => continue,
             };
+            // Before the machine counts as running and is given new input.
+            if !paused && let Some(input) = self.input_of(&uuid).await {
+                input.went_on().await;
+            }
             let changed = match self.running.lock().await.get_mut(&uuid) {
                 Some(live) if Arc::ptr_eq(&live.qmp, &qmp) && live.paused != paused => {
                     live.paused = paused;
@@ -647,15 +655,79 @@ impl Shared {
             .ok_or_else(|| failed("the machine is not running"))
     }
 
-    /// The monitor of a machine whose guest runs, and the lock its input is sent under: keys and
-    /// clicks are not given to a paused guest.
-    async fn input(&self, uuid: &str) -> fdo::Result<(Arc<Qmp>, Arc<Mutex<()>>)> {
-        let running = self.running.lock().await;
-        let live = running.get(uuid).ok_or_else(|| failed("the machine is not running"))?;
-        if live.paused {
+    async fn input_of(&self, uuid: &str) -> Option<Arc<Input>> {
+        self.running.lock().await.get(uuid).map(|live| live.input.clone())
+    }
+
+    /// The turn of one request at the keyboard and the mouse of a machine whose guest runs: a
+    /// paused guest is given no input.
+    async fn input(&self, uuid: &str) -> fdo::Result<Turn> {
+        let turn = match self.input_of(uuid).await {
+            Some(input) => input.turn().await,
+            None => return Err(failed("the machine is not running")),
+        };
+        // Asked with the turn: the guest may have been paused while the request waited for it.
+        if self.live(uuid).await?.1 {
             return Err(failed("the machine is paused"));
         }
-        Ok((live.qmp.clone(), live.input.clone()))
+        Ok(turn)
+    }
+
+    /// A client works this machine, though not its keyboard or mouse: what is held stays down.
+    async fn heard(&self, uuid: &str) {
+        if let Some(input) = self.input_of(uuid).await {
+            input.heard();
+        }
+    }
+
+    /// Follows a client of the bus, to let go of what it holds in any machine once it has left.
+    /// Called within the turn the keys are pressed in: letting go waits for its end.
+    async fn follow_client(self: &Arc<Self>, client: &UniqueName<'_>) -> zbus::Result<()> {
+        let mut clients = self.clients.lock().await;
+        if clients.contains(client.as_str()) {
+            return Ok(());
+        }
+        let bus = fdo::DBusProxy::new(&self.conn).await?;
+        let mut left = bus.receive_name_owner_changed_with_args(&[(0, client.as_str())]).await?;
+        // Asked after the signal is awaited, so that one that leaves in between is not missed.
+        if !bus.name_has_owner(client.clone().into()).await? {
+            return Err(zbus::Error::Failure("the client has left the bus".to_owned()));
+        }
+        let client = client.to_string();
+        clients.insert(client.clone());
+        let shared = self.clone();
+        tokio::spawn(async move {
+            // The owner of a unique name changes once more, as it goes.
+            unit::next(&mut left).await;
+            shared.clients.lock().await.remove(&client);
+            let inputs: Vec<_> = shared.running.lock().await.values().map(|live| live.input.clone()).collect();
+            for input in inputs {
+                let client = client.clone();
+                tokio::spawn(async move { input.client_left(&client).await });
+            }
+        });
+        Ok(())
+    }
+
+    /// Lets go of what is held down in a machine whose guest is about to stop or to start afresh.
+    /// Nothing goes down in it while the guard is there. A guest that stands already hears no
+    /// release: what was down as QEMU stopped it is let go of when it goes on.
+    async fn let_go(&self, uuid: &str) -> Option<OwnedMutexGuard<Down>> {
+        let input = self.running.lock().await.get(uuid).filter(|live| !live.paused).map(|live| live.input.clone())?;
+        Some(input.let_go().await)
+    }
+
+    /// Where these pixels of a machine's screen are for its pointer. The size of the screen comes
+    /// from a picture of it, the one its user points at.
+    async fn points<const N: usize>(&self, uuid: &str, pixels: [(u32, u32); N]) -> fdo::Result<[Point; N]> {
+        let qmp = self.qmp(uuid).await?;
+        let png = self.screendump(uuid, &qmp).await?;
+        let size = png_size(&png).ok_or_else(|| failed("the screen dump is no PNG"))?;
+        let mut points = [Point::default(); N];
+        for (point, pixel) in points.iter_mut().zip(pixels) {
+            *point = Point::on_screen(pixel, size).map_err(failed)?;
+        }
+        Ok(points)
     }
 
     /// The machine's screen as it is now, in PNG: QEMU dumps it into a file of the machine's
@@ -1800,6 +1872,7 @@ impl Manager {
         if paused {
             return Err(failed("the machine is paused"));
         }
+        let _input = self.shared.let_go(&uuid).await;
         // The state follows from QEMU's STOP event.
         qmp.execute("stop", None).await.map_err(failed)?;
         Ok(())
@@ -1811,6 +1884,7 @@ impl Manager {
         // Held against SaveState, as resume is.
         let _busy = self.shared.hold(&uuid)?;
         let (qmp, _) = self.shared.live(&uuid).await?;
+        let _input = self.shared.let_go(&uuid).await;
         qmp.execute("system_reset", None).await.map_err(failed)?;
         Ok(())
     }
@@ -1845,6 +1919,7 @@ impl Manager {
         // Written under another name and renamed when complete: a half-written state must
         // never be taken for a saved machine.
         let part = saved.with_extension("sav.part");
+        let _input = self.shared.let_go(&uuid).await;
         qmp.execute("stop", None).await.map_err(failed)?;
         let screenshot = self.shared.dirs.screenshot(&uuid);
         dump_screen(&qmp, &screenshot, &machine.name).await;
@@ -1912,6 +1987,7 @@ impl Manager {
         let qmp = self.shared.monitor_of(&machine).await?;
         self.shared.has_folders(&machine).await?;
         let runs = self.shared.live(&uuid).await.is_ok_and(|(_, paused)| !paused);
+        let _input = self.shared.let_go(&uuid).await;
         let dirs = &self.shared.dirs;
         let (dir, written) = (dirs.machine(&uuid), guard::written(&dirs.load_all()));
         let qemu = qmp.as_deref().map(|qmp| snapshots::Qemu { qmp, machine: &machine });
@@ -2008,6 +2084,7 @@ impl Manager {
         if machine.as_ref().is_some_and(|machine| machine.hardware.board != Board::Generic) {
             return Err(failed("a board has no power button: shut its system down from inside, or turn the machine off"));
         }
+        drop(self.shared.let_go(&uuid).await);
         if machine.is_none_or(|machine| machine.agent.shutdown) {
             let (_guard, agent) = self.shared.agent(&uuid).await?;
             if let Ok(mut agent) = agent {
@@ -2092,48 +2169,71 @@ impl Manager {
 
     async fn send_keys(&self, uuid: String, chords: Vec<Vec<String>>) -> fdo::Result<()> {
         self.load(&uuid)?;
-        let chords = key_numbers(&chords).map_err(failed)?;
-        let (qmp, input) = self.shared.input(&uuid).await?;
-        let _input = input.lock().await;
-        for chord in chords {
-            let keys: Vec<serde_json::Value> = chord.iter().map(|number| json!({ "type": "number", "data": number })).collect();
-            qmp.execute("send-key", Some(json!({ "keys": keys }))).await.map_err(failed)?;
-            // The next chord waits for this one's events to leave QEMU's queue.
-            tokio::time::sleep(chord_time(chord.len())).await;
-        }
-        Ok(())
+        let chords = input::key_numbers(&chords).map_err(failed)?;
+        self.shared.input(&uuid).await?.chords(&chords).await.map_err(failed)
     }
 
     async fn click(&self, uuid: String, x: u32, y: u32, button: String, count: u32) -> fdo::Result<()> {
         self.load(&uuid)?;
-        if !matches!(button.as_str(), "left" | "middle" | "right") {
-            return Err(failed(format!("there is no mouse button '{button}': left, middle or right")));
-        }
+        let button = input::button(&button).map_err(failed)?;
         if !(1..=3).contains(&count) {
             return Err(failed("a click is 1 to 3 presses"));
         }
-        let (qmp, input) = self.shared.input(&uuid).await?;
-        let _input = input.lock().await;
-        // The points of the screen as a screen dump shows it: the pointer's axes span it.
-        let png = self.shared.screendump(&uuid, &qmp).await?;
-        let (width, height) = png_size(&png).ok_or_else(|| failed("the screen dump is no PNG"))?;
-        if x >= width || y >= height {
-            return Err(failed(format!("({x}, {y}) is off the screen of {width}x{height}")));
+        let input = self.shared.input(&uuid).await?;
+        let [at] = self.shared.points(&uuid, [(x, y)]).await?;
+        input.click(at, button, count).await.map_err(failed)
+    }
+
+    async fn move_pointer(&self, uuid: String, x: u32, y: u32) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        let input = self.shared.input(&uuid).await?;
+        let [to] = self.shared.points(&uuid, [(x, y)]).await?;
+        input.hover(to).await.map_err(failed)
+    }
+
+    async fn drag(&self, uuid: String, from: (u32, u32), to: (u32, u32), button: String, duration: u32) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        let button = input::button(&button).map_err(failed)?;
+        input::drag_time(duration).map_err(failed)?;
+        let input = self.shared.input(&uuid).await?;
+        let [from, to] = self.shared.points(&uuid, [from, to]).await?;
+        input.drag(from, to, button, duration).await.map_err(failed)
+    }
+
+    async fn scroll(&self, uuid: String, x: u32, y: u32, direction: String, count: u32) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        let wheel = input::wheel(&direction, count).map_err(failed)?;
+        let input = self.shared.input(&uuid).await?;
+        let [at] = self.shared.points(&uuid, [(x, y)]).await?;
+        input.scroll(at, wheel, count).await.map_err(failed)
+    }
+
+    async fn hold(&self, uuid: String, keys: Vec<String>, buttons: Vec<String>, tied: bool, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        let controls = input::controls(&keys, &buttons).map_err(failed)?;
+        let input = self.shared.input(&uuid).await?;
+        let client = header.sender().filter(|_| tied);
+        if let Some(client) = client {
+            self.shared.follow_client(client).await?;
         }
-        let moved = json!({ "events": [
-            { "type": "abs", "data": { "axis": "x", "value": pointer_axis(x, width) } },
-            { "type": "abs", "data": { "axis": "y", "value": pointer_axis(y, height) } },
-        ] });
-        qmp.execute("input-send-event", Some(moved)).await.map_err(failed)?;
-        // A press and its release go apart: in one batch the tablet would report neither.
-        for _ in 0..count {
-            for down in [true, false] {
-                tokio::time::sleep(CLICK_STEP).await;
-                let event = json!({ "events": [{ "type": "btn", "data": { "down": down, "button": button } }] });
-                qmp.execute("input-send-event", Some(event)).await.map_err(failed)?;
-            }
-        }
-        Ok(())
+        input.hold(&controls, client.map(UniqueName::as_str)).await.map_err(failed)
+    }
+
+    async fn release(&self, uuid: String, keys: Vec<String>, buttons: Vec<String>) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        let controls = input::controls(&keys, &buttons).map_err(failed)?;
+        self.shared.input(&uuid).await?.release(&controls).await.map_err(failed)
+    }
+
+    async fn release_all(&self, uuid: String) -> fdo::Result<()> {
+        self.load(&uuid)?;
+        self.shared.input(&uuid).await?.release_all().await.map_err(failed)
+    }
+
+    async fn held_input(&self, uuid: String) -> fdo::Result<HeldInput> {
+        self.load(&uuid)?;
+        let input = self.shared.input_of(&uuid).await.ok_or_else(|| failed("the machine is not running"))?;
+        Ok(input.held().await)
     }
 
     async fn guest_exec(&self, uuid: String, path: String, args: Vec<String>, input: Vec<u8>) -> fdo::Result<i64> {
@@ -2141,6 +2241,7 @@ impl Manager {
         if input.len() > MAX_GUEST_INPUT {
             return Err(failed(format!("the input is over {} MiB: write it to a file in the guest", MAX_GUEST_INPUT >> 20)));
         }
+        self.shared.heard(&uuid).await;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
         let mut arguments = json!({ "path": path, "arg": args, "capture-output": true });
@@ -2152,6 +2253,7 @@ impl Manager {
 
     async fn guest_exec_status(&self, uuid: String, pid: i64) -> fdo::Result<GuestExecStatus> {
         self.load(&uuid)?;
+        self.shared.heard(&uuid).await;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
         agent.program(pid, qga::DATA_TIMEOUT).await.map_err(failed)
@@ -2163,6 +2265,7 @@ impl Manager {
         if length > MAX_GUEST_FILE {
             return Err(failed(format!("a read takes {} MiB at most", MAX_GUEST_FILE >> 20)));
         }
+        self.shared.heard(&uuid).await;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
         let handle = open_guest_file(&mut agent, &path, "r").await?;
@@ -2176,6 +2279,7 @@ impl Manager {
         if data.len() > MAX_GUEST_FILE {
             return Err(failed(format!("a write takes {} MiB at most", MAX_GUEST_FILE >> 20)));
         }
+        self.shared.heard(&uuid).await;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
         put_guest_file(&mut agent, &path, if append { "a" } else { "w" }, &data).await
@@ -3548,29 +3652,6 @@ fn remove_beside_state(dirs: &Dirs, uuid: &str) {
     }
 }
 
-/// The key numbers of chords named as `keymap::key` takes them, every name checked before any key
-/// goes to the guest.
-fn key_numbers(chords: &[Vec<String>]) -> Result<Vec<Vec<u32>>, String> {
-    if chords.len() > MAX_CHORDS {
-        return Err(format!("one call takes {MAX_CHORDS} chords at most"));
-    }
-    chords
-        .iter()
-        .map(|chord| {
-            if chord.is_empty() || chord.len() > MAX_CHORD_KEYS {
-                return Err(format!("a chord has 1 to {MAX_CHORD_KEYS} keys"));
-            }
-            chord.iter().map(|name| keymap::key(name).ok_or_else(|| format!("no key named '{name}'"))).collect()
-        })
-        .collect()
-}
-
-/// How long a chord of `keys` keys takes to leave QEMU's queue: a press and a release each, a
-/// key event apart, and a little more.
-fn chord_time(keys: usize) -> Duration {
-    KEY_EVENT * u32::try_from(2 * keys).unwrap_or(u32::MAX) + KEY_EVENT * 2
-}
-
 /// The width and height a PNG's header gives.
 fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
@@ -3579,12 +3660,6 @@ fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     let number = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
     let (width, height) = (number(16), number(20));
     (width > 0 && height > 0).then_some((width, height))
-}
-
-/// A point of a screen `size` pixels across on an absolute pointer axis, which spans 0 to
-/// 0x7fff whatever the screen: QEMU's own scaling of a display's pointer.
-fn pointer_axis(point: u32, size: u32) -> u32 {
-    u32::try_from(u64::from(point) * 0x7fff / u64::from(size.max(1))).unwrap_or(0x7fff)
 }
 
 /// Starts a program in the guest, by the arguments of `guest-exec`; its process id there.
@@ -3729,8 +3804,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Manager, SPARE, allowed, ask, chord_time, convert, convert_progress, copy_size, disk_sizes, follow_machine_model, icon_of, image_format, image_of, key_numbers,
-        member_format, only_media_changes, png_size, pointer_axis, read_import, said, snapshot_info, unpack,
+        Manager, SPARE, allowed, ask, convert, convert_progress, copy_size, disk_sizes, follow_machine_model, icon_of, image_format, image_of,
+        member_format, only_media_changes, png_size, read_import, said, snapshot_info, unpack,
     };
     use crate::appliance::tests::{descriptor, ova, vmdk_of};
     use crate::machine::Dirs;
@@ -4018,24 +4093,13 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_checked_before_any_goes() {
-        let chord = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
-        assert_eq!(key_numbers(&[chord(&["Ctrl", "Alt", "Delete"]), chord(&["a"])]), Ok(vec![vec![0x1d, 0x38, 0xd3], vec![0x1e]]));
-        assert_eq!(key_numbers(&[chord(&["a"]), chord(&["Hyper"])]), Err("no key named 'Hyper'".to_owned()));
-        assert!(key_numbers(&[chord(&[])]).is_err());
-        assert!(key_numbers(&vec![chord(&["a"]); 4097]).is_err());
-        assert_eq!(chord_time(3), std::time::Duration::from_millis(80));
-    }
-
-    #[test]
-    fn a_click_lands_where_the_screen_dump_shows_it() {
+    fn a_screen_dump_tells_the_size_of_the_screen() {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         png.extend(1280_u32.to_be_bytes());
         png.extend(800_u32.to_be_bytes());
         assert_eq!(png_size(&png), Some((1280, 800)));
         assert_eq!(png_size(&png[..20]), None);
         assert_eq!(png_size(b"GIF89a.................."), None);
-        assert_eq!((pointer_axis(0, 1280), pointer_axis(640, 1280), pointer_axis(1279, 1280)), (0, 16383, 32741));
     }
 
     #[test]

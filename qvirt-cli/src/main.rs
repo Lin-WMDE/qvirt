@@ -20,7 +20,7 @@ use qvirt_lib::storage::{CdInfo, DiskInfo, Format, GIB, Storage};
 use qvirt_lib::template::{self, Family, TEMPLATES};
 use qvirt_lib::usb::{HostDevice, Kind, LinkState, MachineDevice};
 use qvirt_lib::windows::{self, GuestFolders, GuestFoldersState};
-use qvirt_lib::{CreateOptions, DriversState, ImportOptions, MachineChanges, ManagerProxy, State, describe, keymap};
+use qvirt_lib::{CreateOptions, DriversState, ImportOptions, MachineChanges, ManagerProxy, State, describe, input, keymap};
 
 const USAGE: &str = "\
 Usage: qvirt COMMAND [ARGUMENTS]
@@ -134,6 +134,23 @@ Commands:
   type NAME TEXT  type TEXT on a running machine as a US keyboard layout would
   click NAME X Y [--button left|middle|right] [--double]
                   click a point of a running machine's screen, in the pixels screenshot shows
+  pointer NAME X Y
+                  lead the pointer to a point of a running machine's screen and leave it there;
+                  with a mouse button held it goes there in steps, as drag leads it
+  drag NAME X Y TO_X TO_Y [--button left|middle|right] [--time MS]
+                  press a mouse button at one point, lead the pointer to another in MS
+                  milliseconds (500 unless told otherwise) and let go there
+  scroll NAME X Y up|down [CLICKS]
+                  turn the mouse wheel at a point, by one click unless told otherwise
+  hold NAME [KEY..] [--button left|middle|right]
+                  press keys and a mouse button and leave them down for the commands that
+                  follow: what is held is let go of by release, after a minute without input
+                  or a command of exec, cat or put, and before the machine is paused, reset,
+                  saved, shut down or has a snapshot taken. The commands of input print what is
+                  held, and once what that minute let go of
+  release NAME [KEY..] [--button left|middle|right]
+  release NAME --all
+                  let go of what hold holds
   exec NAME [--timeout SECONDS] PROGRAM [ARGUMENT..]
                   run a program in the guest by its agent, wait for it (30 s unless told
                   otherwise), print its output and end with its exit code
@@ -217,6 +234,36 @@ enum Command {
         button: String,
         count: u32,
     },
+    Pointer {
+        name: String,
+        x: u32,
+        y: u32,
+    },
+    Drag {
+        name: String,
+        from: (u32, u32),
+        to: (u32, u32),
+        button: String,
+        time: u32,
+    },
+    Scroll {
+        name: String,
+        x: u32,
+        y: u32,
+        direction: String,
+        count: u32,
+    },
+    Hold {
+        name: String,
+        keys: Vec<String>,
+        buttons: Vec<String>,
+    },
+    Release {
+        name: String,
+        keys: Vec<String>,
+        buttons: Vec<String>,
+    },
+    ReleaseAll(String),
     Exec {
         name: String,
         timeout: u64,
@@ -844,9 +891,7 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
         }
         "click" => {
             let name = args.next().ok_or("click needs a machine name")?;
-            let x = args.next().ok_or("click needs X and Y")?;
-            let y = args.next().ok_or("click needs X and Y")?;
-            let (x, y) = (number("X", &x)?, number("Y", &y)?);
+            let (x, y) = point(&mut args, "click needs X and Y")?;
             let (mut button, mut count) = ("left".to_owned(), 1);
             while let Some(option) = args.next() {
                 match option.as_str() {
@@ -856,6 +901,50 @@ fn parse(args: Vec<String>) -> Result<Command, String> {
                 }
             }
             return Ok(Command::Click { name, x, y, button, count });
+        }
+        "pointer" => {
+            let name = args.next().ok_or("pointer needs a machine name")?;
+            let (x, y) = point(&mut args, "pointer needs X and Y")?;
+            Command::Pointer { name, x, y }
+        }
+        "drag" => {
+            let name = args.next().ok_or("drag needs a machine name")?;
+            let from = point(&mut args, "drag needs X and Y")?;
+            let to = point(&mut args, "drag needs TO_X and TO_Y")?;
+            let (mut button, mut time) = ("left".to_owned(), input::DRAG_MS);
+            while let Some(option) = args.next() {
+                match option.as_str() {
+                    "--button" => button = args.next().ok_or("--button needs a value")?,
+                    "--time" => time = number("--time", &args.next().ok_or("--time needs a value")?)?,
+                    other => return Err(format!("unknown option '{other}'")),
+                }
+            }
+            return Ok(Command::Drag { name, from, to, button, time });
+        }
+        "scroll" => {
+            let name = args.next().ok_or("scroll needs a machine name")?;
+            let (x, y) = point(&mut args, "scroll needs X and Y")?;
+            let direction = args.next().filter(|word| word == "up" || word == "down").ok_or("scroll needs up or down")?;
+            let count = args.next().map_or(Ok(1), |count| number("scroll", &count))?;
+            Command::Scroll { name, x, y, direction, count }
+        }
+        "hold" | "release" => {
+            let name = args.next().ok_or_else(|| format!("{word} needs a machine name"))?;
+            let (mut keys, mut buttons) = (Vec::new(), Vec::new());
+            while let Some(argument) = args.next() {
+                match argument.as_str() {
+                    "--button" => buttons.push(args.next().ok_or("--button needs a value")?),
+                    "--all" if word == "release" && keys.is_empty() && buttons.is_empty() => {
+                        return args.next().map_or(Ok(Command::ReleaseAll(name)), |extra| Err(format!("unexpected '{extra}'")));
+                    }
+                    option if option.starts_with("--") => return Err(format!("unknown option '{option}'")),
+                    chord => keys.extend(keymap::chord(chord)?),
+                }
+            }
+            if keys.is_empty() && buttons.is_empty() {
+                return Err(format!("{word} needs a key or --button"));
+            }
+            return Ok(if word == "hold" { Command::Hold { name, keys, buttons } } else { Command::Release { name, keys, buttons } });
         }
         "exec" => {
             let name = args.next().ok_or("exec needs a machine name")?;
@@ -1226,6 +1315,29 @@ fn number(option: &str, value: &str) -> Result<u32, String> {
     value
         .parse()
         .map_err(|_| format!("{option} takes a whole number, not '{value}'"))
+}
+
+/// Prints what is held down in a machine and what the silence before let go of, if anything,
+/// after input it has taken. That input may have turned the machine off: nothing is held in it
+/// then, and the command has not failed.
+async fn print_held(manager: &ManagerProxy<'_>, uuid: &str) {
+    let Ok(held) = manager.held_input(uuid).await else {
+        return;
+    };
+    if !held.lapsed.is_empty() {
+        println!("let go of after {} s of silence: {}", input::HELD_FOR.as_secs(), held.lapsed.join(", "));
+    }
+    if !held.is_empty() {
+        println!("held: {held}");
+    }
+}
+
+/// The X and Y of a point; `missing` says who needs them.
+fn point(args: &mut impl Iterator<Item = String>, missing: &str) -> Result<(u32, u32), String> {
+    let (Some(x), Some(y)) = (args.next(), args.next()) else {
+        return Err(missing.to_owned());
+    };
+    Ok((number("X", &x)?, number("Y", &y)?))
 }
 
 #[allow(clippy::too_many_lines)] // one arm per command
@@ -1635,10 +1747,42 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             std::fs::write(&file, png).map_err(|error| format!("cannot write {}: {error}", file.display()))?;
         }
         Command::Keys(name, chords) => {
-            manager.send_keys(&uuid(&manager, &name).await?, &chords).await.map_err(call)?;
+            let uuid = uuid(&manager, &name).await?;
+            manager.send_keys(&uuid, &chords).await.map_err(call)?;
+            print_held(&manager, &uuid).await;
         }
         Command::Click { name, x, y, button, count } => {
-            manager.click(&uuid(&manager, &name).await?, x, y, &button, count).await.map_err(call)?;
+            let uuid = uuid(&manager, &name).await?;
+            manager.click(&uuid, x, y, &button, count).await.map_err(call)?;
+            print_held(&manager, &uuid).await;
+        }
+        Command::Pointer { name, x, y } => {
+            let uuid = uuid(&manager, &name).await?;
+            manager.move_pointer(&uuid, x, y).await.map_err(call)?;
+            print_held(&manager, &uuid).await;
+        }
+        Command::Drag { name, from, to, button, time } => {
+            let uuid = uuid(&manager, &name).await?;
+            manager.drag(&uuid, from, to, &button, time).await.map_err(call)?;
+            print_held(&manager, &uuid).await;
+        }
+        Command::Scroll { name, x, y, direction, count } => {
+            let uuid = uuid(&manager, &name).await?;
+            manager.scroll(&uuid, x, y, &direction, count).await.map_err(call)?;
+            print_held(&manager, &uuid).await;
+        }
+        Command::Hold { name, keys, buttons } => {
+            let uuid = uuid(&manager, &name).await?;
+            manager.hold(&uuid, &keys, &buttons, false).await.map_err(call)?;
+            print_held(&manager, &uuid).await;
+        }
+        Command::Release { name, keys, buttons } => {
+            let uuid = uuid(&manager, &name).await?;
+            manager.release(&uuid, &keys, &buttons).await.map_err(call)?;
+            print_held(&manager, &uuid).await;
+        }
+        Command::ReleaseAll(name) => {
+            manager.release_all(&uuid(&manager, &name).await?).await.map_err(call)?;
         }
         Command::Exec { name, timeout, program, args } => {
             return exec(&manager, &uuid(&manager, &name).await?, &program, &args, timeout).await;
@@ -2161,6 +2305,7 @@ mod tests {
             parse(words("click alpine 10 20 --double --button right")),
             Ok(Command::Click { name: "alpine".into(), x: 10, y: 20, button: "right".into(), count: 2 })
         );
+        assert!(parse(words("click alpine 10")).is_err());
         // A guest program's own options, --help among them, are its own.
         assert_eq!(
             parse(words("exec alpine --timeout 5 ls --help -l")),
@@ -2171,6 +2316,30 @@ mod tests {
         assert_eq!(parse(words("cat alpine /etc/hostname")), Ok(Command::Cat("alpine".into(), "/etc/hostname".into())));
         assert_eq!(parse(words("put alpine /tmp/x")), Ok(Command::Put("alpine".into(), "/tmp/x".into())));
         assert!(parse(words("cat alpine /a /b")).is_err());
+    }
+
+    #[test]
+    fn the_pointer_the_wheel_and_what_is_held() {
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(parse(words("pointer alpine 10 20")), Ok(Command::Pointer { name: "alpine".into(), x: 10, y: 20 }));
+        assert!(parse(words("pointer alpine 10")).is_err() && parse(words("pointer alpine 10 20 30")).is_err());
+        let drag = |button: &str, time| Command::Drag { name: "alpine".into(), from: (1, 2), to: (3, 4), button: button.into(), time };
+        assert_eq!(parse(words("drag alpine 1 2 3 4")), Ok(drag("left", 500)));
+        assert_eq!(parse(words("drag alpine 1 2 3 4 --time 2000 --button right")), Ok(drag("right", 2000)));
+        assert!(parse(words("drag alpine 1 2 3")).is_err() && parse(words("drag alpine 1 2 3 4 --slow")).is_err());
+        let scroll = |direction: &str, count| Command::Scroll { name: "alpine".into(), x: 1, y: 2, direction: direction.into(), count };
+        assert_eq!(parse(words("scroll alpine 1 2 down")), Ok(scroll("down", 1)));
+        assert_eq!(parse(words("scroll alpine 1 2 up 5")), Ok(scroll("up", 5)));
+        assert!(parse(words("scroll alpine 1 2")).is_err() && parse(words("scroll alpine 1 2 left")).is_err());
+        assert_eq!(
+            parse(words("hold alpine Ctrl+Shift a --button left")),
+            Ok(Command::Hold { name: "alpine".into(), keys: names(&["Ctrl", "Shift", "a"]), buttons: names(&["left"]) })
+        );
+        assert_eq!(parse(words("release alpine Alt")), Ok(Command::Release { name: "alpine".into(), keys: names(&["Alt"]), buttons: names(&[]) }));
+        assert_eq!(parse(words("release alpine --all")), Ok(Command::ReleaseAll("alpine".into())));
+        for bad in ["hold alpine", "hold alpine --all", "hold alpine Hyper", "release alpine", "release alpine --all Alt", "release alpine Alt --all"] {
+            assert!(parse(words(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

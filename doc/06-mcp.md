@@ -64,10 +64,15 @@ in `tools/list`, and calling it is the protocol error `tool not found`.
 | `start` | always | `Start` | false / false |
 | `pause`, `resume`, `save_state` | always | `Pause`, `Resume`, `SaveState` | false / false |
 | `shutdown`, `power_off`, `reset` | always | `Shutdown`, `PowerOff`, `Reset` | false / true |
-| `screenshot` | always | a running or paused machine `CaptureScreen`, a saved one `MachineScreenshot`; a stopped one is refused | true / - |
+| `screenshot` | always | a running or paused machine `CaptureScreen`, then `HeldInput`; a saved one `MachineScreenshot`; a stopped one is refused | true / - |
 | `send_keys` | `--guest` | `SendKeys`, each item through `keymap::chord` | false / true |
 | `type_text` | `--guest` | `SendKeys` with the chords of `keymap::text_chords`, `CHORDS_PER_CALL` (1024) chords a call | false / true |
 | `click` | `--guest` | `Click`, `count` 2 for `double` | false / true |
+| `move_pointer` | `--guest` | `MovePointer` | false / false, `idempotentHint` true |
+| `drag` | `--guest` | `Drag`, `duration_ms` `input::DRAG_MS` (500) when left out | false / true |
+| `scroll` | `--guest` | `Scroll`, `clicks` 1 when left out | false / false |
+| `hold_input` | `--guest` | `Hold` with `tied` true, each key through `keymap::chord` | false / true, `idempotentHint` true |
+| `release_input` | `--guest` | `Release`; with neither keys nor a button `ReleaseAll` | false / true, `idempotentHint` true |
 | `guest_exec` | `--guest` | `GuestExec`, then `GuestExecStatus` until the program ends or the time is up | false / true |
 | `guest_read_file` | `--guest` | `GuestReadFile` | true / - |
 | `guest_write_file` | `--guest` | `GuestWriteFile` | false / true |
@@ -87,6 +92,31 @@ Every tool has `openWorldHint` false. A tool that only reads has `readOnlyHint` 
 A machine is named by its name or its uuid, as `list_machines` gives them: `Server::find` looks for
 the name first, then the uuid, among the machines the assistant sees.
 
+### Keys and buttons held across calls
+
+`hold_input` presses keys or a mouse button and leaves them down, `release_input` lets go of them.
+Between the two the other tools go with what is held: Alt held, `send_keys` with Tab twice,
+`screenshot` with the list of windows on it, `release_input`; or `move_pointer` to a title bar,
+`hold_input` of the left button, `move_pointer` to the edge of the screen, `screenshot`,
+`release_input`. One call with a delay would leave no place for the screenshot.
+
+- **The daemon keeps what is held**, not this server ([02-architecture.md](02-architecture.md),
+  "Screen, keys and clicks"), and lets go of it by itself after `input::HELD_FOR` of silence and before
+  the machine is paused, saved, reset, shut down or has a snapshot taken. Input, `HeldInput` and the
+  programs and files of the guest break the silence. So `screenshot`, which asks `HeldInput`, keeps
+  a key down too; `CaptureScreen` alone does not, as the page asks for it every two seconds.
+- **A client that is gone holds nothing** (`tied` of `Hold`): the daemon lets go at once of what a
+  client held that has left the bus. So the end of an MCP session on stdin and stdout, also of a
+  `qvirt-mcp` that was killed, needs no code here.
+- **An agent that comes by HTTP** ([08-web.md](08-web.md)) has no connection the daemon could see
+  end: all agents share that of the process that answers them, and MCP has no sessions over HTTP
+  that would end. What such an agent forgot goes by the silence alone, or with that process.
+- **Every answer to an input tool says what is held** (`Server::input`, `Server::held`:
+  `HeldInput` after the call), a refusal too, and so does `screenshot`: a forgotten key changes all
+  that follows, and nothing on the screen says why. What was let go of by the silence
+  (`HeldInput::lapsed`) is told once, by the first of these answers after it: an assistant that
+  thought for longer learns that its click went without Ctrl.
+
 ### Answers
 
 - The answer is text: JSON (`serde_json::to_string_pretty`) or one line. A refusal of the daemon or
@@ -94,7 +124,8 @@ the name first, then the uuid, among the machines the assistant sees.
   do not fit the schema (an unknown key too: every parameter struct has `deny_unknown_fields`)
   are the same, with the text of `rmcp`.
 - `screenshot` gives a line - name, state and, from the PNG header (`png_size`), the size in
-  pixels - and the image as `image/png`. `click` takes points in those pixels.
+  pixels - and the image as `image/png`. `click`, `move_pointer`, `drag` and `scroll` take points in
+  those pixels. When keys or mouse buttons are held, the line names them.
 - `machine_info` gives `Details`: the hardware of `MachineDetails` with `arch` and the guest
   agent's switches `sync_time` and `agent_shutdown`, `disks`, `cd_drives` and
   `networks` in the order of the daemon (numbered from 1 in the tools), `boot_order` - the names
@@ -311,6 +342,10 @@ The tests need neither the bus nor the daemon: those of snapshots and of `machin
 | `a_new_machine_takes_its_template_as_qvirt_create_does` | `qvirt-mcp/src/server.rs` | `os` as given, an unknown one refused with the list, `rpi4` from the name of a Raspberry Pi OS image, `linux` without a hint |
 | `each_level_lists_its_own_tools_and_no_other` | `qvirt-mcp/src/server.rs` | the names of `tools` for each of the four combinations of `--guest` and `--manage` |
 | `import_machine_copies_unless_told_to_link` | `qvirt-mcp/src/server.rs` | `link` and `dry_run` false when left out; a key the tool has not, `sources`, is refused |
+| `every_input_says_what_is_held` | `qvirt-mcp/src/server.rs` | what each input tool asks of the daemon and that its answer, a refusal too, names what is held; nothing is said when nothing is; `release_input` of one key, of one not held, of everything and of nothing |
+| `what_was_let_go_of_by_itself_is_told_once` | `qvirt-mcp/src/server.rs` | the first answer after the silence names the key and the seconds, the next one does not |
+| `only_keys_there_are_get_held` | `qvirt-mcp/src/server.rs` | an unknown key is refused before the daemon is asked; `Ctrl+Shift` is two keys; a machine outside `--group` is not found |
+| `hold_input_tells_when_a_forgotten_key_goes` | `qvirt-mcp/src/server.rs` | the description has the seconds of `HELD_FOR` and the screenshot in the middle |
 | `update_machine_takes_the_guest_agent_switches` | `qvirt-mcp/src/server.rs` | `sync_time` and `agent_shutdown` reach `UpdateArgs`; a misspelt key is refused |
 | `nobody_reading_is_no_error` | `qvirt-mcp/tests/output.rs` | the built `qvirt-mcp` with its output in a pipe nobody reads ends with 0 and says nothing; with its errors in one, a wrong option still ends with 2 and no session bus with 1 |
 | `a_full_disk_is_told` | `qvirt-mcp/tests/output.rs` | with the output in `/dev/full` it says so and ends with 1 |
@@ -322,7 +357,7 @@ The steps run in the user's session on the VM, with an Alpine virt ISO in `~/qvi
 step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initialized`, then
 `tools/list` or `tools/call`, one object per line, and keeps stdin open until the answers are in.
 
-1. Levels: without options `tools/list` has the twelve tools of the first level; `--guest` adds six,
+1. Levels: without options `tools/list` has the twelve tools of the first level; `--guest` adds eleven,
    `--manage` adds ten others; `guest_exec` without `--guest` is `tool not found`.
 2. Files: `--manage --allow-dir ~/qvirt-test`. `create_machine` with the ISO there creates a stopped
    machine of the template `alpine`; `insert_iso` with `/etc/passwd`, with
@@ -342,7 +377,8 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
    of a mirror (the ISO has no agent) and the agent: `setup-interfaces -a`,
    `rc-service networking start`, `setup-apkrepos -c -1`, `apk add qemu-guest-agent`,
    `qemu-ga -d`. `send_keys` with `Ctrl+L` clears the console; a character outside ASCII in
-   `type_text` and a key name `send_keys` does not know are refused.
+   `type_text` and a key name `send_keys` does not know are refused. With a desktop in the guest,
+   step 14.
 6. Agent: `guest_exec` with `uname` and `-a` gives exit code 0 and the kernel line;
    `guest_write_file` and `guest_read_file` of `/tmp/probe` give the same text back;
    `machine_info` gives `guest` with the host name and addresses.
@@ -422,4 +458,21 @@ step feeds `qvirt-mcp` JSON-RPC on stdin: `initialize`, `notifications/initializ
     to a snapshot with memory taken before the stick was given: it runs, the stick is `connected`.
     After `--detach`, going back to one taken with the stick leaves `usb_devices` empty. Take the
     user out of the group again.
-14. `power_off` and `delete_machine` take the machines of the steps away.
+14. Hover, drag, wheel and held keys: `--guest`, a machine with a desktop; the points are those of a
+    `screenshot` before. The same over HTTP ([08-web.md](08-web.md)), each call a request of its own.
+    - `move_pointer` to a button of the panel shows its tooltip.
+    - `move_pointer` to a title bar, `hold_input` of the left button, `move_pointer` to the left
+      edge, `screenshot`: the place of the window is lit up; after `release_input` the window has
+      half of the screen. `drag` does the same in one call.
+    - `drag` takes a file from one window of the file manager to another, moves the volume and
+      selects text in an editor; `scroll` moves a list down and back.
+    - `hold_input` of Alt, Tab twice, `screenshot` with the list of windows, `release_input`: the
+      window chosen is in front. With Ctrl held two `click` pick two files; with Alt held `drag`
+      from the middle of a window moves it, on a desktop that has this.
+    - `hold_input` of Shift and `type_text`: capitals, and each answer names `ShiftLeft`. After a
+      minute without any call the next `type_text` gives small letters and says once that the key was
+      let go of. A `screenshot` in that minute keeps it down for another one.
+    - `hold_input` of Shift and `qvirt-mcp` killed with KILL: the key is up at once. Over HTTP it is
+      up once `qvirt-web-mcp.service` of the user stops.
+    - The sign-in screen of the guest: a tooltip and a drag over the text of a field.
+15. `power_off` and `delete_machine` take the machines of the steps away.

@@ -142,6 +142,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `unknown_keys_have_no_number` | `qvirt-lib/src/keymap.rs` | an unknown name gives `None` |
 | `linux_key_codes_give_the_same_numbers_as_names` | `qvirt-lib/src/keymap.rs` | `qnum_of_evdev`: `KEY_A` 30 is `0x1e`, `KEY_RIGHTCTRL` 97 `0x9d`, `KEY_LEFTMETA` 125 `0xdb`, `KEY_KPENTER` 96 the number of `NumpadEnter`; 0 and an unknown code give `None`; `EVDEV_TABLE` is strictly sorted |
 | `keys_go_by_their_code_or_a_short_name` | `qvirt-lib/src/keymap.rs` | `key`: a W3C code in any case, `Ctrl`, `AltGr`, `win`, `Esc`, `del`, `Return`, `PgDn`, `f5`, a letter in either case, a digit; `aa` and an unknown name - `None` |
+| `a_number_gives_its_key_back` | `qvirt-lib/src/keymap.rs` | `code`: `AltLeft` for `Alt`, `ArrowLeft` for `Left`, for every number of the table a key with that number; `None` for 0 |
+| `what_is_held_reads_as_a_list` | `qvirt-lib/src/input.rs` | `HeldInput` as text: the keys, then the buttons with their word; empty when nothing is held |
 | `a_chord_names_its_keys` | `qvirt-lib/src/keymap.rs` | `chord`: `Ctrl+Alt+Delete` and ` Shift + F10 ` give their names; `Ctrl++` (an empty key) and `Ctrl+Hyper` (no such key) are errors naming the part |
 | `text_types_on_a_us_layout` | `qvirt-lib/src/keymap.rs` | `text_chords`: a capital and `!` with `ShiftLeft`, a line feed is `Enter`, `ї` is an error; every printable ASCII character has a key, and every key is in the table |
 | `scanout_turns_rows_with_padding_into_rgba` | `qvirt-lib/src/framebuffer.rs` | `scanout` removes the row alignment and gives RGBA; the rows' length gives the buffer's width |
@@ -220,8 +222,17 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `what_a_machine_takes_in_each_state` | `qvirtd/src/manager.rs` | `allowed`: `stopped` accepts everything; `running` and `paused` accept the name, icon and `cds`, not the memory, not the disk bus and not `disks`; `saved` accepts the name, icon and `cds` (CD drives are resolved after reading), not the memory and not `disks` |
 | `an_image_that_reads_another_file_is_refused` | `qvirtd/src/manager.rs` | `image_of`: a plain qcow2 passes; a backing file and a data file are rejected with the path in the text; for VMDK the part files are returned; a format not from `storage::Format` is rejected |
 | `an_icon_off_the_list_gives_way_to_the_template_s` | `qvirtd/src/manager.rs` | `icon_of`: a machine of `alpine`, `armbian-arm64` or `linux` that wears `distributor-logo` shows its template's icon, so does one without an icon; an icon from the list stays; an unknown template gives `computer` |
-| `keys_are_checked_before_any_goes` | `qvirtd/src/manager.rs` | `key_numbers`: `Ctrl+Alt+Delete` and `a` give their numbers; an unknown key, an empty chord and 4097 chords are errors; `chord_time` of three keys is 80 ms |
-| `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
+| `a_screen_dump_tells_the_size_of_the_screen` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing |
+| `input_is_checked_before_any_goes` | `qvirtd/src/input.rs` | `key_numbers`: `Ctrl+Alt+Delete` and `a` give their numbers; an unknown key, an empty chord and 4097 chords are errors; `chord_time` of three keys is 80 ms; `controls` takes a key and a button and not one for the other; `button`, `wheel` and `drag_time` at their limits |
+| `the_end_of_the_daemon_does_not_wait_for_a_machine_that_is_saved` | `qvirtd/src/input.rs` | `let_go_at_end` with one machine that is being saved: the other one's Alt goes up, and it ends in `END_WAIT`; at once with none in the way |
+| `a_pixel_is_where_the_screen_shows_it` | `qvirtd/src/input.rs` | `Point::on_screen` puts 0, the middle and the last pixel at 0, 16383 and 32741; a point off the screen is an error with its size |
+| `a_held_key_stays_down_through_what_comes_after_it` | `qvirtd/src/input.rs` | what a stand-in for QEMU is given: with Alt held `send-key` is without Alt in Alt+Tab too, a click and the wheel follow; a chord of Alt alone is an error; held again, nothing is sent |
+| `what_is_not_held_is_not_let_go_of` | `qvirtd/src/input.rs` | `Release` with one that is not held sends nothing; the last one down goes up first; `ReleaseAll` twice; 17 at once are an error |
+| `a_drag_goes_in_steps` | `qvirtd/src/input.rs` | the points of a drag, near each other at both ends, and its time; the pointer led without a button comes from the side, with one held it goes in the steps of a drag; a click and a drag by the held button are errors |
+| `who_stops_the_guest_does_not_wait_for_a_drag` | `qvirtd/src/input.rs` | `let_go` in the middle of a long drag lets go of its button and of Alt at once, and the drag ends with an error and no more moves |
+| `a_forgotten_key_is_let_go_of` | `qvirtd/src/input.rs` | after `HELD_FOR` of silence, counted from the last input, the last question what is held or another sign; `lapsed` names it once |
+| `a_client_takes_only_its_own_keys_along` | `qvirtd/src/input.rs` | `client_left` lets go of what that client pressed, not of what another one or nobody holds; it waits for the request under way and takes its keys too |
+| `a_guest_that_stands_is_let_go_of_when_it_goes_on` | `qvirtd/src/input.rs` | a guest that does not run is sent no release until `went_on` |
 | `a_unit_is_not_gone_when_systemd_reads_its_configuration_anew` | `qvirtd/src/unit.rs` | `gone` with a stand-in for systemd: `UnitRemoved` of a unit that is there does not end the wait, that of one not there does |
 | `a_unit_is_not_gone_while_systemd_does_not_answer` | `qvirtd/src/unit.rs` | `gone`: a systemd that says a unit is removed and then answers with an error for a while does not end the wait; back, it was asked for its signals anew, and the end of the unit is heard of by the signal |
 | `a_unit_that_ended_while_systemd_did_not_answer_is_gone` | `qvirtd/src/unit.rs` | `gone`: a unit that ended while systemd did not answer is found gone without a signal |
@@ -423,6 +434,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_guest_s_program_ends_with_its_code` | `qvirt-cli/src/main.rs` | `exit_code`: 0, 3 and 255 are the program's, signal 9 is 137; 256, 512, -1 and a negative signal (a Windows crash) are 1 |
 | `boot_orders_go_onto_the_devices` | `qvirt-cli/src/main.rs` | `--boot net1,disk2` parses, `floppy1` is an error; `BootOrder::apply` sets places 1 and 2, `default` clears all; a device that does not exist is an error |
 | `screen_keys_clicks_and_the_guest_s_programs_and_files` | `qvirt-cli/src/main.rs` | `screenshot`, `keys` (chords parsed, an unknown key and no chord are errors), `type` (the text as chords, a character with no key is an error), `click` with `--double` and `--button`, `exec` with `--timeout` and the program's own `--help`, `exec --help` is help, `cat` and `put`, an extra argument is an error |
+| `the_pointer_the_wheel_and_what_is_held` | `qvirt-cli/src/main.rs` | `pointer`, `drag` with and without `--time` and `--button`, `scroll` with and without a count, `hold` with a chord, a key and a button, `release` and `release --all`; what is missing, unknown or too much is an error |
 | `commands_on_a_machine_need_its_name` | `qvirt-cli/src/main.rs` | a command on a machine needs exactly one name |
 | `move_takes_a_name_and_a_group` | `qvirt-cli/src/main.rs` | `move` takes a name and a group; without a group it is a parse error |
 | `nobody_reading_is_no_error` | `qvirt-cli/tests/output.rs` | the built `qvirt` with its output in a pipe nobody reads ends with 0 and says nothing; with its errors in one, a wrong command still ends with 2 |
@@ -1019,7 +1031,23 @@ needed; the path to it below is `$ISO`.
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-43. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
+43. Hover, drag, wheel and held keys, on a guest with a desktop. What the guest gets is read from
+    its `/dev/input/event*`. `qvirt pointer` on a button of a panel shows its tooltip in the next
+    `qvirt screenshot`. `qvirt drag` takes a window by its title bar to the edge of the screen; the
+    same by `hold --button left`, `pointer` at the edge, `screenshot`, `release --button left`: the
+    picture shows where the window is going to be. `hold Alt`, `keys Tab Tab`, `screenshot`,
+    `release Alt`: the picture has the window switcher, and in the guest Alt goes down once and up
+    once, also with `keys Alt+Tab`, `click` and `scroll` in between; each command prints `held:
+    AltLeft`. `hold Ctrl` and two clicks pick two files. A key held and left alone is up after a
+    minute, `qvirtd` logs it and the next command of input says so once; `exec` every half a minute
+    keeps it down, and `screenshot` does not. `busctl --user call fun.wmde.QVirtd /fun/wmde/QVirtd
+    fun.wmde.QVirt.Manager1 Hold sasasb UUID 1 Alt 0 true`: the key goes up as soon as `busctl`
+    ends, and one held by a client killed with 9 goes up too. With a key and a button held, `pause`,
+    `save`, `snapshots --create`, `reset` and `stop` let go of both before the guest stops; a drag
+    with `--time 5000` ends in the `pause` with `the drag was cut short`; `snapshots --restore`
+    comes back with nothing held; so does `systemctl --user restart qvirtd`, on a guest that runs
+    on. Every name of `keymap_table.rs` held and released: QEMU lives, no key is left down.
+44. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще
     немає".

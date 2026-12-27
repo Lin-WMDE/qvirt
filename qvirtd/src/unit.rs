@@ -179,7 +179,7 @@ pub async fn gone(conn: &zbus::Connection, unit: &str) -> zbus::Result<()> {
 }
 
 /// Waits for the next item of `stream`; none once it ended.
-async fn next(stream: &mut (impl Stream + Unpin)) -> Option<()> {
+pub async fn next(stream: &mut (impl Stream + Unpin)) -> Option<()> {
     std::future::poll_fn(|context| Pin::new(&mut *stream).poll_next(context)).await.map(drop)
 }
 
