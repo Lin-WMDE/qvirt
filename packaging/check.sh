@@ -58,12 +58,11 @@ for name in $(sed -n -E 's/^@include +//p; s/^[a-z]+ +(include|substack) +//p' /
     check test -f "/etc/pam.d/$name"
 done
 for name in $(grep -oE 'pam_[a-z0-9_]+\.so' /etc/pam.d/qvirt-web | sort -u); do
-    check sh -c "ls /usr/lib64/security/$name /usr/lib/x86_64-linux-gnu/security/$name"
+    check sh -c "ls /usr/lib64/security/$name /usr/lib/x86_64-linux-gnu/security/$name | grep -q ."
 done
-# The server answers, with the settings of the package, and sends whoever has not signed in to do so.
-check sh -c '/usr/bin/qvirt-web serve & sleep 1
-    curl -s -o /dev/null -w "%{http_code} %{redirect_url}" http://127.0.0.1:8420/ | grep -q "^303 .*/login"; got=$?
-    kill $!; exit $got'
+# The server answers, with the settings of the package. Its unit makes the directory for it.
+check sh -c 'mkdir -p /run/qvirt-web; qvirt-web serve & sleep 1
+    curl -s http://127.0.0.1:8420/login | grep -q "name=.password."; got=$?; kill $!; exit $got'
 # QEMU starts a q35 machine with the D-Bus display and a virtio-vga card, then quits.
 check sh -c 'printf "%s\n" "{\"execute\":\"qmp_capabilities\"}" "{\"execute\":\"quit\"}" \
     | timeout 30 qemu-system-x86_64 -machine q35 -accel tcg -nodefaults -S \

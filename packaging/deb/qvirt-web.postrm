@@ -1,12 +1,10 @@
 #!/bin/sh
+# Whether the server is enabled is remembered until the purge, as with every package.
 set -e
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi
-if [ "$1" = remove ]; then
-    deb-systemd-helper mask qvirt-web.service >/dev/null || true
-elif [ "$1" = purge ]; then
+if [ "$1" = purge ]; then
     deb-systemd-helper purge qvirt-web.service >/dev/null || true
-    deb-systemd-helper unmask qvirt-web.service >/dev/null || true
     rm -rf /var/lib/qvirt-web-login
 fi

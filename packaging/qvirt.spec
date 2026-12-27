@@ -68,8 +68,8 @@ cp -a %{qv_stage}/qvirt/. %{buildroot}/
 cp -a %{qv_stage}/qvirt-gtk/. %{buildroot}/
 cp -a %{qv_stage}/qvirt-web/. %{buildroot}/
 
-# The package's preset enables the server; it works as soon as it is installed.
 %post web
+# The package's preset enables the server; it works as soon as it is installed.
 %systemd_post qvirt-web.service
 if [ $1 -eq 1 ] && [ -d /run/systemd/system ] && systemctl is-enabled --quiet qvirt-web.service; then
     systemctl daemon-reload || :
@@ -80,8 +80,8 @@ fi
 %systemd_preun qvirt-web.service qvirt-web-login.socket
 %systemd_user_preun qvirt-web-mcp.service qvirt-web-session.service
 
-# The three programs are of one build, so the server that runs makes way for the new one.
 %postun web
+# The three programs are of one build, so the server that runs makes way for the new one.
 %systemd_postun_with_restart qvirt-web.service qvirt-web-login.socket
 
 %files

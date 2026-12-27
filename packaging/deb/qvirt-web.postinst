@@ -4,7 +4,6 @@
 set -e
 [ "$1" = configure ] || exit 0
 systemd-sysusers qvirt-web.conf
-deb-systemd-helper unmask qvirt-web.service >/dev/null || true
 if deb-systemd-helper --quiet was-enabled qvirt-web.service; then
     deb-systemd-helper enable qvirt-web.service >/dev/null || true
 else
