@@ -205,6 +205,10 @@
   writes either.
 - **The compositor's shortcuts follow `App::keyboard` in `App::update` alone.** Given back anywhere
   else they would stay with the guest on the way that was forgotten, and the desktop without Alt+Tab.
+  They are not asked for while Alt or Win is down: Alt+Tab may be passing the window by.
+- **The focus coming back is not the user coming back.** The compositor takes it for its own menus
+  and for a move of the window. After right Ctrl a screen window gives the guest the keyboard only
+  by a click or once it has stopped being the active window.
 - **`wmde-qvirt` opens the machine display only for the built-in screen** (`App::sync_screen`). The
   screen window receives an already open `Console` through "Відкріпити" and makes no `OpenDisplay` of
   its own; a machine has at most one screen window.
