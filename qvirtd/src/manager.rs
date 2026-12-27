@@ -1399,11 +1399,14 @@ impl Manager {
         }
         let mut info = import.plan.info();
         for (disk, source) in info.disks.iter_mut().zip(&import.plan.disks) {
-            let name = appliance::qemu_name(&source.path, source.within.as_ref());
+            if let (Some(archive), Some(member)) = (&import.archive, &source.within) {
+                member_format(archive, member).await?;
+            }
+            let name = import.qemu_name(source);
             (disk.size, disk.used) = disk_sizes(&name, source.format).await;
             // An appliance's disk is compressed: its copy takes what qemu-img reckons.
             if import.appliance {
-                disk.used = copy_size(&name, source.format).await;
+                disk.used = copy_size(&name, source.format).await.unwrap_or(0);
             }
         }
         Ok(info)
@@ -1434,8 +1437,8 @@ impl Manager {
             }
         }
         for disk in &plan.disks {
-            if let Some(member) = &disk.within {
-                member_format(&disk.path, member).await?;
+            if let (Some(archive), Some(member)) = (&import.archive, &disk.within) {
+                member_format(archive, member).await?;
                 continue;
             }
             if !disk.path.is_file() {
@@ -1485,7 +1488,7 @@ impl Manager {
             let mut need = 0;
             for disk in &plan.disks {
                 need += if import.appliance {
-                    copy_size(&appliance::qemu_name(&disk.path, disk.within.as_ref()), disk.format).await
+                    copy_size(&import.qemu_name(disk), disk.format).await?
                 } else {
                     disk_sizes(&disk.path, disk.format).await.1
                 };
@@ -1558,7 +1561,7 @@ impl Manager {
         let made = async {
             if !link {
                 let qemu_img = which("qemu-img")?;
-                let names: Vec<PathBuf> = plan.disks.iter().map(|source| appliance::qemu_name(&source.path, source.within.as_ref())).collect();
+                let names: Vec<PathBuf> = plan.disks.iter().map(|source| import.qemu_name(source)).collect();
                 let mut sizes = Vec::new();
                 for (source, name) in plan.disks.iter().zip(&names) {
                     sizes.push(disk_sizes(name, source.format).await.1.max(1));
@@ -1602,7 +1605,7 @@ impl Manager {
                     before += check.size();
                 }
                 for (((disk, source), size), name) in machine.disks.iter().zip(&plan.disks).zip(&sizes).zip(&names) {
-                    let copied = convert_progress(&qemu_img, name, source.format, &disk.path(&dir), |fraction| {
+                    let copied = convert_progress(&qemu_img, source, name, &disk.path(&dir), |fraction| {
                         // reason: a fraction of a size in bytes, far below the precision lost.
                         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         let part = (fraction.clamp(0.0, 1.0) * *size as f64) as u64;
@@ -2277,6 +2280,7 @@ impl Manager {
         // may have changed since.
         let machines = dirs.load_all();
         guard::machine(&machine, &machines, dirs).map_err(failed)?;
+        lone_images(&machine, &dirs.machine(&uuid)).await?;
         let mut bridge_helper = None;
         for card in &machine.networks {
             match card.mode {
@@ -2935,7 +2939,27 @@ async fn plan_disks(dirs: &Dirs, machine: &Machine, infos: &[DiskInfo], machines
 /// The format `qemu-img info` finds an image in, for an image that stands alone. Without `-U`:
 /// an image another program holds open for writing is refused here rather than at the start.
 async fn image_format(path: &Path) -> fdo::Result<Format> {
-    let info = run(&which("qemu-img")?, &[OsStr::new("info"), OsStr::new("--output=json"), path.as_os_str()]).await?;
+    lone_image(path, &[]).await
+}
+
+/// Refuses a disk of `machine` whose image reads another file: each was checked when it was given,
+/// and its file may have been replaced since. An image QVirt made is not asked about, nor a raw
+/// one: it is the guest's from end to end and names nothing. `-U`: whether another program has the
+/// image open is QEMU's to say.
+async fn lone_images(machine: &Machine, dir: &Path) -> fdo::Result<()> {
+    for disk in machine.disks.iter().filter(|disk| !disk.own() && disk.format != Format::Raw) {
+        lone_image(&disk.path(dir), &["-U", "-f", disk.format.as_str()]).await?;
+    }
+    Ok(())
+}
+
+/// The format `qemu-img info`, with `options`, finds the image `path` in; refused when the image
+/// reads another file.
+async fn lone_image(path: &Path, options: &[&str]) -> fdo::Result<Format> {
+    let mut args = vec![OsStr::new("info"), OsStr::new("--output=json")];
+    args.extend(options.iter().map(OsStr::new));
+    args.push(path.as_os_str());
+    let info = ask(&which("qemu-img")?, &args, IMAGE_ANSWER).await?;
     let info = serde_json::from_str::<serde_json::Value>(&info)
         .map_err(|error| failed(format!("{}: qemu-img said no JSON: {error}", path.display())))?;
     let (format, extents) = image_of(&info).map_err(|error| failed(format!("{}: {error}", path.display())))?;
@@ -2975,35 +2999,24 @@ fn image_of(info: &serde_json::Value) -> Result<(Format, Vec<String>), String> {
     Ok((format, extents))
 }
 
-/// The format of the disk `member` of the archive `path`: a sparse VMDK (VirtualBox's and
-/// `VMware`'s appliances have streamOptimized ones) of one extent, itself, which reads no other
-/// file.
-async fn member_format(path: &Path, member: &qvirt_lib::ova::Member) -> fdo::Result<Format> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut magic = [0u8; 4];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.seek(SeekFrom::Start(member.offset)).and_then(|_| file.read_exact(&mut magic)))
-        .map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
-    if &magic != b"KDMV" {
-        return Err(failed(format!("{} in the archive is no VMDK image QVirt takes", member.name)));
-    }
-    let name = appliance::qemu_name(path, Some(member));
-    let info = run(&which("qemu-img")?, &[OsStr::new("info"), OsStr::new("--output=json"), OsStr::new("-f"), OsStr::new("vmdk"), name.as_os_str()]).await?;
+/// The format of the disk `member` of `archive`: a sparse VMDK (VirtualBox's and `VMware`'s
+/// appliances have streamOptimized ones) of one extent, itself, which reads no other file.
+async fn member_format(archive: &appliance::Archive, member: &qvirt_lib::ova::Member) -> fdo::Result<Format> {
+    archive.sparse_vmdk(member).map_err(failed)?;
+    let name = appliance::qemu_name(&archive.path(), member);
+    let args = [OsStr::new("info"), OsStr::new("--output=json"), OsStr::new("-f"), OsStr::new("vmdk"), name.as_os_str()];
+    let info = ask(&which("qemu-img")?, &args, IMAGE_ANSWER).await.map_err(|error| failed(format!("{}: {}", member.name, said(error))))?;
     let info = serde_json::from_str::<serde_json::Value>(&info).map_err(|error| failed(format!("{}: qemu-img said no JSON: {error}", member.name)))?;
     let (format, extents) = image_of(&info).map_err(|error| failed(format!("{}: {error}", member.name)))?;
     if extents.len() != 1 || !extents[0].starts_with("json:") {
-        return Err(failed(format!("{}: its parts are other files: a disk in an archive stands alone", member.name)));
+        return Err(failed(appliance::not_alone(&member.name)));
     }
     Ok(format)
 }
 
-/// What the qcow2 copy of the image `name` of `format` takes, as `qemu-img measure` reckons it;
-/// 0 when it cannot.
-async fn copy_size(name: &Path, format: Format) -> u64 {
-    let Ok(qemu_img) = which("qemu-img") else {
-        return 0;
-    };
-    let measure = run(&qemu_img, &[
+/// What the qcow2 copy of the image `name` of `format` takes, as `qemu-img measure` reckons it.
+async fn copy_size(name: &Path, format: Format) -> fdo::Result<u64> {
+    let args = [
         OsStr::new("measure"),
         OsStr::new("--output=json"),
         OsStr::new("-f"),
@@ -3011,13 +3024,12 @@ async fn copy_size(name: &Path, format: Format) -> u64 {
         OsStr::new("-O"),
         OsStr::new("qcow2"),
         name.as_os_str(),
-    ])
-    .await;
-    measure
+    ];
+    let measure = ask(&which("qemu-img")?, &args, MEASURE_ANSWER).await?;
+    serde_json::from_str::<serde_json::Value>(&measure)
         .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|info| info.get("required").and_then(serde_json::Value::as_u64))
-        .unwrap_or(0)
+        .ok_or_else(|| failed(format!("qemu-img did not say what the copy of {} takes", name.display())))
 }
 
 /// Makes an empty qcow2 disk of `gib` GiB.
@@ -3068,7 +3080,7 @@ pub(crate) fn read_import(path: &Path, bridges: bool, machines: &[Machine], dirs
         let xml = std::fs::read_to_string(path).map_err(|error| failed(format!("cannot read {}: {error}", path.display())))?;
         let dir = path.parent().unwrap_or(Path::new("/"));
         let plan = vbox::plan(&xml, dir).map_err(failed)?;
-        appliance::Import { plan, appliance: false, descriptor: None, disks: Vec::new() }
+        appliance::Import { plan, appliance: false, archive: None, descriptor: None, disks: Vec::new() }
     };
     let plan = &mut import.plan;
     for disk in &plan.disks {
@@ -3136,6 +3148,62 @@ fn sd_room(size: u64, used: u64, free: u64, dir: &Path) -> fdo::Result<()> {
     Ok(())
 }
 
+/// What making a disk of an image leaves free where the disk goes: running guests and the user's
+/// other programs write there too.
+const SPARE: u64 = GIB;
+/// How often the room for a conversion is looked at. No disk takes [`SPARE`] in this time.
+const ROOM_LOOK: Duration = Duration::from_millis(100);
+
+/// Whether [`SPARE`] stays free of what was free `before`, `written` bytes later, when the file
+/// system says `free`: it may count the last writes only later.
+fn roomy(before: u64, written: u64, free: u64) -> bool {
+    before.saturating_sub(written).min(free) >= SPARE
+}
+
+/// The refusal of the system image `image`, whose disk `to` has no room.
+fn no_room(image: &Path, to: &Path) -> fdo::Error {
+    let dir = to.parent().unwrap_or(to);
+    failed(format!("the disk made of {} does not fit: {} would have less than {} GiB free", image.display(), dir.display(), SPARE / GIB))
+}
+
+/// Unpacks the `.xz` file `image` into `part`. Its size unpacked is known only once it is, and a
+/// small file may hold terabytes of zeros: it stops when the disk, which has `free` bytes free, is
+/// not [`roomy`] any more.
+async fn unpack(image: &Path, part: &Path, free: impl Fn() -> u64) -> fdo::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let cannot = |error: std::io::Error| failed(format!("cannot write {}: {error}", part.display()));
+    let before = free();
+    let mut target = tokio::fs::File::create(part).await.map_err(cannot)?;
+    let mut child = Command::new(which("xz")?)
+        .args([OsStr::new("-dc"), OsStr::new("--"), image.as_os_str()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| failed(format!("cannot run xz: {error}")))?;
+    let mut stdout = child.stdout.take().ok_or_else(|| failed("no output of xz"))?;
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut written = 0;
+    loop {
+        let read = stdout.read(&mut buffer).await.map_err(|error| failed(format!("cannot read what xz unpacks: {error}")))?;
+        if read == 0 {
+            break;
+        }
+        written += read as u64;
+        if !roomy(before, written, free()) {
+            return Err(no_room(image, part));
+        }
+        target.write_all(&buffer[..read]).await.map_err(cannot)?;
+    }
+    target.flush().await.map_err(cannot)?;
+    let output = child.wait_with_output().await.map_err(|error| failed(format!("xz did not end: {error}")))?;
+    if !output.status.success() {
+        return Err(failed(format!("xz did not unpack {}: {}", image.display(), String::from_utf8_lossy(&output.stderr).trim())));
+    }
+    Ok(())
+}
+
 /// Makes the disk `to` of `format` out of the system image `image`, a disk image as `.img` or
 /// `.img.xz`, at least `gib` GiB large: a board's SD card raw and a power of two in size, as
 /// QEMU takes it, another disk qcow2.
@@ -3143,25 +3211,7 @@ async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo:
     let part = to.with_extension("part");
     let made = async {
         if image.extension() == Some(OsStr::new("xz")) {
-            let target = std::fs::File::create(&part).map_err(|error| failed(format!("cannot create {}: {error}", part.display())))?;
-            // spawn, not output: output would take the unpacked image into a pipe, and memory.
-            let output = Command::new(which("xz")?)
-                .args([OsStr::new("-dc"), OsStr::new("--"), image.as_os_str()])
-                .stdin(std::process::Stdio::null())
-                .stdout(target)
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|error| failed(format!("cannot run xz: {error}")))?
-                .wait_with_output()
-                .await
-                .map_err(|error| failed(format!("xz did not end: {error}")))?;
-            if !output.status.success() {
-                return Err(failed(format!(
-                    "xz did not unpack {}: {}",
-                    image.display(),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )));
-            }
+            unpack(image, &part, || free_space(&part)).await?;
         } else {
             let (from, into) = (image.to_path_buf(), part.clone());
             tokio::task::spawn_blocking(move || std::fs::copy(from, into))
@@ -3182,7 +3232,7 @@ async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo:
             if source == Format::Raw {
                 std::fs::rename(&part, to).map_err(|error| failed(format!("cannot rename {}: {error}", part.display())))?;
             } else {
-                convert(&qemu_img, &part, source, to, Format::Raw).await?;
+                convert((image, &part), source, to, Format::Raw, || free_space(to)).await?;
             }
             let file = std::fs::OpenOptions::new().write(true).open(to).map_err(|error| failed(format!("cannot open {}: {error}", to.display())))?;
             let meta = file.metadata().map_err(|error| failed(format!("cannot read {}: {error}", to.display())))?;
@@ -3190,7 +3240,7 @@ async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo:
             sd_room(card, meta.blocks() * 512, free_space(to), to.parent().unwrap_or(to))?;
             file.set_len(card).map_err(|error| failed(format!("cannot grow {}: {error}", to.display())))?;
         } else {
-            convert(&qemu_img, &part, source, to, Format::Qcow2).await?;
+            convert((image, &part), source, to, Format::Qcow2, || free_space(to)).await?;
             let (now, _) = disk_sizes(to, Format::Qcow2).await;
             if now > 0 && size > now {
                 let size = format!("{gib}G");
@@ -3204,15 +3254,21 @@ async fn import_image(image: &Path, to: &Path, format: Format, gib: u64) -> fdo:
     made
 }
 
+/// How long `qemu-img` gets to read an image's header: the disk may be slow or still asleep, but
+/// a pipe among the parts the image names is never read.
+const IMAGE_ANSWER: Duration = Duration::from_secs(30);
+/// How long it gets to reckon a copy: it looks up where every piece of the disk lies.
+const MEASURE_ANSWER: Duration = Duration::from_secs(300);
 /// The least time between two `ImportProgress` signals.
 const PROGRESS_STEP: Duration = Duration::from_millis(400);
 
-/// Converts the image `from` of format `source` into a qcow2 image `to`, telling `report` how far
-/// it is, 0 to 1, as `qemu-img convert -p` prints it: `(12.34/100%)` and a carriage return.
-async fn convert_progress(qemu_img: &Path, from: &Path, source: Format, to: &Path, mut report: impl FnMut(f64)) -> fdo::Result<()> {
+/// Converts the disk `source` of an import, which QEMU reads by the name `from`, into a qcow2
+/// image `to`, telling `report` how far it is, 0 to 1, as `qemu-img convert -p` prints it:
+/// `(12.34/100%)` and a carriage return.
+async fn convert_progress(qemu_img: &Path, source: &vbox::SourceDisk, from: &Path, to: &Path, mut report: impl FnMut(f64)) -> fdo::Result<()> {
     use tokio::io::AsyncReadExt;
     let mut child = Command::new(qemu_img)
-        .args([OsStr::new("convert"), OsStr::new("-p"), OsStr::new("-f"), OsStr::new(source.as_str()), OsStr::new("-O"), OsStr::new("qcow2")])
+        .args([OsStr::new("convert"), OsStr::new("-p"), OsStr::new("-f"), OsStr::new(source.format.as_str()), OsStr::new("-O"), OsStr::new("qcow2")])
         .args([from.as_os_str(), to.as_os_str()])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -3242,7 +3298,7 @@ async fn convert_progress(qemu_img: &Path, from: &Path, source: Format, to: &Pat
     if !output.status.success() {
         return Err(failed(format!(
             "qemu-img did not copy {}: {}",
-            from.display(),
+            source.shown().display(),
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
@@ -3255,20 +3311,27 @@ fn progress_of(line: &str) -> Option<f64> {
     inner.trim().parse::<f64>().ok().map(|percent| percent / 100.0)
 }
 
-/// Converts the image `from` of format `source` into `to` of format `target`.
-async fn convert(qemu_img: &Path, from: &Path, source: Format, to: &Path, target: Format) -> fdo::Result<()> {
-    run(qemu_img, &[
-        OsStr::new("convert"),
-        OsStr::new("-q"),
-        OsStr::new("-f"),
-        OsStr::new(source.as_str()),
-        OsStr::new("-O"),
-        OsStr::new(target.as_str()),
-        from.as_os_str(),
-        to.as_os_str(),
-    ])
-    .await
-    .map(|_| ())
+/// Converts the system image `image`, copied or unpacked into `from`, of format `source` into `to`
+/// of format `target`. What `to` takes may be many times what `from` does: the conversion stops as
+/// [`unpack`] does.
+async fn convert((image, from): (&Path, &Path), source: Format, to: &Path, target: Format, free: impl Fn() -> u64) -> fdo::Result<()> {
+    let qemu_img = which("qemu-img")?;
+    let before = free();
+    let converted = Command::new(&qemu_img)
+        .args(["convert", "-q", "-f", source.as_str(), "-O", target.as_str()])
+        .args([from, to])
+        .kill_on_drop(true)
+        .output();
+    let mut converted = std::pin::pin!(converted);
+    loop {
+        if let Ok(output) = tokio::time::timeout(ROOM_LOOK, &mut converted).await {
+            return printed(&qemu_img, output).map(drop);
+        }
+        let written = std::fs::metadata(to).map_or(0, |meta| meta.blocks() * 512);
+        if !roomy(before, written, free()) {
+            return Err(no_room(image, to));
+        }
+    }
 }
 
 /// Puts `iso` into the running machine's CD drive `id`, or takes the image out.
@@ -3389,15 +3452,15 @@ async fn disk_sizes(disk: &Path, format: Format) -> (u64, u64) {
     let Ok(qemu_img) = which("qemu-img") else {
         return (0, 0);
     };
-    let info = run(&qemu_img, &[
+    let args = [
         OsStr::new("info"),
         OsStr::new("-U"),
         OsStr::new("-f"),
         OsStr::new(format.as_str()),
         OsStr::new("--output=json"),
         disk.as_os_str(),
-    ])
-    .await;
+    ];
+    let info = ask(&qemu_img, &args, IMAGE_ANSWER).await;
     let Some(info) = info.ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else {
         return (0, 0);
     };
@@ -3627,11 +3690,22 @@ pub fn which(program: &str) -> fdo::Result<PathBuf> {
 
 /// Runs a program to its end and returns what it printed.
 pub async fn run(program: &Path, args: &[&OsStr]) -> fdo::Result<String> {
-    let output = Command::new(program)
-        .args(args)
-        .output()
-        .await
-        .map_err(|error| failed(format!("cannot run {}: {error}", program.display())))?;
+    printed(program, Command::new(program).args(args).output().await)
+}
+
+/// [`run`] for a program that only tells something: one that is not done within `limit` is ended,
+/// and nothing is left half-made.
+async fn ask(program: &Path, args: &[&OsStr], limit: Duration) -> fdo::Result<String> {
+    let output = Command::new(program).args(args).kill_on_drop(true).output();
+    match tokio::time::timeout(limit, output).await {
+        Ok(output) => printed(program, output),
+        Err(_) => Err(failed(format!("{} did not answer in {} s", program.display(), limit.as_secs()))),
+    }
+}
+
+/// What `program` printed, if it ended well.
+fn printed(program: &Path, output: std::io::Result<std::process::Output>) -> fdo::Result<String> {
+    let output = output.map_err(|error| failed(format!("cannot run {}: {error}", program.display())))?;
     if !output.status.success() {
         return Err(failed(format!(
             "{} failed: {}",
@@ -3644,13 +3718,286 @@ pub async fn run(program: &Path, args: &[&OsStr]) -> fdo::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
     use qvirt_lib::hardware::Nic;
     use qvirt_lib::network::Network;
     use qvirt_lib::storage::{Cd, Format};
     use qvirt_lib::{MachineChanges, State};
     use serde_json::json;
 
-    use super::{allowed, chord_time, follow_machine_model, icon_of, image_of, key_numbers, only_media_changes, png_size, pointer_axis, snapshot_info};
+    use super::{
+        Manager, SPARE, allowed, ask, chord_time, convert, convert_progress, copy_size, disk_sizes, follow_machine_model, icon_of, image_format, image_of, key_numbers,
+        member_format, only_media_changes, png_size, pointer_axis, read_import, said, snapshot_info, unpack,
+    };
+    use crate::appliance::tests::{descriptor, ova, vmdk_of};
+    use crate::machine::Dirs;
+
+    /// A directory for a test; gone with it.
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("qvirt-manager-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir.canonicalize().unwrap())
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+
+        fn dirs(&self) -> Dirs {
+            Dirs { machines: self.at("machines"), runtime: self.at("run"), drivers: self.at("drivers") }
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Whether `program` is installed; a test that needs it is skipped otherwise.
+    fn found(program: &str) -> bool {
+        let found = Command::new(program).arg("--version").stdout(Stdio::null()).status().is_ok_and(|status| status.success());
+        if !found {
+            eprintln!("skipped: {program} is not installed");
+        }
+        found
+    }
+
+    fn qemu_img(args: &[&str], files: &[&Path]) {
+        assert!(Command::new("qemu-img").args(args).args(files).status().unwrap().success(), "qemu-img {args:?} {files:?}");
+    }
+
+    struct Nobody;
+
+    #[zbus::interface(name = "fun.wmde.QVirt.Nobody")]
+    impl Nobody {}
+
+    /// The daemon of `dirs` on a bus with no systemd: no program is started there. The other end of
+    /// its connection is returned to be kept.
+    async fn manager(dirs: Dirs) -> (Manager, zbus::Connection) {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let nobody = zbus::connection::Builder::unix_stream(theirs).server(zbus::Guid::generate()).p2p().serve_at("/nobody", Nobody);
+        let (nobody, ours) = tokio::try_join!(nobody.build(), zbus::connection::Builder::unix_stream(ours).p2p().build()).unwrap();
+        (Manager::new(ours, dirs), nobody)
+    }
+
+    #[tokio::test]
+    async fn what_is_copied_of_an_archive_is_what_was_checked() {
+        if !found("qemu-img") {
+            return;
+        }
+        let home = Home::new("archive");
+        std::fs::write(home.at("secret"), vec![b'S'; 1 << 16]).unwrap();
+        std::fs::write(home.at("good.raw"), vec![b'G'; 1 << 16]).unwrap();
+        qemu_img(&["convert", "-f", "raw", "-O", "vmdk", "-o", "subformat=streamOptimized"], &[&home.at("good.raw"), &home.at("good.vmdk")]);
+        let good = std::fs::read(home.at("good.vmdk")).unwrap();
+        let archive = home.at("t.ova");
+        std::fs::write(&archive, ova(&home.0, &good)).unwrap();
+        let read = || read_import(&archive, true, &[], &home.dirs()).unwrap();
+        let import = read();
+        let disk = &import.plan.disks[0];
+        assert_eq!(member_format(import.archive.as_ref().unwrap(), disk.within.as_ref().unwrap()).await.unwrap(), Format::Vmdk);
+
+        // While the disks before it are copied, the archive gives way to one with a descriptor in
+        // the disk's place, which names a file of the user's.
+        std::fs::write(home.at("bad.ova"), ova(&home.0, &vmdk_of(&home.at("secret"), good.len()))).unwrap();
+        std::fs::rename(home.at("bad.ova"), &archive).unwrap();
+        assert_eq!(read().plan.disks[0].within, disk.within);
+
+        let name = import.qemu_name(disk);
+        assert_eq!(disk_sizes(&name, disk.format).await.0, 1 << 16);
+        assert!(copy_size(&name, disk.format).await.unwrap() > 1 << 16);
+        convert_progress(Path::new("qemu-img"), disk, &name, &home.at("copy.qcow2"), |_| {}).await.unwrap();
+        qemu_img(&["convert", "-f", "qcow2", "-O", "raw"], &[&home.at("copy.qcow2"), &home.at("copy.raw")]);
+        assert!(std::fs::read(home.at("copy.raw")).unwrap() == vec![b'G'; 1 << 16]);
+    }
+
+    /// A VirtualBox machine of the disk `disk`, beside its settings file.
+    fn vbox_of(disk: &str) -> String {
+        format!(
+            r#"<VirtualBox xmlns="http://www.virtualbox.org/" version="1.18-linux"><Machine uuid="{{2}}" name="v" OSType="Ubuntu_64">
+            <MediaRegistry><HardDisks><HardDisk uuid="{{d}}" location="{disk}" format="VDI" type="Normal"/></HardDisks></MediaRegistry>
+            <Hardware><CPU count="1"/><Memory RAMSize="512"/><StorageControllers><StorageController name="IDE" type="PIIX4" PortCount="2">
+            <AttachedDevice type="HardDisk" port="0" device="0"><Image uuid="{{d}}"/></AttachedDevice>
+            </StorageController></StorageControllers></Hardware></Machine></VirtualBox>"#
+        )
+    }
+
+    #[tokio::test]
+    async fn appliances_and_virtualbox_machines_come_with_their_disks() {
+        use qvirt_lib::ImportOptions;
+        // QEMU is only asked for its machine types.
+        if !found("qemu-img") || !found("qemu-system-x86_64") {
+            return;
+        }
+        let home = Home::new("import");
+        let (manager, _bus) = manager(home.dirs()).await;
+        std::fs::write(home.at("good.raw"), vec![b'G'; 1 << 16]).unwrap();
+        qemu_img(&["convert", "-f", "raw", "-O", "vmdk", "-o", "subformat=streamOptimized"], &[&home.at("good.raw"), &home.at("t-disk1.vmdk")]);
+        qemu_img(&["convert", "-f", "raw", "-O", "vdi"], &[&home.at("good.raw"), &home.at("v.vdi")]);
+        let disk = std::fs::read(home.at("t-disk1.vmdk")).unwrap();
+        std::fs::write(home.at("t.ova"), ova(&home.0, &disk)).unwrap();
+        std::fs::write(home.at("t.ovf"), descriptor("t-disk1.vmdk")).unwrap();
+        std::fs::write(home.at("v.vbox"), vbox_of("v.vdi")).unwrap();
+        for (file, link) in [("t.ova", false), ("t.ovf", false), ("v.vbox", false), ("v.vbox", true)] {
+            let path = home.at(file).to_string_lossy().into_owned();
+            let plan = manager.inspect_import(path.clone()).await.unwrap();
+            assert!(plan.disks[0].size == 1 << 16 && plan.disks[0].used > 0, "{file}: {:?}", plan.disks);
+            let options = ImportOptions { name: Some(format!("{file} {link}")), link: Some(link), sources: Some(plan.sources), ..ImportOptions::default() };
+            let uuid = manager.import_machine(path, options).await.unwrap();
+            let made = home.dirs().load(&uuid).unwrap();
+            assert_eq!((made.disks.len(), made.disks[0].own()), (1, !link), "{file}");
+            let (disk, raw) = (made.disks[0].path(&home.dirs().machine(&uuid)), home.at("out.raw"));
+            qemu_img(&["convert", "-f", made.disks[0].format.as_str(), "-O", "raw"], &[&disk, &raw]);
+            assert!(std::fs::read(&raw).unwrap() == vec![b'G'; 1 << 16], "{file}");
+        }
+        // A disk that is refused leaves no machine.
+        std::fs::write(home.at("t.ova"), ova(&home.0, &vmdk_of(&home.at("good.raw"), 1 << 16))).unwrap();
+        let refused = manager.import_machine(home.at("t.ova").to_string_lossy().into_owned(), ImportOptions::default()).await;
+        assert!(said(refused.unwrap_err()).contains("its parts are other files"));
+        assert_eq!(home.dirs().load_all().len(), 4);
+        assert_eq!(std::fs::read_dir(home.dirs().machines).unwrap().count(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_file_a_disk_of_an_archive_names_is_not_looked_for() {
+        let home = Home::new("named");
+        std::fs::write(home.at("secret"), vec![b'S'; 1 << 16]).unwrap();
+        let (manager, _bus) = manager(home.dirs()).await;
+        let archive = home.at("t.ova");
+        // The refusal is the same whether the file is there or not, and says nothing of it.
+        for named in ["secret", "none"] {
+            std::fs::write(&archive, ova(&home.0, &vmdk_of(&home.at(named), 1 << 16))).unwrap();
+            let refused = manager.inspect_import(archive.to_string_lossy().into_owned()).await.err().map(said);
+            assert_eq!(refused.as_deref(), Some("t-disk1.vmdk: its parts are other files: a disk in an archive stands alone"), "{named}");
+        }
+        // Nor is anything that does not even begin as a VMDK read by QEMU.
+        for disk in [&b"QFI\xfb"[..], b"KD", b"KDMV"] {
+            std::fs::write(&archive, ova(&home.0, disk)).unwrap();
+            let refused = manager.inspect_import(archive.to_string_lossy().into_owned()).await.err().map(said);
+            assert_eq!(refused.as_deref(), Some("t-disk1.vmdk in the archive is no VMDK image QVirt takes"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_machine_does_not_start_with_a_disk_that_reads_another_file() {
+        use qvirt_lib::storage::Disk;
+        if !found("qemu-img") {
+            return;
+        }
+        let home = Home::new("given");
+        let (dirs, image) = (home.dirs(), home.at("given.qcow2"));
+        std::fs::write(home.at("secret"), vec![b'S'; 1 << 16]).unwrap();
+        let given = |format| crate::machine::Machine {
+            disks: vec![Disk::first(), Disk { file: image.clone(), format, ..Disk::first() }],
+            networks: Vec::new(),
+            ..crate::machine::tests::machine(None)
+        };
+        let machine = given(Format::Qcow2);
+        std::fs::create_dir_all(dirs.machine(&machine.uuid)).unwrap();
+        dirs.save(&machine).unwrap();
+        let (manager, _bus) = manager(dirs).await;
+        let start = async |machine| said(manager.start_held(machine).await.unwrap_err());
+
+        // The start goes on past an image that stands alone, to where it needs QEMU or systemd.
+        qemu_img(&["create", "-q", "-f", "qcow2"], &[&image, Path::new("1M")]);
+        let error = start(machine.clone()).await;
+        assert!(error.contains("is not installed") || error.starts_with("systemd did not start"), "{error}");
+        // The file gives way to an image that reads a file of the user's.
+        std::fs::remove_file(&image).unwrap();
+        qemu_img(&["create", "-q", "-f", "qcow2", "-F", "raw", "-b"], &[&home.at("secret"), &image]);
+        let error = start(machine).await;
+        assert!(error.contains("given.qcow2: it reads another file"), "{error}");
+        // A raw disk's bytes are its guest's, whatever they look like.
+        let error = start(given(Format::Raw)).await;
+        assert!(error.contains("is not installed") || error.starts_with("systemd did not start"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_image_is_unpacked_while_the_disk_has_room() {
+        if !found("xz") {
+            return;
+        }
+        let home = Home::new("unpack");
+        let (image, part) = (home.at("system.img"), home.at("disk.part"));
+        std::fs::write(&image, vec![0u8; 8 << 20]).unwrap();
+        assert!(Command::new("xz").arg(&image).status().unwrap().success());
+        let image = home.at("system.img.xz");
+        let unpacked = || std::fs::metadata(&part).map_or(0, |meta| meta.len());
+
+        unpack(&image, &part, || SPARE + (8 << 20)).await.unwrap();
+        assert_eq!(unpacked(), 8 << 20);
+        // A file system that has not counted yet what was written, and one another program fills.
+        let falling = std::cell::Cell::new(SPARE + (4 << 20));
+        let falls = || falling.replace(falling.get().saturating_sub(1 << 20));
+        for free in [&(|| SPARE + (2 << 20)) as &dyn Fn() -> u64, &falls] {
+            let refused = said(unpack(&image, &part, free).await.unwrap_err());
+            assert!(refused.ends_with(&format!("system.img.xz does not fit: {} would have less than 1 GiB free", home.0.display())), "{refused}");
+            assert!(unpacked() <= 4 << 20, "{} bytes", unpacked());
+        }
+        std::fs::write(&image, "no archive").unwrap();
+        assert!(said(unpack(&image, &part, || u64::MAX).await.unwrap_err()).contains("xz did not unpack"));
+    }
+
+    /// The clock goes on by itself while the test only waits: the room is looked at all the time.
+    #[tokio::test(start_paused = true)]
+    async fn an_image_is_converted_while_the_disk_has_room() {
+        if !found("qemu-img") {
+            return;
+        }
+        let home = Home::new("convert");
+        let (image, to) = (home.at("system.img"), home.at("disk.qcow2"));
+        std::fs::write(&image, vec![b'G'; 8 << 20]).unwrap();
+        let refused = convert((&image, &image), Format::Raw, &home.at("none.qcow2"), Format::Qcow2, || SPARE - 1).await.map_err(said);
+        assert_eq!(refused, Err(format!("the disk made of {} does not fit: {} would have less than 1 GiB free", image.display(), home.0.display())));
+        convert((&image, &image), Format::Raw, &to, Format::Qcow2, || SPARE + (64 << 20)).await.unwrap();
+        qemu_img(&["convert", "-f", "qcow2", "-O", "raw"], &[&to, &home.at("back.img")]);
+        assert!(std::fs::read(home.at("back.img")).unwrap() == std::fs::read(&image).unwrap());
+        // What a file system has not counted yet is counted here.
+        assert!(super::roomy(SPARE + 5, 5, SPARE + 5) && !super::roomy(SPARE + 5, 6, SPARE + 5) && !super::roomy(SPARE + 5, 0, SPARE - 1));
+    }
+
+    #[tokio::test]
+    async fn a_program_that_does_not_answer_is_ended() {
+        let home = Home::new("silent");
+        let script = format!("echo $$ > {}; exec sleep 60", home.at("pid").display());
+        let silent = ask(Path::new("/bin/sh"), &["-c".as_ref(), script.as_ref()], Duration::from_secs(1)).await;
+        assert_eq!(silent.map_err(said), Err("/bin/sh did not answer in 1 s".to_owned()));
+        let pid = std::fs::read_to_string(home.at("pid")).unwrap();
+        let runs = || std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|stat| !stat.contains(") Z "));
+        for _ in 0..100 {
+            if !runs() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the program {pid} runs on");
+    }
+
+    /// The clock goes on by itself while the test only waits: any limit there is, is over at once.
+    #[tokio::test(start_paused = true)]
+    async fn qemu_img_is_not_waited_for_without_end() {
+        if !found("qemu-img") {
+            return;
+        }
+        let home = Home::new("limits");
+        // A part nobody writes to: qemu-img waits for it.
+        let (image, pipe) = (home.at("a.vmdk"), home.at("a-f001.vmdk"));
+        std::fs::write(&image, &vmdk_of(&pipe, 1 << 16)[512..]).unwrap();
+        rustix::fs::mknodat(rustix::fs::CWD, &pipe, rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR, 0).unwrap();
+        let long = Duration::from_secs(3600);
+        let format = tokio::time::timeout(long, image_format(&image)).await.unwrap();
+        assert!(said(format.unwrap_err()).ends_with("qemu-img did not answer in 30 s"));
+        assert_eq!(tokio::time::timeout(long, disk_sizes(&image, Format::Vmdk)).await, Ok((0, 0)));
+        let copy = tokio::time::timeout(long, copy_size(&image, Format::Vmdk)).await.unwrap();
+        assert!(said(copy.unwrap_err()).ends_with("qemu-img did not answer in 300 s"));
+    }
 
     #[test]
     fn an_icon_off_the_list_gives_way_to_the_template_s() {
