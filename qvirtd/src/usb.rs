@@ -208,9 +208,9 @@ impl Way {
     }
 
     /// Takes the device from the host. The user is asked for a password unless they may open it
-    /// themselves or gave one for it already. Once `dropped` turns true the device is to stay with
-    /// the host, and the question is taken back.
-    pub async fn take(&self, device: &Device, mut dropped: watch::Receiver<bool>) -> Result<OwnedFd, Refusal> {
+    /// themselves or gave one for it already. Once `stays` tells why the device is to stay with the
+    /// host, the question is taken back.
+    pub async fn take(&self, device: &Device, mut stays: watch::Receiver<Option<Refusal>>) -> Result<OwnedFd, Refusal> {
         if device.is_held() {
             return Err("another program holds the device".to_owned().into());
         }
@@ -233,7 +233,7 @@ impl Way {
             if attempt > 0 {
                 tokio::time::sleep(SETTLE).await;
             }
-            if *dropped.borrow() {
+            if stays.borrow().is_some() {
                 break;
             }
             // Its disks are not what they were: the host sets them up anew after a QEMU.
@@ -245,7 +245,7 @@ impl Way {
                 refusal = error.into();
                 continue;
             }
-            match open(&helper, &port, &mut dropped).await {
+            match open(&helper, &port, &mut stays).await {
                 // The helper knows ports only, and gave what is there now.
                 Ok(descriptor) if self.now(device).await.is_some() => return Ok(descriptor.into()),
                 Ok(descriptor) => {
@@ -272,7 +272,7 @@ impl Way {
                 tracing::warn!("/dev/{node} stays unmounted: {}", qvirt_lib::describe(&error));
             }
         }
-        Err(if *dropped.borrow() { taken_away() } else { refusal })
+        Err(stays.borrow().clone().unwrap_or(refusal))
     }
 
     /// The device as it is now, if it is still the one in its port: one plugged in anew has
@@ -305,11 +305,11 @@ impl Way {
 }
 
 /// Has the helper open the device in `port`. The question it asks the user meanwhile is taken back
-/// once `dropped` turns true; if the password came first, the device comes all the same.
-async fn open(helper: &HelperProxy<'_>, port: &str, dropped: &mut watch::Receiver<bool>) -> zbus::Result<zbus::OwnedFd> {
+/// once `stays` tells why; if the password came first, the device comes all the same.
+async fn open(helper: &HelperProxy<'_>, port: &str, stays: &mut watch::Receiver<Option<Refusal>>) -> zbus::Result<zbus::OwnedFd> {
     let mut opening = std::pin::pin!(helper.open(port));
     // reason: what `wait_for` gives is a lock, not to be kept.
-    let to_stay = async { drop(dropped.wait_for(|dropped| *dropped).await) };
+    let to_stay = async { drop(stays.wait_for(Option::is_some).await) };
     tokio::select! {
         opened = &mut opening => return opened,
         () = to_stay => {}
@@ -331,6 +331,8 @@ fn is(error: &zbus::Error, kind: &str) -> bool {
 pub enum Refusal {
     /// The user's own doing: no password was given, or the device was taken away meanwhile.
     User(String),
+    /// The machine was turned off meanwhile. The device has not failed: the next start asks for it.
+    TurnedOff,
     Other(String),
 }
 
@@ -347,8 +349,10 @@ impl From<String> for Refusal {
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::User(reason) | Self::Other(reason)) = self;
-        f.write_str(reason)
+        f.write_str(match self {
+            Self::User(reason) | Self::Other(reason) => reason,
+            Self::TurnedOff => "the machine was turned off meanwhile",
+        })
     }
 }
 
@@ -524,10 +528,11 @@ impl Mounts {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use qvirt_lib::usb::{Kind, Remembered};
     use qvirt_usb::{Device, Disk, Interface};
 
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -676,8 +681,8 @@ mod tests {
 
     /// The helper with a password window nobody answers: it is there until it is taken back.
     #[derive(Clone, Default)]
-    struct Window {
-        opened: Arc<Notify>,
+    pub struct Window {
+        pub opened: Arc<Notify>,
         taken_back: Arc<Notify>,
         /// The password was given at the last moment.
         allowed: bool,
@@ -686,7 +691,7 @@ mod tests {
     #[zbus::interface(name = "fun.wmde.QVirtUsb")]
     impl Window {
         async fn open(&self, port: &str) -> fdo::Result<zbus::OwnedFd> {
-            assert_eq!(port, "1-6");
+            assert!(["1-6", "1-7"].contains(&port), "{port}");
             self.opened.notify_one();
             self.taken_back.notified().await;
             let descriptor = std::os::fd::OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
@@ -698,18 +703,20 @@ mod tests {
         }
     }
 
-    /// A host with one stick in port 1-6 and this window for its helper. The other end of the
-    /// connection is returned to be kept.
-    async fn way(test: &str, window: Window) -> (Way, zbus::Connection) {
-        let devices = std::env::temp_dir().join(format!("qvirt-usb-way-{}-{test}", std::process::id()));
-        let interface = devices.join("1-6/1-6:1.0");
-        std::fs::create_dir_all(&interface).unwrap();
-        let said = [("busnum", "1"), ("devnum", "5"), ("idVendor", "8564"), ("idProduct", "4000"), ("bDeviceClass", "00"), ("speed", "480")];
-        for (name, value) in said {
-            std::fs::write(devices.join("1-6").join(name), value).unwrap();
-        }
-        for (name, value) in [("bInterfaceNumber", "00"), ("bInterfaceClass", "08"), ("bInterfaceProtocol", "50")] {
-            std::fs::write(interface.join(name), value).unwrap();
+    /// A host with sticks in the ports 1-6 and 1-7, its devices in the directory `devices`, and
+    /// with this window for its helper. The other end of the connection is returned to be kept.
+    pub async fn way(devices: PathBuf, window: Window) -> (Way, zbus::Connection) {
+        for (port, number) in [("1-6", "5"), ("1-7", "6")] {
+            let device = devices.join(port);
+            let interface = device.join(format!("{port}:1.0"));
+            std::fs::create_dir_all(&interface).unwrap();
+            let said = [("busnum", "1"), ("devnum", number), ("idVendor", "8564"), ("idProduct", "4000"), ("bDeviceClass", "00"), ("speed", "480")];
+            for (name, value) in said {
+                std::fs::write(device.join(name), value).unwrap();
+            }
+            for (name, value) in [("bInterfaceNumber", "00"), ("bInterfaceClass", "08"), ("bInterfaceProtocol", "50")] {
+                std::fs::write(interface.join(name), value).unwrap();
+            }
         }
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let helper = zbus::connection::Builder::unix_stream(theirs).server(zbus::Guid::generate()).p2p().serve_at("/fun/wmde/QVirtUsb", window);
@@ -723,19 +730,20 @@ mod tests {
         const SOON: Duration = Duration::from_secs(5);
         for allowed in [false, true] {
             let window = Window { allowed, ..Window::default() };
-            let (way, _helper) = way(if allowed { "allowed" } else { "asked" }, window.clone()).await;
+            let devices = std::env::temp_dir().join(format!("qvirt-usb-way-{}-{allowed}", std::process::id()));
+            let (way, _helper) = way(devices, window.clone()).await;
             let device = way.devices().await.unwrap().remove(0);
-            let (dropped, stays) = watch::channel(false);
+            let (why, stays) = watch::channel(None);
             let taking = tokio::time::timeout(SOON, way.take(&device, stays));
             let (taken, ()) = tokio::join!(taking, async {
                 window.opened.notified().await;
-                dropped.send_replace(true);
+                why.send_replace(Some(taken_away()));
             });
             // Allowed at the last moment it comes, and whoever asked gives it back.
             let taken = taken.expect("the question is taken back").map(drop);
             assert_eq!(taken, if allowed { Ok(()) } else { Err(taken_away()) });
             // Taken away before the question: nobody is asked.
-            let stays = dropped.subscribe();
+            let stays = why.subscribe();
             assert_eq!(tokio::time::timeout(SOON, way.take(&device, stays)).await.unwrap().map(drop), Err(taken_away()));
             assert!(tokio::time::timeout(Duration::from_millis(50), window.opened.notified()).await.is_err());
             std::fs::remove_dir_all(&way.host.devices).unwrap();

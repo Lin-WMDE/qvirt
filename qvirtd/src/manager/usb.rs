@@ -38,13 +38,23 @@ struct Link {
 struct Connecting {
     uuid: String,
     device: Device,
-    /// Turns true when the user takes it away from the machine meanwhile.
-    dropped: watch::Sender<bool>,
+    /// Why it is to stay with the host after all, once it is.
+    stays: watch::Sender<Option<Refusal>>,
 }
 
 impl Connecting {
-    fn is_dropped(&self) -> bool {
-        *self.dropped.borrow()
+    /// Has the device stay with the host, and the question about it taken back. The first reason
+    /// counts.
+    fn stop(&self, why: Refusal) {
+        self.stays.send_if_modified(|stays| {
+            let first = stays.is_none();
+            stays.get_or_insert(why);
+            first
+        });
+    }
+
+    fn stays(&self) -> Option<Refusal> {
+        self.stays.borrow().clone()
     }
 }
 
@@ -101,7 +111,7 @@ impl Devices {
 
     /// The device being connected to the machine.
     fn connecting_to(&self, uuid: &str) -> Option<Device> {
-        self.state().connecting.as_ref().filter(|connecting| connecting.uuid == uuid && !connecting.is_dropped()).map(|connecting| connecting.device.clone())
+        self.state().connecting.as_ref().filter(|connecting| connecting.uuid == uuid && connecting.stays().is_none()).map(|connecting| connecting.device.clone())
     }
 
     /// Has the device being connected stay out, and the question about it taken back; whether it
@@ -110,7 +120,7 @@ impl Devices {
         let state = self.state();
         let connecting = state.connecting.as_ref();
         let one = connecting.filter(|one| one.uuid == uuid && one.device.port.to_string() == port && usb::id(&one.device) == id);
-        one.map(|one| one.dropped.send_replace(true)).is_some()
+        one.map(|one| one.stop(taken_away())).is_some()
     }
 
     fn cut(&self, uuid: &str, who: &Who) -> Option<Link> {
@@ -168,7 +178,7 @@ impl Shared {
         let state = self.usb.state();
         let links = state.links.get(&machine.uuid).map_or(&[][..], Vec::as_slice);
         let failures = state.failures.get(&machine.uuid).map_or(&[][..], Vec::as_slice);
-        let connecting = state.connecting.as_ref().filter(|connecting| connecting.uuid == machine.uuid && !connecting.is_dropped());
+        let connecting = state.connecting.as_ref().filter(|connecting| connecting.uuid == machine.uuid && connecting.stays().is_none());
         let connecting = connecting.map(|connecting| &connecting.device);
         let listed = machine.usb.iter().zip(found).map(|(entry, index)| {
             let device = index.map(|index| &devices[index]);
@@ -290,32 +300,34 @@ impl Shared {
         if !asked && self.usb.has_failed(uuid, &who) {
             return Ok(false);
         }
-        let (dropped, stays) = watch::channel(false);
-        self.usb.state().connecting = Some(Connecting { uuid: uuid.to_owned(), device: device.clone(), dropped });
+        let (sender, stays) = watch::channel(None);
+        self.usb.state().connecting = Some(Connecting { uuid: uuid.to_owned(), device: device.clone(), stays: sender });
         self.emit_usb().await;
         let mut connected = self.hand_over(uuid, device, &who, stays).await;
-        let dropped = self.usb.state().connecting.take().is_some_and(|connecting| connecting.is_dropped());
-        if dropped && connected.is_ok() {
-            connected = self.disconnect_usb(uuid, &who).await.map_err(Refusal::from).and_then(|()| Err(taken_away()));
+        let stays = self.usb.state().connecting.take().and_then(|connecting| connecting.stays());
+        if let Some(why) = stays {
+            let out = if connected.is_ok() { self.disconnect_usb(uuid, &who).await } else { Ok(()) };
+            connected = out.map_err(Refusal::from).and(Err(why));
         }
         match &connected {
             Ok(()) => self.usb.forgive(uuid, &who),
+            Err(Refusal::TurnedOff) => {}
             Err(refusal) => self.usb.fail(uuid, who, refusal.to_string()),
         }
         self.emit_usb().await;
         connected.map(|()| true)
     }
 
-    async fn hand_over(&self, uuid: &str, device: &Device, who: &Who, dropped: watch::Receiver<bool>) -> Result<(), Refusal> {
+    async fn hand_over(&self, uuid: &str, device: &Device, who: &Who, stays: watch::Receiver<Option<Refusal>>) -> Result<(), Refusal> {
         // Nobody is asked for a password for nothing.
         free_port(&self.dirs.load(uuid)?, &*self.monitor(uuid).await?).await?;
-        let descriptor = self.usb.way.take(device, dropped.clone()).await?;
+        let descriptor = self.usb.way.take(device, stays.clone()).await?;
         // The password window may have been open for long: whatever goes on with the machine now is
         // waited for, and the machine is what it is after that.
         let _busy = self.wait(uuid).await;
         let plugged = async {
-            if *dropped.borrow() {
-                return Err(taken_away());
+            if let Some(why) = stays.borrow().clone() {
+                return Err(why);
             }
             let machine = self.dirs.load(uuid)?;
             let qmp = self.monitor(uuid).await?;
@@ -334,7 +346,7 @@ impl Shared {
         if !running.get(uuid).is_some_and(|live| Arc::ptr_eq(&live.qmp, &qmp)) {
             drop(running);
             self.usb.way.give_back(who.clone(), descriptor).await;
-            return Err("the machine was turned off meanwhile".to_owned().into());
+            return Err(Refusal::TurnedOff);
         }
         // Under the lock of `running`: the machine's end finds the link.
         let link = Link { who: who.clone(), descriptor: Some(descriptor) };
@@ -387,6 +399,8 @@ impl Shared {
             let connected = match self.connect_usb(&uuid, device, false).await {
                 Ok(true) => self.remember_usb(&uuid, &devices, device, false).await.map_err(Refusal::from),
                 Ok(false) => Ok(()),
+                // The machine's next start begins anew.
+                Err(Refusal::TurnedOff) => break,
                 Err(error) => Err(error),
             };
             if let Err(error) = connected {
@@ -408,11 +422,15 @@ impl Shared {
     }
 
     /// Lets the host have back what a machine had whose QEMU is ending. QEMU does so itself, but
-    /// one that was killed does not.
+    /// one that was killed does not. The device it was about to get stays, and the user is asked
+    /// for a password for it no more. Called whichever way QEMU ends.
     pub(super) fn end_usb(self: &Arc<Self>, uuid: &str) {
         let links = {
             let mut state = self.usb.state();
             state.failures.remove(uuid);
+            if let Some(connecting) = state.connecting.as_ref().filter(|connecting| connecting.uuid == uuid) {
+                connecting.stop(Refusal::TurnedOff);
+            }
             state.links.remove(uuid).unwrap_or_default()
         };
         if links.is_empty() {
@@ -487,9 +505,9 @@ impl Shared {
         tracing::error!("the host's mounts are not followed any more");
     }
 
-    async fn monitor(&self, uuid: &str) -> Result<Arc<Qmp>, String> {
+    async fn monitor(&self, uuid: &str) -> Result<Arc<Qmp>, Refusal> {
         let qmp = self.running.lock().await.get(uuid).map(|live| live.qmp.clone());
-        qmp.ok_or_else(|| "the machine is not running".to_owned())
+        qmp.ok_or(Refusal::TurnedOff)
     }
 
     /// Holds the machine as `hold` does, after whoever holds it now.
@@ -529,4 +547,81 @@ fn too_fast(machine: &Machine, device: &Device, error: String) -> String {
         return format!("{error}: the device is too fast for the machine's USB 1.1 controller");
     }
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use super::super::tests::{Home, manager};
+    use crate::machine;
+    use crate::qmp::Qmp;
+    use crate::usb::remembered;
+    use crate::usb::tests::{Window, way};
+
+    const SOON: Duration = Duration::from_secs(5);
+
+    /// A QEMU whose guest runs, with no device of the host in it. It ends with the task.
+    async fn qemu(path: &Path) -> (Arc<Qmp>, tokio::task::JoinHandle<()>) {
+        let _ = std::fs::remove_file(path);
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        let runs = tokio::spawn(async move {
+            let (reader, mut writer) = listener.accept().await.unwrap().0.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            writer.write_all(b"{\"QMP\": {}}\n").await.unwrap();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let command: Value = serde_json::from_str(&line).unwrap();
+                let answer = match command["execute"].as_str().unwrap() {
+                    "qom-list" => json!([]),
+                    _ => json!({ "running": true, "status": "running" }),
+                };
+                let answer = json!({ "return": answer, "id": command["id"] });
+                writer.write_all(format!("{answer}\n").as_bytes()).await.unwrap();
+            }
+        });
+        (Qmp::connect(path).await.unwrap(), runs)
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_ends_takes_the_password_window_of_its_device_along() {
+        let home = Home::new("usb-end");
+        let window = Window::default();
+        let (way, _helper) = way(home.at("usb"), window.clone()).await;
+        let devices = way.devices().await.unwrap();
+        let (mut manager, _bus) = manager(home.dirs()).await;
+        Arc::get_mut(&mut manager.shared).unwrap().usb.way = way;
+        let shared = &manager.shared;
+        let machine = machine::Machine { usb: devices.iter().map(remembered).collect(), ..machine::tests::machine(None) };
+        std::fs::create_dir_all(shared.dirs.machine(&machine.uuid)).unwrap();
+        shared.dirs.save(&machine).unwrap();
+        let states = async || {
+            let listed = shared.machine_usb(&machine).await.unwrap();
+            listed.into_iter().map(|device| device.state).collect::<Vec<_>>()
+        };
+        // Twice: the next start asks again, for a device that nobody took away.
+        for _ in 0..2 {
+            let (qmp, runs) = qemu(&home.at("qmp")).await;
+            shared.attach(machine.uuid.clone(), qmp).await;
+            tokio::time::timeout(SOON, window.opened.notified()).await.expect("the password is asked for");
+            assert_eq!(states().await, ["connecting", "ready"]);
+            // QEMU is gone, whatever ended it, with the window open and a second device to go.
+            runs.abort();
+            let free = async {
+                while shared.running.lock().await.contains_key(&machine.uuid) || shared.usb.state().connecting.is_some() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                drop(shared.usb.turn.lock().await);
+            };
+            tokio::time::timeout(SOON, free).await.expect("the next device can be connected");
+            assert_eq!(states().await, ["ready", "ready"]);
+            assert!(!shared.usb.state().failures.contains_key(&machine.uuid), "neither has failed");
+            assert!(tokio::time::timeout(Duration::from_millis(50), window.opened.notified()).await.is_err(), "the second is not asked for");
+            assert_eq!(shared.dirs.load(&machine.uuid).unwrap().usb, machine.usb);
+        }
+    }
 }

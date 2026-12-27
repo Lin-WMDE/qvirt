@@ -1246,10 +1246,16 @@ device is away: a machine outlives its qvirtd.
 **A question can be taken back.** `Cancel()` ends the open question of its caller, and of nobody
 else (`Callers::take_back`): polkit is told so, the window goes away and `Open` answers `Denied`. An
 `Open` that has not come to its question yet is refused without one. What was allowed before stays
-allowed. `DetachUsb` of a device that is being connected calls it (`Connecting::dropped`,
-`usb::open`). Without that every other device would wait for an answer which somebody in a browser,
-at another computer, cannot give. Each question has a number of its own for polkit, which may still
-have the one before when the next one comes.
+allowed. Each question has a number of its own for polkit, which may still have the one before when
+the next one comes.
+
+qvirtd calls it when the device is to stay with the host after all (`Connecting::stop`,
+`usb::open`): `DetachUsb` took it away from the machine, or the machine's QEMU ended. Every way a
+machine ends comes to `Shared::end_usb`, as the monitor's connection closes: turned off, by its
+guest too, saved, gone back to a snapshot, QEMU killed. Without that every other device would wait
+for an answer which somebody in a browser, at another computer, cannot give. A machine that was
+turned off (`Refusal::TurnedOff`) is no failure of the device: it stays the machine's, and the next
+start asks for it.
 
 **The group `qvirt-usb` is asked no password.** The package makes it (`res/qvirt-usb.sysusers`) and
 puts nobody into it; the administrator does: `sudo usermod -aG qvirt-usb $USER`. The rule

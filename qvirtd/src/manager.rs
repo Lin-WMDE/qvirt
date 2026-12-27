@@ -1971,7 +1971,7 @@ impl Manager {
         self.load(&uuid)?;
         self.shared.attach_usb(&uuid, &port).await.map_err(|refusal| match refusal {
             Refusal::User(reason) => fdo::Error::AccessDenied(reason),
-            Refusal::Other(reason) => failed(reason),
+            refusal => failed(refusal.to_string()),
         })
     }
 
@@ -3736,20 +3736,20 @@ mod tests {
     use crate::machine::Dirs;
 
     /// A directory for a test; gone with it.
-    struct Home(PathBuf);
+    pub(super) struct Home(PathBuf);
 
     impl Home {
-        fn new(name: &str) -> Self {
+        pub(super) fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("qvirt-manager-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir.canonicalize().unwrap())
         }
 
-        fn at(&self, name: &str) -> PathBuf {
+        pub(super) fn at(&self, name: &str) -> PathBuf {
             self.0.join(name)
         }
 
-        fn dirs(&self) -> Dirs {
+        pub(super) fn dirs(&self) -> Dirs {
             Dirs { machines: self.at("machines"), runtime: self.at("run"), drivers: self.at("drivers") }
         }
     }
@@ -3780,7 +3780,7 @@ mod tests {
 
     /// The daemon of `dirs` on a bus with no systemd: no program is started there. The other end of
     /// its connection is returned to be kept.
-    async fn manager(dirs: Dirs) -> (Manager, zbus::Connection) {
+    pub(super) async fn manager(dirs: Dirs) -> (Manager, zbus::Connection) {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let nobody = zbus::connection::Builder::unix_stream(theirs).server(zbus::Guid::generate()).p2p().serve_at("/nobody", Nobody);
         let (nobody, ours) = tokio::try_join!(nobody.build(), zbus::connection::Builder::unix_stream(ours).p2p().build()).unwrap();
