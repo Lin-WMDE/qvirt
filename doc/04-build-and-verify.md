@@ -96,7 +96,8 @@ package contents above goes there too.
 The workflow `.github/workflows/packages.yml` runs the same commands on GitHub:
 
 - the tag `<version>` makes a draft of the release with the six packages, the text of
-  `packaging/notes/<version>.md` and the checksums (`packaging/notes.sh`). Without that file, or with
+  `packaging/notes/<version>.md` and the checksums (`packaging/notes.sh`). `{qvirt-gtk.rpm}` in that text
+  becomes the name of the package's file; a package it names and the release lacks stops the draft. Without the file, or with
   another version in `Cargo.toml`, it stops before the build. A person publishes the draft;
 - a branch `release-*`, or a run by hand, does the same but for the draft: the packages stay as files of
   the run, the text is in its log. The notes have to be there for it too.
