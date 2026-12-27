@@ -21,7 +21,7 @@ machine stay where they were; its QEMU runs in a transient systemd user unit, sw
 | [01-overview.md](01-overview.md) | Identifiers, crates and packages, files on disk and at runtime, groups, the daemon API, starting the daemon, the `qvirt` command, the window, the "Налаштування" and "Обладнання" pages |
 | [02-architecture.md](02-architecture.md) | Creating and changing a machine, firmware, start, swtpm and the QEMU command line, QMP and state, group, details and log, display handover, frame, built-in and detached screen, keyboard capture, key layout |
 | [03-rules.md](03-rules.md) | Rules: what to do and what not to do |
-| [04-build-and-verify.md](04-build-and-verify.md) | Build, `just` recipes, package contents, tests, verification on a VM |
+| [04-build-and-verify.md](04-build-and-verify.md) | Build, `just` recipes, package contents, the packages for Fedora and Ubuntu, tests, verification on a VM |
 | [05-templates.md](05-templates.md) | Guest system templates, hardware profiles, what QEMU gets for each choice, the firmware and disk conflict, detecting a template from the ISO label |
 | [06-mcp.md](06-mcp.md) | The MCP server `qvirt-mcp`: options and levels, tools and the daemon calls behind them, the checks of host files, shared folders, forwards, tunnels, bridges and the group, connecting a client, tests, verification on a VM |
 | [07-gtk.md](07-gtk.md) | The GTK window `qvirt-gtk`: identifiers, modules, how GTK draws the WMDE window's layout, the bus runtime, the screen and the keyboard grab under X11 and Wayland, the load graph, verification on a VM |

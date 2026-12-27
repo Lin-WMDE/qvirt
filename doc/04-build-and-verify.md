@@ -74,6 +74,31 @@ and that the icon `fun.wmde.QVirt.svg` is in exactly one of the three packages.
 The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check verifies `Name` and
 `Name[uk]` of the desktop entry, the absence of the brand in the names, and `WMDE;` in `Keywords`.
 
+## Packages for Fedora and Ubuntu
+
+`packaging/` builds `qvirt` and `qvirt-gtk` as rpm and deb, in containers of the distributions, out of a
+clean `git archive` of a commit. `wmde-qvirt` is not among them.
+
+| Command, in `packaging/` | What it does |
+|---|---|
+| `make rpm`, `make deb` | build with the distribution's own Rust, `just test`, pack; the packages come to `target/packages/fedora` and `target/packages/ubuntu` |
+| `make check-rpm`, `make check-deb` | install them in fresh containers, Fedora 45, Ubuntu 26.04 and 26.10, and check what QVirt needs of the system (`check.sh`) |
+| `make version` | the version the packages get, the same as in the Arch package; it needs the tag `pre-<version>` |
+
+The dependencies of the rpm are in `qvirt.spec`, those of the deb in `build.sh`. A change of the
+package contents above goes there too.
+
+The workflow `.github/workflows/packages.yml` runs the same commands on GitHub:
+
+- the tag `<version>` makes a draft of the release with the four packages, the text of
+  `packaging/notes/<version>.md` and the checksums (`packaging/notes.sh`). Without that file, or with
+  another version in `Cargo.toml`, it stops before the build. A person publishes the draft;
+- a branch `release-*`, or a run by hand, does the same but for the draft: the packages stay as files of
+  the run, the text is in its log. The notes have to be there for it too.
+
+The steps of a release: the version in the root `Cargo.toml` and in `PKGBUILD`, the notes, then the tag. The
+tag `pre-<version>` has to be on GitHub before it.
+
 ## Tests
 
 The tests need neither the bus nor QEMU; the switch test binds sockets in a temporary directory,
