@@ -101,10 +101,11 @@ Between the two the other tools go with what is held: Alt held, `send_keys` with
 `release_input`. One call with a delay would leave no place for the screenshot.
 
 - **The daemon keeps what is held**, not this server ([02-architecture.md](02-architecture.md),
-  "Screen, keys and clicks"), and lets go of it by itself after `input::HELD_FOR` of silence and before
-  the machine is paused, saved, reset, shut down or has a snapshot taken. Input, `HeldInput` and the
-  programs and files of the guest break the silence. So `screenshot`, which asks `HeldInput`, keeps
-  a key down too; `CaptureScreen` alone does not, as the page asks for it every two seconds.
+  "Screen, keys and the mouse"), and lets go of it by itself after `input::HELD_FOR` of silence and
+  before the machine is paused, saved, reset, shut down or has a snapshot taken. Input, `HeldInput`
+  and the programs and files of the guest break the silence. So `screenshot`, which asks
+  `HeldInput`, keeps a key down too; `CaptureScreen` alone does not, as the page asks for it every
+  two seconds.
 - **A client that is gone holds nothing** (`tied` of `Hold`): the daemon lets go at once of what a
   client held that has left the bus. So the end of an MCP session on stdin and stdout, also of a
   `qvirt-mcp` that was killed, needs no code here.
