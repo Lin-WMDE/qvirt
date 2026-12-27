@@ -400,7 +400,7 @@ the authentication agent of the desktop. Somebody at a browser has none, so the 
                                              qvirtd --> qvirt-usb --+
 
 - **It is an agent only while a page waits for a device** (`polkit.rs`, `Passwords::begin` until its `Asking` is dropped): from the
-  click on "Підключити" to the answer of `AttachUsb`, and from a start, or a return to a snapshot with memory, until no
+  click on "Підключити" to the answer of `AttachUsb` or the end of the page, and from a start, or a return to a snapshot with memory, until no
   device of the machine is `ready` or `connecting` any more. At other times the questions of the same user's desktop go to the
   desktop. It is registered for the process of `qvirtd`, and polkit takes one agent for a process: all the pages of a session have
   one together, two sessions of one user cannot be one at the same time, and the second is told so.
@@ -411,6 +411,8 @@ the authentication agent of the desktop. Somebody at a browser has none, so the 
   sends what is in it as `password-give` with the number of the question, and `app.js` empties it. The session writes it to polkit's helper
   and overwrites its copy. It is not in the `Model`, in the HTML or in the log. The helper is a process of root's that
   systemd starts for a connection to `/run/polkit/agent-helper.socket`; it asks PAM, as for the desktop's own agent, and tells polkit.
+- **A password is asked for once** for a port and a kind of device, as long as `qvirtd` runs: `qvirt-usb` remembers it
+  ([02-architecture.md](02-architecture.md)). Taken away and given again, plugged out and in, the device comes without a question.
 - **Three attempts**, `password.rs`. An empty field is none, and nothing is sent to the helper before there is a password: a talk
   broken off may count as a wrong one. What PAM says, such as that the account is locked, is in the dialog; what it asks besides, such as a
   code, is asked there. Where `pam_faillock` is on, as it is on Arch, three wrong passwords lock the administrator's account for ten
@@ -418,8 +420,9 @@ the authentication agent of the desktop. Somebody at a browser has none, so the 
 - **Only polkit is listened to.** The bus lets nobody else call an agent, and the page looks who the sender is besides.
 - **A member of `qvirt-usb` is asked too**: the group counts at the computer itself, and a sign-in from a browser is not there.
 
-A machine that does not run is given a device for later, without a question. A device plugged into a machine that runs while no page
-waits stays out, with the reason in its line, and "Підключити" gives it.
+A machine that does not run is given a device for later, without a question. When a device nobody was asked about yet is plugged into
+a machine that runs, and no page waits, polkit asks the desktop of the same user, if there is one, and the daemon connects nothing
+else until that is answered. Without a desktop the device stays out, with the reason in its line, and "Підключити" gives it.
 
 ### A new machine
 
@@ -582,6 +585,10 @@ the pointer it gets to `input.log` in the home directory. What to go through:
   in `org.freedesktop.policykit.owner`. A right password, a wrong one, three, an empty one, Escape; a locked account; several administrators; a machine started with
   two devices while another page asks for a third; the machine turned off and the page closed while it asks; `BeginAuthentication` called by somebody else;
   after all of it neither password is in a file of the user, in the journal or in the list of processes;
+- the USB devices with the real daemon, `qvirt-usb` and a guest, in a virtual machine: a stick made by `dummy_hcd` and
+  `g_mass_storage`, on which the guest leaves a file. Given, taken back, the machine turned off and started with it, gone back to a snapshot with memory,
+  `qvirtd` ended meanwhile, the stick plugged out and in; for a user who has only the page, and for one who sits at the desktop too: the
+  desktop's own mount is taken off and put back, and a page closed while the desktop asks leaves the next page free to;
 - the screen: the picture, the pointer, the keys, each chord; two pages at one machine, one of them closed with a key held down;
   a second client of `OpenDisplay` while a page is open, then a click on the page; the size of the guest's screen after the window's, with
   two pages of different sizes and with the switch off; a machine stopped, started and gone back to a snapshot with its screen open; bytes that
