@@ -94,7 +94,7 @@ load-disk = Диск
 disk-rates = читання{"\u00A0"}{ $read }, запис{"\u00A0"}{ $write }
 disk-read = читання{"\u00A0"}{ $read }
 disk-write = запис{"\u00A0"}{ $write }
-percent = { $value } %
+percent = { $value }%
 memory-of = { $used } з { $total }
 
 ## Екран
@@ -337,8 +337,8 @@ import-disk-copy = { $file }, { $format }, { $bus }, { $size }; копія за�
 import-disk-link = { $file }, { $format }, { $bus }, { $size }; підключається як є
 import-notes = Що не переноситься
 import-preparing = Підготовка імпорту...
-import-copying = Копіювання дисків: { $percent } % ({ $done } з { $total })
-import-checking = Перевірка і копіювання дисків: { $percent } % ({ $done } з { $total })
+import-copying = Копіювання дисків: { $percent }% ({ $done } з { $total })
+import-checking = Перевірка і копіювання дисків: { $percent }% ({ $done } з { $total })
 import-confirm = Імпортувати
 import-mode-bridged = мережевому мості
 import-mode-host-only = мережі лише з хостом

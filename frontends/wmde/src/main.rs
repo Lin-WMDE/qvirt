@@ -13,6 +13,7 @@ mod fit;
 mod menu_keys;
 mod monitor;
 mod names;
+mod shortcuts;
 mod view;
 
 // The interface text and the settings form are the frontends' shared ones.
@@ -27,6 +28,8 @@ use std::time::Duration;
 
 use cosmic::ApplicationExt;
 use cosmic::app::{Core, Settings, Task, WindowAction, WindowType};
+use cosmic::iced::event::PlatformSpecific;
+use cosmic::iced::event::wayland::Event as WaylandEvent;
 use cosmic::iced::futures::{SinkExt, StreamExt, stream};
 use cosmic::iced::keyboard::{self, key};
 use cosmic::iced::{Point, Size, Subscription, event, mouse, window};
@@ -47,6 +50,7 @@ use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerPr
 use crate::console::Console;
 use crate::create::Form;
 use crate::monitor::Monitor;
+use crate::shortcuts::Shortcuts;
 use crate::view::Target;
 use qvirt_ui::guest_folders::{self, Next, Watch};
 use qvirt_ui::usb;
@@ -318,9 +322,12 @@ pub enum Message {
     /// The menu of the network's light opened or closed.
     LightMenu(Target, bool),
     Button(window::Id, mouse::Button, bool),
+    Focused(window::Id),
     Unfocused(window::Id),
-    /// A click on the embedded screen: the keyboard goes to the machine.
-    Capture,
+    /// The compositor took its shortcuts back.
+    ShortcutsTaken,
+    /// A click on a screen: the keyboard goes to its machine.
+    Capture(Target),
     ScreenPointer(Point),
     /// The pointer left the embedded screen; a move over it brings it back.
     ScreenOutside,
@@ -400,8 +407,10 @@ struct App {
     /// The device the Hardware section shows; one the machine lacks shows its disk.
     device: settings::Device,
     screen: Screen,
-    /// The keyboard goes to the embedded screen.
-    captured: bool,
+    /// The screen the keyboard goes to, if to any.
+    keyboard: Option<Target>,
+    /// The compositor's shortcuts, which go there with it.
+    shortcuts: Shortcuts,
     /// Screens in windows of their own.
     windows: HashMap<window::Id, Console>,
     /// The machine to select when the list comes back: the one just created.
@@ -719,7 +728,7 @@ impl App {
         if self.selected == uuid {
             return Task::none();
         }
-        self.release_keyboard();
+        self.release_keyboard(Target::Embedded);
         self.selected = uuid;
         self.details = None;
         self.networks = None;
@@ -940,34 +949,47 @@ impl App {
 
     /// Drops the embedded display; a detached one stays with its window.
     fn close_screen(&mut self) {
-        self.release_keyboard();
+        self.release_keyboard(Target::Embedded);
         self.screen = Screen::Closed;
     }
 
-    /// The keyboard back to the window, with every key the guest holds let go of.
-    fn release_keyboard(&mut self) {
-        if !self.captured {
+    /// The keyboard to the machine of `screen`; one that had it lets go of its keys first.
+    fn take_keyboard(&mut self, screen: Target) {
+        if self.keyboard == Some(screen) || self.console_mut(screen).is_none() {
             return;
         }
-        self.captured = false;
+        if let Some(other) = self.keyboard {
+            self.release_keyboard(other);
+        }
+        self.keyboard = Some(screen);
+        self.core.set_keyboard_nav(false);
+    }
+
+    /// The keyboard back from `screen`, if it has it, with every key the guest holds let go of.
+    fn release_keyboard(&mut self, screen: Target) {
+        if self.keyboard != Some(screen) {
+            return;
+        }
+        self.keyboard = None;
         self.core.set_keyboard_nav(true);
-        if let Screen::Embedded(console) = &mut self.screen {
+        if let Some(console) = self.console_mut(screen) {
             console.release_keys();
         }
     }
 
     /// The screen a window event is for: a window of its own, or the embedded one for the main
     /// window.
-    fn console_mut(&mut self, id: window::Id) -> Option<&mut Console> {
+    fn screen_of(&self, id: window::Id) -> Option<Target> {
         if self.windows.contains_key(&id) {
-            return self.windows.get_mut(&id);
+            return Some(Target::Window(id));
         }
-        if Some(id) != self.core.main_window_id() {
-            return None;
-        }
-        match &mut self.screen {
-            Screen::Embedded(console) => Some(console.as_mut()),
-            _ => None,
+        (Some(id) == self.core.main_window_id()).then_some(Target::Embedded)
+    }
+
+    fn console_mut(&mut self, screen: Target) -> Option<&mut Console> {
+        match screen {
+            Target::Embedded => self.embedded(),
+            Target::Window(id) => self.windows.get_mut(&id),
         }
     }
 
@@ -1035,7 +1057,7 @@ impl App {
 
     /// Moves the embedded screen into a window of its own.
     fn detach(&mut self) -> Task<Message> {
-        self.release_keyboard();
+        self.release_keyboard(Target::Embedded);
         let Screen::Embedded(console) = std::mem::replace(&mut self.screen, Screen::Closed) else {
             return Task::none();
         };
@@ -1219,7 +1241,7 @@ impl App {
                 }
             }
             Message::Section(section) => {
-                self.release_keyboard();
+                self.release_keyboard(Target::Embedded);
                 self.section = section;
                 let tab = self.tabs.iter().find(|tab| self.tabs.data::<Section>(*tab) == Some(&section));
                 if let Some(tab) = tab {
@@ -1949,41 +1971,31 @@ impl App {
                 }
             }
             Message::Key(id, physical, pressed) => {
-                if self.windows.contains_key(&id) {
-                    if let Some(console) = self.windows.get_mut(&id) {
-                        console.key(physical, pressed);
+                let Some(screen) = self.screen_of(id).filter(|screen| self.keyboard == Some(*screen)) else {
+                    return Task::none();
+                };
+                // Right Ctrl is the window's own key while the keyboard is in the machine.
+                if physical == key::Physical::Code(key::Code::ControlRight) {
+                    if pressed {
+                        self.release_keyboard(screen);
                     }
-                } else if self.captured && Some(id) == self.core.main_window_id() {
-                    // Right Ctrl is the window's own key while the keyboard is in the machine.
-                    if physical == key::Physical::Code(key::Code::ControlRight) {
-                        if pressed {
-                            self.release_keyboard();
-                        }
-                    } else if let Some(console) = self.embedded() {
-                        console.key(physical, pressed);
-                    }
+                    return Task::none();
+                }
+                if let Some(console) = self.console_mut(screen) {
+                    console.key(physical, pressed);
+                }
+                return shortcuts::request(self.shortcuts.key());
+            }
+            Message::MenuKey(screen, physical) => {
+                // Without the keyboard a screen hears no key, nor its release.
+                if self.keyboard == Some(screen)
+                    && let Some(console) = self.console_mut(screen)
+                {
+                    console.menu_key(physical);
                 }
             }
-            Message::MenuKey(screen, physical) => match screen {
-                Target::Window(id) => {
-                    if let Some(console) = self.windows.get_mut(&id) {
-                        console.menu_key(physical);
-                    }
-                }
-                // Without the keyboard the embedded screen hears no key, nor its release.
-                Target::Embedded if self.captured => {
-                    if let Some(console) = self.embedded() {
-                        console.menu_key(physical);
-                    }
-                }
-                Target::Embedded => {}
-            },
             Message::LightMenu(screen, open) => {
-                let console = match screen {
-                    Target::Embedded => self.embedded(),
-                    Target::Window(id) => self.windows.get_mut(&id),
-                };
-                if let Some(console) = console {
+                if let Some(console) = self.console_mut(screen) {
                     console.light_menu = open;
                 }
             }
@@ -1993,24 +2005,27 @@ impl App {
                 if pressed && Some(id) == self.core.main_window_id() && self.dialog_open() {
                     return Task::none();
                 }
-                if let Some(console) = self.console_mut(id) {
+                if let Some(console) = self.screen_of(id).and_then(|screen| self.console_mut(screen)) {
                     console.button(button, pressed);
                 }
             }
+            Message::Focused(id) => match self.screen_of(id) {
+                // The click that brought the focus was heard before it.
+                Some(screen) if self.keyboard == Some(screen) => return shortcuts::request(self.shortcuts.focused()),
+                // A window of its own gives the guest the keyboard without a click.
+                Some(screen @ Target::Window(_)) => self.take_keyboard(screen),
+                _ => {}
+            },
+            Message::ShortcutsTaken => {
+                tracing::info!("the compositor took its shortcuts back");
+                self.shortcuts.taken_back();
+            }
             Message::Unfocused(id) => {
-                if Some(id) == self.core.main_window_id() {
-                    self.release_keyboard();
-                } else if let Some(console) = self.windows.get_mut(&id) {
-                    // A window of its own gives every key to the guest while it has the focus.
-                    console.release_keys();
+                if let Some(screen) = self.screen_of(id) {
+                    self.release_keyboard(screen);
                 }
             }
-            Message::Capture => {
-                if self.embedded().is_some() && !self.captured {
-                    self.captured = true;
-                    self.core.set_keyboard_nav(false);
-                }
-            }
+            Message::Capture(screen) => self.take_keyboard(screen),
             Message::ScreenPointer(point) => {
                 if let Some(console) = self.embedded() {
                     console.pointer_inside = true;
@@ -2052,21 +2067,21 @@ impl App {
                 if self.import.as_ref().is_some_and(|(window, _)| *window == id) {
                     self.import = None;
                 }
-                if let Some(mut console) = self.windows.remove(&id) {
-                    console.release_keys();
-                    if matches!(self.screen, Screen::Detached(detached) if detached == id) {
-                        // Back into the main window, on the same connection, if it still fits.
-                        let fits = self.selected.as_ref() == Some(&console.uuid)
-                            && self.alive(&console.uuid)
-                            && self.section == Section::Screen;
-                        self.screen = if fits {
-                            console.pointer_inside = false;
-                            Screen::Embedded(Box::new(console))
-                        } else {
-                            Screen::Closed
-                        };
-                        return self.sync_screen();
-                    }
+                self.release_keyboard(Target::Window(id));
+                if let Some(mut console) = self.windows.remove(&id)
+                    && matches!(self.screen, Screen::Detached(detached) if detached == id)
+                {
+                    // Back into the main window, on the same connection, if it still fits.
+                    let fits = self.selected.as_ref() == Some(&console.uuid)
+                        && self.alive(&console.uuid)
+                        && self.section == Section::Screen;
+                    self.screen = if fits {
+                        console.pointer_inside = false;
+                        Screen::Embedded(Box::new(console))
+                    } else {
+                        Screen::Closed
+                    };
+                    return self.sync_screen();
                 }
             }
         }
@@ -2131,7 +2146,8 @@ impl cosmic::Application for App {
             settings: None,
             device: settings::Device::Disk(0),
             screen: Screen::Closed,
-            captured: false,
+            keyboard: None,
+            shortcuts: Shortcuts::default(),
             windows: HashMap::new(),
             select_after_list: None,
             bridges: None,
@@ -2196,9 +2212,11 @@ impl cosmic::Application for App {
         let task = self.handle(message);
         // A key pressed at a dialog is the dialog's, not the guest's behind it.
         if self.dialog_open() {
-            self.release_keyboard();
+            self.release_keyboard(Target::Embedded);
         }
-        Task::batch([task, self.sync_guest_folders()])
+        // Here alone, whatever took the keyboard or gave it back.
+        let shortcuts = shortcuts::request(self.shortcuts.follow(self.keyboard));
+        Task::batch([task, shortcuts, self.sync_guest_folders()])
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
@@ -2239,7 +2257,11 @@ impl cosmic::Application for App {
                 cosmic::iced::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
                     Some(Message::Button(id, button, false))
                 }
+                cosmic::iced::Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
                 cosmic::iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
+                cosmic::iced::Event::PlatformSpecific(PlatformSpecific::Wayland(WaylandEvent::ShortcutsInhibited(false))) => {
+                    Some(Message::ShortcutsTaken)
+                }
                 _ => None,
             }),
         ];
