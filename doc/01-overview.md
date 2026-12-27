@@ -99,6 +99,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `frontends/wmde/src/create.rs` | the window's New dialog: `qvirt_ui::create::Form` with the window's id and the system list's icons |
 | `frontends/wmde/src/fit.rs` | `Fit`: the action strip with the names while they fit, as icons when not |
 | `frontends/wmde/src/menu_keys.rs` | `MenuKeys`: a menu of a screen that tells which keys are pressed while it is open |
+| `frontends/wmde/src/shortcuts.rs` | `Shortcuts`: when the window asks the compositor for its shortcuts and gives them back |
 | `frontends/wmde/src/fields.rs` | the hardware rows of the expert form and "Налаштування" drawn: `item` - one row, `rows` - all in one card, `board_rows` - a board's |
 | `frontends/wmde/src/names.rs` | the icons: `icon_handle`, `has_icon`, `machine_icon_handle`, `machine_icon_name`; the names are `qvirt_ui::names`' |
 | `frontends/wmde/src/console.rs` | machine screen `Console`: frame, input |
@@ -1294,7 +1295,7 @@ so a settings file that changed since it was inspected is refused. Between the s
 buttons, while the import goes (`ImportForm::start`), stands a bar: a busy one
 (`indeterminate_linear`) until the first `ImportProgress` of this file and with `link`, then the
 copy's share (`ImportForm::fraction`), and under it `ImportForm::progress_text`:
-`import-preparing` "Підготовка імпорту..." or `import-copying` "Копіювання дисків: { percent } %
+`import-preparing` "Підготовка імпорту..." or `import-copying` "Копіювання дисків: { percent }%
 ({ done } з { total })", for an appliance `import-checking` "Перевірка і копіювання дисків: ...". The fields and the button are gray meanwhile, the main window works and
 the dialog closes. Otherwise the place holds the daemon's refusal. The answer of `ImportMachine`
 carries the dialog's window (`Message::Imported`): a dialog closed or replaced since takes nothing
@@ -1376,9 +1377,10 @@ a success reads the list again, a refusal is the error dialog.
 
 The screen window is `CONSOLE_WINDOW` = `WindowType::normal` 1024x800, minimum 320x240, with all
 three buttons; the title is the machine name, and a machine renamed while the window is open
-gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line: the
-indicators (`App::lights`), the network's with its menu, with a `space_xxs` padding on top and
-bottom and `space_xs` on the sides.
+gives it the new one and its desktop entry with it (`App::sync_window_names`, on every list read). Under the frame is a status line, in full screen too: at
+the left who has the keyboard, `screen-hint-captured` or `screen-hint-click` as under the embedded
+screen (`App::keyboard_hint`), at the right the indicators (`App::lights`), the network's with its
+menu, with a `space_xxs` padding on top and bottom and `space_xs` on the sides.
 
 Above the frame is the menu bar, `qvirt_ui::screen_menu::ScreenMenu::menus` drawn with
 libcosmic's `menu::bar` as overlays in the window (no popups), each item a `MenuAct(Target,
