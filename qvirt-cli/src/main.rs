@@ -144,9 +144,10 @@ Commands:
                   turn the mouse wheel at a point, by one click unless told otherwise
   hold NAME [KEY..] [--button left|middle|right]
                   press keys and a mouse button and leave them down for the commands that
-                  follow: what is held is let go of by release, after two minutes without
-                  input, and before the machine is paused, reset, saved, shut down or has a
-                  snapshot taken. The commands of input print what is held
+                  follow: what is held is let go of by release, after a minute without input
+                  or a command of exec, cat or put, and before the machine is paused, reset,
+                  saved, shut down or has a snapshot taken. The commands of input print what is
+                  held, and once what that minute let go of
   release NAME [KEY..] [--button left|middle|right]
   release NAME --all
                   let go of what hold holds
@@ -1316,12 +1317,17 @@ fn number(option: &str, value: &str) -> Result<u32, String> {
         .map_err(|_| format!("{option} takes a whole number, not '{value}'"))
 }
 
-/// Prints what is held down in a machine, if anything, after input it has taken. That input may
-/// have turned the machine off: nothing is held in it then, and the command has not failed.
+/// Prints what is held down in a machine and what the silence before let go of, if anything,
+/// after input it has taken. That input may have turned the machine off: nothing is held in it
+/// then, and the command has not failed.
 async fn print_held(manager: &ManagerProxy<'_>, uuid: &str) {
-    if let Ok(held) = manager.held_input(uuid).await
-        && !held.is_empty()
-    {
+    let Ok(held) = manager.held_input(uuid).await else {
+        return;
+    };
+    if !held.lapsed.is_empty() {
+        println!("let go of after {} s of silence: {}", input::HELD_FOR.as_secs(), held.lapsed.join(", "));
+    }
+    if !held.is_empty() {
         println!("held: {held}");
     }
 }
@@ -1767,7 +1773,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
         }
         Command::Hold { name, keys, buttons } => {
             let uuid = uuid(&manager, &name).await?;
-            manager.hold(&uuid, &keys, &buttons).await.map_err(call)?;
+            manager.hold(&uuid, &keys, &buttons, false).await.map_err(call)?;
             print_held(&manager, &uuid).await;
         }
         Command::Release { name, keys, buttons } => {

@@ -12,8 +12,10 @@
   hold its `Turn` for the whole call. Key names go through `keymap::key` alone, and every name of a
   call is checked before the first key is sent.
 - **Nothing goes down in a guest past `Input`, and nothing stays down for good.** A press that its
-  call does not end is in `Down::held`, whose wait lets go of it. A call that stops the guest, or
-  starts it afresh, takes `Shared::let_go` first and holds the guard until the guest stands.
+  call does not end is in `Down::held`, and the silence lets go of it. What a client calls by a
+  timer is no sign that it works the machine and does not call `Input::heard`. A call that stops the
+  guest, or starts it afresh, takes `Shared::let_go` first and holds the guard until the guest
+  stands.
 - **What the guest gives back is the guest's.** A program's output, a file's contents and the host
   name come from the guest: the daemon bounds them (`MAX_LINE`, `STATUS_MAX_LINE`, 16 MiB a file
   call) and passes them on as data, never as anything it acts on.

@@ -5,20 +5,20 @@
 //! every call of the command line is a client of its own.
 //!
 //! A key that is forgotten spoils all the input after it, and nothing on the screen says why. So
-//! what is held is let go of after [`HELD_FOR`] without input, and before the guest stops: a
-//! paused guest hears no release, and one brought back from a file would have the key down with
-//! nobody left who knows of it.
+//! what is held is let go of after [`HELD_FOR`] without a sign of a client, when a client that
+//! holds it only for itself leaves, and before the guest stops: a paused guest hears no release,
+//! and one brought back from a file would have the key down with nobody left who knows of it.
 
 use std::ops::RangeInclusive;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use qvirt_lib::input::{BUTTONS, DRAG_MS, HeldInput};
+use qvirt_lib::input::{BUTTONS, DRAG_MS, HELD_FOR, HeldInput};
 use qvirt_lib::keymap;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 use crate::qmp::{self, Qmp};
 
@@ -46,9 +46,6 @@ const DRAG_STEP: u32 = 16;
 const DRAG_REST: Duration = Duration::from_millis(200);
 /// Why a drag has not come to its end: someone else let go of its button.
 const CUT_SHORT: &str = "the drag was cut short: the machine was paused, reset, saved or shut down meanwhile";
-/// How long a key stays down without any input: a client that thinks between two calls keeps it,
-/// one that is gone does not spoil the next one's work.
-const HELD_FOR: Duration = Duration::from_secs(120);
 
 /// A key or a mouse button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,25 +105,49 @@ impl Point {
     }
 }
 
+/// A key or a button that is down.
+struct Held {
+    control: Control,
+    /// The bus name of the client it is let go of with, when there is one.
+    client: Option<String>,
+}
+
 /// What is down in the guest, by the daemon's doing.
 #[derive(Default)]
 pub struct Down {
     /// In the order they went down.
-    held: Vec<Control>,
+    held: Vec<Held>,
+    /// What was let go of for the silence, until someone asks.
+    lapsed: Vec<String>,
     /// Where the pointer was led last.
     pointer: Option<Point>,
 }
 
 impl Down {
+    fn holds(&self, control: Control) -> bool {
+        self.held.iter().any(|held| held.control == control)
+    }
+
+    fn input(&self) -> HeldInput {
+        let mut input = HeldInput::default();
+        for held in &self.held {
+            match held.control {
+                Control::Key(_) => input.keys.push(held.control.name()),
+                Control::Button(button) => input.buttons.push(button.to_owned()),
+            }
+        }
+        input
+    }
+
     /// The keys of a chord that are to be pressed for it. `send-key` lets go of every key it
     /// presses, one that was down before it too.
     fn free(&self, chord: &[u32]) -> Vec<u32> {
-        chord.iter().copied().filter(|key| !self.held.contains(&Control::Key(*key))).collect()
+        chord.iter().copied().filter(|key| !self.holds(Control::Key(*key))).collect()
     }
 
     /// Whether a mouse button is down, so that the pointer pulls what is under it.
     fn drags(&self) -> bool {
-        self.held.iter().any(|control| matches!(control, Control::Button(_)))
+        self.held.iter().any(|held| matches!(held.control, Control::Button(_)))
     }
 }
 
@@ -137,41 +158,46 @@ pub struct Input {
     /// Held for one press or one release, and by who is about to stop the guest until it stands:
     /// that one does not wait for the end of a long request.
     down: Arc<Mutex<Down>>,
-    /// Counts the requests: a wait for silence ends with the next one.
-    requests: AtomicU64,
+    /// When a client last gave a sign that it works the machine.
+    heard: std::sync::Mutex<Instant>,
+    /// Whether the silence is waited for: one wait is enough, however many requests there are.
+    waits: AtomicBool,
 }
 
 impl Input {
     pub fn new(qmp: Arc<Qmp>) -> Self {
-        Self { qmp, turn: Arc::default(), down: Arc::default(), requests: AtomicU64::new(0) }
+        Self { qmp, turn: Arc::default(), down: Arc::default(), heard: std::sync::Mutex::new(Instant::now()), waits: AtomicBool::new(false) }
     }
 
     /// Waits until the requests before this one are done.
     pub async fn turn(self: &Arc<Self>) -> Turn {
         let alone = self.turn.clone().lock_owned().await;
-        let number = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
-        Turn { input: self.clone(), number, _alone: alone }
+        Turn { input: self.clone(), _alone: alone }
     }
 
+    /// What is held, for a client that goes on with it: the question is a sign of that client, and
+    /// what the silence has let go of is told once.
     pub async fn held(&self) -> HeldInput {
-        let mut held = HeldInput::default();
-        for control in &self.down.lock().await.held {
-            match control {
-                Control::Key(_) => held.keys.push(control.name()),
-                Control::Button(button) => held.buttons.push((*button).to_owned()),
-            }
-        }
-        held
+        self.heard();
+        let mut down = self.down.lock().await;
+        let lapsed = std::mem::take(&mut down.lapsed);
+        HeldInput { lapsed, ..down.input() }
+    }
+
+    /// A client works the machine: what is held stays down for [`HELD_FOR`] from now on.
+    pub fn heard(&self) {
+        *self.heard.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    fn silence(&self) -> Duration {
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner).elapsed()
     }
 
     /// Lets go of everything before the guest stops, is reset or shuts down. Nothing goes down
     /// again while the guard is there.
     pub async fn let_go(&self) -> OwnedMutexGuard<Down> {
         let mut down = self.down.clone().lock_owned().await;
-        if let Err(error) = self.lift_all(&mut down).await {
-            tracing::warn!("what was held down is not let go of: {error}");
-            down.held.clear();
-        }
+        self.lift_or_forget(&mut down, |_| true).await;
         down
     }
 
@@ -179,31 +205,54 @@ impl Input {
     /// has no room for the guest's disk. Called as the guest goes on.
     pub async fn went_on(&self) {
         // A lock that is taken is of someone who lets go of everything, or has.
-        let Ok(mut down) = self.down.try_lock() else {
-            return;
-        };
-        if let Err(error) = self.lift_all(&mut down).await {
-            tracing::warn!("what was held down is not let go of: {error}");
+        if let Ok(mut down) = self.down.try_lock() {
+            self.lift_or_forget(&mut down, |_| true).await;
         }
     }
 
-    /// Lets go of everything unless there is another request within [`HELD_FOR`] of the one with
-    /// this number.
-    async fn let_go_when_idle(&self, number: u64) {
-        sleep(HELD_FOR).await;
-        // One under way waits anew when it is done.
+    /// Lets go of what this client held for as long as it is there: it has left the bus.
+    pub async fn client_left(&self, client: &str) {
+        // The client's last request may be under way.
         let _alone = self.turn.lock().await;
-        if self.requests.load(Ordering::Relaxed) != number {
-            return;
+        let mut down = self.down.lock().await;
+        let its = |held: &Held| held.client.as_deref() == Some(client);
+        if down.held.iter().any(its) && self.hears().await {
+            self.lift_or_forget(&mut down, its).await;
         }
-        // A guest that stands is let go of by `went_on`, a QEMU that is gone holds nothing.
-        if self.qmp.execute("query-status", None).await.map_or(true, |status| qmp::paused(&status)) {
+    }
+
+    /// Whether the guest runs: one that stands is let go of by `went_on`, and a QEMU that is gone
+    /// holds nothing.
+    async fn hears(&self) -> bool {
+        self.qmp.execute("query-status", None).await.is_ok_and(|status| !qmp::paused(&status))
+    }
+
+    /// Lets go of everything after [`HELD_FOR`] without a sign of a client.
+    async fn let_go_when_silent(&self) {
+        loop {
+            let left = HELD_FOR.saturating_sub(self.silence());
+            if !left.is_zero() {
+                sleep(left).await;
+                continue;
+            }
+            // A request under way is a sign when it is done.
+            let _alone = self.turn.lock().await;
+            if self.silence() < HELD_FOR {
+                continue;
+            }
+            let mut down = self.down.lock().await;
+            let held = down.input();
+            if !held.is_empty() && self.hears().await {
+                tracing::info!("{held} let go of after {} s of silence", HELD_FOR.as_secs());
+                self.lift_or_forget(&mut down, |_| true).await;
+                for name in held.names() {
+                    if !down.lapsed.contains(&name) {
+                        down.lapsed.push(name);
+                    }
+                }
+            }
+            self.waits.store(false, Ordering::Relaxed);
             return;
-        }
-        let held = self.held().await;
-        if !held.is_empty() {
-            tracing::info!("{held} let go of after {} s without input", HELD_FOR.as_secs());
-            self.let_go().await;
         }
     }
 
@@ -221,17 +270,17 @@ impl Input {
         Ok(())
     }
 
-    async fn press(&self, control: Control) -> Result<(), String> {
+    async fn press(&self, control: Control, client: Option<&str>) -> Result<(), String> {
         let mut down = self.down.lock().await;
         self.send(json!([control.event(true)])).await?;
-        down.held.push(control);
+        down.held.push(Held { control, client: client.map(str::to_owned) });
         Ok(())
     }
 
     /// Lets go of a key or a button; whether it was down until now.
     async fn lift(&self, control: Control) -> Result<bool, String> {
         let mut down = self.down.lock().await;
-        let Some(index) = down.held.iter().position(|each| *each == control) else {
+        let Some(index) = down.held.iter().position(|held| held.control == control) else {
             return Ok(false);
         };
         self.send(json!([control.event(false)])).await?;
@@ -239,29 +288,39 @@ impl Input {
         Ok(true)
     }
 
-    /// Lets go of everything, the last one down first.
-    async fn lift_all(&self, down: &mut Down) -> Result<(), String> {
-        while let Some(control) = down.held.last() {
-            self.send(json!([control.event(false)])).await?;
-            down.held.pop();
+    /// Lets go of what `which` says, the last one down first.
+    async fn lift_all(&self, down: &mut Down, which: impl Fn(&Held) -> bool) -> Result<(), String> {
+        while let Some(index) = down.held.iter().rposition(&which) {
+            self.send(json!([down.held[index].control.event(false)])).await?;
+            down.held.remove(index);
             sleep(KEY_EVENT).await;
         }
         Ok(())
+    }
+
+    /// The same when nobody waits for the answer: what QEMU does not take back is held no more.
+    async fn lift_or_forget(&self, down: &mut Down, which: impl Fn(&Held) -> bool) {
+        if let Err(error) = self.lift_all(down, &which).await {
+            tracing::warn!("what was held down is not let go of: {error}");
+            down.held.retain(|held| !which(held));
+        }
     }
 }
 
 /// One request at the keyboard and the mouse; the others wait until it is gone.
 pub struct Turn {
     input: Arc<Input>,
-    number: u64,
     _alone: OwnedMutexGuard<()>,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        if self.input.down.try_lock().map_or(true, |down| !down.held.is_empty()) {
-            let (input, number) = (self.input.clone(), self.number);
-            tokio::spawn(async move { input.let_go_when_idle(number).await });
+        self.input.heard();
+        let held = self.input.down.try_lock().map_or(true, |down| !down.held.is_empty());
+        // The wait ends with a turn of its own, so none ends between the two questions.
+        if held && !self.input.waits.swap(true, Ordering::Relaxed) {
+            let input = self.input.clone();
+            tokio::spawn(async move { input.let_go_when_silent().await });
         }
     }
 }
@@ -316,7 +375,7 @@ impl Turn {
         // A press and its release go apart: in one batch the tablet would report neither.
         for _ in 0..count {
             sleep(CLICK_STEP).await;
-            self.input.press(Control::Button(button)).await?;
+            self.input.press(Control::Button(button), None).await?;
             sleep(CLICK_STEP).await;
             self.input.lift(Control::Button(button)).await?;
         }
@@ -328,7 +387,7 @@ impl Turn {
         self.up(button).await?;
         self.move_to(from).await?;
         sleep(CLICK_STEP).await;
-        self.input.press(Control::Button(button)).await?;
+        self.input.press(Control::Button(button), None).await?;
         self.lead(from, to, duration).await?;
         if self.input.lift(Control::Button(button)).await? { Ok(()) } else { Err(CUT_SHORT.into()) }
     }
@@ -344,13 +403,14 @@ impl Turn {
         Ok(())
     }
 
-    /// Presses what is not down yet and leaves it down.
-    pub async fn hold(&self, controls: &[Control]) -> Result<(), String> {
+    /// Presses what is not down yet and leaves it down, no longer than `client` is there when one is
+    /// named.
+    pub async fn hold(&self, controls: &[Control], client: Option<&str>) -> Result<(), String> {
         let new = {
             let down = self.input.down.lock().await;
             let mut new: Vec<Control> = Vec::new();
             for control in controls {
-                if !down.held.contains(control) && !new.contains(control) {
+                if !down.holds(*control) && !new.contains(control) {
                     new.push(*control);
                 }
             }
@@ -360,7 +420,7 @@ impl Turn {
             new
         };
         for control in new {
-            self.input.press(control).await?;
+            self.input.press(control, client).await?;
             sleep(KEY_EVENT).await;
         }
         Ok(())
@@ -368,7 +428,7 @@ impl Turn {
 
     /// Lets go of what is held, the last one down first; nothing when one of them is not.
     pub async fn release(&self, controls: &[Control]) -> Result<(), String> {
-        let held = self.input.down.lock().await.held.clone();
+        let held: Vec<Control> = self.input.down.lock().await.held.iter().map(|held| held.control).collect();
         if let Some(control) = controls.iter().find(|control| !held.contains(control)) {
             return Err(format!("{} is not held down", control.name()));
         }
@@ -381,12 +441,12 @@ impl Turn {
 
     pub async fn release_all(&self) -> Result<(), String> {
         let mut down = self.input.down.lock().await;
-        self.input.lift_all(&mut down).await
+        self.input.lift_all(&mut down, |_| true).await
     }
 
     /// Refuses a button that is held: it cannot be pressed.
     async fn up(&self, button: &'static str) -> Result<(), String> {
-        if self.input.down.lock().await.held.contains(&Control::Button(button)) {
+        if self.input.down.lock().await.holds(Control::Button(button)) {
             return Err(format!("the {button} button is held down: let go of it first"));
         }
         Ok(())
@@ -566,7 +626,7 @@ mod tests {
     #[tokio::test]
     async fn a_held_key_stays_down_through_what_comes_after_it() {
         let mut qemu = Qemu::new("held", true).await;
-        qemu.input.turn().await.hold(&[ALT]).await.unwrap();
+        qemu.input.turn().await.hold(&[ALT], None).await.unwrap();
         qemu.input.turn().await.chords(&[vec![TAB], vec![0x38, TAB]]).await.unwrap();
         qemu.input.turn().await.click(at(1, 2), "left", 2).await.unwrap();
         qemu.input.turn().await.scroll(at(3, 4), "wheel-down", 2).await.unwrap();
@@ -577,14 +637,14 @@ mod tests {
         // What is down cannot be pressed, and held once more it stays as it is.
         let refused = qemu.input.turn().await.chords(&[vec![TAB], vec![0x38]]).await;
         assert_eq!(refused, Err("AltLeft is held down already: let go of it to press it again".to_owned()));
-        qemu.input.turn().await.hold(&[ALT, CTRL, CTRL]).await.unwrap();
+        qemu.input.turn().await.hold(&[ALT, CTRL, CTRL], None).await.unwrap();
         assert_eq!((qemu.given(), qemu.held().await), (vec!["+ControlLeft".to_owned()], "AltLeft, ControlLeft".to_owned()));
     }
 
     #[tokio::test]
     async fn what_is_not_held_is_not_let_go_of() {
         let mut qemu = Qemu::new("release", true).await;
-        qemu.input.turn().await.hold(&[ALT, CTRL, LEFT]).await.unwrap();
+        qemu.input.turn().await.hold(&[ALT, CTRL, LEFT], None).await.unwrap();
         qemu.given();
         let refused = qemu.input.turn().await.release(&[ALT, Control::Key(TAB)]).await;
         assert_eq!((refused, qemu.given()), (Err("Tab is not held down".to_owned()), Vec::new()));
@@ -595,7 +655,7 @@ mod tests {
         qemu.input.turn().await.release_all().await.unwrap();
         assert_eq!((qemu.given(), qemu.held().await), (vec!["-ControlLeft".to_owned()], String::new()));
         let many: Vec<Control> = (2..=18).map(Control::Key).collect();
-        assert!(qemu.input.turn().await.hold(&many).await.is_err());
+        assert!(qemu.input.turn().await.hold(&many, None).await.is_err());
         assert_eq!((qemu.given(), qemu.held().await), (Vec::new(), String::new()));
     }
 
@@ -612,12 +672,12 @@ mod tests {
         let turn = qemu.input.turn().await;
         turn.hover(at(0, 0)).await.unwrap();
         assert_eq!(qemu.given(), ["(32 0)", "(0 0)"], "no jump right to the place, and nothing but moves");
-        turn.hold(&[LEFT]).await.unwrap();
+        turn.hold(&[LEFT], None).await.unwrap();
         turn.hover(at(1000, 0)).await.unwrap();
         turn.release(&[LEFT]).await.unwrap();
         let given = qemu.given();
         assert_eq!((given.len(), &given[..2], &given[32..]), (34, &["+left", "(2 0)"].map(str::to_owned)[..], &["(1000 0)", "-left"].map(str::to_owned)[..]));
-        turn.hold(&[LEFT]).await.unwrap();
+        turn.hold(&[LEFT], None).await.unwrap();
         for refused in [turn.click(at(0, 0), "left", 1).await, turn.drag(at(0, 0), at(1, 1), "left", 100).await] {
             assert_eq!(refused, Err("the left button is held down: let go of it first".to_owned()));
         }
@@ -627,7 +687,7 @@ mod tests {
     #[tokio::test]
     async fn who_stops_the_guest_does_not_wait_for_a_drag() {
         let mut qemu = Qemu::new("stop", true).await;
-        qemu.input.turn().await.hold(&[ALT]).await.unwrap();
+        qemu.input.turn().await.hold(&[ALT], None).await.unwrap();
         let turn = qemu.input.turn().await;
         let dragging = tokio::spawn(async move { turn.drag(at(0, 0), at(100, 0), "left", 10_000).await });
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -645,20 +705,60 @@ mod tests {
     async fn a_forgotten_key_is_let_go_of() {
         let mut qemu = Qemu::new("idle", true).await;
         let almost = HELD_FOR.saturating_sub(Duration::from_secs(1));
-        qemu.input.turn().await.hold(&[ALT]).await.unwrap();
+        qemu.input.turn().await.hold(&[ALT], None).await.unwrap();
         tokio::time::sleep(almost).await;
         // Any input keeps it down for as long again.
         qemu.input.turn().await.chords(&[vec![TAB]]).await.unwrap();
         tokio::time::sleep(almost).await;
-        assert_eq!((qemu.given(), qemu.held().await), (vec!["+AltLeft".to_owned(), "[Tab]".to_owned()], "AltLeft".to_owned()));
+        assert_eq!(qemu.given(), ["+AltLeft", "[Tab]"]);
+        // So does the question what is held, which tells it is down and that nothing was let go of.
+        let held = qemu.input.held().await;
+        assert_eq!((held.to_string(), held.lapsed), ("AltLeft".to_owned(), Vec::new()));
+        tokio::time::sleep(almost).await;
+        // And any other sign of a client.
+        qemu.input.heard();
+        tokio::time::sleep(almost).await;
+        assert_eq!(qemu.given(), Vec::<String>::new());
         tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!((qemu.given(), qemu.held().await), (vec!["-AltLeft".to_owned()], String::new()));
+        assert_eq!(qemu.given(), ["-AltLeft"]);
+        // Told once, and the next one held is waited for anew.
+        qemu.input.turn().await.hold(&[ALT, LEFT], None).await.unwrap();
+        let held = qemu.input.held().await;
+        assert_eq!((held.to_string(), held.lapsed), ("AltLeft, left button".to_owned(), vec!["AltLeft".to_owned()]));
+        assert_eq!(qemu.input.held().await.lapsed, Vec::<String>::new());
+        tokio::time::sleep(HELD_FOR * 2).await;
+        assert_eq!(qemu.given(), ["+AltLeft", "+left", "-left", "-AltLeft"]);
+        assert_eq!(qemu.input.held().await.lapsed, ["AltLeft", "left button"]);
+    }
+
+    #[tokio::test]
+    async fn a_client_takes_only_its_own_keys_along() {
+        let mut qemu = Qemu::new("client", true).await;
+        qemu.input.turn().await.hold(&[ALT], Some(":1.7")).await.unwrap();
+        qemu.input.turn().await.hold(&[ALT, CTRL], None).await.unwrap();
+        qemu.input.turn().await.hold(&[LEFT], Some(":1.8")).await.unwrap();
+        qemu.given();
+        qemu.input.client_left(":1.9").await;
+        assert_eq!(qemu.given(), Vec::<String>::new());
+        qemu.input.client_left(":1.7").await;
+        assert_eq!((qemu.given(), qemu.held().await), (vec!["-AltLeft".to_owned()], "ControlLeft, left button".to_owned()));
+        // It waits for the request under way: that may be the client's own.
+        let turn = qemu.input.turn().await;
+        let input = qemu.input.clone();
+        let left = tokio::spawn(async move { input.client_left(":1.8").await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(qemu.given(), Vec::<String>::new());
+        turn.hold(&[Control::Key(TAB)], Some(":1.8")).await.unwrap();
+        drop(turn);
+        left.await.unwrap();
+        assert_eq!((qemu.given(), qemu.held().await), (vec!["+Tab".to_owned(), "-Tab".to_owned(), "-left".to_owned()], "ControlLeft".to_owned()));
+        assert_eq!(qemu.input.held().await.lapsed, Vec::<String>::new());
     }
 
     #[tokio::test]
     async fn a_guest_that_stands_is_let_go_of_when_it_goes_on() {
         let mut qemu = Qemu::new("stands", false).await;
-        qemu.input.turn().await.hold(&[ALT]).await.unwrap();
+        qemu.input.turn().await.hold(&[ALT], None).await.unwrap();
         tokio::time::sleep(HELD_FOR * 2).await;
         assert_eq!((qemu.given(), qemu.held().await), (vec!["+AltLeft".to_owned()], "AltLeft".to_owned()));
         qemu.input.went_on().await;

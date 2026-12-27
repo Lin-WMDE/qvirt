@@ -229,7 +229,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `what_is_not_held_is_not_let_go_of` | `qvirtd/src/input.rs` | `Release` with one that is not held sends nothing; the last one down goes up first; `ReleaseAll` twice; 17 at once are an error |
 | `a_drag_goes_in_steps` | `qvirtd/src/input.rs` | the points of a drag, near each other at both ends, and its time; the pointer led without a button comes from the side, with one held it goes in the steps of a drag; a click and a drag by the held button are errors |
 | `who_stops_the_guest_does_not_wait_for_a_drag` | `qvirtd/src/input.rs` | `let_go` in the middle of a long drag lets go of its button and of Alt at once, and the drag ends with an error and no more moves |
-| `a_forgotten_key_is_let_go_of` | `qvirtd/src/input.rs` | after `HELD_FOR` without input, counted from the last of it |
+| `a_forgotten_key_is_let_go_of` | `qvirtd/src/input.rs` | after `HELD_FOR` of silence, counted from the last input, the last question what is held or another sign; `lapsed` names it once |
+| `a_client_takes_only_its_own_keys_along` | `qvirtd/src/input.rs` | `client_left` lets go of what that client pressed, not of what another one or nobody holds; it waits for the request under way and takes its keys too |
 | `a_guest_that_stands_is_let_go_of_when_it_goes_on` | `qvirtd/src/input.rs` | a guest that does not run is sent no release until `went_on` |
 | `a_unit_is_not_gone_when_systemd_reads_its_configuration_anew` | `qvirtd/src/unit.rs` | `gone` with a stand-in for systemd: `UnitRemoved` of a unit that is there does not end the wait, that of one not there does |
 | `a_unit_is_not_gone_while_systemd_does_not_answer` | `qvirtd/src/unit.rs` | `gone`: a systemd that says a unit is removed and then answers with an error for a while does not end the wait; back, it was asked for its signals anew, and the end of the unit is heard of by the signal |
@@ -1029,19 +1030,22 @@ needed; the path to it below is `$ISO`.
     before the installation, after it: `readlink /proc/<pid>/exe` ends in `(deleted)`. "Закрити",
     Escape and the close button of the dialog each end the program with its screen windows;
     `qvirt list` shows the machines still `running`.
-43. Hover, drag, wheel and held keys, on a guest with a desktop. What the guest gets is read from its
-    `/dev/input/event*`. `qvirt pointer` on a button of a panel shows its tooltip in the next
+43. Hover, drag, wheel and held keys, on a guest with a desktop. What the guest gets is read from
+    its `/dev/input/event*`. `qvirt pointer` on a button of a panel shows its tooltip in the next
     `qvirt screenshot`. `qvirt drag` takes a window by its title bar to the edge of the screen; the
     same by `hold --button left`, `pointer` at the edge, `screenshot`, `release --button left`: the
-    picture shows where the window is going to be. `hold Alt`, `keys Tab Tab`, `screenshot`, `release
-    Alt`: the picture has the window switcher, and in the guest Alt goes down once and up once, also
-    with `keys Alt+Tab`, `click` and `scroll` in between; each command prints `held: AltLeft`. `hold
-    Ctrl` and two clicks pick two files. A key held and left alone is up after two minutes, and
-    `qvirtd` logs it. With a key and a button held, `pause`, `save`, `snapshots --create`, `reset`
-    and `stop` let go of both before the guest stops; a drag with `--time 5000` ends in the `pause`
-    with `the drag was cut short`; `snapshots --restore` comes back with nothing held; so does
-    `systemctl --user restart qvirtd`, on a guest that runs on. Every name of `keymap_table.rs` held
-    and released: QEMU lives, no key is left down.
+    picture shows where the window is going to be. `hold Alt`, `keys Tab Tab`, `screenshot`,
+    `release Alt`: the picture has the window switcher, and in the guest Alt goes down once and up
+    once, also with `keys Alt+Tab`, `click` and `scroll` in between; each command prints `held:
+    AltLeft`. `hold Ctrl` and two clicks pick two files. A key held and left alone is up after a
+    minute, `qvirtd` logs it and the next command of input says so once; `exec` every half a minute
+    keeps it down, and `screenshot` does not. `busctl --user call fun.wmde.QVirtd /fun/wmde/QVirtd
+    fun.wmde.QVirt.Manager1 Hold sasasb UUID 1 Alt 0 true`: the key goes up as soon as `busctl`
+    ends, and one held by a client killed with 9 goes up too. With a key and a button held, `pause`,
+    `save`, `snapshots --create`, `reset` and `stop` let go of both before the guest stops; a drag
+    with `--time 5000` ends in the `pause` with `the drag was cut short`; `snapshots --restore`
+    comes back with nothing held; so does `systemctl --user restart qvirtd`, on a guest that runs
+    on. Every name of `keymap_table.rs` held and released: QEMU lives, no key is left down.
 44. Deletion: `qvirt delete` of every created machine (`alpine`, `alpine2` or `alpine3`, `spare`,
     `solo`, `probe`, `plain`, `forced`, `w11`, `w7`, `xp`, `w10`); the machine directories in
     `~/.qvirt/machines/` disappear, `~/extra.raw` stays, the window shows "Віртуальних машин ще

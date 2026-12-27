@@ -36,6 +36,8 @@ use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use zbus::fdo;
+use zbus::message::Header;
+use zbus::names::UniqueName;
 use zbus::object_server::SignalEmitter;
 
 use crate::input::{self, Down, Input, Point, Turn};
@@ -134,6 +136,8 @@ struct Shared {
     connecting: std::sync::Mutex<HashSet<String>>,
     /// The internal networks whose switch runs.
     hubs: Mutex<HashSet<String>>,
+    /// The clients that hold keys for as long as they are on the bus, each followed there.
+    clients: Mutex<HashSet<String>>,
     usb: usb::Devices,
 }
 
@@ -153,6 +157,7 @@ impl Manager {
                 winfsp: Mutex::new(()),
                 connecting: std::sync::Mutex::default(),
                 hubs: Mutex::new(HashSet::new()),
+                clients: Mutex::default(),
                 usb: usb::Devices::default(),
             }),
         }
@@ -668,6 +673,42 @@ impl Shared {
             return Err(failed("the machine is paused"));
         }
         Ok(turn)
+    }
+
+    /// A client works this machine, though not its keyboard or mouse: what is held stays down.
+    async fn heard(&self, uuid: &str) {
+        if let Some(input) = self.input_of(uuid).await {
+            input.heard();
+        }
+    }
+
+    /// Follows a client of the bus, to let go of what it holds in any machine once it has left.
+    /// Called within the turn the keys are pressed in: letting go waits for its end.
+    async fn follow_client(self: &Arc<Self>, client: &UniqueName<'_>) -> zbus::Result<()> {
+        let mut clients = self.clients.lock().await;
+        if clients.contains(client.as_str()) {
+            return Ok(());
+        }
+        let bus = fdo::DBusProxy::new(&self.conn).await?;
+        let mut left = bus.receive_name_owner_changed_with_args(&[(0, client.as_str())]).await?;
+        // Asked after the signal is awaited, so that one that leaves in between is not missed.
+        if !bus.name_has_owner(client.clone().into()).await? {
+            return Err(zbus::Error::Failure("the client has left the bus".to_owned()));
+        }
+        let client = client.to_string();
+        clients.insert(client.clone());
+        let shared = self.clone();
+        tokio::spawn(async move {
+            // The owner of a unique name changes once more, as it goes.
+            unit::next(&mut left).await;
+            shared.clients.lock().await.remove(&client);
+            let inputs: Vec<_> = shared.running.lock().await.values().map(|live| live.input.clone()).collect();
+            for input in inputs {
+                let client = client.clone();
+                tokio::spawn(async move { input.client_left(&client).await });
+            }
+        });
+        Ok(())
     }
 
     /// Lets go of what is held down in a machine whose guest is about to stop or to start afresh.
@@ -2169,10 +2210,15 @@ impl Manager {
         input.scroll(at, wheel, count).await.map_err(failed)
     }
 
-    async fn hold(&self, uuid: String, keys: Vec<String>, buttons: Vec<String>) -> fdo::Result<()> {
+    async fn hold(&self, uuid: String, keys: Vec<String>, buttons: Vec<String>, tied: bool, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
         self.load(&uuid)?;
         let controls = input::controls(&keys, &buttons).map_err(failed)?;
-        self.shared.input(&uuid).await?.hold(&controls).await.map_err(failed)
+        let input = self.shared.input(&uuid).await?;
+        let client = header.sender().filter(|_| tied);
+        if let Some(client) = client {
+            self.shared.follow_client(client).await?;
+        }
+        input.hold(&controls, client.map(UniqueName::as_str)).await.map_err(failed)
     }
 
     async fn release(&self, uuid: String, keys: Vec<String>, buttons: Vec<String>) -> fdo::Result<()> {
@@ -2197,6 +2243,7 @@ impl Manager {
         if input.len() > MAX_GUEST_INPUT {
             return Err(failed(format!("the input is over {} MiB: write it to a file in the guest", MAX_GUEST_INPUT >> 20)));
         }
+        self.shared.heard(&uuid).await;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
         let mut arguments = json!({ "path": path, "arg": args, "capture-output": true });
@@ -2208,6 +2255,7 @@ impl Manager {
 
     async fn guest_exec_status(&self, uuid: String, pid: i64) -> fdo::Result<GuestExecStatus> {
         self.load(&uuid)?;
+        self.shared.heard(&uuid).await;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
         agent.program(pid, qga::DATA_TIMEOUT).await.map_err(failed)
@@ -2219,6 +2267,7 @@ impl Manager {
         if length > MAX_GUEST_FILE {
             return Err(failed(format!("a read takes {} MiB at most", MAX_GUEST_FILE >> 20)));
         }
+        self.shared.heard(&uuid).await;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
         let handle = open_guest_file(&mut agent, &path, "r").await?;
@@ -2232,6 +2281,7 @@ impl Manager {
         if data.len() > MAX_GUEST_FILE {
             return Err(failed(format!("a write takes {} MiB at most", MAX_GUEST_FILE >> 20)));
         }
+        self.shared.heard(&uuid).await;
         let (_guard, agent) = self.shared.agent(&uuid).await?;
         let mut agent = agent.map_err(failed)?;
         put_guest_file(&mut agent, &path, if append { "a" } else { "w" }, &data).await

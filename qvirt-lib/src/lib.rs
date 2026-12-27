@@ -577,11 +577,12 @@ pub trait Manager {
     fn scroll(&self, uuid: &str, x: u32, y: u32, direction: &str, count: u32) -> zbus::Result<()>;
 
     /// Presses keys, then mouse buttons where the pointer is, and leaves them down for the input
-    /// that follows, whichever client gives it. One that is held already stays. They are let go
-    /// of by [`ManagerProxy::release`] and [`ManagerProxy::release_all`]; by the daemon after
-    /// two minutes without input, and before the machine is paused, reset, saved, shut down or
-    /// has a snapshot taken.
-    fn hold(&self, uuid: &str, keys: &[String], buttons: &[String]) -> zbus::Result<()>;
+    /// that follows, whichever client gives it. One that is held already stays as it is. They are
+    /// let go of by [`ManagerProxy::release`] and [`ManagerProxy::release_all`]; by the daemon
+    /// after [`input::HELD_FOR`] without a sign of a client, before the machine is paused, reset,
+    /// saved, shut down or has a snapshot taken and, with `tied`, once the client that pressed
+    /// them has left the bus.
+    fn hold(&self, uuid: &str, keys: &[String], buttons: &[String], tied: bool) -> zbus::Result<()>;
 
     /// Lets go of what [`ManagerProxy::hold`] holds; what is not held is a refusal.
     fn release(&self, uuid: &str, keys: &[String], buttons: &[String]) -> zbus::Result<()>;
@@ -589,7 +590,9 @@ pub trait Manager {
     /// Lets go of everything [`ManagerProxy::hold`] holds, if anything.
     fn release_all(&self, uuid: &str) -> zbus::Result<()>;
 
-    /// What is held down in a machine with a QEMU now, see [`input::HeldInput`].
+    /// What is held down in a machine with a QEMU now, and what the silence let go of since the
+    /// last such question, see [`input::HeldInput`]. For a client that works the machine, not for
+    /// one that watches it: the question keeps what is held down for [`input::HELD_FOR`] more.
     fn held_input(&self, uuid: &str) -> zbus::Result<input::HeldInput>;
 
     /// Starts a program in the guest by its agent, with `input` on its standard input, and

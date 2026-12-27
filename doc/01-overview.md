@@ -65,7 +65,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-lib/src/ovf.rs` | an appliance's descriptor: `plan` - VirtualBox's `vbox:Machine` through `vbox::machine_plan`, another program's standard sections otherwise |
 | `qvirtd/src/appliance.rs` | the daemon's side of an appliance: `read` (`.ova` or `.ovf` with its manifest's sums, `Import`, `Check`), `Archive` (an `.ova` open for the whole import), `Import::qemu_name` (a disk in an archive as QEMU's `raw` driver at its offset), `verify` (a sum by coreutils' `sha*sum`) |
 | `qvirt-lib/src/template.rs` | system templates: `TEMPLATES`, `Template`, `Family`, `FALLBACK`, `find`, `detect` |
-| `qvirt-lib/src/input.rs` | `HeldInput`: what is held down in a machine, `AltLeft, left button` as text; `BUTTONS`: the mouse buttons; `DRAG_MS`: how long a drag takes as a rule |
+| `qvirt-lib/src/input.rs` | `HeldInput`: what is held down in a machine, `AltLeft, left button` as text; `HELD_FOR`: how long it stays down in silence; `BUTTONS`: the mouse buttons; `DRAG_MS`: how long a drag takes as a rule |
 | `qvirt-lib/src/iso.rs` | `volume_label`: the ISO 9660 volume label |
 | `qvirt-lib/src/group.rs` | group: `normalize`, `arrange`, `MAX_LENGTH`, `Error` |
 | `qvirt-lib/src/stats.rs` | load reading `MachineStats`, load between two readings `load` -> `Load`; what a device did `DeviceActivity` and the devices' names `device` |
@@ -294,10 +294,10 @@ for a person.
 | `MovePointer` | `uuid s`, `x u`, `y u` | - | leads the pointer to a point of the screen and leaves it there; with a mouse button held, in steps, as `Drag` with 500 ms |
 | `Drag` | `uuid s`, `from (uu)`, `to (uu)`, `button s`, `duration u` | - | presses `button` at one point of the screen, leads the pointer to another for `duration` ms (100-10000) and lets go there |
 | `Scroll` | `uuid s`, `x u`, `y u`, `direction s`, `count u` | - | turns the wheel `up` or `down` by `count` clicks (1-100) at a point of the screen |
-| `Hold` | `uuid s`, `keys as`, `buttons as` | - | presses keys, then mouse buttons where the pointer is, and leaves them down for the input that follows, of any client; one that is held stays. Let go of by `Release` and `ReleaseAll`, after 2 minutes without input, and before `Pause`, `Reset`, `SaveState`, `CreateSnapshot` and `Shutdown` do their work |
+| `Hold` | `uuid s`, `keys as`, `buttons as`, `tied b` | - | presses keys, then mouse buttons where the pointer is, and leaves them down for the input that follows, of any client; one that is held stays as it is. Let go of by `Release` and `ReleaseAll`, after `HELD_FOR` (60 s) without a sign of a client, before `Pause`, `Reset`, `SaveState`, `CreateSnapshot` and `Shutdown` do their work and, with `tied`, once the caller has left the bus. A sign of a client is a call of input, `HeldInput`, `GuestExec`, `GuestExecStatus`, `GuestReadFile` and `GuestWriteFile` |
 | `Release` | `uuid s`, `keys as`, `buttons as` | - | lets go of held keys and buttons, the last one down first |
 | `ReleaseAll` | `uuid s` | - | lets go of everything that is held, if anything |
-| `HeldInput` | `uuid s` | `(asas)` | what is held down in a machine with QEMU: the keys by their W3C code in the order they went down, and the mouse buttons, the `HeldInput` structure |
+| `HeldInput` | `uuid s` | `(asasas)` | what is held down in a machine with QEMU: the keys by their W3C code in the order they went down, and the mouse buttons; then what the silence let go of since the last such call, `AltLeft` or `left button` - the `HeldInput` structure. The call keeps what is held down, so a client that only watches the machine does not make it |
 | `GuestExec` | `uuid s`, `path s`, `args as`, `input ay` | `x` | starts a program in the guest by its agent with `input` on its standard input (1 MiB at most) and its output kept; the process id in the guest |
 | `GuestExecStatus` | `uuid s`, `pid x` | `(bxxayaybb)` | how the program `pid` stands, the `GuestExecStatus` structure; once the answer says it exited, the agent forgets it |
 | `GuestReadFile` | `uuid s`, `path s`, `offset t`, `length u` | `(ayb)` | at most `length` bytes (16 MiB) of a guest file from `offset` on, and whether they reach its end |
@@ -709,8 +709,8 @@ from the menu hands the variable down to what runs in it.
 | `qvirt pointer NAME X Y` | `MovePointer` |
 | `qvirt drag NAME X Y TO_X TO_Y [--button left\|middle\|right] [--time MS]` | `Drag`, by default the left button and `DRAG_MS` (500) |
 | `qvirt scroll NAME X Y up\|down [CLICKS]` | `Scroll`, one click by default |
-| `qvirt hold NAME [KEY..] [--button left\|middle\|right]` | `Hold`; a `KEY` may be a chord, its keys then |
-| `qvirt release NAME [KEY..] [--button left\|middle\|right]`, `qvirt release NAME --all` | `Release`, `ReleaseAll` |
+| `qvirt hold NAME [KEY..] [--button left\|middle\|right]` | `Hold` without `tied`: each command is a client of its own; a `KEY` may be a chord, its keys then |
+| `qvirt release NAME [KEY..] [--button left\|middle\|right]`, `qvirt release NAME --all` | `Release`, `ReleaseAll`. After every command of input, `keys`, `type` and `click` too, `HeldInput`: `let go of after 60 s of silence: ..` and `held: ..`, each when there is something to say |
 | `qvirt exec NAME [--timeout SECONDS] PROGRAM [ARGUMENT..]` | `GuestExec` without input, then `GuestExecStatus` every 50 ms, doubling up to 500 ms, until the program exits or `--timeout` (30 s) passes - then refusal with its process id. Prints its standard output and error, a line on standard error if the agent kept only their beginning, and ends with its exit code, or 128 and the signal that ended it; a code that does not fit a byte (Windows gives 32-bit codes, and its crashes as a negative signal) ends with 1 (`exit_code`). Everything after `PROGRAM` is its own, `--help` included |
 | `qvirt cat NAME PATH` | `GuestReadFile` in pieces of 16 MiB to the end of the file; the bytes go to standard output |
 | `qvirt put NAME PATH` | reads standard input to its end and writes it with `GuestWriteFile`: the first 16 MiB make the file anew, the rest are appended; empty input leaves an empty file |

@@ -915,8 +915,17 @@ what is held, and `qvirt` prints it after each command of input.
   without its held keys (`Down::free`): Alt+Tab with Alt held is Tab. A chord of held keys alone is a
   refusal: a key that is down cannot go down.
 - **What is held is let go of by itself:**
-  - `HELD_FOR` (2 minutes) after the last call of input, by a wait each `Turn` leaves behind when
-    something is held at its end (`Input::let_go_when_idle`). A picture of the screen is no input;
+  - `HELD_FOR` (60 s) after the last sign of a client (`Input::heard`). A sign is a call of input,
+    when it ends, `HeldInput` and the calls that run programs and move files in the guest; a picture
+    of the screen is none, nor are the loads and `GuestInfo`: windows and the page in a browser ask
+    for these by a timer, and under an open one nothing would ever be let go of. A `Turn` that ends
+    with something held starts the wait, one at a time (`Input::let_go_when_silent`). What it let go
+    of is told by the next `HeldInput`, once (`Down::lapsed`): whoever held it counts on it;
+  - when the client that pressed it with `tied` has left the bus, by `NameOwnerChanged` of its
+    unique name (`Shared::follow_client`, one watch a client for all machines;
+    `Input::client_left`). A client that was killed lets go of nothing itself. The name is watched
+    within the turn the key is pressed in and the letting go waits for a turn, so a client that
+    leaves in the middle of its `Hold` leaves nothing. What two clients hold is the first one's;
   - before `Pause`, `SaveState` and `CreateSnapshot` stop the guest, and before `Reset` and
     `Shutdown` (`Shared::let_go`). QEMU drops input for a guest that stands, and the guest would
     go on from the pause, the saved state or the snapshot with the key down and nobody left who
