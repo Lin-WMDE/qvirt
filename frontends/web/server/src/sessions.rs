@@ -112,6 +112,9 @@ pub struct Sessions {
     browsers: Mutex<HashMap<String, Browser>>,
     /// The sessions the users of this computer started themselves, by user.
     local: Mutex<HashMap<u32, Arc<Session>>>,
+    /// What answers the agents of a user, by user: a process of theirs that keeps the keys. It
+    /// lives for as long as there is a key, not by who asks.
+    agents: Mutex<HashMap<u32, Arc<Session>>>,
     /// Tickets of `qvirt-web open`: whose they are and since when.
     tickets: Mutex<HashMap<String, (u32, Instant)>>,
 }
@@ -152,6 +155,24 @@ impl Sessions {
         lock(&self.local).insert(session.uid, session);
     }
 
+    /// What answers the agents of its user from now on.
+    pub fn offer_agents(&self, session: Arc<Session>) {
+        lock(&self.agents).insert(session.uid, session);
+    }
+
+    pub fn agents_of(&self, uid: u32) -> Option<Arc<Session>> {
+        lock(&self.agents).get(&uid).cloned()
+    }
+
+    /// Lets no agent in any more whose user `may` not sign in now: a key is good for long.
+    pub fn check_agents(&self, may: impl Fn(u32) -> bool) {
+        // Asking about an account may take its time.
+        let users: Vec<u32> = lock(&self.agents).keys().copied().collect();
+        for uid in users.into_iter().filter(|uid| !may(*uid)) {
+            lock(&self.agents).remove(&uid);
+        }
+    }
+
     /// A ticket to the session of the user `uid` of this computer; `None` when there is none.
     pub fn ticket(&self, uid: u32) -> io::Result<Option<String>> {
         if !lock(&self.local).get(&uid).is_some_and(|session| session.is_there()) {
@@ -177,6 +198,7 @@ impl Sessions {
         let lives = |session: &Session| session.is_there() && session.idle(now).is_none_or(|idle| idle < IDLE);
         lock(&self.browsers).retain(|_, browser| lives(&browser.session));
         lock(&self.local).retain(|_, session| lives(session));
+        lock(&self.agents).retain(|_, session| session.is_there());
         lock(&self.tickets).retain(|_, (_, since)| now.saturating_duration_since(*since) < TICKET);
     }
 }
@@ -248,6 +270,25 @@ mod tests {
         let old = sessions.ticket(1000).expect("asked").expect("a ticket");
         sessions.tidy(Instant::now() + TICKET);
         assert!(sessions.redeem(&old, 1000).is_none());
+    }
+
+    #[test]
+    fn agents_are_answered_for_as_long_as_their_user_may_sign_in() {
+        let sessions = Sessions::default();
+        let (mine, _process) = session(1000);
+        let (theirs, process) = session(1001);
+        sessions.offer_agents(mine);
+        sessions.offer_agents(theirs);
+        // Nobody asks for days.
+        sessions.tidy(Instant::now() + IDLE * 100);
+        assert!(sessions.agents_of(1000).is_some() && sessions.agents_of(1001).is_some() && sessions.agents_of(0).is_none());
+        // No page is opened by it.
+        assert!(sessions.ticket(1000).expect("asked").is_none());
+        sessions.check_agents(|uid| uid != 1000);
+        assert!(sessions.agents_of(1000).is_none() && sessions.agents_of(1001).is_some());
+        drop(process);
+        sessions.tidy(Instant::now());
+        assert!(sessions.agents_of(1001).is_none());
     }
 
     #[test]

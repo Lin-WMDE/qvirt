@@ -25,7 +25,7 @@ machine stay where they were; its QEMU runs in a transient systemd user unit, sw
 | [05-templates.md](05-templates.md) | Guest system templates, hardware profiles, what QEMU gets for each choice, the firmware and disk conflict, detecting a template from the ISO label |
 | [06-mcp.md](06-mcp.md) | The MCP server `qvirt-mcp`: options and levels, tools and the daemon calls behind them, the checks of host files, shared folders, forwards, tunnels, bridges and the group, connecting a client, tests, verification on a VM |
 | [07-gtk.md](07-gtk.md) | The GTK window `qvirt-gtk`: identifiers, modules, how GTK draws the WMDE window's layout, the bus runtime, the screen and the keyboard grab under X11 and Wayland, the load graph, verification on a VM |
-| [08-web.md](08-web.md) | QVirt in a browser, `qvirt-web`: the three programs and their rights, settings, the sign-in with a password and without, the count of attempts, what the helper takes from the server, what the server lets through, how the page is drawn and updated, verification in a container |
+| [08-web.md](08-web.md) | QVirt in a browser, `qvirt-web`: the three programs and their rights, settings, the sign-in with a password and without, the count of attempts, what the helper takes from the server, the keys of agents and MCP over HTTP, what the server lets through, how the page is drawn and updated, verification in a container |
 
 The window for WMDE looks like the rest of the WMDE desktop: its colours, fonts, sizes and
 spacing come from WMDE's libcosmic (`Lin-WMDE/libcosmic`, branch `wmde`) and are not set here.

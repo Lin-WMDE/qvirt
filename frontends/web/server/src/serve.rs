@@ -15,18 +15,18 @@ use axum::http::uri::PathAndQuery;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Extension, Router};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use qvirt_web_link::{Answer, Config, LOGIN_SOCKET, MARK, SignIn};
+use qvirt_web_link::{AGENTS_PATH, Answer, Config, LOGIN_SOCKET, MARK, SignIn, key};
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 
 use crate::door::{Door, Place, Room};
 use crate::login::{self, Problem, Welcome};
 use crate::sessions::{Session, Sessions, SignedIn};
-use crate::{assets, peer, rules};
+use crate::{assets, local, peer, rules};
 
 /// The cookie that names a browser's session.
 const COOKIE: &str = "qvirt-session";
@@ -76,6 +76,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/logout", post(sign_out))
         .route("/open/{ticket}", get(open))
         .route("/static/{*path}", get(assets::file))
+        .route(AGENTS_PATH, any(agent))
+        // An agent whose key does not do asks here for another way in: there is none.
+        .route("/.well-known/{*path}", any(StatusCode::NOT_FOUND))
         .fallback(hand_on)
         .layer(middleware::from_fn_with_state(Arc::clone(&server), guard))
         .with_state(server)
@@ -89,6 +92,17 @@ pub async fn run(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
         loop {
             timer.tick().await;
             tidying.sessions.tidy(Instant::now());
+            let server = Arc::clone(&tidying);
+            // The accounts may be another computer's. One that does not answer changes nothing.
+            let checked = tokio::task::spawn_blocking(move || {
+                server.sessions.check_agents(|uid| {
+                    local::is_allowed(uid, &server.config.group).unwrap_or_else(|error| {
+                        eprintln!("<4>whether the user {uid} may sign in is not known: {error}");
+                        true
+                    })
+                });
+            });
+            let _ = checked.await;
         }
     });
     let room = Room::new(server.config.proxies.clone());
@@ -122,10 +136,16 @@ async fn connection(stream: TcpStream, router: Router, place: Arc<Place>) {
 }
 
 /// What holds for every request: one that changes something, and a WebSocket, come from the
-/// server's own page; and every answer has the headers that keep a page to itself.
+/// server's own page, or from an agent, which is no page; and every answer has the headers that
+/// keep a page to itself.
 async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
     let reads = matches!(*request.method(), Method::GET | Method::HEAD) && !request.headers().contains_key(header::UPGRADE);
-    let mut answer = if reads || rules::is_own(request.headers(), &server.config.names) {
+    let own = if request.uri().path() == AGENTS_PATH {
+        rules::is_agent(request.headers(), &server.config.names)
+    } else {
+        reads || rules::is_own(request.headers(), &server.config.names)
+    };
+    let mut answer = if own {
         next.run(request).await
     } else {
         (StatusCode::FORBIDDEN, "The request is not from this server's page. Behind a proxy that changes Host, put its name into `names` of /etc/qvirt/web.toml.\n").into_response()
@@ -306,6 +326,36 @@ async fn hand_on(State(server): State<Arc<Server>>, Extension(place): Extension<
         return (status, headers).into_response();
     }
     (status, headers, Body::new(answer.into_body())).into_response()
+}
+
+/// A request of an agent: its key says whose machines it is for, and a process of that user
+/// whether there is such a key. To a wrong one the answer is the same, whoever it names.
+async fn agent(State(server): State<Arc<Server>>, request: Request) -> Response {
+    let key = request.headers().get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(key::read);
+    let refused = || (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")]).into_response();
+    let Some(session) = key.and_then(|(_, uid)| server.sessions.agents_of(uid)) else { return refused() };
+    let (stream, _in_use) = match session.connect() {
+        Ok(connected) => connected,
+        Err(error) if session.is_there() => {
+            if error.kind() != io::ErrorKind::WouldBlock {
+                eprintln!("<4>the agents of a user were not asked: {error}");
+            }
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        Err(_) => return refused(),
+    };
+    let answer = match ask(stream, request, false).await {
+        Ok(answer) => answer,
+        Err(error) => {
+            eprintln!("<4>an agent got no answer: {error}");
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+    match rules::passed_to_agent(answer.headers()) {
+        Some(_) if answer.status() == StatusCode::UNAUTHORIZED => refused(),
+        Some(headers) => (answer.status(), headers, Body::new(answer.into_body())).into_response(),
+        None => StatusCode::BAD_GATEWAY.into_response(),
+    }
 }
 
 /// The answer to who is not signed in: a page asks for the password and comes back.

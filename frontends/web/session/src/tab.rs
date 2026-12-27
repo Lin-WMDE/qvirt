@@ -4,6 +4,7 @@
 //! and what a question to it came to change the model, one after another; after each the regions
 //! that differ go to the browser.
 
+mod agents;
 mod files;
 mod guest_folders;
 mod screen;
@@ -28,6 +29,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
 use crate::daemon::Change;
 use crate::form;
+use crate::keys::Listed;
 use crate::model::{Action, Dialog, Facts, Loads, Model, place};
 use crate::settings::Theme;
 use crate::shared::Shared;
@@ -89,6 +91,10 @@ enum Answer {
     Made(u64, Result<String, String>),
     /// The daemon took the changes of the form, or not.
     Applied(String, Result<(), String>),
+    Keys(Result<Vec<Listed>, String>),
+    /// The new key of an agent.
+    KeyMade(Result<String, String>),
+    Revoked,
     /// A machine did what it was told, or not.
     Done(Result<(), String>),
     /// Something else was done, or went wrong.
@@ -130,6 +136,7 @@ struct Questions {
     bridges: Question,
     stored: [Question; Store::ALL.len()],
     snapshots: Question,
+    keys: Question,
 }
 
 /// The load being read: leaving the Overview, choosing another machine or the machine stopping
@@ -196,15 +203,16 @@ struct Update<'a> {
     path: Option<&'a str>,
 }
 
-/// Serves the page opened at the address `at` until it is closed.
-pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str) {
+/// Serves the page opened at the address `at` until it is closed; the browser knows the server as
+/// `origin`.
+pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str, origin: String) {
     let (answers, mut answered) = mpsc::unbounded_channel();
     let mut settings = shared.settings();
     let mut uploads = shared.uploads.follow();
     // Those of now are news to this page.
     uploads.mark_changed();
     let mut lost = shared.screens.lost();
-    let mut model = Model::new(shared.account(), at);
+    let mut model = Model::new(shared.account(), at, origin);
     model.lost.clone_from(&lost.borrow_and_update());
     let daemon = shared.daemon().await;
     // Without a daemon nobody ever says anything here.
@@ -454,6 +462,7 @@ impl Tab {
             "apply" => self.apply(),
             act if act.starts_with("new") => self.new_dialog(act),
             act if act.starts_with("image") || act.starts_with("import") || act.starts_with("upload") || act.starts_with("disk-") || act.starts_with("pick") => self.files(act, arg, value),
+            act if act.starts_with("agents") => self.agents(act, &arg),
             act if act.starts_with("snapshot-") => self.snapshot(act.trim_start_matches("snapshot-"), &arg),
             "delete-confirmed" => {
                 self.model.dialog = None;
@@ -475,6 +484,7 @@ impl Tab {
         match field.split_once('/') {
             Some(("new", field)) => self.model.edit_new(field, value),
             Some(("snapshot", field)) => self.model.edit_question(field, value),
+            Some(("agent", field)) => self.model.agents.as_mut().is_some_and(|agents| agents.edit(field, value)),
             Some(("import", "file")) => {
                 self.inspect(value);
                 true
@@ -721,6 +731,9 @@ impl Tab {
             Answer::Version(Ok(_)) | Answer::Fine => {}
             Answer::Version(Err(error)) | Answer::Failed(error) => self.fail(error),
             Answer::Machines(machines) => self.machines_read(machines),
+            Answer::Keys(keys) => self.keys_read(keys),
+            Answer::KeyMade(made) => self.key_made(made),
+            Answer::Revoked => self.read_keys(),
             Answer::Facts(uuid, facts) => self.facts_read(uuid, facts.map(|facts| *facts)),
             Answer::Log(uuid, log) => {
                 let again = self.questions.log.answered();
@@ -916,6 +929,8 @@ impl Tab {
     }
 
     fn tick(&mut self) {
+        // An agent uses its key, another page makes one.
+        self.read_keys();
         if self.monitor.uuid.is_none() {
             return;
         }

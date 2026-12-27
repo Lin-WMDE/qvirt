@@ -22,6 +22,11 @@ const TYPES: [&str; 4] = ["text/html", "text/plain", "application/json", "image/
 /// The headers of a session's answer that go on to the browser.
 const PASSED: [HeaderName; 5] = [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CACHE_CONTROL, header::CONTENT_DISPOSITION, header::ETAG];
 
+/// What agents are answered with, and the headers of it: `WWW-Authenticate` says that a key is
+/// missing, `Allow` what one may ask.
+const AGENT_TYPES: [&str; 3] = ["application/json", "text/event-stream", "text/plain"];
+const AGENT_PASSED: [HeaderName; 4] = [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::WWW_AUTHENTICATE, header::ALLOW];
+
 /// The headers of a session's answer that open a WebSocket.
 const UPGRADE: [HeaderName; 3] = [header::CONNECTION, header::UPGRADE, header::SEC_WEBSOCKET_ACCEPT];
 
@@ -35,6 +40,12 @@ pub fn is_own(headers: &HeaderMap, names: &[String]) -> bool {
     };
     let is = |host: &str| !host.is_empty() && host.eq_ignore_ascii_case(origin);
     word(header::HOST).is_some_and(is) || names.iter().any(|name| is(name))
+}
+
+/// Whether a request may be an agent's: a program names no `Origin`, and a page that does is the
+/// server's own or nobody's.
+pub fn is_agent(headers: &HeaderMap, names: &[String]) -> bool {
+    !headers.contains_key(header::ORIGIN) || is_own(headers, names)
 }
 
 /// Whether `address` is one of `known`, IPv4 written as IPv6 too.
@@ -92,7 +103,16 @@ pub fn protect(headers: &mut HeaderMap) {
 /// What of a session's `answer` goes to the browser; `None` when it is of a type no session
 /// sends. `upgrade` is the answer that opens a WebSocket.
 pub fn passed(answer: &HeaderMap, upgrade: bool) -> Option<HeaderMap> {
-    let names: &[HeaderName] = if upgrade { &UPGRADE } else { &PASSED };
+    of_types(answer, if upgrade { &UPGRADE } else { &PASSED }, &TYPES)
+}
+
+/// What of the `answer` to an agent goes to it, as [`passed`]. A browser that was made to ask
+/// shows none of these types as a page.
+pub fn passed_to_agent(answer: &HeaderMap) -> Option<HeaderMap> {
+    of_types(answer, &AGENT_PASSED, &AGENT_TYPES)
+}
+
+fn of_types(answer: &HeaderMap, names: &[HeaderName], types: &[&str]) -> Option<HeaderMap> {
     let mut headers = HeaderMap::new();
     for name in names {
         if let Some(value) = answer.get(name) {
@@ -103,7 +123,7 @@ pub fn passed(answer: &HeaderMap, upgrade: bool) -> Option<HeaderMap> {
         Some(value) => {
             let value = value.to_str().unwrap_or_default();
             let kind = value.split(';').next().unwrap_or_default().trim();
-            TYPES.iter().any(|known| known.eq_ignore_ascii_case(kind))
+            types.iter().any(|known| known.eq_ignore_ascii_case(kind))
         }
         None => true,
     };
@@ -114,7 +134,7 @@ pub fn passed(answer: &HeaderMap, upgrade: bool) -> Option<HeaderMap> {
 mod tests {
     use axum::http::{HeaderMap, HeaderName, HeaderValue};
 
-    use super::{client, cookie, is_own, next, passed, protect};
+    use super::{client, cookie, is_agent, is_own, next, passed, passed_to_agent, protect};
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         pairs.iter().map(|(name, value)| (HeaderName::from_static(name), HeaderValue::from_static(value))).collect()
@@ -163,6 +183,20 @@ mod tests {
         assert_eq!(far(&said, "10.0.0.1", &["10.0.0.1", "198.51.100.7"]), "192.0.2.66");
         assert_eq!(far(&headers(&[]), "10.0.0.1", &["10.0.0.1"]), "10.0.0.1");
         assert_eq!(far(&headers(&[("x-forwarded-for", "198.51.100.7, unknown")]), "10.0.0.1", &["10.0.0.1"]), "10.0.0.1");
+    }
+
+    #[test]
+    fn an_agent_is_a_program_and_no_page_of_another_server() {
+        let agent = |list: &[(&'static str, &'static str)]| is_agent(&headers(list), &[]);
+        assert!(agent(&[("host", "vm.example")]));
+        assert!(agent(&[("host", "vm.example"), ("origin", "http://vm.example")]));
+        assert!(!agent(&[("host", "vm.example"), ("origin", "http://evil.example")]));
+        assert!(!agent(&[("host", "vm.example"), ("origin", "null")]));
+        let answer = [("content-type", "text/event-stream"), ("set-cookie", "a=b"), ("www-authenticate", "Bearer"), ("mcp-session-id", "1")];
+        assert_eq!(passed_to_agent(&headers(&answer)).expect("an answer").len(), 2);
+        assert!(passed_to_agent(&headers(&[("content-type", "text/html")])).is_none());
+        // A page gets no such stream.
+        assert!(passed(&headers(&answer), false).is_none());
     }
 
     #[test]

@@ -4,8 +4,10 @@
 //! like a window. `qvirt-web-login` starts it with the connection of the server on its standard
 //! input; for a user of this computer it is a unit of their systemd and offers itself to the
 //! server (`--offer`). Over that connection come the browser's connections, and with its end the
-//! program ends.
+//! program ends. With `--agents` it is what answers the agents of the user, see `agents.rs`.
 
+mod agents;
+mod agents_view;
 mod daemon;
 mod form;
 mod form_view;
@@ -14,6 +16,7 @@ mod html;
 mod http;
 mod import;
 mod import_view;
+mod keys;
 mod model;
 mod new;
 mod new_view;
@@ -52,6 +55,8 @@ struct Start {
     offer: bool,
     /// The session is of the desktop.
     desktop: bool,
+    /// Answer agents instead of showing the page.
+    agents: bool,
 }
 
 fn main() -> ExitCode {
@@ -69,8 +74,11 @@ fn run() -> io::Result<()> {
     // Before an update can replace it: what it names afterwards is the new program.
     let program = std::env::current_exe()?;
     let start = arguments()?;
+    if start.agents {
+        return if agents::run()? { Err(anew(program, &start)) } else { Ok(()) };
+    }
     if start.offer {
-        offer()?;
+        offer(OFFER)?;
     }
     rustix::io::ioctl_fionbio(rustix::stdio::stdin(), false)?;
     let settings = Settings::load(&settings::file());
@@ -82,7 +90,12 @@ fn run() -> io::Result<()> {
 
     let shared = Arc::new(Shared::new(settings, language, start.desktop));
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let again = runtime.block_on(serve(&shared));
+    let again = runtime.block_on(async {
+        tokio::select! {
+            () = serve(http::router(Arc::clone(&shared))) => false,
+            () = shared.restarted() => true,
+        }
+    });
     runtime.shutdown_background();
     if !again {
         return Ok(());
@@ -92,13 +105,14 @@ fn run() -> io::Result<()> {
 }
 
 fn arguments() -> io::Result<Start> {
-    let mut start = Start { language: None, offer: false, desktop: false };
+    let mut start = Start { language: None, offer: false, desktop: false, agents: false };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--language" => start.language = arguments.next(),
             "--offer" => (start.offer, start.desktop) = (true, true),
             "--desktop" => start.desktop = true,
+            "--agents" => start.agents = true,
             _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown argument {argument}: qvirt-web starts this program"))),
         }
     }
@@ -114,18 +128,22 @@ fn anew(program: PathBuf, start: &Start) -> io::Error {
     if start.desktop {
         command.arg("--desktop");
     }
+    if start.agents {
+        command.arg("--agents");
+    }
     command.exec()
 }
 
-/// Offers the session to the server and puts the connection where `qvirt-web-login` puts it.
-fn offer() -> io::Result<()> {
+/// Offers this process to the server for `wish` and puts the connection where `qvirt-web-login`
+/// puts it.
+fn offer(wish: u8) -> io::Result<()> {
     let mut server = UnixStream::connect(LOCAL_SOCKET).map_err(|error| io::Error::new(error.kind(), format!("{LOCAL_SOCKET}: {error}")))?;
-    server.write_all(&[OFFER])?;
+    server.write_all(&[wish])?;
     let mut answer = [0];
     server.read_exact(&mut answer)?;
     match Answer::of(answer[0]) {
         Some(Answer::Welcome) => Ok(rustix::stdio::dup2_stdin(&server)?),
-        answer => Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the server does not take the session: {answer:?}"))),
+        answer => Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the server does not take this process: {answer:?}"))),
     }
 }
 
@@ -150,9 +168,9 @@ fn speak(language: &str) {
     qvirt_ui::localize::localize();
 }
 
-/// Answers the browsers the server hands over until it lets go of the session; whether the
-/// program is to start anew.
-async fn serve(shared: &Arc<Shared>) -> bool {
+/// Answers with `router` on the connections the server hands over, until it lets go of this
+/// process.
+async fn serve(router: axum::Router) {
     let (connections, mut taken) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
         loop {
@@ -170,17 +188,8 @@ async fn serve(shared: &Arc<Shared>) -> bool {
             }
         }
     });
-    let router = http::router(Arc::clone(shared));
-    loop {
-        tokio::select! {
-            connection = taken.recv() => match connection {
-                Some(connection) => {
-                    tokio::spawn(http::serve(connection, router.clone()));
-                }
-                None => return false,
-            },
-            () = shared.restarted() => return true,
-        }
+    while let Some(connection) = taken.recv().await {
+        tokio::spawn(http::serve(connection, router.clone()));
     }
 }
 

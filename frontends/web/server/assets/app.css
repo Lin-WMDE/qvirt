@@ -1039,6 +1039,27 @@ dialog.form p {
     margin-top: 4px;
 }
 
+/* What is to be copied, under its name and the button. */
+.copied {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.copied h2 {
+    margin: 0;
+}
+
+pre.copy {
+    padding: 8px;
+    border: 1px solid var(--rule);
+    background: var(--field);
+    font: 12px/1.4 "Noto Sans Mono", ui-monospace, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .problem {
     padding: 8px 12px;
     border-left: 3px solid var(--destructive);

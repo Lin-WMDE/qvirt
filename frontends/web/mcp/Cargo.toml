@@ -1,0 +1,24 @@
+[package]
+name = "qvirt-web-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The tools have their tests in qvirt-mcp.
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+qvirt-lib.workspace = true
+zbus.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+# What qvirt-mcp has, with HTTP in place of stdin and stdout; the same versions.
+rmcp = { version = "3.15", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+schemars = "1"
+jiff.workspace = true
+base64 = "0.22"

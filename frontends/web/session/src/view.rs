@@ -16,13 +16,13 @@ use crate::form_view;
 use crate::html::Html;
 use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
 use crate::settings::Theme;
-use crate::{import_view, new_view, pick_view, screen_view, snapshots_view, store_view};
+use crate::{agents_view, import_view, new_view, pick_view, screen_view, snapshots_view, store_view};
 
 const MIB: u64 = 1024 * 1024;
 
 /// The regions by the ids of their elements, in the order they are sent: the ones in the page's
 /// section after the section.
-pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 15] {
+pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 16] {
     let draw = |region: fn(&mut Html, &Model, &Text)| {
         let mut html = Html::default();
         region(&mut html, model, words);
@@ -46,6 +46,7 @@ pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 15] {
         ("images", draw(store_view::dialog)),
         ("import", draw(import_view::dialog)),
         ("pick", draw(pick_view::dialog)),
+        ("agents", draw(agents_view::dialog)),
         ("dialog", draw(dialog)),
     ]
 }
@@ -86,7 +87,7 @@ pub fn frame(language: &str, theme: Theme, words: &Text) -> String {
                     html.tag("div", &[("id", "bar")], |_| {});
                 });
             });
-            for id in ["new", "images", "import", "pick", "dialog"] {
+            for id in ["new", "images", "import", "pick", "agents", "dialog"] {
                 html.tag("div", &[("id", id)], |_| {});
             }
             // Every button that sends a file opens this one.
@@ -198,6 +199,8 @@ fn account(html: &mut Html, model: &Model, words: &Text) {
             );
             html.void("hr", &[]);
         }
+        html.words("button", &[("class", "flat item"), ("data-act", "agents")], &words.agents());
+        html.void("hr", &[]);
         html.tag("form", &[("method", "post"), ("action", "/logout")], |html| {
             html.words("button", &[("class", "flat item")], &words.sign_out());
         });
@@ -456,6 +459,10 @@ fn dialog(html: &mut Html, model: &Model, words: &Text) {
             snapshots_view::question(html, model, question);
             return;
         }
+        Dialog::Revoke { id, name } => {
+            agents_view::revoke(html, words, id, name);
+            return;
+        }
         Dialog::DeleteFile { name, disk_of, .. } if !disk_of.is_empty() => (words.disk_busy(name), words.disk_used(&disk_of.join(", "))),
         Dialog::DeleteFile { name, used, .. } => {
             let body = words.image_delete(&model.account.host);
@@ -484,7 +491,7 @@ fn dialog(html: &mut Html, model: &Model, words: &Text) {
                     button("destructive", &format!("{}-delete-confirmed", store.id()), name, &fl!("delete"));
                 }
                 // Drawn by its own.
-                Dialog::Snapshot(_) => {}
+                Dialog::Snapshot(_) | Dialog::Revoke { .. } => {}
                 Dialog::Error(_) => button("suggested", "close", "", &fl!("ok")),
                 Dialog::Outdated(_) => button("suggested", "restart", "", &fl!("restart")),
             }

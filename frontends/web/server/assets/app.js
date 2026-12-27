@@ -206,6 +206,11 @@ document.addEventListener("click", (event) => {
         screens?.then((there) => there?.view(view.dataset.view));
         return;
     }
+    const copy = event.target.closest("[data-copy]");
+    if (copy) {
+        copyText(document.getElementById(copy.dataset.copy), copy);
+        return;
+    }
     const upload = event.target.closest("[data-upload]");
     if (upload) {
         const file = document.getElementById("file");
@@ -223,6 +228,21 @@ document.addEventListener("click", (event) => {
         }
     }
 });
+
+// Copies the words of `from`, and `button` says so for a moment. By a selection: a page without
+// TLS is given no other way to the clipboard.
+function copyText(from, button) {
+    getSelection().selectAllChildren(from);
+    if (document.execCommand("copy")) {
+        const name = button.textContent;
+        button.textContent = button.dataset.done;
+        button.disabled = true;
+        setTimeout(() => {
+            button.textContent = name;
+            button.disabled = false;
+        }, 1500);
+    }
+}
 
 // Where a file for the field `into` goes: among the machines to import, the disks or the images.
 function kind(into) {

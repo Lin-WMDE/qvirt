@@ -94,7 +94,7 @@ An MCP client starts it from its configuration, on this machine or on another on
     {"mcpServers": {"qvirt": {"command": "qvirt-mcp", "args": ["--guest"]}}}
     {"mcpServers": {"qvirt": {"command": "ssh", "args": ["HOST", "qvirt-mcp", "--guest"]}}}
 
-Details: `doc/06-mcp.md`.
+Details: `doc/06-mcp.md`. QVirt in a browser answers agents over HTTP with the same tools: `doc/08-web.md`.
 
 `qvirt-lib/src/keymap_table.rs` is generated: see `qvirt-lib/keymap.py`.
 

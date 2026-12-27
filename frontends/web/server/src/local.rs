@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The users of this computer, who need no password: whoever connects to the server's socket is
-//! named by the kernel. A session of theirs offers itself there, `qvirt-web open` asks there for
-//! the page's address.
+//! named by the kernel. A session of theirs offers itself there, and so does what answers the agents
+//! with their keys; `qvirt-web open` asks there for the page's address.
 
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qvirt_web_link::account;
-use qvirt_web_link::{Answer, OFFER, OPEN};
+use qvirt_web_link::{AGENTS, Answer, OFFER, OPEN};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
@@ -61,21 +61,25 @@ pub async fn run(server: Arc<Server>, listener: UnixListener, address: String) {
     }
 }
 
+/// Whether the user `uid` may sign in.
+pub fn is_allowed(uid: u32, group: &str) -> io::Result<bool> {
+    match account::find_uid(uid)? {
+        Some(account) => account.may_sign_in(group),
+        None => Ok(false),
+    }
+}
+
 async fn answer(server: &Server, mut stream: UnixStream, address: &str) -> io::Result<()> {
     let uid = stream.peer_cred()?.uid();
     let wish = stream.read_u8().await?;
-    let account = account::find_uid(uid)?;
-    let allowed = match account {
-        Some(account) => account.may_sign_in(&server.config.group)?,
-        None => false,
-    };
-    if !allowed {
+    if !is_allowed(uid, &server.config.group)? {
         return stream.write_u8(Answer::NotAllowed.byte()).await;
     }
     match wish {
-        OFFER => {
+        OFFER | AGENTS => {
             stream.write_u8(Answer::Welcome.byte()).await?;
-            server.sessions.offer(Session::new(uid, stream.into_std()?)?);
+            let session = Session::new(uid, stream.into_std()?)?;
+            if wish == AGENTS { server.sessions.offer_agents(session) } else { server.sessions.offer(session) }
             Ok(())
         }
         OPEN => match server.sessions.ticket(uid)? {

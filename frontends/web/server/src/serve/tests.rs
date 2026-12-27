@@ -40,6 +40,14 @@ fn session(link: StdUnixStream, answer: &'static str, asked: std::sync::mpsc::Se
     });
 }
 
+/// Runs `server` on a port of its own; its address.
+async fn listening(server: &Arc<Server>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = own_address(listener.local_addr().expect("an address")).replace("http://", "");
+    tokio::spawn(run(Arc::clone(server), listener));
+    address
+}
+
 /// A server and the secret of a browser signed in to a session that answers `answer`.
 async fn server(answer: &'static str) -> (String, String, std::sync::mpsc::Receiver<String>) {
     let server = Server::new(Config::default());
@@ -47,10 +55,7 @@ async fn server(answer: &'static str) -> (String, String, std::sync::mpsc::Recei
     let (asked, requests) = std::sync::mpsc::channel();
     session(theirs, answer, asked);
     let secret = server.sessions.add(Session::new(1000, ours).expect("a session")).expect("signed in");
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-    let address = own_address(listener.local_addr().expect("an address")).replace("http://", "");
-    tokio::spawn(run(Arc::clone(&server), listener));
-    (address, secret, requests)
+    (listening(&server).await, secret, requests)
 }
 
 /// Sends `request`, with `{host}` in it filled in, and reads the answer to its end.
@@ -251,6 +256,59 @@ async fn a_program_of_a_session_goes_nowhere() {
     let (address, secret, _requests) = server("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 7\r\n\r\nalert()").await;
     let answer = send(&address, &format!("GET /m/x HTTP/1.1\r\nHost: {{host}}\r\nCookie: qvirt-session={secret}\r\nConnection: close\r\n\r\n")).await;
     assert!(answer.starts_with("HTTP/1.1 502") && !answer.contains("alert"), "{answer}");
+}
+
+/// A request of an agent of the user 1000 with `rest` among its headers.
+fn agent(method: &str, rest: &str) -> String {
+    format!("{method} /mcp HTTP/1.1\r\nHost: {{host}}\r\n{rest}Content-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+#[tokio::test]
+async fn an_agent_gets_to_the_user_its_key_names() {
+    let server = Server::new(Config::default());
+    let (ours, theirs) = StdUnixStream::pair().expect("a pair");
+    let (asked, requests) = std::sync::mpsc::channel();
+    session(theirs, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nSet-Cookie: a=b\r\nContent-Length: 6\r\n\r\ndata:x", asked);
+    server.sessions.offer_agents(Session::new(1000, ours).expect("a session"));
+    let address = listening(&server).await;
+    let key = |uid: u32| format!("Authorization: Bearer {}\r\n", qvirt_web_link::key::of(uid, [7; 32]));
+
+    let answer = send(&address, &agent("POST", &key(1000))).await;
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("data:x") && !answer.contains("a=b"), "{answer}");
+    let request = requests.recv().expect("asked");
+    assert!(request.starts_with("POST /mcp HTTP/1.1") && request.contains("Bearer qvirt_1000_0707"), "{request}");
+    // The cookie of a browser stays here.
+    send(&address, &agent("POST", &format!("Cookie: qvirt-session=x\r\n{}", key(1000)))).await;
+    assert!(!requests.recv().expect("asked").contains("qvirt-session"));
+
+    // Nobody is asked about these, and all of them are told the same.
+    for rest in [String::new(), key(1001), "Authorization: Bearer x\r\n".into(), "Cookie: qvirt-session=x\r\n".into()] {
+        let answer = send(&address, &agent("POST", &rest)).await;
+        assert!(answer.starts_with("HTTP/1.1 401") && answer.contains("www-authenticate: Bearer"), "{answer}");
+    }
+    for method in ["POST", "GET", "DELETE"] {
+        let answer = send(&address, &agent(method, &format!("Origin: http://evil.example\r\n{}", key(1000)))).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{method}: {answer}");
+    }
+    let found = send(&address, "GET /.well-known/oauth-protected-resource/mcp HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").await;
+    assert!(found.starts_with("HTTP/1.1 404"), "{found}");
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_process_that_refuses_a_key_says_no_more_than_the_server() {
+    let server = Server::new(Config::default());
+    let (ours, theirs) = StdUnixStream::pair().expect("a pair");
+    session(theirs, "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nContent-Length: 7\r\n\r\nrevoked", std::sync::mpsc::channel().0);
+    server.sessions.offer_agents(Session::new(1000, ours).expect("a session"));
+    let address = listening(&server).await;
+    let ask = async |uid| {
+        let answer = send(&address, &agent("POST", &format!("Authorization: Bearer {}\r\n", qvirt_web_link::key::of(uid, [7; 32])))).await;
+        answer.lines().filter(|line| !line.starts_with("date:")).collect::<Vec<_>>().join("\n")
+    };
+    let refused = ask(1000).await;
+    assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
+    assert_eq!(refused, ask(1001).await);
 }
 
 #[test]

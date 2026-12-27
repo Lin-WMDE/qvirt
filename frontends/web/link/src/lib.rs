@@ -14,6 +14,7 @@
 //! does the session.
 
 pub mod account;
+pub mod key;
 
 use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::mem::MaybeUninit;
@@ -35,6 +36,11 @@ pub const LOCAL_SOCKET: &str = "/run/qvirt-web/local.sock";
 /// The first byte on [`LOCAL_SOCKET`] from a session that offers itself; [`Answer::Welcome`]
 /// comes back.
 pub const OFFER: u8 = b's';
+/// The first byte on [`LOCAL_SOCKET`] from the process of a user that answers the agents with their
+/// keys; [`Answer::Welcome`] comes back.
+pub const AGENTS: u8 = b'a';
+/// Where agents ask.
+pub const AGENTS_PATH: &str = "/mcp";
 /// The first byte on [`LOCAL_SOCKET`] from who wants to open the page: [`Answer::Welcome`] and the
 /// page's address come back, or [`Answer::Failed`] while the user has no session there.
 pub const OPEN: u8 = b'o';

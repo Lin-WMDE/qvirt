@@ -17,6 +17,9 @@ daemon like the windows. It is for a computer without a desktop and for the mach
   its place and sends back what was clicked. There is no npm. The one JavaScript of others is noVNC, the screen of
   a machine, whose files lie in `server/assets/novnc/` as released.
 
+- **Agents come by MCP over HTTP**, once the user has made a key for one: "Agents" below. Without a key nothing
+  answers there.
+
 It has every section of the windows, the actions on a machine, the New dialog and the Import dialog. The USB devices of the
 host are not there yet, and neither is the package: the PKGBUILD does not build `qvirt-web`.
 
@@ -31,6 +34,7 @@ host are not there yet, and neither is the package: the PKGBUILD does not build 
 | `/usr/bin/qvirt-web serve` | the user `qvirt-web`, without rights; `qvirt-web.service` | listens for browsers, serves the sign-in page and the files, knows whose cookie is whose, hands every other request to the session |
 | `/usr/lib/qvirt/qvirt-web-login` | root, one process per sign-in; `qvirt-web-login@.service` by `qvirt-web-login.socket` | counts the attempts, checks the name and the password with PAM (the stack `qvirt-web`), opens the session of logind, starts the user's process in it, waits for its end and closes the session |
 | `/usr/lib/qvirt/qvirt-web-session` | the user who signed in | draws the page, a client of `qvirtd` on the user's session bus |
+| the same with `--agents` | a user who has made a key for an agent; `qvirt-web-mcp.service` of the user's own systemd | answers the agents of that user |
 | `/usr/bin/qvirt-web open` | a user of the computer | prints the address of the page that needs no password, and opens it where there is a desktop |
 
 **What browsers reach can do little.** The server neither reads the passwords of the system nor starts
@@ -44,13 +48,14 @@ without a port, and nobody else on the computer can reach it.
 
 | Crate | Contents |
 |---|---|
-| `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
+| `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the form of an agent's key (`key.rs`), the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
 | `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
 | `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the scripts, the style and noVNC |
-| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `pick.rs` and `pick_view.rs` the choice of a disk or a folder, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `screen.rs` the screens of machines, `rfb.rs` the protocol noVNC speaks, `screen_view.rs` what is round a screen, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals; `examples/stand-in/` a pretended daemon |
+| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `pick.rs` and `pick_view.rs` the choice of a disk or a folder, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `screen.rs` the screens of machines, `rfb.rs` the protocol noVNC speaks, `screen_view.rs` what is round a screen, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals, `keys.rs` and `agents_view.rs` the keys of agents, `agents.rs` the process that answers them; `examples/stand-in/` a pretended daemon |
+| `mcp/` | the tools of `qvirt-mcp`, whose sources it takes as they are by `#[path]`, answering one HTTP request at a time |
 | `text/` | the page's own strings and the choice of a language |
 
-The five are one workspace of its own, `frontends/web/Cargo.toml` (in `exclude` of the root one), with its own
+The six are one workspace of its own, `frontends/web/Cargo.toml` (in `exclude` of the root one), with its own
 `Cargo.lock`; `qvirt-lib` and `qvirt-ui` come by path. It links to libpam.
 
 ## Settings
@@ -168,18 +173,62 @@ So a server that is broken into can:
 - act for those who are signed in, as the requests of their pages go through it, and keep their sessions
   after they have signed out;
 - act for a user who offered it a session with `qvirt-web open`: that session the user started, no password
-  was needed, and the server can start none.
+  was needed, and the server can start none;
+
+- use the keys of agents that come while it is, for what those keys allow, until they are revoked.
 
 It cannot start a program for anybody else, read a password from the system, reach root, or read the marks
 and the attempts. Its unit keeps it from most of the rest of the computer.
 
+## Agents
+
+An agent works with the machines by MCP over HTTP: the address is `/mcp` of the server, and every request has a key in
+`Authorization: Bearer`. The tools and their checks are those of `qvirt-mcp` ([06-mcp.md](06-mcp.md)), the
+levels too: a key without rights sees the machines, takes `screenshot`, a PNG in the answer itself, and starts and
+stops them.
+
+| In the dialog | Option of `qvirt-mcp` |
+|---|---|
+| Work inside the guests | `--guest` |
+| Manage the machines | `--manage`, with `--allow-dir` for the four directories of "The files" and no other |
+| Machines | `--group`; "No group" is an empty one |
+
+"Agents (MCP)" in the menu under the user's name lists the keys, makes and revokes them. A new key is shown once,
+with the settings most MCP clients take as they are:
+
+```json
+{ "mcpServers": { "qvirt": { "type": "http", "url": "http://HOST:8420/mcp", "headers": { "Authorization": "Bearer KEY" } } } }
+```
+
+- **A key names its user**: `qvirt_<number of the user>_<64 hexadecimal digits>`, 256 random bits. The server
+  reads the number and hands the connection to a process of that user; it keeps no keys and cannot tell a good one
+  from a wrong one. The process looks the key up (`session/src/keys.rs`).
+- **On the disk there is no key**, only a file called by its SHA-256, `~/.qvirt/web-keys/<sha256>.toml`, with the name, the
+  rights and the day it was made. The time of the file is when the key was last used, to a minute. The file is
+  read for every request, so a key that is revoked, which deletes it, is good for nothing from the next one on.
+- **Nobody has to be signed in.** `qvirt-web-mcp.service` is a unit of every user's systemd that runs only while there is
+  something in `~/.qvirt/web-keys`: `ConditionDirectoryNotEmpty` at its start, and it ends by itself with the last key.
+  Making the first key starts it. As with a machine, a key made from a browser turns lingering on, unless the user
+  wants nothing to go on after the sign-out; then agents are answered while the user is signed in.
+- **It offers itself to the server** by `/run/qvirt-web/local.sock`, as `qvirt-web open` does with a session (`link::AGENTS`). When
+  the server is gone it asks for the next one, at first every second, then more rarely, up to once a minute, and starts
+  itself anew when there is one: an update may have brought another program.
+- **A user who may not sign in has no agents.** The group of the settings is checked when the process offers itself and
+  every minute after.
+- **A request stands by itself.** There are no sessions of MCP: `GET` and `DELETE` are 405. The answer is an event
+  stream with a sign of life every 15 seconds, for tools that take their time. 4 MiB of a request are read.
+- **No page is an agent.** A request with an `Origin` that is not the server's own is a 403. A cookie does not open `/mcp`,
+  and a key does not open the page. Without a key, with a wrong one and with one of a user who has none the answer is
+  the same 401. `/.well-known/`, where clients look for another way to sign in, is a 404.
+
 ## What the server lets through
 
-- A request that is not `GET` or `HEAD`, and every WebSocket, needs an `Origin` that is the request's `Host` or
+- A request that is not `GET` or `HEAD`, and every WebSocket, unless it is an agent's, needs an `Origin` that is the request's `Host` or
   one of `names`. So the page of another server moves nothing. `Referrer-Policy` is `same-origin` for the
   same reason: with `no-referrer` browsers send the page's own forms with `Origin: null`.
 - Of a session's answer only a few headers pass, and only the types `text/html`, `text/plain`, `application/json`
-  and `image/png`: a session cannot set cookies for the server or give a browser a script.
+  and `image/png`: a session cannot set cookies for the server or give a browser a script. An agent gets
+  `application/json`, `text/event-stream` and `text/plain`.
 - Every answer has a `Content-Security-Policy` that allows the server's own script and style and no
   inline ones, and forbids frames.
 - At most 1024 connections, open pages among them, and 128 from one address, of IPv6 from one /64; the addresses
@@ -414,5 +463,9 @@ the pointer it gets to `input.log` in the home directory. What to go through:
   a second client of `OpenDisplay` while a page is open, then a click on the page; the size of the guest's screen after the window's, with
   two pages of different sizes and with the switch off; a machine stopped, started and gone back to a snapshot with its screen open; bytes that
   are no RFB; with a real guest the same, the whole display and a window of its own;
+- agents: no key, a wrong one, one of another user, one revoked, the last one revoked and a new one made at once; each right
+  and the group; `screenshot` of a machine that runs, twice, and of one that is off; an image from outside the four directories; an
+  `Origin` of another server; after the sign-out, a restart of the server, of the user's systemd and the end of the process by
+  `SIGKILL` the same key works; no key in the journal;
 - a sign-in and the actions in a real browser, not only with a client that sets `Origin` by itself; light and
   dark, wide and narrow, both languages.

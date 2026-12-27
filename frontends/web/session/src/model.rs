@@ -22,6 +22,7 @@ use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::settings::{Device, SettingsForm};
 use qvirt_ui::snapshots::Question;
 
+use crate::agents_view::Agents;
 use crate::graph::Samples;
 use crate::import::Import;
 use crate::pick::Pick;
@@ -122,6 +123,8 @@ pub enum Dialog {
     DeleteFile { store: Store, name: String, used: Vec<String>, disk_of: Vec<String> },
     /// Of the selected machine.
     Snapshot(Question),
+    /// A key of an agent, by its file.
+    Revoke { id: String, name: String },
     Error(String),
     Outdated(Outdated),
 }
@@ -198,6 +201,10 @@ pub struct Model {
     pub expert: bool,
     /// The Import dialog while it is open, see `import.rs`.
     pub import: Option<Import>,
+    /// The dialog with the keys of agents while it is open.
+    pub agents: Option<Agents>,
+    /// The address of the server, as the browser has it.
+    pub origin: String,
     pub loads: Loads,
     /// What the devices of the machine named with them did at the last look.
     pub devices: Option<(String, Vec<lights::Device>)>,
@@ -211,8 +218,8 @@ pub struct Model {
 }
 
 impl Model {
-    /// A page opened at the address `path`.
-    pub fn new(account: Account, path: &str) -> Self {
+    /// A page opened at the address `path` of the server `origin`.
+    pub fn new(account: Account, path: &str, origin: String) -> Self {
         let (selected, section) = place(path);
         Self {
             account,
@@ -237,6 +244,8 @@ impl Model {
             guest_folders: Watch::default(),
             expert: false,
             import: None,
+            agents: None,
+            origin,
             loads: Loads::default(),
             devices: None,
             lost: BTreeSet::new(),
@@ -417,7 +426,7 @@ pub mod tests {
     }
 
     pub fn model(path: &str) -> Model {
-        Model::new(Account { user: "olha".into(), host: "server".into(), language: "en", theme: Theme::Browser, keep_running: Some(true) }, path)
+        Model::new(Account { user: "olha".into(), host: "server".into(), language: "en", theme: Theme::Browser, keep_running: Some(true) }, path, String::new())
     }
 
     #[test]

@@ -157,6 +157,9 @@ install-web:
     install -Dm0644 frontends/web/res/qvirt-web-login.socket {{ lib-dir / 'systemd' / 'system' / 'qvirt-web-login.socket' }}
     install -Dm0644 frontends/web/res/qvirt-web-login@.service {{ lib-dir / 'systemd' / 'system' / 'qvirt-web-login@.service' }}
     install -Dm0644 frontends/web/res/qvirt-web-session.service {{ lib-dir / 'systemd' / 'user' / 'qvirt-web-session.service' }}
+    install -Dm0644 frontends/web/res/qvirt-web-mcp.service {{ lib-dir / 'systemd' / 'user' / 'qvirt-web-mcp.service' }}
+    install -dm0755 {{ lib-dir / 'systemd' / 'user' / 'default.target.wants' }}
+    ln -sf ../qvirt-web-mcp.service {{ lib-dir / 'systemd' / 'user' / 'default.target.wants' / 'qvirt-web-mcp.service' }}
     install -Dm0644 frontends/web/res/qvirt-web.sysusers {{ lib-dir / 'sysusers.d' / 'qvirt-web.conf' }}
     install -Dm0644 frontends/web/res/qvirt-web.pam {{ absolute_path(clean(rootdir / '/etc')) / 'pam.d' / 'qvirt-web' }}
     install -Dm0644 frontends/web/res/web.toml {{ absolute_path(clean(rootdir / '/etc')) / 'qvirt' / 'web.toml' }}

@@ -65,8 +65,10 @@ struct Opened {
     at: String,
 }
 
-async fn socket(State(shared): State<Arc<Shared>>, Query(Opened { at }): Query<Opened>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.max_message_size(MESSAGE).on_upgrade(async move |socket| tab::run(shared, socket, &at).await)
+async fn socket(State(shared): State<Arc<Shared>>, Query(Opened { at }): Query<Opened>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    // The server let the page in by this header, so there is one.
+    let origin = headers.get(header::ORIGIN).and_then(|origin| origin.to_str().ok()).unwrap_or_default().to_owned();
+    upgrade.max_message_size(MESSAGE).on_upgrade(async move |socket| tab::run(shared, socket, &at, origin).await)
 }
 
 /// The screen of a machine to see and to use, by a WebSocket that speaks RFB.

@@ -170,6 +170,126 @@ impl Text {
     }
 
     #[must_use]
+    pub fn agents(&self) -> String {
+        fl!(self.0, "agents")
+    }
+
+    #[must_use]
+    pub fn agents_hint(&self) -> String {
+        fl!(self.0, "agents-hint")
+    }
+
+    #[must_use]
+    pub fn agents_none(&self) -> String {
+        fl!(self.0, "agents-none")
+    }
+
+    #[must_use]
+    pub fn agents_failed(&self, error: &str) -> String {
+        fl!(self.0, "agents-failed", error = error)
+    }
+
+    #[must_use]
+    pub fn agent_new(&self) -> String {
+        fl!(self.0, "agent-new")
+    }
+
+    #[must_use]
+    pub fn agent_machines(&self) -> String {
+        fl!(self.0, "agent-machines")
+    }
+
+    #[must_use]
+    pub fn agent_all(&self) -> String {
+        fl!(self.0, "agent-all")
+    }
+
+    #[must_use]
+    pub fn agent_group(&self, group: &str) -> String {
+        fl!(self.0, "agent-group", group = group)
+    }
+
+    #[must_use]
+    pub fn agent_guest(&self) -> String {
+        fl!(self.0, "agent-guest")
+    }
+
+    #[must_use]
+    pub fn agent_guest_hint(&self) -> String {
+        fl!(self.0, "agent-guest-hint")
+    }
+
+    #[must_use]
+    pub fn agent_manage(&self) -> String {
+        fl!(self.0, "agent-manage")
+    }
+
+    #[must_use]
+    pub fn agent_manage_hint(&self) -> String {
+        fl!(self.0, "agent-manage-hint")
+    }
+
+    #[must_use]
+    pub fn agent_create(&self) -> String {
+        fl!(self.0, "agent-create")
+    }
+
+    #[must_use]
+    pub fn agent_created(&self, date: &str) -> String {
+        fl!(self.0, "agent-created", date = date)
+    }
+
+    #[must_use]
+    pub fn agent_used(&self, date: &str) -> String {
+        fl!(self.0, "agent-used", date = date)
+    }
+
+    #[must_use]
+    pub fn agent_unused(&self) -> String {
+        fl!(self.0, "agent-unused")
+    }
+
+    #[must_use]
+    pub fn agent_revoke(&self) -> String {
+        fl!(self.0, "agent-revoke")
+    }
+
+    #[must_use]
+    pub fn agent_revoke_title(&self, name: &str) -> String {
+        fl!(self.0, "agent-revoke-title", name = name)
+    }
+
+    #[must_use]
+    pub fn agent_revoke_body(&self) -> String {
+        fl!(self.0, "agent-revoke-body")
+    }
+
+    #[must_use]
+    pub fn agent_once(&self) -> String {
+        fl!(self.0, "agent-once")
+    }
+
+    #[must_use]
+    pub fn agent_key(&self) -> String {
+        fl!(self.0, "agent-key")
+    }
+
+    #[must_use]
+    pub fn agent_config(&self) -> String {
+        fl!(self.0, "agent-config")
+    }
+
+    #[must_use]
+    pub fn copied(&self) -> String {
+        fl!(self.0, "copied")
+    }
+
+    #[must_use]
+    pub fn done(&self) -> String {
+        fl!(self.0, "done")
+    }
+
+    #[must_use]
     pub fn images_from(&self, directory: &str, host: &str) -> String {
         fl!(self.0, "images-from", directory = directory, host = host)
     }

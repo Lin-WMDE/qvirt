@@ -7,10 +7,11 @@
 #            that user
 #   session  qvirt-web-session, the signed-in user: a client of qvirtd like the windows, draws
 #            the pages
-# link is what the three say to each other, text what the page says that no window does.
+# link is what the three say to each other, text what the page says that no window does, mcp the
+# tools of qvirt-mcp for an agent that comes by HTTP.
 [workspace]
 resolver = "3"
-members = ["link", "login", "server", "session", "text"]
+members = ["link", "login", "mcp", "server", "session", "text"]
 
 # Kept with the root's [workspace.package] version. The build the page reports is
 # qvirt_lib::BUILD, which comes from the root's.
@@ -22,6 +23,7 @@ license = "GPL-3.0-only"
 
 [workspace.dependencies]
 qvirt-web-link = { path = "link" }
+qvirt-web-mcp = { path = "mcp" }
 qvirt-web-text = { path = "text" }
 # The library takes its version and dependencies from the root workspace, its own.
 qvirt-lib = { path = "../../qvirt-lib" }
@@ -45,6 +47,8 @@ rust-embed = "8.11.0"
 # zlib in Rust alone.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.4"
+sha2 = "0.11"
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 # The WMDE stack's shared release profile, as in the root.
 #  - panic = "abort" drops .eh_frame and .gcc_except_table.
