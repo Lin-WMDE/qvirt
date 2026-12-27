@@ -72,7 +72,8 @@ https://github.com/winfsp/winfsp, licensed under the GPLv3.
 
 A USB device of the host given to a machine is remembered and connected whenever it is plugged in.
 The system asks for an administrator's password, once per device and session.
-Members of the group `qvirt-usb`, which is empty after the installation, are not asked:
+Members of the group `qvirt-usb`, which is empty after the installation, are not asked while they
+work at the computer itself:
 
     sudo usermod -aG qvirt-usb $USER
 
