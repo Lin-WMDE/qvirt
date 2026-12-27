@@ -40,6 +40,12 @@ pub fn qnum_of_evdev(code: u32) -> Option<u32> {
         .map(|index| EVDEV_TABLE[index].1)
 }
 
+/// The W3C `code` of the key with the number `number`, the first by name where two share it.
+#[must_use]
+pub fn code(number: u32) -> Option<&'static str> {
+    TABLE.iter().find(|(_, each)| *each == number).map(|(code, _)| *code)
+}
+
 /// The key number of a key named either way: its W3C `code` (`KeyA`, `ControlLeft`, `F5`) in
 /// any case, or a short name, also in any case - `Ctrl`, `Shift`, `Alt`, `AltGr`, `Meta`,
 /// `Super`, `Win`, `Esc`, `Del`, `Ins`, `Return`, `Space`, `Up`, `Down`, `Left`, `Right`,
@@ -172,7 +178,7 @@ fn typed(c: char) -> Option<(bool, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EVDEV_TABLE, LETTERS, TABLE, chord, key, qnum, qnum_of_evdev, text_chords, typed};
+    use super::{EVDEV_TABLE, LETTERS, TABLE, chord, code, key, qnum, qnum_of_evdev, text_chords, typed};
 
     #[test]
     fn linux_key_codes_give_the_same_numbers_as_names() {
@@ -203,6 +209,13 @@ mod tests {
         assert_eq!(key("7"), qnum("Digit7"));
         assert_eq!(key("aa"), None);
         assert_eq!(key("NoSuchKey"), None);
+    }
+
+    #[test]
+    fn a_number_gives_its_key_back() {
+        assert_eq!((key("Alt").and_then(code), key("Left").and_then(code)), (Some("AltLeft"), Some("ArrowLeft")));
+        assert!(TABLE.iter().all(|(_, number)| code(*number).and_then(qnum) == Some(*number)));
+        assert_eq!(code(0), None);
     }
 
     #[test]

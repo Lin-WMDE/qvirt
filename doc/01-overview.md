@@ -65,11 +65,12 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirt-lib/src/ovf.rs` | an appliance's descriptor: `plan` - VirtualBox's `vbox:Machine` through `vbox::machine_plan`, another program's standard sections otherwise |
 | `qvirtd/src/appliance.rs` | the daemon's side of an appliance: `read` (`.ova` or `.ovf` with its manifest's sums, `Import`, `Check`), `Archive` (an `.ova` open for the whole import), `Import::qemu_name` (a disk in an archive as QEMU's `raw` driver at its offset), `verify` (a sum by coreutils' `sha*sum`) |
 | `qvirt-lib/src/template.rs` | system templates: `TEMPLATES`, `Template`, `Family`, `FALLBACK`, `find`, `detect` |
+| `qvirt-lib/src/input.rs` | `HeldInput`: what is held down in a machine, `AltLeft, left button` as text; `HELD_FOR`: how long it stays down in silence; `BUTTONS`: the mouse buttons; `DRAG_MS`: how long a drag takes as a rule |
 | `qvirt-lib/src/iso.rs` | `volume_label`: the ISO 9660 volume label |
 | `qvirt-lib/src/group.rs` | group: `normalize`, `arrange`, `MAX_LENGTH`, `Error` |
 | `qvirt-lib/src/stats.rs` | load reading `MachineStats`, load between two readings `load` -> `Load`; what a device did `DeviceActivity` and the devices' names `device` |
 | `qvirt-lib/src/framebuffer.rs` | `Framebuffer`: the guest screen in RGBA from five pixman formats |
-| `qvirt-lib/src/keymap.rs` | `qnum`: physical key -> QEMU key number; `qnum_of_evdev`: a Linux input key code (`KEY_*`) -> QEMU key number, for toolkits that give hardware codes; `key`: the number of a key by its W3C code in any case or a short name (`Ctrl`, `Shift`, `Alt`, `AltGr`, `Meta`/`Super`/`Win`, `Esc`, `Del`, `Ins`, `Return`, `Space`, `Up`, `Down`, `Left`, `Right`, `PgUp`, `PgDn`, a letter, a digit; modifiers are their left keys); `chord`: the keys of `Ctrl+Alt+Delete`; `text_chords`: the chords that type a text on a US layout, `ShiftLeft` with capitals and shifted signs, `Enter` for a line feed, `Tab` for a tab |
+| `qvirt-lib/src/keymap.rs` | `qnum`: physical key -> QEMU key number; `qnum_of_evdev`: a Linux input key code (`KEY_*`) -> QEMU key number, for toolkits that give hardware codes; `code`: the W3C code of a QEMU key number; `key`: the number of a key by its W3C code in any case or a short name (`Ctrl`, `Shift`, `Alt`, `AltGr`, `Meta`/`Super`/`Win`, `Esc`, `Del`, `Ins`, `Return`, `Space`, `Up`, `Down`, `Left`, `Right`, `PgUp`, `PgDn`, a letter, a digit; modifiers are their left keys); `chord`: the keys of `Ctrl+Alt+Delete`; `text_chords`: the chords that type a text on a US layout, `ShiftLeft` with capitals and shifted signs, `Enter` for a line feed, `Tab` for a tab |
 | `qvirt-lib/src/keymap_table.rs` | the tables `TABLE` for `qnum` and `EVDEV_TABLE` for `qnum_of_evdev`; generates `qvirt-lib/keymap.py` |
 | `qvirt-lib/src/display.rs` | the QEMU display client `Display`; only with the `display` feature, which the windows enable |
 | `qvirtd/src/main.rs` | log, bus connection, taking over machines, object and name |
@@ -90,6 +91,7 @@ The interface lives in `frontends/<environment>`; the crate and binary of the WM
 | `qvirtd/src/manager/usb.rs` | which machine has which device and when: the calls of the interface, the connecting one by one, the machine's start and end |
 | `qvirtd/src/raspi.rs` | the start of a Raspberry Pi board: its SD card's boot partition read as its firmware reads it, `config.txt`, the kernel, the initramfs, the device tree and `cmdline.txt` (`prepare`, `Boot`) |
 | `qvirtd/src/hub.rs` | internal network switch: `start` |
+| `qvirtd/src/input.rs` | the keyboard and the mouse of a machine with QEMU: `Input`, with what is held down in it; `Turn`, one request at them |
 | `qvirtd/src/proc.rs` | parsing of `/proc/<pid>/stat`, `/proc/<pid>/status` and the `query-blockstats` reply (sums for `MachineStats`, by drive kind for `DeviceActivity`), monotonic clock |
 | `qvirtd/src/traffic.rs` | whether packets pass the network cards of a machine with QEMU, for `DeviceActivity`: `Traffic::look`, `clear` (what a daemon before left) |
 | `qvirt-cli/src/main.rs` | argument parsing and daemon calls |
@@ -287,8 +289,15 @@ for a person.
 | `MachineScreenshot` | `uuid s` | `ay` | `screen.png` of a saved machine as PNG; an empty array if there is no picture |
 | `GuestInfo` | `uuid s` | `(bsas)` | what the guest agent of a machine with QEMU said, the `GuestInfo` structure |
 | `CaptureScreen` | `uuid s` | `ay` | the screen of a machine with QEMU as it is now, PNG |
-| `SendKeys` | `uuid s`, `chords aas` | - | presses chords on a running machine one after another: the keys of a chord in order, released in reverse; key names as `keymap::key` takes them |
+| `SendKeys` | `uuid s`, `chords aas` | - | presses chords on a running machine one after another: the keys of a chord in order, released in reverse; key names as `keymap::key` takes them. A key that is held (`Hold`) stays down through a chord it is in |
 | `Click` | `uuid s`, `x u`, `y u`, `button s`, `count u` | - | clicks `button` (`left`, `middle`, `right`) `count` times (1-3) at a point of a running machine's screen, in the pixels `CaptureScreen` shows |
+| `MovePointer` | `uuid s`, `x u`, `y u` | - | leads the pointer to a point of the screen and leaves it there; with a mouse button held, in steps, as `Drag` with 500 ms |
+| `Drag` | `uuid s`, `from (uu)`, `to (uu)`, `button s`, `duration u` | - | presses `button` at one point of the screen, leads the pointer to another for `duration` ms (100-10000) and lets go there |
+| `Scroll` | `uuid s`, `x u`, `y u`, `direction s`, `count u` | - | turns the wheel `up` or `down` by `count` clicks (1-100) at a point of the screen |
+| `Hold` | `uuid s`, `keys as`, `buttons as`, `tied b` | - | presses keys, then mouse buttons where the pointer is, and leaves them down for the input that follows, of any client; one that is held stays as it is. Let go of by `Release` and `ReleaseAll`, after `HELD_FOR` (60 s) without a sign of a client, before `Pause`, `Reset`, `SaveState`, `CreateSnapshot` and `Shutdown` do their work and, with `tied`, once the caller has left the bus. A sign of a client is a call of input, `HeldInput`, `GuestExec`, `GuestExecStatus`, `GuestReadFile` and `GuestWriteFile` |
+| `Release` | `uuid s`, `keys as`, `buttons as` | - | lets go of held keys and buttons, the last one down first |
+| `ReleaseAll` | `uuid s` | - | lets go of everything that is held, if anything |
+| `HeldInput` | `uuid s` | `(asasas)` | what is held down in a machine with QEMU: the keys by their W3C code in the order they went down, and the mouse buttons; then what the silence let go of since the last such call, `AltLeft` or `left button` - the `HeldInput` structure. The call keeps what is held down, so a client that only watches the machine does not make it |
 | `GuestExec` | `uuid s`, `path s`, `args as`, `input ay` | `x` | starts a program in the guest by its agent with `input` on its standard input (1 MiB at most) and its output kept; the process id in the guest |
 | `GuestExecStatus` | `uuid s`, `pid x` | `(bxxayaybb)` | how the program `pid` stands, the `GuestExecStatus` structure; once the answer says it exited, the agent forgets it |
 | `GuestReadFile` | `uuid s`, `path s`, `offset t`, `length u` | `(ayb)` | at most `length` bytes (16 MiB) of a guest file from `offset` on, and whether they reach its end |
@@ -585,11 +594,16 @@ The state on the bus is the string `State::as_str`. `State::alive` - the machine
 | `Start` | a disk or a shared folder of the machine is one `UpdateMachine` would refuse now (below); an image the machine was given is not there, is of another format than `machine.toml` says or reads another file (`it reads another file`); an image in a drive goes through a link inside a folder a guest writes in or cannot be opened there; QEMU did not take such an image or did not let the guest run: the units are stopped, a saved state stays |
 | `SaveState` | a shared folder is `lost`: the state would lack its part |
 | `Start` of `saved` | the state did not load: the unit is stopped, `state.sav` stays, the refusal text carries the QEMU reason, the unit whose journal has more and the advice to discard the state, and for a machine with shared folders that another version of virtiofsd may not take the state; `state.sav` was not removed after loading: the units are stopped before the guest ran, the state stays |
-| `Pause`, `Resume`, `Reset`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DeviceActivity`, `GuestInfo`, `ConnectFolders`, `CaptureScreen`, `SendKeys`, `Click`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
-| `Pause`, `Shutdown`, `SendKeys`, `Click`, `ConnectFolders` | the machine is paused |
+| `Pause`, `Resume`, `Reset`, `SaveState`, `Shutdown`, `PowerOff`, `OpenDisplay`, `MachineStats`, `DeviceActivity`, `GuestInfo`, `ConnectFolders`, `CaptureScreen`, `SendKeys`, `Click`, `MovePointer`, `Drag`, `Scroll`, `Hold`, `Release`, `ReleaseAll`, `HeldInput`, `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the machine has no QEMU |
+| `Pause`, `Shutdown`, `SendKeys`, `Click`, `MovePointer`, `Drag`, `Scroll`, `Hold`, `Release`, `ReleaseAll`, `ConnectFolders` | the machine is paused |
 | `ConnectFolders` | another one of the machine is at work; the agent does not answer; the guest is not Windows; it has no guest tools with virtiofs; WinFsp did not download, is not the release the daemon knows or did not install (with `msiexec`'s code; another installation under way is told apart); Windows did not make or start a service; no letter is free; a drive did not appear in 40 s, or not before the restart of Windows that WinFsp's installer asked for |
-| `SendKeys` | more than 4096 chords; a chord of no key or of more than 16; a key `keymap::key` does not know (`no key named '<name>'`) - checked before any key goes to the guest |
-| `Click` | a button other than `left`, `middle`, `right`; a count outside 1-3; the point is off the screen (`(<x>, <y>) is off the screen of <width>x<height>`); the screen dump is no PNG |
+| `SendKeys` | more than 4096 chords; a chord of no key or of more than 16; a key `keymap::key` does not know (`no key named '<name>'`); a chord with nothing to press, as all its keys are held - checked before any key goes to the guest |
+| `Click`, `Drag` | a button other than `left`, `middle`, `right`; one that is held (`the left button is held down: let go of it first`) |
+| `Click` | a count outside 1-3 |
+| `Drag` | `duration` outside 100-10000; the machine was paused, reset, saved, shut down or had a snapshot taken meanwhile (`the drag was cut short`) |
+| `Scroll` | a direction other than `up`, `down`; a count outside 1-100 |
+| `Hold`, `Release` | no key and no button; a key `keymap::key` does not know, a button other than the three; `Hold` with more than 16 held then, `Release` of one that is not held (`AltLeft is not held down`) - checked before any goes to the guest |
+| `Click`, `MovePointer`, `Drag`, `Scroll` | the point is off the screen (`(<x>, <y>) is off the screen of <width>x<height>`); the screen dump is no PNG |
 | `GuestExec`, `GuestExecStatus`, `GuestReadFile`, `GuestWriteFile` | the agent does not answer (`the guest agent does not answer`); the agent refused the command, with its reason (an unknown `pid` among them); `GuestExec` with input over 1 MiB; `GuestReadFile` with `length` over 16 MiB, `GuestWriteFile` with data over 16 MiB; the guest took fewer bytes than were written |
 | `Resume` | the machine is not paused; `state.sav` lies beside it and is not removed |
 | `SaveState` | QEMU refused the migration or it did not finish: `.part` is removed, a guest that was running runs on |
@@ -635,7 +649,8 @@ the unit. `serve` in `qvirtd/src/main.rs` connects to the session bus, takes ove
 that already run (`Manager::reattach`), exposes the object and only after it claims the name: the
 caller for whom the bus started the daemon finds the object at once. A name another daemon has is an
 error ([02-architecture.md](02-architecture.md), "QMP and state"). After that the daemon works
-until the end of the session, systemd stops it with SIGTERM. An error before this is a line in
+until the end of the session, systemd stops it with SIGTERM: it lets go of the keys and buttons held
+in the machines (`Manager::let_go`) and ends at once. An error before this is a line in
 the log and exit code 1.
 
 The daemon log is the log of the unit `qvirtd.service`: level `info` by default, `RUST_LOG`
@@ -691,6 +706,11 @@ from the menu hands the variable down to what runs in it.
 | `qvirt keys NAME CHORD..` | `SendKeys`; each `CHORD` through `keymap::chord` at parsing, so an unknown key is a usage error (code 2) |
 | `qvirt type NAME TEXT` | `SendKeys` with the chords of `keymap::text_chords`; a character a US layout has no key for is a usage error |
 | `qvirt click NAME X Y [--button left\|middle\|right] [--double]` | `Click`, the left button once by default, twice with `--double` |
+| `qvirt pointer NAME X Y` | `MovePointer` |
+| `qvirt drag NAME X Y TO_X TO_Y [--button left\|middle\|right] [--time MS]` | `Drag`, by default the left button and `DRAG_MS` (500) |
+| `qvirt scroll NAME X Y up\|down [CLICKS]` | `Scroll`, one click by default |
+| `qvirt hold NAME [KEY..] [--button left\|middle\|right]` | `Hold` without `tied`: each command is a client of its own; a `KEY` may be a chord, its keys then |
+| `qvirt release NAME [KEY..] [--button left\|middle\|right]`, `qvirt release NAME --all` | `Release`, `ReleaseAll`. After every command of input, `keys`, `type` and `click` too, `HeldInput`: `let go of after 60 s of silence: ..` and `held: ..`, each when there is something to say |
 | `qvirt exec NAME [--timeout SECONDS] PROGRAM [ARGUMENT..]` | `GuestExec` without input, then `GuestExecStatus` every 50 ms, doubling up to 500 ms, until the program exits or `--timeout` (30 s) passes - then refusal with its process id. Prints its standard output and error, a line on standard error if the agent kept only their beginning, and ends with its exit code, or 128 and the signal that ended it; a code that does not fit a byte (Windows gives 32-bit codes, and its crashes as a negative signal) ends with 1 (`exit_code`). Everything after `PROGRAM` is its own, `--help` included |
 | `qvirt cat NAME PATH` | `GuestReadFile` in pieces of 16 MiB to the end of the file; the bytes go to standard output |
 | `qvirt put NAME PATH` | reads standard input to its end and writes it with `GuestWriteFile`: the first 16 MiB make the file anew, the rest are appended; empty input leaves an empty file |
