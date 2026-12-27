@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use qvirt_lib::usb::{HostDevice, LinkState, MachineDevice, guest_ports};
 use qvirt_usb::Device;
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 use zbus::fdo;
 use zbus::object_server::SignalEmitter;
 
@@ -21,14 +21,10 @@ use super::{Manager, OBJECT_PATH, Shared, UNIT_END_TIMEOUT, failed};
 use crate::machine::Machine;
 use crate::qmp::Qmp;
 use crate::unit;
-use crate::usb::{self, Mounts, Refusal, Watch, Way, Who};
+use crate::usb::{self, Mounts, Refusal, Watch, Way, Who, taken_away};
 
 /// How often a machine whose QEMU is ending is looked at for the next one.
 const NEXT_POLL: Duration = Duration::from_millis(100);
-
-fn taken_away() -> Refusal {
-    Refusal::User("the device was taken away from the machine meanwhile".to_owned())
-}
 
 /// A device in a machine.
 struct Link {
@@ -42,8 +38,14 @@ struct Link {
 struct Connecting {
     uuid: String,
     device: Device,
-    /// The user took it away from the machine meanwhile.
-    dropped: bool,
+    /// Turns true when the user takes it away from the machine meanwhile.
+    dropped: watch::Sender<bool>,
+}
+
+impl Connecting {
+    fn is_dropped(&self) -> bool {
+        *self.dropped.borrow()
+    }
 }
 
 /// A device a machine does not get until it is plugged in anew or asked for by the user.
@@ -99,15 +101,16 @@ impl Devices {
 
     /// The device being connected to the machine.
     fn connecting_to(&self, uuid: &str) -> Option<Device> {
-        self.state().connecting.as_ref().filter(|connecting| connecting.uuid == uuid && !connecting.dropped).map(|connecting| connecting.device.clone())
+        self.state().connecting.as_ref().filter(|connecting| connecting.uuid == uuid && !connecting.is_dropped()).map(|connecting| connecting.device.clone())
     }
 
-    /// Notes that the device being connected is to stay out; whether it was that one.
+    /// Has the device being connected stay out, and the question about it taken back; whether it
+    /// was that one.
     fn drop_connecting(&self, uuid: &str, port: &str, id: &str) -> bool {
-        let mut state = self.state();
-        let connecting = state.connecting.as_mut();
+        let state = self.state();
+        let connecting = state.connecting.as_ref();
         let one = connecting.filter(|one| one.uuid == uuid && one.device.port.to_string() == port && usb::id(&one.device) == id);
-        one.map(|one| one.dropped = true).is_some()
+        one.map(|one| one.dropped.send_replace(true)).is_some()
     }
 
     fn cut(&self, uuid: &str, who: &Who) -> Option<Link> {
@@ -165,7 +168,7 @@ impl Shared {
         let state = self.usb.state();
         let links = state.links.get(&machine.uuid).map_or(&[][..], Vec::as_slice);
         let failures = state.failures.get(&machine.uuid).map_or(&[][..], Vec::as_slice);
-        let connecting = state.connecting.as_ref().filter(|connecting| connecting.uuid == machine.uuid && !connecting.dropped);
+        let connecting = state.connecting.as_ref().filter(|connecting| connecting.uuid == machine.uuid && !connecting.is_dropped());
         let connecting = connecting.map(|connecting| &connecting.device);
         let listed = machine.usb.iter().zip(found).map(|(entry, index)| {
             let device = index.map(|index| &devices[index]);
@@ -217,7 +220,7 @@ impl Shared {
     }
 
     /// `DetachUsb`: forgets the device first, so that nothing connects it again meanwhile. One
-    /// that is being connected stays out when the password window is through.
+    /// that is being connected stays out, and its password window goes away.
     pub(super) async fn detach_usb(&self, uuid: &str, port: &str, id: &str) -> Result<(), String> {
         let devices = self.usb.way.devices().await?;
         let dropped = self.usb.drop_connecting(uuid, port, id);
@@ -287,10 +290,11 @@ impl Shared {
         if !asked && self.usb.has_failed(uuid, &who) {
             return Ok(false);
         }
-        self.usb.state().connecting = Some(Connecting { uuid: uuid.to_owned(), device: device.clone(), dropped: false });
+        let (dropped, stays) = watch::channel(false);
+        self.usb.state().connecting = Some(Connecting { uuid: uuid.to_owned(), device: device.clone(), dropped });
         self.emit_usb().await;
-        let mut connected = self.hand_over(uuid, device, &who).await;
-        let dropped = self.usb.state().connecting.take().is_some_and(|connecting| connecting.dropped);
+        let mut connected = self.hand_over(uuid, device, &who, stays).await;
+        let dropped = self.usb.state().connecting.take().is_some_and(|connecting| connecting.is_dropped());
         if dropped && connected.is_ok() {
             connected = self.disconnect_usb(uuid, &who).await.map_err(Refusal::from).and_then(|()| Err(taken_away()));
         }
@@ -302,15 +306,15 @@ impl Shared {
         connected.map(|()| true)
     }
 
-    async fn hand_over(&self, uuid: &str, device: &Device, who: &Who) -> Result<(), Refusal> {
+    async fn hand_over(&self, uuid: &str, device: &Device, who: &Who, dropped: watch::Receiver<bool>) -> Result<(), Refusal> {
         // Nobody is asked for a password for nothing.
         free_port(&self.dirs.load(uuid)?, &*self.monitor(uuid).await?).await?;
-        let descriptor = self.usb.way.take(device).await?;
+        let descriptor = self.usb.way.take(device, dropped.clone()).await?;
         // The password window may have been open for long: whatever goes on with the machine now is
         // waited for, and the machine is what it is after that.
         let _busy = self.wait(uuid).await;
         let plugged = async {
-            if self.usb.state().connecting.as_ref().is_some_and(|connecting| connecting.dropped) {
+            if *dropped.borrow() {
                 return Err(taken_away());
             }
             let machine = self.dirs.load(uuid)?;

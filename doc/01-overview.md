@@ -10,7 +10,7 @@
 | Object | `/fun/wmde/QVirtd` (`qvirt_lib::OBJECT_PATH`) |
 | Interface | `fun.wmde.QVirt.Manager1` (`qvirt_lib::INTERFACE`) |
 | Daemon unit | `qvirtd.service`, a systemd user unit |
-| USB helper | `fun.wmde.QVirtUsb` on the system bus, object `/fun/wmde/QVirtUsb`, one method `Open(s) -> h`; the system unit `qvirt-usb.service`; the polkit action `fun.wmde.QVirt.usb` |
+| USB helper | `fun.wmde.QVirtUsb` on the system bus, object `/fun/wmde/QVirtUsb`, the methods `Open(s) -> h` and `Cancel()`; the system unit `qvirt-usb.service`; the polkit action `fun.wmde.QVirt.usb` |
 | Machine unit | `qvirt-<uuid>.service`, transient (`unit::name` in `qvirtd/src/unit.rs`) |
 | Machine TPM unit | `qvirt-<uuid>-tpm.service`, transient, only for a machine with a TPM (`unit::tpm_name`) |
 
@@ -260,7 +260,7 @@ for a person.
 | `HostUsb` | - | `a(ssssassb)` | the USB devices plugged into the host but its hubs, in the order of their ports, one `usb::HostDevice` each, see below |
 | `MachineUsb` | `uuid s` | `a(sssss)` | the USB devices the machine is given, in any state of it, one `usb::MachineDevice` each, see below; one being given for the first time is the last |
 | `AttachUsb` | `uuid s`, `port s` | - | gives the machine the device in the host's `port`, now if it has QEMU, and from now on whenever it is plugged in. The user may be asked for a password, so the answer comes when the guest has the device; without that the device is not remembered. A file system of it the user has mounted is unmounted |
-| `DetachUsb` | `uuid s`, `port s`, `id s` | - | takes a device away from the machine for good; `port` and `id` are those of its `MachineUsb` entry. One that is being connected stays out when the password window is through |
+| `DetachUsb` | `uuid s`, `port s`, `id s` | - | takes a device away from the machine for good; `port` and `id` are those of its `MachineUsb` entry. One that is being connected stays out: its password window goes away and its `AttachUsb` is refused |
 | `GuestFolders` | `uuid s` | `(sa(ssb))` | how the machine's shared folders stand in its guest if that is Windows, the `windows::GuestFolders` structure, see below. It runs a few programs in the guest: a second, or several in a slow one |
 | `ConnectFolders` | `uuid s` | `(sa(ssb))` | makes the shared folders of a running machine drives of its Windows guest ([02-architecture.md](02-architecture.md), "Shared folders in Windows"), returns what `GuestFolders` says then, `connected`. It answers when it is done, in a minute or a few when WinFsp is to be installed. Called again it goes on after a break and follows a change of the folders |
 | `MachineSnapshots` | `uuid s` | `(ssa(sssxt))` | the machine's snapshots in any state, the `snapshot::Snapshots` structure: the id of the one the present state goes on from, the id of the one a going back to which did not finish (both empty for none), and the list in the order they were taken - `id`, `name`, `parent` (the id of the one it was taken after, empty for none), `created` (seconds since the Unix epoch), `memory_bytes` (what the guest's memory in it takes on the host, 0 for a machine that was turned off) |
@@ -1156,16 +1156,16 @@ directory, a folder of the machine keeps the name its guest mounts. The form sen
 stand is not a field: a re-read that leaves edited fields alone still renews it
 (`SettingsForm::follow_folders`).
 
-**The page "USB"** has two more cards (`usb_sections`), of `qvirt_ui::usb::Devices`: `group-usb-given`
-"Пристрої хоста в машині" - the devices of `MachineUsb` with how each stands and `device-remove`,
-and `group-usb-offered` "Вставлені в хост" - the ones of `HostUsb` the machine does not have, with
-`usb-connect`, gray where it cannot. A line names the device, its port and id, and says what giving
-it does: that an input device is off the host then (in the warning color), what will be
-unmounted, who has it already. The buttons are no edit of the form: `AttachUsb` and `DetachUsb` go at
-once (`Message::ChangeUsb`), of a machine in any state, and nothing in the window waits for them, as
-a password window may stand meanwhile. The window reads the devices for the selected machine and
-for those of the screen windows (`App::read_usb`) with the list, on the page "Обладнання" and on
-`UsbChanged`.
+**The page "USB"** has two more cards (`usb_sections`), of `qvirt_ui::usb::Devices`:
+`group-usb-given` "Пристрої хоста в машині" - the devices of `MachineUsb` with how each stands and
+`device-remove`, and `group-usb-offered` "Вставлені в хост" - the ones of `HostUsb` the machine does
+not have, with `usb-connect`, gray where it cannot. A line names the device, its port and id, and
+says what giving it does: that an input device is off the host then (in the warning color), what is
+mounted and will be unmounted if it was mounted for the user, who has it already. The buttons are no
+edit of the form: `AttachUsb` and `DetachUsb` go at once (`Message::ChangeUsb`), of a machine in any
+state, and nothing in the window waits for them, as a password window may stand meanwhile. The
+window reads the devices for the selected machine and for those of the screen windows
+(`App::read_usb`) with the list, on the page "Обладнання" and on `UsbChanged`.
 
 Optional devices (`Device::optional`) are disks, CD drives, network cards, shared folders and TPM. `device-add`
 opens above itself, from its left edge to the right so that the list of machines stays clear

@@ -1183,10 +1183,10 @@ before the start.
 
 ### The helper `qvirt-usb`
 
-The node of a USB device in `/dev/bus/usb` is root's, and QEMU runs as the user. QEMU takes a
-device as an open descriptor too, so somebody with the right to open the node has to do it: the
-system service `qvirt-usb.service`, which the system bus starts on the first call and which has one
-method, `Open(port) -> h`. It is not a program under `pkexec`, whose password window would not name
+The node of a USB device in `/dev/bus/usb` is root's, and QEMU runs as the user. QEMU takes a device
+as an open descriptor too, so somebody with the right to open the node has to do it: the system
+service `qvirt-usb.service`, which the system bus starts on the first call and whose method
+`Open(port) -> h` gives it. It is not a program under `pkexec`, whose password window would not name
 the device and which would be given the caller's environment.
 
 The caller gives the name of a port, `1-6.3`, and nothing else; `Port` parses it, and the paths are
@@ -1236,12 +1236,20 @@ no driver for nothing tells, and it is given again. `detach_driver` takes no int
 program: `USBDEVFS_DISCONNECT_CLAIM` with `EXCEPT_DRIVER`, which also claims it, and the claim is
 let go of at once.
 
-**The password is asked for once** per caller, port, vendor and product (`Grant`), for as long as the
-caller is on the bus: for qvirtd that is until the end of the session, or on past it when the user's
-services linger (`loginctl enable-linger`). `auth_admin_keep` is not used,
-for it allows the action, any device, for some minutes. When the caller leaves the bus its grants
-are forgotten and an open window is closed. The service ends 10 s after its last caller left
-(`LINGER`), but not while a device is away: a machine outlives its qvirtd.
+**The password is asked for once** per caller, port, vendor and product (`Grant`), for as long as
+the caller is on the bus: for qvirtd that is until the end of the session, or on past it when the
+user's services linger (`loginctl enable-linger`). `auth_admin_keep` is not used, for it allows the
+action, any device, for some minutes. When the caller leaves the bus its grants are forgotten and an
+open window is closed. The service ends 10 s after its last caller left (`LINGER`), but not while a
+device is away: a machine outlives its qvirtd.
+
+**A question can be taken back.** `Cancel()` ends the open question of its caller, and of nobody
+else (`Callers::take_back`): polkit is told so, the window goes away and `Open` answers `Denied`. An
+`Open` that has not come to its question yet is refused without one. What was allowed before stays
+allowed. `DetachUsb` of a device that is being connected calls it (`Connecting::dropped`,
+`usb::open`). Without that every other device would wait for an answer which somebody in a browser,
+at another computer, cannot give. Each question has a number of its own for polkit, which may still
+have the one before when the next one comes.
 
 **The group `qvirt-usb` is asked no password.** The package makes it (`res/qvirt-usb.sysusers`) and
 puts nobody into it; the administrator does: `sudo usermod -aG qvirt-usb $USER`. The rule

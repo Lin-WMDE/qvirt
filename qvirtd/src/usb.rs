@@ -20,7 +20,7 @@ use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use serde_json::json;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 use zbus::Variant;
 
 use crate::machine;
@@ -46,6 +46,8 @@ const STAND_IN: &str = "absent-";
 #[zbus::proxy(interface = "fun.wmde.QVirtUsb", default_service = "fun.wmde.QVirtUsb", default_path = "/fun/wmde/QVirtUsb")]
 trait Helper {
     fn open(&self, port: &str) -> zbus::Result<zbus::OwnedFd>;
+
+    fn cancel(&self) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(interface = "org.freedesktop.UDisks2.Filesystem", default_service = "org.freedesktop.UDisks2")]
@@ -206,8 +208,9 @@ impl Way {
     }
 
     /// Takes the device from the host. The user is asked for a password unless they may open it
-    /// themselves or gave one for it already.
-    pub async fn take(&self, device: &Device) -> Result<OwnedFd, Refusal> {
+    /// themselves or gave one for it already. Once `dropped` turns true the device is to stay with
+    /// the host, and the question is taken back.
+    pub async fn take(&self, device: &Device, mut dropped: watch::Receiver<bool>) -> Result<OwnedFd, Refusal> {
         if device.is_held() {
             return Err("another program holds the device".to_owned().into());
         }
@@ -230,6 +233,9 @@ impl Way {
             if attempt > 0 {
                 tokio::time::sleep(SETTLE).await;
             }
+            if *dropped.borrow() {
+                break;
+            }
             // Its disks are not what they were: the host sets them up anew after a QEMU.
             let Some(now) = self.now(device).await else {
                 refusal = GONE.to_owned().into();
@@ -239,7 +245,7 @@ impl Way {
                 refusal = error.into();
                 continue;
             }
-            match helper.open(&port).await {
+            match open(&helper, &port, &mut dropped).await {
                 // The helper knows ports only, and gave what is there now.
                 Ok(descriptor) if self.now(device).await.is_some() => return Ok(descriptor.into()),
                 Ok(descriptor) => {
@@ -266,7 +272,7 @@ impl Way {
                 tracing::warn!("/dev/{node} stays unmounted: {}", qvirt_lib::describe(&error));
             }
         }
-        Err(refusal)
+        Err(if *dropped.borrow() { taken_away() } else { refusal })
     }
 
     /// The device as it is now, if it is still the one in its port: one plugged in anew has
@@ -298,6 +304,23 @@ impl Way {
     }
 }
 
+/// Has the helper open the device in `port`. The question it asks the user meanwhile is taken back
+/// once `dropped` turns true; if the password came first, the device comes all the same.
+async fn open(helper: &HelperProxy<'_>, port: &str, dropped: &mut watch::Receiver<bool>) -> zbus::Result<zbus::OwnedFd> {
+    let mut opening = std::pin::pin!(helper.open(port));
+    // reason: what `wait_for` gives is a lock, not to be kept.
+    let to_stay = async { drop(dropped.wait_for(|dropped| *dropped).await) };
+    tokio::select! {
+        opened = &mut opening => return opened,
+        () = to_stay => {}
+    }
+    // A helper from before the update has no such method; the question stays then.
+    if let Err(error) = helper.cancel().await {
+        tracing::warn!("the question about the USB device in {port} is not taken back: {}", qvirt_lib::describe(&error));
+    }
+    opening.await
+}
+
 /// Whether the helper refused with the error `kind`.
 fn is(error: &zbus::Error, kind: &str) -> bool {
     matches!(error, zbus::Error::MethodError(name, _, _) if name.strip_prefix("fun.wmde.QVirtUsb.Error.") == Some(kind))
@@ -309,6 +332,11 @@ pub enum Refusal {
     /// The user's own doing: no password was given, or the device was taken away meanwhile.
     User(String),
     Other(String),
+}
+
+/// The refusal of a device the user took away from the machine while it was being connected.
+pub fn taken_away() -> Refusal {
+    Refusal::User("the device was taken away from the machine meanwhile".to_owned())
 }
 
 impl From<String> for Refusal {
@@ -500,10 +528,15 @@ mod tests {
     use qvirt_lib::usb::{Kind, Remembered};
     use qvirt_usb::{Device, Disk, Interface};
 
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::sync::{Notify, watch};
+    use zbus::fdo;
 
-    use super::{Watch, Who, find, in_qemu, is_of_disk, kind, mounts, noted_ports, plug, remembered};
+    use super::{Watch, Way, Who, find, in_qemu, is_of_disk, kind, mounts, noted_ports, plug, remembered, taken_away};
     use crate::machine;
     use crate::qmp::Qmp;
 
@@ -639,6 +672,74 @@ mod tests {
         let device = json!({ "driver": "usb-host", "id": who.in_qemu(), "bus": "usb.0", "port": "3", "hostdevice": "/dev/fdset/7" });
         assert_eq!(asked[asked.len() - 2]["arguments"], device);
         assert_eq!(asked[asked.len() - 1], json!({ "execute": "remove-fd", "arguments": { "fdset-id": 7 }, "id": null }));
+    }
+
+    /// The helper with a password window nobody answers: it is there until it is taken back.
+    #[derive(Clone, Default)]
+    struct Window {
+        opened: Arc<Notify>,
+        taken_back: Arc<Notify>,
+        /// The password was given at the last moment.
+        allowed: bool,
+    }
+
+    #[zbus::interface(name = "fun.wmde.QVirtUsb")]
+    impl Window {
+        async fn open(&self, port: &str) -> fdo::Result<zbus::OwnedFd> {
+            assert_eq!(port, "1-6");
+            self.opened.notify_one();
+            self.taken_back.notified().await;
+            let descriptor = std::os::fd::OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+            if self.allowed { Ok(descriptor.into()) } else { Err(fdo::Error::Failed("taken back".to_owned())) }
+        }
+
+        fn cancel(&self) {
+            self.taken_back.notify_one();
+        }
+    }
+
+    /// A host with one stick in port 1-6 and this window for its helper. The other end of the
+    /// connection is returned to be kept.
+    async fn way(test: &str, window: Window) -> (Way, zbus::Connection) {
+        let devices = std::env::temp_dir().join(format!("qvirt-usb-way-{}-{test}", std::process::id()));
+        let interface = devices.join("1-6/1-6:1.0");
+        std::fs::create_dir_all(&interface).unwrap();
+        let said = [("busnum", "1"), ("devnum", "5"), ("idVendor", "8564"), ("idProduct", "4000"), ("bDeviceClass", "00"), ("speed", "480")];
+        for (name, value) in said {
+            std::fs::write(devices.join("1-6").join(name), value).unwrap();
+        }
+        for (name, value) in [("bInterfaceNumber", "00"), ("bInterfaceClass", "08"), ("bInterfaceProtocol", "50")] {
+            std::fs::write(interface.join(name), value).unwrap();
+        }
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let helper = zbus::connection::Builder::unix_stream(theirs).server(zbus::Guid::generate()).p2p().serve_at("/fun/wmde/QVirtUsb", window);
+        let (helper, ours) = tokio::try_join!(helper.build(), zbus::connection::Builder::unix_stream(ours).p2p().build()).unwrap();
+        let host = qvirt_usb::Host { devices, nodes: "/nowhere".into() };
+        (Way { host, system: tokio::sync::OnceCell::new_with(Some(ours)) }, helper)
+    }
+
+    #[tokio::test]
+    async fn a_device_taken_away_takes_its_password_window_along() {
+        const SOON: Duration = Duration::from_secs(5);
+        for allowed in [false, true] {
+            let window = Window { allowed, ..Window::default() };
+            let (way, _helper) = way(if allowed { "allowed" } else { "asked" }, window.clone()).await;
+            let device = way.devices().await.unwrap().remove(0);
+            let (dropped, stays) = watch::channel(false);
+            let taking = tokio::time::timeout(SOON, way.take(&device, stays));
+            let (taken, ()) = tokio::join!(taking, async {
+                window.opened.notified().await;
+                dropped.send_replace(true);
+            });
+            // Allowed at the last moment it comes, and whoever asked gives it back.
+            let taken = taken.expect("the question is taken back").map(drop);
+            assert_eq!(taken, if allowed { Ok(()) } else { Err(taken_away()) });
+            // Taken away before the question: nobody is asked.
+            let stays = dropped.subscribe();
+            assert_eq!(tokio::time::timeout(SOON, way.take(&device, stays)).await.unwrap().map(drop), Err(taken_away()));
+            assert!(tokio::time::timeout(Duration::from_millis(50), window.opened.notified()).await.is_err());
+            std::fs::remove_dir_all(&way.host.devices).unwrap();
+        }
     }
 
     #[tokio::test]
