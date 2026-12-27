@@ -120,7 +120,7 @@ deb)
     deb qvirt-web \
         "qvirt (= $VERSION-1), systemd, libpam-runtime, libpam-systemd, dbus-user-session" \
         "" \
-        "QVirt in a browser, and MCP over HTTP for AI assistants" \
+        "Web interface of QVirt, and MCP over HTTP for AI assistants" \
         "A server at port 8420 for the accounts of the computer, each with their own machines: lists them, shows their screens, edits their settings and makes new ones."
     ;;
 esac

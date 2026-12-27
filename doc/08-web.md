@@ -1,4 +1,4 @@
-# QVirt in a browser
+# The web interface
 
 `qvirt-web` shows the machines of a computer in a browser: directory `frontends/web/`, a client of the
 daemon like the windows. It is for a computer without a desktop and for the machines of another one.

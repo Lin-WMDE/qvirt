@@ -8,7 +8,7 @@
 #   wmde-qvirt  the window for WMDE on libcosmic, a client of the daemon
 #   qvirt-gtk   the window on GTK 4 for other desktops, under X11 or Wayland, a client of the
 #               daemon too
-#   qvirt-web   QVirt in a browser: a server for the accounts of the computer, and MCP over HTTP
+#   qvirt-web   the web interface: a server for the accounts of the computer, and MCP over HTTP
 #               for their AI assistants
 # Only the WMDE front end carries the wmde- prefix: the daemon, the command line, the GTK window
 # and the server are meant for any desktop, the last one for none too.
@@ -130,7 +130,7 @@ package_qvirt-gtk() {
 }
 
 package_qvirt-web() {
-  pkgdesc="QVirt in a browser, and MCP over HTTP for AI assistants"
+  pkgdesc="Web interface of QVirt, and MCP over HTTP for AI assistants"
   # pam: the accounts of the computer sign in with their passwords. systemd: the server is a system
   # service, a sign-in a session of logind, and the user's daemon runs in the user's manager.
   depends=("qvirt=$pkgver-$pkgrel" 'glibc' 'gcc-libs' 'pam' 'systemd')

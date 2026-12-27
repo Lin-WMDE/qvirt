@@ -52,7 +52,7 @@ The window of QVirt on GTK 4, under X11 or Wayland: lists the machines, shows th
 and edits their settings.
 
 %package web
-Summary:        QVirt in a browser, and MCP over HTTP for AI assistants
+Summary:        Web interface of QVirt, and MCP over HTTP for AI assistants
 Requires:       %{name} = %{version}-%{release}
 # The accounts of the computer sign in; who does gets a session of logind.
 Requires:       pam

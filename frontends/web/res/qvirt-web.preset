@@ -1,2 +1,2 @@
-# Whoever installs QVirt in a browser wants it to work: the package enables it.
+# Whoever installs the web interface of QVirt wants it to work: the package enables it.
 enable qvirt-web.service

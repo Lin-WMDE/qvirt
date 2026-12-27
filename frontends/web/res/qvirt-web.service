@@ -1,5 +1,5 @@
 [Unit]
-Description=QVirt in a browser
+Description=Web interface of QVirt
 Documentation=https://github.com/Lin-WMDE/qvirt
 Requires=qvirt-web-login.socket
 After=network.target qvirt-web-login.socket

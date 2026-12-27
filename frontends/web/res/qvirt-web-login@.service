@@ -1,5 +1,5 @@
 [Unit]
-Description=Sign-in of QVirt in a browser
+Description=Sign-in to the web interface of QVirt
 Documentation=https://github.com/Lin-WMDE/qvirt
 CollectMode=inactive-or-failed
 

@@ -1,10 +1,10 @@
 #%PAM-1.0
-# Sign-ins of QVirt in a browser. The password is looked at here and not through system-auth: its
+# Sign-ins to QVirt's web interface. The password is looked at here and not through system-auth: its
 # pam_faillock would let anybody in the network lock an account for the whole computer, the
 # console and sudo too. How many attempts there are, qvirt-web-login counts itself.
 # What was added to the auth of system-auth or system-login does not hold here. A directory has to
-# stand here as well. A second factor does not protect the page: the password is enough. Put here, it lets nobody
-# in, for qvirt-web-login answers one question, that for the password.
+# stand here as well. A second factor does not protect the page: the password is enough. Put here,
+# it lets nobody in, for qvirt-web-login answers one question, that for the password.
 auth       required                    pam_shells.so
 auth       requisite                   pam_nologin.so
 -auth      [success=1 default=ignore]  pam_systemd_home.so

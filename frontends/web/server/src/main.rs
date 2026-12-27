@@ -23,7 +23,7 @@ use std::sync::Arc;
 use qvirt_web_link::{CONFIG, Config, LOCAL_SOCKET};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "QVirt in a browser
+const USAGE: &str = "Web interface of QVirt
 
 qvirt-web open       open the page in this computer's browser, without a password
 qvirt-web serve      answer browsers: the service qvirt-web runs this

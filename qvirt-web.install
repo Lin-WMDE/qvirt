@@ -12,7 +12,7 @@ post_install() {
     systemctl daemon-reload
     systemctl start qvirt-web.service
   fi
-  echo ':: QVirt in a browser: port 8420 of this computer, for its accounts. Settings: /etc/qvirt/web.toml'
+  echo ':: Web interface of QVirt: port 8420 of this computer, for its accounts. Settings: /etc/qvirt/web.toml'
 }
 
 post_upgrade() {

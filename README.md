@@ -24,12 +24,12 @@ from the daemon and talks to the display directly.
                      forms of a new machine and of its settings
     frontends/wmde/  the window for WMDE on libcosmic, wmde-qvirt      wmde-qvirt
     frontends/gtk/   the same window on GTK 4 for other desktops       qvirt-gtk
-    frontends/web/   QVirt in a browser: a server for the accounts     qvirt-web
+    frontends/web/   the web interface: a server for the accounts      qvirt-web
                      of the computer
 
 Installation on Arch Linux: from the package repository `[wmde]`, added as
 https://wmde.fun/install.html#repo says; WMDE itself is not needed. `qvirt-gtk` is the window for any
-desktop, `wmde-qvirt` the one for WMDE, `qvirt-web` QVirt in a browser, for a computer without a desktop
+desktop, `wmde-qvirt` the one for WMDE, `qvirt-web` the web interface, for a computer without a desktop
 too. Each brings `qvirt`, which alone is the daemon, the command line and the MCP server:
 
     sudo pacman -Syu qvirt-gtk
@@ -48,7 +48,7 @@ The root is QVirt's core, a Cargo workspace that builds anywhere: `just build-co
 The window for WMDE is a workspace of its own and builds only in the WMDE stack, against WMDE's
 local libcosmic: `QVIRT_LIBCOSMIC_PATH=<libcosmic> just build-window` (see the justfile).
 The GTK window is a workspace of its own too and needs GTK 4.10 or newer: `just build-gtk`.
-So is QVirt in a browser, which needs libpam: `just build-web`.
+So is the web interface, which needs libpam: `just build-web`.
 
 A machine is `~/.qvirt/machines/<uuid>/`: `machine.toml`, the disk and the UEFI variables.
 It may belong to a group, one level, a name.
@@ -84,10 +84,10 @@ Members of the group `qvirt-usb`, which is empty after the installation, are not
 It counts once the computer is restarted. Any program of such a user can then take any USB device
 that is not in use, the keyboard included, without a question.
 
-In a browser: with `qvirt-web` installed the machines are at `http://COMPUTER:8420`, from this computer
-and from others. The server starts with the installation. Every account of the computer but root signs in
-with its name and password and sees its own machines, the same as in the windows and in `qvirt`. A user
-of this computer needs no password:
+Web interface: with `qvirt-web` installed the machines are in a browser at `http://COMPUTER:8420`, from
+this computer and from others. The server starts with the installation. Every account of the computer
+but root signs in with its name and password and sees its own machines, the same as in the windows and
+in `qvirt`. A user of this computer needs no password:
 
     qvirt-web open
 

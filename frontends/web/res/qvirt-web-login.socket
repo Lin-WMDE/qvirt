@@ -1,5 +1,5 @@
 [Unit]
-Description=Sign-ins of QVirt in a browser
+Description=Sign-ins to the web interface of QVirt
 Documentation=https://github.com/Lin-WMDE/qvirt
 
 # Every sign-in is a process of its own, for as long as it lasts. Only the server asks for one.

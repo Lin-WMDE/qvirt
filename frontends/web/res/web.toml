@@ -1,4 +1,4 @@
-# QVirt in a browser: the settings of the server. After a change: systemctl restart qvirt-web
+# Web interface of QVirt: the settings of the server. After a change: systemctl restart qvirt-web
 
 # Where it listens. "127.0.0.1" is this computer alone, and its guests with NAT, who come from it.
 #address = "0.0.0.0"
