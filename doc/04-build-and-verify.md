@@ -109,7 +109,9 @@ tag `pre-<version>` has to be on GitHub before it.
 The tests need neither the bus nor QEMU; the switch test binds sockets in a temporary directory,
 `a_new_disk_takes_a_free_name` writes a file into a temporary directory. The tests of
 `qvirtd/src/snapshots.rs` make their images with `qemu-img` and `qemu-io`, and those of a running
-machine have them held by `qemu-storage-daemon`, the test answering for the guest; on a host
+machine have them held by `qemu-storage-daemon`, the test answering for the guest; those of
+`qvirtd/src/manager.rs` on images need `qemu-img`, one `xz`, and the one of whole imports asks
+`qemu-system-x86_64` for its machine types; on a host
 without these programs they pass with the line `skipped`. What the graphical frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the lights
 under a screen). `just test-window` runs the WMDE window's own (`frontends/wmde/src/menu_keys.rs`): the
@@ -161,8 +163,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `virtualbox_s_export_reads_as_its_machine` | `qvirt-lib/src/ovf.rs` | Windows XP as VirtualBox exports it: its `vbox:Machine` read, the disk in the archive by its UUID in other case and braces, BIOS, IDE, `pcnet`, the bridged card waiting for the host's bridge, `sources` the archive alone, no notes; a disk of another UUID refused; a shared folder of it stays behind, noted, and is no source |
 | `another_program_s_export_reads_from_the_standard_sections` | `qvirt-lib/src/ovf.rs` | Photon OS as `VMware` exports it: the default configuration's processors, memory, UEFI, the two disks of a `VirtualSCSI` controller in their order on SATA, a CD drive, a `VmxNet3` card on "VM Network" as e1000 on NAT and with no MAC in the plan, xHCI, the notes; a card on `None` not noted; the large configuration, `windows9_64Guest` and the CIM number 94 |
 | `what_an_appliance_cannot_bring_is_refused` | `qvirt-lib/src/ovf.rs` | a compressed disk, one in chunks, one not there, a qcow2, no disk, several machines, no OVF and no XML refused |
-| `a_disk_in_an_archive_is_read_where_it_is` | `qvirtd/src/appliance.rs` | a file is its own name; a disk in an archive is a `json:` name of `raw` at its offset and size, a path with quotes escaped |
-| `an_appliance_s_files_are_found_and_checked` | `qvirtd/src/appliance.rs` | an `.ova` written by hand: the disk found at its offset, the descriptor's and the disk's sums checked by `sha256sum`, the bytes read told, a changed byte refused; an `.ovf` with its files beside it; a file named `../etc/passwd` is none of it; a manifest linked out of the directory is refused and one of no sums named by its line, neither quoting the file |
+| `a_disk_in_an_archive_is_read_where_it_is` | `qvirtd/src/appliance.rs` | a disk in an archive is a `json:` name of `raw` at its offset and size, a path with quotes escaped |
+| `an_appliance_s_files_are_found_and_checked` | `qvirtd/src/appliance.rs` | an `.ova` written by hand: the disk found at its offset, the descriptor's and the disk's sums checked by `sha256sum`, the bytes read told, a changed byte refused, another file by the archive's name not read; an `.ovf` with its files beside it; a file named `../etc/passwd` is none of it; a manifest linked out of the directory is refused and one of no sums named by its line, neither quoting the file |
 | `the_screen_window_s_menus_follow_the_machine` | `qvirt-ui/src/screen_menu.rs` | four menus; running: pause, reset and shutdown, no resume; each card's cable after the drives, checked as it is; the drivers drive left out, the other keeps its index and image; paused: resume, no shutdown; busy: the machine's items gray, view and keys not; an adapter that cannot fit: a gray line, no check; `guest_size` rounds and floors; the chords' codes, each known to `qnum` |
 | `a_graphical_guest_follows_its_window` | `qvirt-ui/src/screen_size.rs` | a size is asked once the area has held for half a second, once; a part of the old buffer for half a second is not asked back; `again` asks once more; a lower mode long after a request is the guest's own |
 | `a_guest_that_makes_new_buffers_gets_the_width_as_it_is` | `qvirt-ui/src/screen_size.rs` | the height made less four times in a row: asked 8 pixels narrower the first time alone; after a mode of the guest's own (a reboot) narrower again, and the console's part is asked back |
@@ -225,6 +227,14 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_dollar_reaches_the_program_as_it_is` | `qvirtd/src/unit.rs` | `exec_argv` doubles every `$` of the argv given to systemd, in a name, a path and before `{` |
 | `a_board_s_card_needs_the_room_it_grows_into` | `qvirtd/src/manager.rs` | `sd_room`: a card of 8 GiB passes with 8 GiB free, or 2 free and 6 taken; with 1 taken and 3 free it is refused with how much more it takes and what is free; `free_space` of a directory not made yet measures the file system it would be on |
 | `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine`; a disk of that machine by a link, and an image in the folder its guest writes in |
+| `appliances_and_virtualbox_machines_come_with_their_disks` | `qvirtd/src/manager.rs` | `inspect_import` and `import_machine` of an `.ova`, an `.ovf` and a `.vbox`, the last one with `link` too: the disk's size and what its copy takes, the machine, and the disk's bytes read back; an archive that is refused leaves no machine and no directory |
+| `what_is_copied_of_an_archive_is_what_was_checked` | `qvirtd/src/manager.rs` | an archive checked, then replaced by one with a descriptor in the disk's place that names another file: the sizes, the reckoning and the copy are of the first one |
+| `a_file_a_disk_of_an_archive_names_is_not_looked_for` | `qvirtd/src/manager.rs` | `inspect_import` of an archive whose disk names another file: one refusal, whether the file is there or not; a disk that does not begin as a VMDK |
+| `a_machine_does_not_start_with_a_disk_that_reads_another_file` | `qvirtd/src/manager.rs` | `start_held` on a bus with no systemd: an image given to the machine and replaced by one with a backing file is refused; one that stands alone and a raw disk of the same bytes go on to where the start needs QEMU |
+| `an_image_is_unpacked_while_the_disk_has_room` | `qvirtd/src/manager.rs` | `unpack`: 8 MiB of zeros with room for them; with less room, and on a disk that fills meanwhile, it stops and has not written all; a file that is no `.xz` |
+| `an_image_is_converted_while_the_disk_has_room` | `qvirtd/src/manager.rs` | `convert`: with room for it the disk is made, with too little free the conversion is ended and names the image; `roomy` counts what the file system has not counted yet |
+| `a_program_that_does_not_answer_is_ended` | `qvirtd/src/manager.rs` | `ask`: a program that sleeps is refused after the limit, and its process is gone |
+| `qemu_img_is_not_waited_for_without_end` | `qvirtd/src/manager.rs` | `image_format`, `disk_sizes` and `copy_size` of a VMDK whose part is a pipe nobody writes to end by their limits |
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
 | `the_acl_reads_as_the_helper_reads_it` | `qvirt-lib/src/bridge.rs` | comment lines, blanks and tabs; a `#` after a rule is part of its argument; an include's rules after the file's; a deny wins over an allow in any order, no rule is no, `allow all` and `deny all`; an include loop, an unknown line and an unreadable file are errors; bridge names |
 | `a_card_is_offered_the_bridges_qemu_may_join` | `qvirt-ui/src/bridges.rs` | the allowed bridges, the card's own when not among them with why; a Wi-Fi bridge, a bridge gone, no bridge and no helper give a problem, the last two the help; an ACL file that cannot be read offers every bridge with no problem, and a card made bridged takes the first; before the daemon answers the card's own alone |
@@ -755,7 +765,8 @@ needed; the path to it below is `$ISO`.
     directory (`cp -r ~/.qvirt/machines/<uuid> ~/.qvirt/machines/<another uuid>`) does not appear
     in `qvirt list`, the `qvirtd` journal has the line `machine left out`. A qcow2 image with a
     backing file (`qemu-img create -f qcow2 -b ~/extra.raw -F raw ~/backed.qcow2`) is rejected in
-    `--attach-disk` (`it reads another file`). `stat -c %a ~/.qvirt` - `700`.
+    `--attach-disk` (`it reads another file`); put in the place of a disk the stopped machine has
+    (`mv ~/backed.qcow2 <the disk>`), it is rejected by `qvirt start`. `stat -c %a ~/.qvirt` - `700`.
 33. Screen, keys, clicks and the guest's programs and files, on `alpine` started from the ISO.
     `qvirt screenshot alpine a.png` writes a PNG of the screen, and no `screendump-*.png` stays
     in the machine's runtime directory. `qvirt type alpine $'root\n'` logs in at the console, a
@@ -857,6 +868,7 @@ needed; the path to it below is `$ISO`.
     from the copy under UEFI and its `-esx` kernel then shows nothing. One byte changed in the
     Ubuntu OVA's disk is refused by its sum (`... does not match the sum in the appliance's
     manifest`), and no machine is left. The `.ovf` of the unpacked Photon reads as its `.ova`.
+    XP's archive deleted while its disks are copied: the import goes on to its end.
     In the window the chooser offers `import-filter`, the dialog has no toggle, the copy's size
     under the fields and no MAC line for a card that brings none, and the bar under it
     `import-checking`.
