@@ -857,7 +857,7 @@ needed; the path to it below is `$ISO`.
     and the copy takes about a minute. `qvirt import` in a terminal (`script -qfc`) rewrites one
     line `copying the disks: N% (...)`; `dbus-monitor` sees `ImportProgress` every 400 ms, 0
     first and the total last. In the window the bar under the scroll grows with "Копіювання
-    дисків: N % (... з 5,0 ГБ)" while the main window selects other machines; a dialog closed with
+    дисків: N% (... з 5,0 ГБ)" while the main window selects other machines; a dialog closed with
     "Скасувати" mid-copy and a second one opened stay apart - the first import's machine comes
     into the list, the second dialog stays as it was. Every copy takes as much as its disk: mind
     the VM's space.

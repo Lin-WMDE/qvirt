@@ -1294,7 +1294,7 @@ so a settings file that changed since it was inspected is refused. Between the s
 buttons, while the import goes (`ImportForm::start`), stands a bar: a busy one
 (`indeterminate_linear`) until the first `ImportProgress` of this file and with `link`, then the
 copy's share (`ImportForm::fraction`), and under it `ImportForm::progress_text`:
-`import-preparing` "Підготовка імпорту..." or `import-copying` "Копіювання дисків: { percent } %
+`import-preparing` "Підготовка імпорту..." or `import-copying` "Копіювання дисків: { percent }%
 ({ done } з { total })", for an appliance `import-checking` "Перевірка і копіювання дисків: ...". The fields and the button are gray meanwhile, the main window works and
 the dialog closes. Otherwise the place holds the daemon's refusal. The answer of `ImportMachine`
 carries the dialog's window (`Message::Imported`): a dialog closed or replaced since takes nothing
