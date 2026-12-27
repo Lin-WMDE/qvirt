@@ -21,7 +21,7 @@ assistant sees the machines, their screens and logs, and starts, stops, resets, 
 saves them.
 
 Options:
-  --guest          also work inside the guests: keys, text and clicks, and commands and files
+  --guest          also work inside the guests: keys, text and the mouse, and commands and files
                    by the guest agent
   --manage         also create, change and delete machines, change the images in their CD
                    drives, and take, go back to and delete their snapshots
