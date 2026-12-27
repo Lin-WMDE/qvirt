@@ -1,6 +1,8 @@
 #%PAM-1.0
 # Sign-ins of QVirt in a browser. The stacks are those of SSH: what pam-auth-update sets up, a
-# directory for one, holds here too. How many attempts there are, qvirt-web-login counts itself.
+# directory for one, holds here too. How many attempts there are, qvirt-web-login counts itself; with
+# pam_faillock added to common-auth, where it is not by default, wrong passwords from the network
+# also lock the account for the whole computer, as they do over SSH.
 auth       required     pam_shells.so
 auth       requisite    pam_nologin.so
 @include common-auth

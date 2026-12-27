@@ -13,8 +13,9 @@
 //! guesses has no mark, whatever address they name. A mark is not a password: all it is good for
 //! is some guesses more, and after those it is forgotten.
 //!
-//! The account is never locked for the rest of the computer, as `pam_faillock` would do it:
-//! `/etc/pam.d/qvirt-web` leaves that module out.
+//! Nothing here locks the account for the rest of the computer, as `pam_faillock` does. On Arch
+//! `/etc/pam.d/qvirt-web` leaves that module out; on Fedora and Ubuntu it is in the stack when an
+//! administrator has turned it on.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};

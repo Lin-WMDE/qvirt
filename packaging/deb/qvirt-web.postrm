@@ -4,6 +4,9 @@ set -e
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi
+if [ "$1" = abort-install ]; then
+    rm -f /run/qvirt-web.install
+fi
 if [ "$1" = purge ]; then
     deb-systemd-helper purge qvirt-web.service >/dev/null || true
     rm -rf /var/lib/qvirt-web-login

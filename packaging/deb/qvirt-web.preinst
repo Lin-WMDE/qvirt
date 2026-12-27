@@ -1,0 +1,5 @@
+#!/bin/sh
+# Tells the postinst an installation from an upgrade: dpkg names the version before to it in both
+# cases, when the package was removed and not purged.
+set -e
+[ "$1" != install ] || : > /run/qvirt-web.install

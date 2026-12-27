@@ -99,6 +99,11 @@ Server the firewall has to let the port through:
     sudo firewall-cmd --permanent --add-port=8420/tcp
     sudo firewall-cmd --reload
 
+How a password is checked stands in `/etc/pam.d/qvirt-web`. On Arch a second factor added to
+`system-auth` does not protect the page: there the password is enough. On Fedora and Ubuntu the rules are
+those of SSH, and where `pam_faillock` is turned on, wrong passwords from the network lock the account
+for the whole computer.
+
 The page has no USB devices of the computer yet, and the folders it shares are read by the guest, not
 written in. For both there are the windows and `qvirt`.
 

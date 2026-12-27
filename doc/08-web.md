@@ -101,10 +101,19 @@ at the computer: the page does not ask for a new one.
 | Ubuntu | `common-auth`, as for SSH | `common-account`, `common-session` |
 
 Arch's `system-auth` has `pam_faillock`, which locks an account for the whole computer, `sudo` and the console
-too: three guesses from the network would do it. What an administrator adds to `system-auth` there, the
-passwords of a directory for one, has to be added to this file as well. Fedora and Ubuntu have no
-`pam_faillock` in these stacks unless an administrator turns it on, for SSH then too, and `authselect` and
-`pam-auth-update` write a directory's passwords into them. `pam_unix` has `nullok` there; the helper asks PAM with
+too: three guesses from the network would do it. So nothing an administrator adds to the `auth` of `system-auth` or
+`system-login` there holds for the page; `account` and `session` do. The passwords of a directory have to be added to this file as well. **A second factor does not
+protect the page on Arch**: the password alone is enough here, whatever the console and SSH ask besides.
+
+Fedora and Ubuntu have no `pam_faillock` in these stacks, and `authselect` and `pam-auth-update` write a directory's
+passwords into them. **An administrator who turns `pam_faillock` on there** (`authselect enable-feature with-faillock`, for
+one) has it here too: wrong passwords from the network then lock the account for the whole computer, and the attempts
+below do not prevent it, for the module locks after three by default. Over SSH it is the same, but not where SSH takes keys alone. Who
+does not want that lists the modules in this file one by one, as the one for Arch does. With `with-pam-u2f` a touch of the
+user's key takes the place of the password, as over SSH, whoever sent the sign-in.
+
+In any of the three files a second factor lets nobody in by password: the helper answers one question. `qvirt-web open` does
+not ask PAM. On Fedora and Ubuntu `pam_unix` has `nullok`; the helper asks PAM with
 `PAM_DISALLOW_NULL_AUTHTOK`, so an account without a password does not sign in anywhere. An account
 whose shell is not in `/etc/shells` does not either.
 
@@ -147,7 +156,7 @@ two seconds, `pam_unix`'s delay.
   once are no way past the count, and signing in to an account of one's own wins no guesses at another.
 - **The time is read when the attempt is written down**, under the lock on the file: a helper that a server kept waiting
   has no older one, by which the attempts since would be forgotten. An attempt that seems to come from the future counts.
-- **Guesses of others do not keep the owner out.** A browser gets a mark at its first sign-in, 256 random
+- **Guesses of others do not keep the owner out**, unless `pam_faillock` is on, above. A browser gets a mark at its first sign-in, 256 random
   bits in the cookie `qvirt-known` (90 days, for `/login` alone). Attempts with it count for that browser and for
   nothing else. A browser without one waits while somebody guesses at the account from many addresses;
   `qvirt-web open`, the console and SSH do not.
@@ -190,7 +199,7 @@ What a server that somebody has broken into can do is what `qvirt-web-login` let
 | many sign-ins | systemd takes 20 in two seconds (`PollLimitBurst`), 32 more wait in the queue of the socket. The other limit there is, `TriggerLimitBurst`, is never reached: past it the socket would fail for good |
 
 **No program without a password.** The start of the session takes an `Admitted`, which only `gate::decide` makes, and
-only after PAM found the password right. The program is a constant, its user the account's, its environment PAM's
+only after PAM's answer was a success. The program is a constant, its user the account's, its environment PAM's
 and the helper's; the server's part in it is the language and the connection, which becomes the standard input.
 
 So a server that is broken into can:
@@ -477,8 +486,10 @@ should be, random bytes, a second sign-in behind the first, many addresses, and 
 
 The packages are tried in containers of Arch, Fedora 45, Ubuntu 26.04 and 26.10 with systemd and without a network, with the real
 `qvirtd` and no machine started: the installation, sign-ins with the system's PAM (wrong, unknown, root, no shell, expired,
-no password), the session in `loginctl`, a machine made in the shell on the page, a key; the upgrade from another build, with a
-changed `web.toml` and with the service disabled; the removal, after which no process is left; the installation again.
+no password, `/etc/nologin`), the session in `loginctl`, a machine made in the shell on the page, a key; the upgrade from another build, with a
+changed `web.toml` and with the service disabled; the removal, after which no process is left; the installation again,
+on Ubuntu without a purge as well; an upgrade of a stopped server, which stays so; `pam_faillock` turned on, and on Arch a second factor in
+`system-auth`.
 
 The rest is tried in a container with systemd of its own, never on a computer with machines: a sign-in
 starts the user's real daemon. `session/examples/stand-in` goes there as `/usr/bin/qvirtd`. It has machines in

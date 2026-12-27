@@ -93,7 +93,7 @@ deb)
             chmod 0755 "$root/DEBIAN/postinst"
         fi
         # A package with a service has scripts of its own.
-        for script in postinst prerm postrm; do
+        for script in preinst postinst prerm postrm; do
             [ ! -f "/pkg/deb/$name.$script" ] || install -m0755 "/pkg/deb/$name.$script" "$root/DEBIAN/$script"
         done
         # What an administrator changes there stays over an upgrade.
