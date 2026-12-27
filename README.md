@@ -35,14 +35,9 @@ too. Each brings `qvirt`, which alone is the daemon, the command line and the MC
     sudo pacman -Syu qvirt-gtk
 
 Installation on Fedora 45, Ubuntu 26.04 LTS and Ubuntu 26.10, x86_64: there is no repository, the
-packages are files of the release, https://github.com/Lin-WMDE/qvirt/releases. Download `qvirt` and
-`qvirt-gtk`, `qvirt-web` or both into an empty directory and install them from there, on Fedora and on
-Ubuntu:
-
-    sudo dnf install ./qvirt-*.rpm
-    sudo apt install ./qvirt*.deb
-
-A newer release is installed over it by the same command, again from a directory with its files alone.
+packages are files of the release, https://github.com/Lin-WMDE/qvirt/releases: `qvirt`, and with it
+`qvirt-gtk`, `qvirt-web` or both. The text of the release has the commands with the names of its files.
+A newer release is installed over it the same way.
 
 The root is QVirt's core, a Cargo workspace that builds anywhere: `just build-core`, `just test`.
 The window for WMDE is a workspace of its own and builds only in the WMDE stack, against WMDE's
