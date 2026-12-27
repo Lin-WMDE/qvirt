@@ -221,7 +221,8 @@ impl Console {
     }
 
     /// A key by its Linux input code, as the guest's own keyboard would send it: the guest
-    /// applies its layout.
+    /// applies its layout. A release without a press is not the guest's: the key was pressed
+    /// before the keyboard came to it.
     pub fn key(&mut self, evdev: u32, pressed: bool) {
         let Some(qnum) = keymap::qnum_of_evdev(evdev) else {
             tracing::debug!("no QEMU key for input code {evdev}");
@@ -230,8 +231,7 @@ impl Console {
         if pressed {
             self.held.insert(qnum);
             self.display.send(Input::KeyPress(qnum));
-        } else {
-            self.held.remove(&qnum);
+        } else if self.held.remove(&qnum) {
             self.display.send(Input::KeyRelease(qnum));
         }
     }

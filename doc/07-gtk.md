@@ -212,7 +212,9 @@ A screen window has a grab of its own, `ConsoleWindow::keyboard`:
   (`is-active`), and the surface of the focus event tells them apart.
 - The keyboard's leaving alone is no lost focus: a window manager takes it for as long as it moves
   the window by Alt and a drag. The window is `Away` once it is neither active nor marked with the
-  focus by the window manager (`App::window_left`; not every one under X11 marks it).
+  focus by the window manager (`App::window_left`; not every one under X11 marks it). `wmde-comp`
+  counts a full screen window active only while it has the focus, so there a visit to the Start menu
+  is a return from another window.
 - GDK wants an event with `inhibit_system_shortcuts` under X11, where it takes the time from it; the
   window has no click, so the event is the focus's own. It gives nothing before the window manager
   marks the window with the focus, so `App::take_shortcuts` is also called when that changes.
@@ -222,7 +224,8 @@ A screen window has a grab of its own, `ConsoleWindow::keyboard`:
 - The shortcuts are not asked for while Alt or Super is held, but as it is let go
   (`App::take_shortcuts` runs at every release of a key): with WMDE's window switcher set to show
   nothing, each Tab of Alt+Tab gives the next window the focus, and the round would end at the first
-  screen window. The guest never gets the press of an Alt held as the focus came, only its release.
+  screen window. The guest hears neither the press of an Alt held as the focus came nor its
+  release: `Console::key` drops a release without a press.
 - Under X11 a window manager keeps Alt with a mouse button for itself whoever has the keyboard, under
   the embedded screen too: GTK has no grab of the pointer. The window stays where it is meanwhile,
   as the window manager gets no keyboard for the move.
