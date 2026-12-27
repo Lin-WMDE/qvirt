@@ -20,7 +20,11 @@ is normalized by `group::normalize`:
    `disk.img` and no drive ([05-templates.md](05-templates.md)).
 5. uuid v4 and the directory `~/.qvirt/machines/<uuid>/`. Then `Shared::build`:
    - `make_disk`: `qemu-img create -q -f qcow2 disk.qcow2 <disk_gib>G`; with a system image the disk
-     is made of it (`import_image`);
+     is made of it (`import_image`). How large an `.img.xz` is unpacked nobody knows before, and a
+     small one may hold terabytes of zeros: `unpack` writes what `xz` gives, and stops when less
+     than `SPARE` (1 GiB) would stay free, by `statvfs` and by what was free before less what it
+     wrote - a file system may count the last writes later (`roomy`). `convert`, which makes the
+     disk of the image, looks at the same every `ROOM_LOOK` (100 ms) and ends `qemu-img`;
    - for a machine with TPM, the directory `tpm/` with mode 0700 (`create_tpm_state`): the TPM keys
      are a secret of the machine;
    - for a UEFI machine (`create_efivars`), `qemu-img convert -q -f <template format> -O qcow2
@@ -117,7 +121,6 @@ read as a `.vbox`.
   leading `./`), the offset of its bytes, a size. A file running past the archive's end, a header
   that does not read and more than 4096 files are refused. The descriptor is the first `.ovf`,
   the manifest the first `.mf`; a `.cert` is noted (`signature`): the signature is not checked.
-  The archive's path must be UTF-8, as QEMU is given it in JSON.
 - `.ovf`: its files are under its directory by relative names - a URL, an absolute name or `..`
   is no file of it - and its manifest and certificate are the files of its name with `.mf` and
   `.cert`. The manifest is read before a caller sees what the import reads, so one that leads
@@ -151,14 +154,26 @@ no OVF appliance, several machines (`VirtualSystemCollection`), none, a machine 
 or without a disk, a disk without a file, compressed (`ovf:compression` other than `identity`),
 in chunks (`ovf:chunkSize`), of another format than VMDK (`ovf:format`) or whose file is not there.
 
-The disks are never unpacked. `appliance::qemu_name` names a disk in an `.ova` for QEMU as the
+The disks are never unpacked. `Import::qemu_name` names a disk in an `.ova` for QEMU as the
 archive's bytes at its offset, `json:{"file":{"driver":"raw","offset":N,"size":S,"file":{"driver":"file","filename":ARCHIVE}}}`,
-and `qemu-img` gets `-f vmdk` beside it; a disk of an `.ovf` is its file. `ImportMachine` takes a
-disk in an archive when its bytes begin with `KDMV` (a sparse VMDK, as streamOptimized is) and
-`qemu-img info` finds one extent, itself (`member_format`). What its copy takes is what
-`qemu-img measure -O qcow2` reckons (`copy_size`): `ImportDisk.used` and the space check use it,
-as the archive's VMDK is compressed. `link` is refused: the disks are in the archive, and QEMU
-writes no streamOptimized VMDK.
+and `qemu-img` gets `-f vmdk` beside it; a disk of an `.ovf` is its file. What its copy takes is
+what `qemu-img measure -O qcow2` reckons (`copy_size`): `ImportDisk.used` and the space check use
+it, as the archive's VMDK is compressed; `ImportMachine` refuses a disk it cannot reckon. `link` is
+refused: the disks are in the archive, and QEMU writes no streamOptimized VMDK.
+
+A VMDK may be a descriptor that names other files as the disk's parts, and a guest given such a
+disk would read whatever file of the user's it names. So `InspectImport` and `ImportMachine` take
+a disk in an archive only when it stands alone (`member_format`):
+
+- its bytes begin with `KDMV` and its header gives a size (`Archive::sparse_vmdk`). One without a
+  size has a descriptor in it, and QEMU opens the files that names before it says anything: it is
+  refused before `qemu-img` sees it;
+- `qemu-img info` finds one extent, itself.
+
+The archive is opened once, in `read_ova`, and stays open to the end of the import (`Archive`): the
+index, the check of the disks, the manifest's sums and the copies all read this file, by the name
+`/proc/<pid>/fd/<n>`. The copies take minutes, and whoever may delete the archive and put another
+one in its place meanwhile gets nothing of the second one copied.
 
 The manifest's sums are checked by coreutils' `sha1sum`, `sha256sum` or `sha512sum`, fed the
 file's bytes (`appliance::verify`): `InspectImport` checks the descriptor's, `ImportMachine` the
@@ -231,7 +246,7 @@ Hardware and machine type on update:
 |---|---|
 | empty `file` | a new qcow2 disk on `bus`: the volume is `size` rounded up to GiB, 1-65536 GiB; the file is `machine::new_disk_file` among the disks of the machine and those already parsed |
 | `file` is a disk path of the machine (`Disk::path`) | the same disk with new `bus` and `read_only`. `size` above the current one (`disk_sizes`) is growth, if the format grows (`Format::grows`: `qcow2`, `raw`) and the volume is at most 65536 GiB; below - refusal; `size` 0 or an unreadable current volume - the volume does not change |
-| another `file` | an image given to the machine: an absolute path to a file, not in a folder a guest writes in (`guard::file`), not a disk of any machine (`swap::same`: by device and inode, as the path may have links in it), not ISO 9660 (`iso::volume_label`: the guest would overwrite an installation image, it belongs in a drive). `qemu-img info --output=json` (`image_format`) without `-U`: an image that another program holds open for writing is rejected here, not at start. Parsing is `image_of`: a format from `format`, not from `storage::Format` - refusal; `full-backing-filename` or `backing-filename` present - refusal `it reads another file`, `data-file` in `format-specific.data` present - refusal `its data is in another file`; VMDK parts (`format-specific.data.extents[].filename`) after `canonicalize` lie in the same directory as the image itself, otherwise refusal `its part ... is not beside it`. An image from the directory of the machine itself becomes its own disk again: the file name is written to `file` |
+| another `file` | an image given to the machine: an absolute path to a file, not in a folder a guest writes in (`guard::file`), not a disk of any machine (`swap::same`: by device and inode, as the path may have links in it), not ISO 9660 (`iso::volume_label`: the guest would overwrite an installation image, it belongs in a drive). `qemu-img info --output=json` (`image_format`) without `-U`: an image that another program holds open for writing is rejected here, not at start. Parsing is `image_of`: a format from `format`, not from `storage::Format` - refusal; `full-backing-filename` or `backing-filename` present - refusal `it reads another file`, `data-file` in `format-specific.data` present - refusal `its data is in another file`; VMDK parts (`format-specific.data.extents[].filename`) after `canonicalize` lie in the same directory as the image itself, otherwise refusal `its part ... is not beside it`. `qemu-img` has `IMAGE_ANSWER` (30 s) to answer, here and wherever it is asked about an image: a part may be a pipe nobody writes to, and the daemon holds `Shared::creating` meanwhile; `measure` has `MEASURE_ANSWER` (300 s). An image from the directory of the machine itself becomes its own disk again: the file name is written to `file` |
 
 A disk that is not in `disks` leaves `machine.toml`, and its image file stays: an own one - in the
 machine directory until `DeleteMachine`, a given one - where it lay.
@@ -289,7 +304,11 @@ format go to `machine.toml`; the variables template is needed only at creation.
    have been edited by hand; then the cards and ports (section "Network"), then the shared folders:
    `folder::check`, and each directory must open (`folders::present`). `guard::machine` refuses a
    disk or a folder a guest can replace, and `guard::image` opens the images of the CD drives that
-   lie in a folder a guest writes in (section "What a guest can replace").
+   lie in a folder a guest writes in (section "What a guest can replace"). `lone_images` asks
+   `qemu-img info -U -f <format>` about each image the machine was given, but a raw one: it was
+   checked when it was given, but its file may have been replaced before `machine.toml` was written
+   or at any time after, by one that reads another file. An image that does so is refused as in
+   `plan_disks`.
 4. `$XDG_RUNTIME_DIR/qvirt/<uuid>/` is created with the file `starting` in it, the `qmp.sock`, `qga.sock` and the sockets of all
    `MAX_CARDS` cards left there are deleted: their QEMU is gone, its unit is not active.
 5. KVM is enabled if the user opens `/dev/kvm` for reading and writing (`qemu::kvm_usable`). By
@@ -433,13 +452,19 @@ task of `Shared::attach` that waits for the end of QMP removes them (`Shared::re
 **A virtiofsd that ends under its machine.** QEMU does not connect to another one, and every
 program of the guest that touches the folder hangs for good; the guest's other folders and the rest
 of it work on. `Shared::watch_folder`, one task per folder from `attach` on and so after a restart
-of the daemon too, waits for the end of the unit (`unit::gone`: no such unit at the first look
-or after systemd's signal `UnitRemoved`; the signal alone says nothing, as `daemon-reload`, which
-pacman runs after every package with a user's unit, sends it for each unit that goes on), then `FOLDER_LOST_DELAY` (3 s) for the machine to end: a QEMU that
-quits takes its virtiofsd with it. The machine still runs - the folder's number goes to
-`Live::lost_folders`, an `error` line in the journal, `FoldersChanged`; `MachineFolders` gives the
-state `lost`. `SaveState` refuses then: QEMU would ask the lost virtiofsd for its part of the
-state. The folder comes back with the next `Start`.
+of the daemon too, waits for the end of the unit (`unit::gone`), then `FOLDER_LOST_DELAY` (3 s) for
+the machine to end: a QEMU that quits takes its virtiofsd with it. The machine still runs - the
+folder's number goes to `Live::lost_folders`, an `error` line in the journal, `FoldersChanged`;
+`MachineFolders` gives the state `lost`. `SaveState` refuses then: QEMU would ask the lost virtiofsd
+for its part of the state. The folder comes back with the next `Start`.
+
+Only systemd's own word ends the wait of `unit::gone`: `NoSuchUnit`, or a unit that is `inactive` or
+`failed`. It is asked at the first look, after its signal `UnitRemoved` and when its name on the bus
+changes hands. The signal alone says nothing: `daemon-reload` sends it for each unit that goes on.
+No answer says nothing either: pacman, after every package with a user's unit, has the user's
+systemd restart itself (`systemctl reload 'user@*.service'`), and it is silent for a moment. It is
+asked again every half a second (`ASK_AGAIN`) until it answers, and each time for its signals too
+(`Subscribe`), as a systemd that restarted may not know who listens.
 
 **The saved state.** virtiofsd puts its part into `state.sav`: the paths of the files the guest
 knows and what it holds open (`--migration-mode=find-paths`, `--migration-confirm-paths`). What
@@ -1169,9 +1194,9 @@ made of it alone. `Helper::open`:
 
 1. The caller is the sender's unique name, which the bus vouches for. One question of a caller at a
    time, 16 of all callers.
-2. `polkit::may_ask`: whom polkit would not even ask for, a caller from ssh among them, is refused
-   before anything is opened. polkit is told of the device what the question tells it, so a rule of
-   the administrator may go by it: `device`, `id` and `port`.
+2. `polkit::may_ask`: whom polkit would not even ask for is refused before anything is opened. The
+   policy asks everybody, so it is a rule of the administrator that forbids it. polkit is told of the
+   device what the question tells it, so such a rule may go by it: `device`, `id` and `port`.
 3. `take::open`: `Host::open` opens the node, checks that it is the character device of the bus and
    the number sysfs names, and compares the vendor and the product in the device's own descriptor.
    The descriptor is of that very device and dead once it is unplugged, so what the user is asked
@@ -1181,7 +1206,9 @@ made of it alone. `Helper::open`:
 5. `polkit::ask`: the action `fun.wmde.QVirt.usb`, `auth_admin`. The window names the device by what
    it says of itself, cut to 60 characters, letters, digits and plain punctuation (`plain`), by vendor
    and product and by the port, which tells two alike apart. The machine is not named: only the
-   caller would say which.
+   caller would say which. Whoever is not at the computer, in a browser or over ssh, is asked for the
+   same password, if a program that shows the question, a polkit agent, is registered for the caller;
+   without one the answer is `NobodyToAsk`.
 6. `Opened::take`: the checks of steps 3 and 4 again, for the window may have been open for minutes,
    and the host's drivers go off the device. `Taken` puts them back if the caller left meanwhile or
    one of them did not go: closing the descriptor puts none back.
@@ -1219,9 +1246,10 @@ are forgotten and an open window is closed. The service ends 10 s after its last
 **The group `qvirt-usb` is asked no password.** The package makes it (`res/qvirt-usb.sysusers`) and
 puts nobody into it; the administrator does: `sudo usermod -aG qvirt-usb $USER`. The rule
 `res/fun.wmde.QVirt.rules` answers yes for the action `fun.wmde.QVirt.usb` alone, to a member in the
-active session at the computer, and is silent otherwise: a member who came by ssh is refused as
-anybody else. Everything the helper checks it checks for members too. The price is that any program
-of a member takes any USB device that no one uses, the keyboard included, without a question.
+active session at the computer, and is silent otherwise: a member who is not there is asked for the
+password as anybody else. Everything the helper checks it checks for members too. The price is that
+any program of a member takes any USB device that no one uses, the keyboard included, without a
+question.
 
 qvirtd has the groups its user's systemd manager was started with, so a new member is asked until
 that manager starts anew. It outlives a logout by some seconds, and by far with lingering on: logging
@@ -1319,7 +1347,7 @@ not come back by itself.
 | Method | How |
 |---|---|
 | `SetGroup` (`Manager::set_group`) | the lock `Shared::creating`, as in `UpdateMachine`: a later write does not overwrite an earlier one; `Manager::load`, the name through `group::normalize`. The same group - a reply without a write and without a signal; otherwise `Dirs::save`, the `info` line `machine <name> moved to group '<group>'`, `MachinesChanged`. The state of the machine is not checked |
-| `MachineDetails` (`Manager::machine_details`) | fields from `machine.toml`; the volume and the used space of the first disk are `virtual-size` and `actual-size` from `qemu-img info -U -f <format> --output=json <image>` (`disk_sizes`). `-U` reads a disk held by a running QEMU; `-f` is the format from `machine.toml`: a raw disk is written by the guest, and a header it wrote there is not read as an image header. No `qemu-img`, it ended with an error or gave non-JSON - both numbers are 0, no refusal; for a machine without disks also 0. `iso` is the image of the first drive |
+| `MachineDetails` (`Manager::machine_details`) | fields from `machine.toml`; the volume and the used space of the first disk are `virtual-size` and `actual-size` from `qemu-img info -U -f <format> --output=json <image>` (`disk_sizes`). `-U` reads a disk held by a running QEMU; `-f` is the format from `machine.toml`: a raw disk is written by the guest, and a header it wrote there is not read as an image header. No `qemu-img`, it ended with an error, did not answer in 30 s or gave non-JSON - both numbers are 0, no refusal; for a machine without disks also 0. `iso` is the image of the first drive |
 | `MachineStorage` (`Manager::machine_storage`) | `Manager::load`; one `DiskInfo::of` per disk with `disk_sizes` of its image and one `CdInfo::of` per drive |
 | `MachineFolders` (`Manager::machine_folders`) | `Manager::load`; one `FolderInfo::of` per folder: with QEMU `lost` by `Live::lost_folders`, else `shared`; without it `ready` or `missing` by `folders::there`, which `Start` asks too |
 | `HostUsb`, `MachineUsb` (`Shared::host_usb`, `Shared::machine_usb`) | `qvirt_usb::Host::devices`, read from sysfs at every call, and what the daemon knows of its machines' devices, section "USB devices of the host" |
@@ -1523,16 +1551,17 @@ The embedded screen receives keys only after the grab (`App::captured`).
 
 A key pressed while a menu of the screen is open - the menu bar's of the screen window, or the
 cables' of the network's light, there and under the embedded screen - does not go to the guest,
-whether the menu has a use for it or not. The menus of libcosmic know Escape alone; an arrow or
-Enter does nothing in them and would act in the guest unseen.
+whether the menu has a use for it or not. The menus of libcosmic are walked with the arrows, Home,
+End, Enter and Escape; any other key does nothing in them and would act in the guest unseen.
 
-- The status of the event does not tell such a key: a menu bar captures Escape and lets the others
-  by, a context menu lets Escape by too. So both menus are drawn in `MenuKeys`
-  (`frontends/wmde/src/menu_keys.rs`), which looks at each press whether the menu has its overlay,
-  before the menu hears the key and Escape closes it, and sends `Message::MenuKey`. The message is
-  handled before the `Message::Key` of the same press, which comes through the subscription. A
-  tooltip is an overlay too, so for the light the window also keeps whether its menu is open
-  (`Message::LightMenu`).
+- The status of the event does not tell such a key: a menu captures its own keys and lets a letter
+  or a function key by. So both menus are drawn in `MenuKeys` (`frontends/wmde/src/menu_keys.rs`),
+  which puts its own overlay around the menu's. The overlay sends `Message::MenuKey` for each press
+  before the menu hears the key, for Enter and Escape close it. The widget under the overlay would
+  not do: what the menu captures does not come to the widgets. The message is handled before the
+  `Message::Key` of the same press, which comes through the subscription whether the event was
+  captured or not. A tooltip is an overlay too, so for the light the window also keeps whether its
+  menu is open (`Message::LightMenu`).
 - `Keys` gives a key from its press to its release to one of the two. What a key repeats after it
   closed the menu, and its release, are not the guest's; a key the guest got before the menu opened
   is released in the guest under the menu, or it would stay pressed there.

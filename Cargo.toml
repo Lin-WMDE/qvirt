@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-# QVirt's core: builds anywhere, without libcosmic or GTK. The windows are workspaces of their
-# own: the one for WMDE, built only in the WMDE stack (frontends/wmde/Cargo.toml), and the GTK
-# one (frontends/gtk/Cargo.toml). qvirt-ui is what the graphical frontends share, without a
-# toolkit, so its tests run with the core's.
+# QVirt's core: builds anywhere, without libcosmic or GTK. The frontends are workspaces of their
+# own: the window for WMDE, built only in the WMDE stack (frontends/wmde/Cargo.toml), the GTK one
+# (frontends/gtk/Cargo.toml) and the page for a browser (frontends/web/Cargo.toml). qvirt-ui is
+# what the graphical frontends share, without a toolkit, so its tests run with the core's.
 members = ["qvirt-lib", "qvirtd", "qvirt-usb", "qvirt-cli", "qvirt-mcp", "qvirt-ui"]
-exclude = ["frontends/wmde", "frontends/gtk"]
+exclude = ["frontends/wmde", "frontends/gtk", "frontends/web"]
 
 # One version for every crate here: WMDE's build-packages.sh checks it against the pkgver
 # prefix, and `qvirt --version` and the daemon's Version report it.

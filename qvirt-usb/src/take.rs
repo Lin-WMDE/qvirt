@@ -35,7 +35,7 @@ pub enum Refusal {
     InUse(String),
     /// polkit did not allow it: no password was given, or a wrong one.
     Denied(String),
-    /// polkit has nobody to ask.
+    /// polkit asks nobody: there is no program to show the question, or a rule forbids it outright.
     NobodyToAsk(String),
     Failed(String),
 }

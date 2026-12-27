@@ -2,14 +2,14 @@
 
 ## Build
 
-One PKGBUILD yields all three packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk')`, source
-`git+https://github.com/Lin-WMDE/qvirt.git#branch=master`. `build()` runs `just build-core`
-and `just build-gtk` with `-C target-cpu=x86-64` at the end of `RUSTFLAGS`, so `qvirt` and `qvirt-gtk`
-run on any x86_64 processor, and `just build-window` with `x86-64-v3`, the level of WMDE: `wmde-qvirt`
-needs AVX2. `check()` runs `just test` with the core's level, in the debug profile, apart from what the
+One PKGBUILD yields all four packages: `pkgbase=wmde-qvirt`, `pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk' 'qvirt-web')`,
+source `git+https://github.com/Lin-WMDE/qvirt.git#branch=master`. `build()` runs `just build-core`,
+`just build-gtk` and `just build-web` with `-C target-cpu=x86-64` at the end of `RUSTFLAGS`, so `qvirt`,
+`qvirt-gtk` and `qvirt-web` run on any x86_64 processor, and `just build-window` with `x86-64-v3`, the level of WMDE: `wmde-qvirt`
+needs AVX2. `check()` runs `just test` and `just test-web` with the core's level, in the debug profile, apart from what the
 packages take. The packages are built by the WMDE build: it substitutes the local
 QVirt tree and sets `QVIRT_LIBCOSMIC_PATH` to its own libcosmic. The GTK window needs GTK 4,
-`gtk4` in `makedepends` and in the WMDE build image.
+`gtk4` in `makedepends` and in the WMDE build image; QVirt in a browser needs `pam`.
 
 The version is QVirt's own, not that of the WMDE stack:
 `<major>.<minor>.<release>.<commits since tag pre-<version>>.g<hash>`. The prefix in `pkgver()`
@@ -19,25 +19,30 @@ equals the version in the root `Cargo.toml`. The builds before the first release
 
 | `just` recipe | What it does |
 |---|---|
-| `build-debug` | `build-core`, `build-window`, then `build-gtk` |
+| `build-debug` | `build-core`, `build-window`, `build-gtk`, then `build-web` |
 | `build-release` | the same with `--release`; the default recipe |
 | `build-core` | `cargo build -p qvirtd -p qvirt-usb -p qvirt -p qvirt-mcp` |
 | `build-window` | `patch-libcosmic`, then `cargo build --manifest-path frontends/wmde/Cargo.toml --config <table>` |
 | `build-gtk` | `cargo build --manifest-path frontends/gtk/Cargo.toml` |
+| `build-web` | `cargo build --manifest-path frontends/web/Cargo.toml`; needs libpam |
 | `test` | `cargo test -p qvirt-lib -p qvirtd -p qvirt-usb -p qvirt -p qvirt-mcp -p qvirt-ui`: without the window, so as not to build the whole toolkit in the debug profile; the Settings form's tests are `qvirt-ui`'s |
 | `test-window` | the window built with its tests, libcosmic substituted |
 | `test-gtk` | GTK window tests (the frame's fit, the key code, the load graph's scale and points, the width of the Overview's screen in a low room, that every icon it draws is its own) |
+| `test-web` | the tests of QVirt in a browser (the sign-in, what the server lets through, the page) |
 | `check` | `cargo clippy --workspace --all-targets` of the core, `-W clippy::pedantic` |
 | `check-window` | the same for the window, with libcosmic substituted |
 | `check-gtk` | the same for the GTK window |
+| `check-web` | the same for QVirt in a browser |
 | `patch-libcosmic` | without `QVIRT_LIBCOSMIC_PATH` - refusal; otherwise writes `libcosmic-patch.toml` with a `[patch."https://github.com/Lin-WMDE/libcosmic"]` table pointing to that path into the window build directory |
 | `install-qvirt` | `qvirtd`, `qvirt`, `qvirt-mcp`, the activation file, the unit, `qvirt-usb` with its system unit, activation, bus and polkit files and its group, the application icon |
 | `install-ice` | `wmde-qvirt`, the desktop entry |
 | `install-gtk` | `qvirt-gtk`, its desktop entry |
+| `install-web` | `qvirt-web`, `qvirt-web-login`, `qvirt-web-session`, their units, user and preset, the PAM stack `pam` names (`arch`, `fedora`, `debian`; `just pam=fedora install-web`), `web.toml` ([08-web.md](08-web.md)) |
 | `clean` | `cargo clean` in every workspace |
 
 The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, the window
-`frontends/wmde/target/` and the GTK window `frontends/gtk/target/`.
+`frontends/wmde/target/`, the GTK window `frontends/gtk/target/` and QVirt in a browser
+`frontends/web/target/`.
 
 ## Package contents
 
@@ -46,6 +51,7 @@ The build directory is `CARGO_TARGET_DIR`; without it the core uses `target/`, t
 | `qvirt` | `usr/bin/qvirtd`, `usr/bin/qvirt`, `usr/bin/qvirt-mcp`, `usr/share/dbus-1/services/fun.wmde.QVirtd.service`, `usr/lib/systemd/user/qvirtd.service`, `usr/lib/qvirt/qvirt-usb`, `usr/lib/systemd/system/qvirt-usb.service`, `usr/share/dbus-1/system-services/fun.wmde.QVirtUsb.service`, `usr/share/dbus-1/system.d/fun.wmde.QVirtUsb.conf`, `usr/share/polkit-1/actions/fun.wmde.QVirt.policy`, `usr/share/polkit-1/rules.d/fun.wmde.QVirt.rules`, `usr/lib/sysusers.d/qvirt-usb.conf`, `usr/share/icons/hicolor/scalable/apps/fun.wmde.QVirt.svg`, `distributor-logo-alpine.svg`, `distributor-logo-armbian.svg` and `tux.svg` beside it |
 | `wmde-qvirt` | `usr/bin/wmde-qvirt`, `usr/share/applications/fun.wmde.QVirt.desktop` |
 | `qvirt-gtk` | `usr/bin/qvirt-gtk`, `usr/share/applications/fun.wmde.QVirt.Gtk.desktop` |
+| `qvirt-web` | `usr/bin/qvirt-web`, `usr/lib/qvirt/qvirt-web-login`, `usr/lib/qvirt/qvirt-web-session`, in `usr/lib/systemd/system` `qvirt-web.service`, `qvirt-web-login.socket` and `qvirt-web-login@.service`, in `usr/lib/systemd/user` `qvirt-web-session.service`, `qvirt-web-mcp.service` and its link in `default.target.wants`, `usr/lib/systemd/system-preset/80-qvirt-web.preset`, `usr/lib/sysusers.d/qvirt-web.conf`; `etc/pam.d/qvirt-web` and `etc/qvirt/web.toml`, both in `backup`; the scripts of `qvirt-web.install` |
 
 The application icon is `qvirt`'s: every graphical frontend wears it and depends on `qvirt`, and a
 file has one package.
@@ -55,6 +61,7 @@ file has one package.
 | `qvirt` | `glibc`, `gcc-libs`, `dbus`, `systemd`, `qemu-system-x86`, `qemu-img`, `qemu-ui-dbus`, `qemu-ui-opengl`, `qemu-hw-display-virtio-vga`, `qemu-hw-display-virtio-gpu`, `edk2-ovmf`, `swtpm`, `virtiofsd`, `curl`, `xz`, `polkit`, `qemu-hw-usb-host`; for ARM machines `qemu-system-aarch64`, `edk2-aarch64`, `qemu-hw-display-virtio-gpu-pci` |
 | `wmde-qvirt` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `noto-fonts`, `wayland`; optional `wmde-icons-base` |
 | `qvirt-gtk` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `glib2`, `gtk4` |
+| `qvirt-web` | `qvirt=$pkgver-$pkgrel`, `glibc`, `gcc-libs`, `pam`, `systemd` |
 
 WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
 
@@ -64,17 +71,48 @@ WMDE `tools/verify-packages.sh`, section `qvirt, wmde-qvirt`, checks:
 - the dependency of `wmde-qvirt` on `qvirt=`.
 
 Its section `qvirt-gtk` checks the files of `qvirt-gtk` and its dependencies on `qvirt=` and `gtk4`,
-and that the icon `fun.wmde.QVirt.svg` is in exactly one of the three packages.
+and that the icon `fun.wmde.QVirt.svg` is in exactly one of the three packages. Its section `qvirt-web` checks
+the files, the dependencies on `qvirt=` and `pam`, and that the package enables its service.
 
 The line `wmde-qvirt|fun.wmde.QVirt|QVirt|QVirt` in the application-names check verifies `Name` and
 `Name[uk]` of the desktop entry, the absence of the brand in the names, and `WMDE;` in `Keywords`.
+
+## Packages for Fedora and Ubuntu
+
+`packaging/` builds `qvirt`, `qvirt-gtk` and `qvirt-web` as rpm and deb, in containers of the distributions, out of a
+clean `git archive` of a commit. `wmde-qvirt` is not among them.
+
+| Command, in `packaging/` | What it does |
+|---|---|
+| `make rpm`, `make deb` | build with the distribution's own Rust, `just test` and `just test-web`, pack; the packages come to `target/packages/fedora` and `target/packages/ubuntu` |
+| `make check-rpm`, `make check-deb` | install them in fresh containers, Fedora 45, Ubuntu 26.04 and 26.10, and check what QVirt needs of the system, and that `qvirt-web` is enabled and answers (`check.sh`) |
+| `make version` | the version the packages get, the same as in the Arch package; it needs the tag `pre-<version>` |
+
+The dependencies of the rpm are in `qvirt.spec`, those of the deb in `build.sh`. What the installation of
+`qvirt-web` starts and its removal stops is in the scriptlets of `qvirt.spec`, in `packaging/deb/` and, for
+Arch, in `qvirt-web.install` ([08-web.md](08-web.md), "The package"). A change of the
+package contents above goes there too.
+
+The workflow `.github/workflows/packages.yml` runs the same commands on GitHub:
+
+- the tag `<version>` makes a draft of the release with the six packages, the text of
+  `packaging/notes/<version>.md` and the checksums (`packaging/notes.sh`). `{qvirt-gtk.rpm}` in that text
+  becomes the name of the package's file; a package it names and the release lacks stops the draft. Without the file, or with
+  another version in `Cargo.toml`, it stops before the build. A person publishes the draft;
+- a branch `release-*`, or a run by hand, does the same but for the draft: the packages stay as files of
+  the run, the text is in its log. The notes have to be there for it too.
+
+The steps of a release: the version in the root `Cargo.toml` and in `PKGBUILD`, the notes, then the tag. The
+tag `pre-<version>` has to be on GitHub before it.
 
 ## Tests
 
 The tests need neither the bus nor QEMU; the switch test binds sockets in a temporary directory,
 `a_new_disk_takes_a_free_name` writes a file into a temporary directory. The tests of
 `qvirtd/src/snapshots.rs` make their images with `qemu-img` and `qemu-io`, and those of a running
-machine have them held by `qemu-storage-daemon`, the test answering for the guest; on a host
+machine have them held by `qemu-storage-daemon`, the test answering for the guest; those of
+`qvirtd/src/manager.rs` on images need `qemu-img`, one `xz`, and the one of whole imports asks
+`qemu-system-x86_64` for its machine types; on a host
 without these programs they pass with the line `skipped`. What the graphical frontends share is `qvirt-ui`, a crate of the core's workspace without a toolkit: `just test` and
 the package's `check()` run its tests (the Settings form, the hardware rows, sizes, the lights
 under a screen). `just test-window` runs the WMDE window's own (`frontends/wmde/src/menu_keys.rs`): the
@@ -126,8 +164,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `virtualbox_s_export_reads_as_its_machine` | `qvirt-lib/src/ovf.rs` | Windows XP as VirtualBox exports it: its `vbox:Machine` read, the disk in the archive by its UUID in other case and braces, BIOS, IDE, `pcnet`, the bridged card waiting for the host's bridge, `sources` the archive alone, no notes; a disk of another UUID refused; a shared folder of it stays behind, noted, and is no source |
 | `another_program_s_export_reads_from_the_standard_sections` | `qvirt-lib/src/ovf.rs` | Photon OS as `VMware` exports it: the default configuration's processors, memory, UEFI, the two disks of a `VirtualSCSI` controller in their order on SATA, a CD drive, a `VmxNet3` card on "VM Network" as e1000 on NAT and with no MAC in the plan, xHCI, the notes; a card on `None` not noted; the large configuration, `windows9_64Guest` and the CIM number 94 |
 | `what_an_appliance_cannot_bring_is_refused` | `qvirt-lib/src/ovf.rs` | a compressed disk, one in chunks, one not there, a qcow2, no disk, several machines, no OVF and no XML refused |
-| `a_disk_in_an_archive_is_read_where_it_is` | `qvirtd/src/appliance.rs` | a file is its own name; a disk in an archive is a `json:` name of `raw` at its offset and size, a path with quotes escaped |
-| `an_appliance_s_files_are_found_and_checked` | `qvirtd/src/appliance.rs` | an `.ova` written by hand: the disk found at its offset, the descriptor's and the disk's sums checked by `sha256sum`, the bytes read told, a changed byte refused; an `.ovf` with its files beside it; a file named `../etc/passwd` is none of it; a manifest linked out of the directory is refused and one of no sums named by its line, neither quoting the file |
+| `a_disk_in_an_archive_is_read_where_it_is` | `qvirtd/src/appliance.rs` | a disk in an archive is a `json:` name of `raw` at its offset and size, a path with quotes escaped |
+| `an_appliance_s_files_are_found_and_checked` | `qvirtd/src/appliance.rs` | an `.ova` written by hand: the disk found at its offset, the descriptor's and the disk's sums checked by `sha256sum`, the bytes read told, a changed byte refused, another file by the archive's name not read; an `.ovf` with its files beside it; a file named `../etc/passwd` is none of it; a manifest linked out of the directory is refused and one of no sums named by its line, neither quoting the file |
 | `the_screen_window_s_menus_follow_the_machine` | `qvirt-ui/src/screen_menu.rs` | four menus; running: pause, reset and shutdown, no resume; each card's cable after the drives, checked as it is; the drivers drive left out, the other keeps its index and image; paused: resume, no shutdown; busy: the machine's items gray, view and keys not; an adapter that cannot fit: a gray line, no check; `guest_size` rounds and floors; the chords' codes, each known to `qnum` |
 | `a_graphical_guest_follows_its_window` | `qvirt-ui/src/screen_size.rs` | a size is asked once the area has held for half a second, once; a part of the old buffer for half a second is not asked back; `again` asks once more; a lower mode long after a request is the guest's own |
 | `a_guest_that_makes_new_buffers_gets_the_width_as_it_is` | `qvirt-ui/src/screen_size.rs` | the height made less four times in a row: asked 8 pixels narrower the first time alone; after a mode of the guest's own (a reboot) narrower again, and the console's part is asked back |
@@ -185,9 +223,19 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `keys_are_checked_before_any_goes` | `qvirtd/src/manager.rs` | `key_numbers`: `Ctrl+Alt+Delete` and `a` give their numbers; an unknown key, an empty chord and 4097 chords are errors; `chord_time` of three keys is 80 ms |
 | `a_click_lands_where_the_screen_dump_shows_it` | `qvirtd/src/manager.rs` | `png_size` reads 1280x800 from a PNG header, a short header and a GIF give nothing; `pointer_axis` puts 0, the middle and the last pixel at 0, 16383 and 32741 |
 | `a_unit_is_not_gone_when_systemd_reads_its_configuration_anew` | `qvirtd/src/unit.rs` | `gone` with a stand-in for systemd: `UnitRemoved` of a unit that is there does not end the wait, that of one not there does |
+| `a_unit_is_not_gone_while_systemd_does_not_answer` | `qvirtd/src/unit.rs` | `gone`: a systemd that says a unit is removed and then answers with an error for a while does not end the wait; back, it was asked for its signals anew, and the end of the unit is heard of by the signal |
+| `a_unit_that_ended_while_systemd_did_not_answer_is_gone` | `qvirtd/src/unit.rs` | `gone`: a unit that ended while systemd did not answer is found gone without a signal |
 | `a_dollar_reaches_the_program_as_it_is` | `qvirtd/src/unit.rs` | `exec_argv` doubles every `$` of the argv given to systemd, in a name, a path and before `{` |
 | `a_board_s_card_needs_the_room_it_grows_into` | `qvirtd/src/manager.rs` | `sd_room`: a card of 8 GiB passes with 8 GiB free, or 2 free and 6 taken; with 1 taken and 3 free it is refused with how much more it takes and what is free; `free_space` of a directory not made yet measures the file system it would be on |
 | `a_file_in_another_machine_s_directory_is_that_machine_s` | `qvirtd/src/manager.rs` | `plan_disks`: a file another machine left out in its directory is refused for a second machine, by its own path and by a way round through `..`, with `... lies in the directory of a, which goes with that machine`; a disk of that machine by a link, and an image in the folder its guest writes in |
+| `appliances_and_virtualbox_machines_come_with_their_disks` | `qvirtd/src/manager.rs` | `inspect_import` and `import_machine` of an `.ova`, an `.ovf` and a `.vbox`, the last one with `link` too: the disk's size and what its copy takes, the machine, and the disk's bytes read back; an archive that is refused leaves no machine and no directory |
+| `what_is_copied_of_an_archive_is_what_was_checked` | `qvirtd/src/manager.rs` | an archive checked, then replaced by one with a descriptor in the disk's place that names another file: the sizes, the reckoning and the copy are of the first one |
+| `a_file_a_disk_of_an_archive_names_is_not_looked_for` | `qvirtd/src/manager.rs` | `inspect_import` of an archive whose disk names another file: one refusal, whether the file is there or not; a disk that does not begin as a VMDK |
+| `a_machine_does_not_start_with_a_disk_that_reads_another_file` | `qvirtd/src/manager.rs` | `start_held` on a bus with no systemd: an image given to the machine and replaced by one with a backing file is refused; one that stands alone and a raw disk of the same bytes go on to where the start needs QEMU |
+| `an_image_is_unpacked_while_the_disk_has_room` | `qvirtd/src/manager.rs` | `unpack`: 8 MiB of zeros with room for them; with less room, and on a disk that fills meanwhile, it stops and has not written all; a file that is no `.xz` |
+| `an_image_is_converted_while_the_disk_has_room` | `qvirtd/src/manager.rs` | `convert`: with room for it the disk is made, with too little free the conversion is ended and names the image; `roomy` counts what the file system has not counted yet |
+| `a_program_that_does_not_answer_is_ended` | `qvirtd/src/manager.rs` | `ask`: a program that sleeps is refused after the limit, and its process is gone |
+| `qemu_img_is_not_waited_for_without_end` | `qvirtd/src/manager.rs` | `image_format`, `disk_sizes` and `copy_size` of a VMDK whose part is a pipe nobody writes to end by their limits |
 | `a_running_machine_changes_only_the_images_in_its_drives` | `qvirtd/src/manager.rs` | `only_media_changes`: another image in a CD drive passes; another number of CD drives and another drivers drive are rejected |
 | `the_acl_reads_as_the_helper_reads_it` | `qvirt-lib/src/bridge.rs` | comment lines, blanks and tabs; a `#` after a rule is part of its argument; an include's rules after the file's; a deny wins over an allow in any order, no rule is no, `allow all` and `deny all`; an include loop, an unknown line and an unreadable file are errors; bridge names |
 | `a_card_is_offered_the_bridges_qemu_may_join` | `qvirt-ui/src/bridges.rs` | the allowed bridges, the card's own when not among them with why; a Wi-Fi bridge, a bridge gone, no bridge and no helper give a problem, the last two the help; an ACL file that cannot be read offers every bridge with no problem, and a card made bridged takes the first; before the daemon answers the card's own alone |
@@ -284,7 +332,8 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_key_pressed_at_a_menu_never_reaches_the_guest` | `qvirt-ui/src/keys.rs` | the press, what the key repeats once the menu is closed and the release are kept; pressed anew it is the guest's |
 | `a_key_the_guest_holds_comes_up_under_a_menu` | `qvirt-ui/src/keys.rs` | a key pressed before the menu opened repeats and is released in the guest |
 | `a_keyboard_that_leaves_lets_go_of_the_guest_s_keys_alone` | `qvirt-ui/src/keys.rs` | `leave` gives the guest's keys once and forgets the menu's |
-| `every_key_is_the_open_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: no key is told with the menu closed, Enter, an arrow and Escape with it open, none after Escape |
+| `every_key_is_the_open_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: no key is told with the menu closed, Enter, an arrow, a letter and Escape with it open, none after Escape |
+| `enter_presses_the_item_once_and_is_the_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: Enter on the item an arrow has selected, and on one of a folder opened by an arrow, is told as the menu's and then presses the item once; the menu is closed after it |
 | `a_light_s_tooltip_is_no_menu` | `frontends/wmde/src/menu_keys.rs` | a context menu on something with a tooltip: no key is told under the tooltip alone, every one with the menu open, none after Escape or a click elsewhere |
 | `a_device_is_busy_when_its_counts_moved` | `qvirt-ui/src/lights.rs` | `devices_after`: the first reading lights nothing, a shift in `writes` lights the drive, a device without a previous reading does not light |
 | `the_network_s_light_shows_the_cables_and_has_their_menu` | `qvirt-ui/src/lights.rs` | `lights`: one cable in is the plain icon, every cable out the disconnected one with another name; the menu only on the network and only with the cards read |
@@ -345,7 +394,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_node_that_is_not_the_disk_is_no_claim` | `qvirt-usb/src/take.rs` | `claim`: a node that is no disk is refused, one that is not there is to be looked at again |
 | `a_password_is_for_one_device_in_one_port_of_one_caller` | `qvirt-usb/src/main.rs` | `Grant` and `Callers`: another port, product or caller has none, a caller that left is forgotten |
 | `a_caller_has_one_question_at_a_time` | `qvirt-usb/src/main.rs` | `Callers::question`: one per caller, 16 in all |
-| `what_is_installed_names_the_service_as_it_is` | `qvirt-usb/src/main.rs` | the unit, the activation, bus and polkit files name what the program has; the rule without a password is of this action, the group `qvirt-usb`, the local and active session, and the group is made empty |
+| `what_is_installed_names_the_service_as_it_is` | `qvirt-usb/src/main.rs` | the unit, the activation, bus and polkit files name what the program has; the policy asks everybody for an administrator's password; the rule without a password is of this action, the group `qvirt-usb`, the local and active session, and the group is made empty |
 | `devices_cross_the_bus_as_documented` | `qvirt-lib/src/usb.rs` | the signatures of `HostDevice` and `MachineDevice`, the strings of the states and kinds |
 | `a_guest_has_the_ports_its_own_devices_leave` | `qvirt-lib/src/usb.rs` | `guest_ports`: x86, ARM, USB 1.1, a board |
 | `a_device_is_known_again_by_its_id_in_qemu` | `qvirtd/src/usb.rs` | `Who` to an id and back; ids of other devices are none |
@@ -464,9 +513,11 @@ needed; the path to it below is `$ISO`.
     first one back, `Ctrl+Alt+Del` reboots it. "Пристрої": the image of the CD drive goes out and
     in again, "Кабель мережі" takes the guest's `carrier` away and back; "USB" is step 41.
     Keys at a menu, with `cat -v` running in the guest: with a menu of the window open, and with the
-    menu of the network's light, an arrow, Enter and a letter do nothing in the guest and Escape
-    closes the menu without a `^[` there, held down too; with the menu closed they all go to the
-    guest. The same with the light's menu under the built-in screen that has the keyboard.
+    menu of the network's light, the arrows, Home and End move the selection, right and left open and
+    close "USB" and "Ctrl+Alt+F1...F12", Enter does what the item says, once, a letter does nothing
+    and Escape closes one level of the menu; none of them comes to the guest, held down too. With the
+    menu closed they all go to the guest. The same with the light's menu under the built-in screen
+    that has the keyboard.
 13. Journal: `alpine`, "Журнал" - the same lines as the last 200 of
     `journalctl --user -u qvirt-<uuid>.service -o short-iso`; "Оновити" requests again. For
     `solo`, which was never started, - "Записів немає".
@@ -718,7 +769,8 @@ needed; the path to it below is `$ISO`.
     directory (`cp -r ~/.qvirt/machines/<uuid> ~/.qvirt/machines/<another uuid>`) does not appear
     in `qvirt list`, the `qvirtd` journal has the line `machine left out`. A qcow2 image with a
     backing file (`qemu-img create -f qcow2 -b ~/extra.raw -F raw ~/backed.qcow2`) is rejected in
-    `--attach-disk` (`it reads another file`). `stat -c %a ~/.qvirt` - `700`.
+    `--attach-disk` (`it reads another file`); put in the place of a disk the stopped machine has
+    (`mv ~/backed.qcow2 <the disk>`), it is rejected by `qvirt start`. `stat -c %a ~/.qvirt` - `700`.
 33. Screen, keys, clicks and the guest's programs and files, on `alpine` started from the ISO.
     `qvirt screenshot alpine a.png` writes a PNG of the screen, and no `screendump-*.png` stays
     in the machine's runtime directory. `qvirt type alpine $'root\n'` logs in at the console, a
@@ -820,6 +872,7 @@ needed; the path to it below is `$ISO`.
     from the copy under UEFI and its `-esx` kernel then shows nothing. One byte changed in the
     Ubuntu OVA's disk is refused by its sum (`... does not match the sum in the appliance's
     manifest`), and no machine is left. The `.ovf` of the unpacked Photon reads as its `.ova`.
+    XP's archive deleted while its disks are copied: the import goes on to its end.
     In the window the chooser offers `import-filter`, the dialog has no toggle, the copy's size
     under the fields and no MAC line for a card that brings none, and the bar under it
     `import-checking`.
@@ -839,7 +892,10 @@ needed; the path to it below is `$ISO`.
     `FoldersChanged` comes, the second folder and the guest work, `save` is refused; it stays `lost`
     over a restart of the daemon. With a program of the guest hung in that folder "Вимкнути" may not
     end the guest, `qvirt kill` does; the next `start` brings the folder back.
-    `systemctl --user daemon-reload` with the machine running: the folders stay `shared`.
+    `systemctl --user daemon-reload` with the machine running: the folders stay `shared`. So they do
+    after `systemctl reload 'user@*.service'` as root, ten times in a row, and after `pacman -U` of
+    a package with a user's unit: `save` and `snapshots --create` work, and a virtiofsd killed after
+    that is `lost` within seconds.
     A saved state whose part of virtiofsd is damaged (in `state.sav` the bytes after the first
     `vhost-user-fs-backend`): `start` says that the state did not load and that virtiofsd may have
     been updated, the state stays, no unit is left.
@@ -919,7 +975,8 @@ needed; the path to it below is `$ISO`.
     with the device in and with it unplugged meanwhile: the guest goes on in both.
     `systemctl --user restart qvirtd`: `qvirt usb NAME` says `connected`, `--detach` works.
     `systemctl --user kill -s KILL qvirt-<uuid>`: the host has the disk again.
-    From ssh `qvirt usb NAME --attach PORT` of a stopped machine is remembered.
+    From ssh `qvirt usb NAME --attach PORT` of a stopped machine is remembered; with nobody at the
+    computer and the machine running it is refused with `there is no program in the session to ask`.
     What was given is refused to others. `echo 0 > authorized_default` of the guest's root hubs keeps
     it from setting the stick up; attached so, and after `USBDEVFS_RESET` in the guest too, the host
     has no driver on the stick and a second `Open` of the helper answers `Held`. Set up in the guest,
@@ -929,7 +986,8 @@ needed; the path to it below is `$ISO`.
     `file`) and a keyboard (`--input`) are given and come back. `save` or `kill` and `start` at once,
     and `start` after QEMU was killed, many times in a row: the guest has the stick each time.
     The group: outside it the password window comes; `usermod -aG qvirt-usb USER` and a restart of the
-    computer, then none comes; `Open` from ssh is refused to a member too. Take the user out again.
+    computer, then none comes; from ssh `Open` answers `NobodyToAsk` to a member too. Take the user
+    out again.
 42. Window and daemon of different builds. Install the new packages without restarting the daemon
     and open the window: the dialog "QVirt оновлено" with text about the service; "Перезапустити"
     - the `qvirtd` journal has a new start and a take-over of running machines, the window opens

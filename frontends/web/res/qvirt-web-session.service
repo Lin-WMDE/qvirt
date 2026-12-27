@@ -1,0 +1,7 @@
+# For the users of this computer, a unit of their own systemd; `qvirt-web open` starts it.
+[Unit]
+Description=Web interface of QVirt: the page of this user
+Documentation=https://github.com/Lin-WMDE/qvirt
+
+[Service]
+ExecStart=/usr/lib/qvirt/qvirt-web-session --offer

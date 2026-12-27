@@ -1,0 +1,24 @@
+# What the network reaches: no rights, no D-Bus, nothing of QVirt's own.
+[package]
+name = "qvirt-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+qvirt-web-link.workspace = true
+qvirt-web-text.workspace = true
+axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+serde.workspace = true
+rust-embed.workspace = true
+rustix.workspace = true
+# The names of sessions, from the kernel's generator.
+getrandom.workspace = true
+
+[dev-dependencies]
+# Tests that wait do not take the time.
+tokio = { workspace = true, features = ["test-util"] }
