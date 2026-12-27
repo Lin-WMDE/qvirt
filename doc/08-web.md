@@ -421,8 +421,8 @@ the authentication agent of the desktop. Somebody at a browser has none, so the 
 - **A member of `qvirt-usb` is asked too**: the group counts at the computer itself, and a sign-in from a browser is not there.
 
 A machine that does not run is given a device for later, without a question. When a device nobody was asked about yet is plugged into
-a machine that runs, and no page waits, polkit asks the desktop of the same user, if there is one, and the daemon connects nothing
-else until that is answered. Without a desktop the device stays out, with the reason in its line, and "Підключити" gives it.
+a machine that runs, and no page waits, polkit asks the desktop of the same user, if there is one. The daemon connects nothing else
+until that is answered, or "Видалити" on the page or the end of the machine takes the question back. Without a desktop the device stays out, with the reason in its line, and "Підключити" gives it.
 
 ### A new machine
 
@@ -588,7 +588,9 @@ the pointer it gets to `input.log` in the home directory. What to go through:
 - the USB devices with the real daemon, `qvirt-usb` and a guest, in a virtual machine: a stick made by `dummy_hcd` and
   `g_mass_storage`, on which the guest leaves a file. Given, taken back, the machine turned off and started with it, gone back to a snapshot with memory,
   `qvirtd` ended meanwhile, the stick plugged out and in; for a user who has only the page, and for one who sits at the desktop too: the
-  desktop's own mount is taken off and put back, and a page closed while the desktop asks leaves the next page free to;
+  desktop's own mount is taken off and put back, a page closed while the desktop asks leaves the next page free to, and the
+  desktop's window goes away when the device is taken away on the page and when the machine ends: turned off, from inside too, saved, gone back
+  to a snapshot, its QEMU killed;
 - the screen: the picture, the pointer, the keys, each chord; two pages at one machine, one of them closed with a key held down;
   a second client of `OpenDisplay` while a page is open, then a click on the page; the size of the guest's screen after the window's, with
   two pages of different sizes and with the switch off; a machine stopped, started and gone back to a snapshot with its screen open; bytes that
