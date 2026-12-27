@@ -250,7 +250,8 @@ RFB to the browser (`rfb.rs`). QEMU's own VNC server is not used, and the daemon
 - **A window of its own** is `/m/<uuid>/window`: the screen, the windows' four menus over it and the lights under it. "Відкріпити" opens it and
   puts the page to the Overview; "Повернути в головне вікно" brings the page back to the screen. While the screen fills the display
   the menus wait behind the upper edge.
-- **What a browser keeps for itself**, as Ctrl+W or Alt+Tab, is in the menu "Введення". Over HTTPS some browsers give a page that
+- **What a browser or the desktop under it keeps for itself**, as Ctrl+W, Alt+Tab or Win, is in the menu "Введення", which the page
+  has under the screen too. Over HTTPS some browsers give a page that
   fills the display every key. The right Ctrl gives the keyboard back to the page.
 - **An image for a drive** is one of `~/.qvirt/iso`, in the menu "Пристрої".
 

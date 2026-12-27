@@ -280,7 +280,8 @@ document.addEventListener("input", ({ target }) => {
 
 // A menu opens at its button: under it, or over it in the lower half of the window.
 document.addEventListener("beforetoggle", ({ target, newState }) => {
-    const button = target.matches(".popup") && newState === "open" && document.querySelector(`[popovertarget="${target.id}"]`);
+    const button = target.matches(".popup") && newState === "open"
+        && [...document.querySelectorAll(`[popovertarget="${target.id}"]`)].find((button) => button.checkVisibility() && !target.contains(button));
     if (button) {
         const { top, bottom, left } = button.getBoundingClientRect();
         const under = top < innerHeight / 2;

@@ -15,7 +15,8 @@ use crate::view::symbol;
 
 /// The chords a browser or the system under it takes for itself, with their W3C codes: beside
 /// those of the windows' menu, which have no such trouble.
-const TAKEN: [(&str, &str); 6] = [
+const TAKEN: [(&str, &str); 7] = [
+    ("Win", "MetaLeft"),
     ("Esc", "Escape"),
     ("Alt+Tab", "AltLeft Tab"),
     ("Alt+F4", "AltLeft F4"),
@@ -24,12 +25,15 @@ const TAKEN: [(&str, &str); 6] = [
     ("Ctrl+N", "ControlLeft KeyN"),
 ];
 
+/// The menu of the keys.
+const INPUT: &str = "menu-input";
+
 pub fn section(html: &mut Html, model: &Model, words: &Text, machine: &MachineInfo) {
     let alive = machine.state().is_some_and(State::alive);
     html.tag("div", &[("class", "screen")], |html| {
         // Over the picture in a window of its own, and while it fills the display.
         if alive || model.alone {
-            html.tag("div", &[("class", "menus"), ("role", "toolbar"), ("aria-label", &fl!("section-screen"))], |html| menus(html, model, machine));
+            menus(html, model, machine);
         }
         if !alive {
             html.tag("div", &[("class", "alone middle")], |html| {
@@ -62,6 +66,7 @@ pub fn section(html: &mut Html, model: &Model, words: &Text, machine: &MachineIn
             if !model.alone {
                 let codes = Keys::CtrlAltDel.codes().join(" ");
                 html.words("button", &[("data-act", "keys"), ("data-arg", &machine.uuid), ("data-value", &codes)], &fl!("ctrl-alt-del"));
+                html.words("button", &[("popovertarget", INPUT)], &fl!("menu-input"));
                 html.words("button", &[("data-view", "fullscreen")], &fl!("menu-fullscreen"));
                 html.words("button", &[("data-view", "detach")], &fl!("detach"));
             }
@@ -86,12 +91,20 @@ fn popup(html: &mut Html, id: &str, inner: impl FnOnce(&mut Html)) {
     html.tag("div", &[("id", id), ("class", "popup menu"), ("popover", "auto")], inner);
 }
 
+/// The line of the menus and, beside it, what is in them: the page has a button for one of them
+/// where the line is not seen.
 fn menus(html: &mut Html, model: &Model, machine: &MachineInfo) {
-    for (menu, id) in model.menus(machine).iter().zip(["menu-machine", "menu-view", "menu-input", "menu-devices"]) {
-        html.words("button", &[("class", "flat"), ("popovertarget", id)], &menu.title);
+    let menus = model.menus(machine);
+    let menus = || menus.iter().zip(["menu-machine", "menu-view", INPUT, "menu-devices"]);
+    html.tag("div", &[("class", "menus"), ("role", "toolbar"), ("aria-label", &fl!("section-screen"))], |html| {
+        for (menu, id) in menus() {
+            html.words("button", &[("class", "flat"), ("popovertarget", id)], &menu.title);
+        }
+    });
+    for (menu, id) in menus() {
         popup(html, id, |html| {
             items(html, model, machine, id, &menu.items);
-            if id == "menu-input" {
+            if id == INPUT {
                 html.void("hr", &[]);
                 for (label, codes) in TAKEN {
                     item(html, id, label, None, true, &[("data-act", "keys"), ("data-arg", &machine.uuid), ("data-value", codes)]);

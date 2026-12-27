@@ -556,7 +556,8 @@ body:not(.window) .screen:not(:fullscreen) > .menus {
     border-top: 0;
 }
 
-.screen:fullscreen > .menus:is(:hover, :focus-within, :has(:popover-open)) {
+.screen:fullscreen > .menus:is(:hover, :focus-within),
+.screen:fullscreen:has(> .popup:popover-open) > .menus {
     translate: -50% 0;
 }
 
