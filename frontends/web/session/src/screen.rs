@@ -71,6 +71,10 @@ pub enum Trouble {
     Large,
 }
 
+fn is_large((width, height): (u32, u32)) -> bool {
+    u64::from(width) * u64::from(height) > LARGEST
+}
+
 /// The size a page has for the screen of a machine that is to fit it.
 #[derive(Clone, PartialEq)]
 pub struct Room {
@@ -328,8 +332,7 @@ impl Keeper {
 
     /// Takes the picture if it changed, and has the guest's screen follow the page.
     fn look(&mut self) {
-        let (width, height) = self.hold.display.size();
-        let large = u64::from(width) * u64::from(height) > LARGEST;
+        let large = is_large(self.hold.display.size());
         self.is(Trouble::Large, large);
         if !large
             && let Some(frame) = self.hold.display.take_frame().filter(|frame| frame.width > 0 && frame.height > 0) {
@@ -513,6 +516,19 @@ async fn listen(mut stream: SplitStream<WebSocket>, mut reader: Reader, screen: 
             Ok(Some(Ok(Socketed::Binary(bytes)))) => reader.push(&bytes),
             Ok(Some(Ok(Socketed::Close(_)) | Err(_)) | None) | Err(_) => return,
             Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_screen_of_8k_is_shown_and_a_larger_one_is_not() {
+        for shown in [(0, 0), (1280, 800), (7680, 4320), (4320, 7680)] {
+            assert!(!super::is_large(shown), "{shown:?}");
+        }
+        for large in [(7681, 4320), (16384, 16384), (u32::MAX, u32::MAX)] {
+            assert!(super::is_large(large), "{large:?}");
         }
     }
 }

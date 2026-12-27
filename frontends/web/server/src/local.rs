@@ -69,6 +69,16 @@ pub fn is_allowed(uid: u32, group: &str) -> io::Result<bool> {
     }
 }
 
+/// Whether the agents of the user `uid`, who might sign in before, are answered still. The accounts
+/// may be another computer's: one that does not answer changes nothing. A group that is gone has
+/// nobody in it.
+pub fn keeps_agents(uid: u32, group: &str) -> bool {
+    is_allowed(uid, group).unwrap_or_else(|error| {
+        eprintln!("<4>whether the user {uid} may sign in: {error}");
+        !account::is_no_group(&error)
+    })
+}
+
 async fn answer(server: &Server, mut stream: UnixStream, address: &str) -> io::Result<()> {
     let uid = stream.peer_cred()?.uid();
     let wish = stream.read_u8().await?;
@@ -90,5 +100,16 @@ async fn answer(server: &Server, mut stream: UnixStream, address: &str) -> io::R
             None => stream.write_u8(Answer::Failed.byte()).await,
         },
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, "an unknown wish")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keeps_agents;
+
+    #[test]
+    fn a_group_that_is_gone_ends_the_agents() {
+        // `nobody` is an account of every system.
+        assert!(keeps_agents(65534, "") && !keeps_agents(65534, "no-such-group-here"));
     }
 }

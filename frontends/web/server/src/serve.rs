@@ -19,7 +19,7 @@ use axum::routing::{any, get, post};
 use axum::{Extension, Router};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use qvirt_web_link::{AGENTS_PATH, Answer, Config, LOGIN_SOCKET, MARK, SignIn, account, key};
+use qvirt_web_link::{AGENTS_PATH, Answer, Config, LOGIN_SOCKET, MARK, SignIn, key};
 use serde::Deserialize;
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 
@@ -94,16 +94,7 @@ pub async fn run(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
             timer.tick().await;
             tidying.sessions.tidy(Instant::now());
             let server = Arc::clone(&tidying);
-            // The accounts may be another computer's. One that does not answer changes nothing; a
-            // group that is gone has nobody in it.
-            let checked = tokio::task::spawn_blocking(move || {
-                server.sessions.check_agents(|uid| {
-                    local::is_allowed(uid, &server.config.group).unwrap_or_else(|error| {
-                        eprintln!("<4>whether the user {uid} may sign in: {error}");
-                        !account::is_no_group(&error)
-                    })
-                });
-            });
+            let checked = tokio::task::spawn_blocking(move || server.sessions.check_agents(|uid| local::keeps_agents(uid, &server.config.group)));
             let _ = checked.await;
         }
     });

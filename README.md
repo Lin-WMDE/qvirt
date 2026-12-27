@@ -98,6 +98,9 @@ HTTP; HTTPS is for a proxy before it. On Fedora Server the firewall has to let t
     sudo firewall-cmd --permanent --add-port=8420/tcp
     sudo firewall-cmd --reload
 
+The page has no USB devices of the computer yet, and the folders it shares are read by the guest, not
+written in. For both there are the windows and `qvirt`.
+
 Details: `doc/08-web.md`.
 
 MCP server: `qvirt-mcp`, for an AI assistant's MCP client to start. It speaks MCP on stdin and

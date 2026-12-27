@@ -20,8 +20,13 @@ daemon like the windows. It is for a computer without a desktop and for the mach
 - **Agents come by MCP over HTTP**, once the user has made a key for one: "Agents" below. Without a key nothing
   answers there.
 
-It has every section of the windows, the actions on a machine, the New dialog and the Import dialog. The USB devices of the
-host are not there yet.
+It has every section of the windows, the actions on a machine, the New dialog and the Import dialog.
+
+What the page does not have yet:
+
+- **the USB devices of the host.** A window or `qvirt usb` gives one to a machine;
+- **writing into a shared folder.** A folder shared in the page is one of `~/.qvirt/shared`, and the guest only reads it. One of
+  another place, which a window or `qvirt set --add-folder` shares, may be written in, and the page keeps it that way.
 
 ## Programs
 
