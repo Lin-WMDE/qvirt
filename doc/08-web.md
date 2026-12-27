@@ -160,8 +160,9 @@ two seconds, `pam_unix`'s delay.
 
 The attempts are in `/run/qvirt-web-login/attempts` and end with a restart of the computer, the marks in
 `/var/lib/qvirt-web-login/browsers`; both are root's alone. A file is written beside the old one and takes its place
-whole, so one that makes no sense comes from elsewhere: it is not begun anew, and every sign-in is refused until it is
-removed, as the log says. An attempt that cannot be written down is refused too.
+whole, so one that makes no sense comes from elsewhere and is not begun anew. Without `attempts` every sign-in is refused
+until the file is removed, as the log says; without `browsers` a browser is as good as any other. An attempt that cannot
+be written down is refused too.
 
 An account has 24 sessions by password at most, counted by the helper with locks on the files
 `/run/qvirt-web-login/session-<uid>-<n>`; the next one is `Failed`, and the log says why. The server keeps 16 browsers
