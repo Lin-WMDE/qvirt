@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The screens of the machines: the one embedded in the Screen section and those in windows of
-//! their own, their frames, their lights and the keyboard grab of the embedded one.
+//! their own, their frames, their lights and the keyboard grab.
 
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
@@ -53,13 +53,30 @@ pub(super) enum Target {
     Window(u32),
 }
 
-/// A machine's screen in a window of its own: every key that reaches the window is the guest's.
+/// Who has the keyboard of a screen window. A menu of the window that takes it changes nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keyboard {
+    /// Another window: this one gives it to the guest as soon as it gets it.
+    Away,
+    /// The host, after the right Ctrl and until a click on the screen.
+    Host,
+    Guest,
+}
+
+/// A machine's screen in a window of its own.
 pub(super) struct ConsoleWindow {
     pub(super) key: u32,
     pub(super) window: gtk::ApplicationWindow,
     pub(super) view: ScreenView,
+    hint: gtk::Label,
     lights: Lights,
     pub(super) console: Console,
+    keyboard: Keyboard,
+    /// The system's shortcuts are asked for. The user may take them back past the window, by
+    /// Super+Escape in GNOME, and the window does not ask again before the guest's next turn.
+    shortcuts: bool,
+    /// The keyboard's coming to the window, while no menu of it and no other window has it.
+    focused: Option<gdk::Event>,
     /// The place of the menu bar over the screen, and what the menus and the fitting keep.
     pub(super) menu_place: gtk::Box,
     pub(super) menu: WindowMenu,
@@ -94,11 +111,7 @@ impl ScreenPage {
         off.append(&start);
 
         let view = ScreenView::default();
-        let hint = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(pango::EllipsizeMode::End)
-            .build();
+        let hint = keyboard_hint();
         let lights = Lights::default();
         let ctrl_alt_del = gtk::Button::with_label(&fl!("ctrl-alt-del"));
         let detach = gtk::Button::with_label(&fl!("detach"));
@@ -163,7 +176,7 @@ impl App {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, keyval, keycode, _| match weak.upgrade() {
-            Some(app) => match app.key(keycode, true) {
+            Some(app) => match app.key(Target::Embedded, keycode, true) {
                 glib::Propagation::Proceed if keyval == gdk::Key::F11 => {
                     if app.window.is_maximized() {
                         app.window.unmaximize();
@@ -179,7 +192,7 @@ impl App {
         let weak = Rc::downgrade(self);
         keys.connect_key_released(move |_, _, keycode, _| {
             if let Some(app) = weak.upgrade() {
-                app.key(keycode, false);
+                app.key(Target::Embedded, keycode, false);
             }
         });
         self.window.add_controller(keys);
@@ -193,7 +206,7 @@ impl App {
     }
 
     /// The pointer, the buttons and the wheel over a screen go to its console; a press of the
-    /// left button on the embedded one grabs the keyboard as well.
+    /// left button grabs the keyboard as well.
     fn wire_screen(self: &Rc<Self>, view: &ScreenView, target: Target) {
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(self);
@@ -245,13 +258,13 @@ impl App {
                 Screen::Embedded(console) => Some(act(console)),
                 _ => None,
             },
-            Target::Window(key) => self
-                .windows
-                .borrow_mut()
-                .iter_mut()
-                .find(|window| window.key == key)
-                .map(|window| act(&mut window.console)),
+            Target::Window(key) => self.with_window(key, |window| act(&mut window.console)),
         }
+    }
+
+    /// Runs `act` on the screen window `key`, if it is open.
+    fn with_window<R>(&self, key: u32, act: impl FnOnce(&mut ConsoleWindow) -> R) -> Option<R> {
+        self.windows.borrow_mut().iter_mut().find(|window| window.key == key).map(act)
     }
 
     /// The selected machine's screen, wherever it is.
@@ -577,9 +590,11 @@ impl App {
         let menu = WindowMenu::new(self.model.borrow().networks.clone().unwrap_or_default());
         let row = Lights::default();
         row.show(lights(&console.devices, &menu.cables()));
-        // The window's status line: the lights of the machine's devices.
-        let status = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // As under the embedded screen: who has the keyboard, then the lights of the devices.
+        let hint = keyboard_hint();
+        let status = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_XS);
         margins(&status, SPACE_XXS, SPACE_XS);
+        status.append(&hint);
         status.append(&row.widget);
         // The menus come with the window's first `sync_window_menus`.
         let menu_place = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -606,30 +621,7 @@ impl App {
         self.wire_screen(&view, Target::Window(key));
         self.wire_lights(&row, Target::Window(key));
 
-        // Every key that reaches the window is the guest's.
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, _, keycode, _| {
-            if let (Some(app), Some(code)) = (weak.upgrade(), evdev(keycode)) {
-                app.with_console(Target::Window(key), |console| console.key(code, true));
-            }
-            glib::Propagation::Stop
-        });
-        let weak = Rc::downgrade(self);
-        keys.connect_key_released(move |_, _, keycode, _| {
-            if let (Some(app), Some(code)) = (weak.upgrade(), evdev(keycode)) {
-                app.with_console(Target::Window(key), |console| console.key(code, false));
-            }
-        });
-        window.add_controller(keys);
-        // A key released elsewhere would stay down in the guest.
-        let weak = Rc::downgrade(self);
-        window.connect_is_active_notify(move |window| {
-            if let Some(app) = weak.upgrade().filter(|_| !window.is_active()) {
-                app.with_console(Target::Window(key), Console::release_keys);
-            }
-        });
+        self.wire_window_keyboard(&window, key);
         let weak = Rc::downgrade(self);
         window.connect_close_request(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -642,8 +634,12 @@ impl App {
             key,
             window: window.clone(),
             view,
+            hint,
             lights: row,
             console,
+            keyboard: Keyboard::Away,
+            shortcuts: false,
+            focused: None,
             menu_place,
             menu,
         });
@@ -663,6 +659,61 @@ impl App {
         window.present();
     }
 
+    /// The keyboard of the screen window `key`: the guest's as long as the window has the focus,
+    /// unless the right Ctrl gave it back.
+    fn wire_window_keyboard(self: &Rc<Self>, window: &gtk::ApplicationWindow, key: u32) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, _, keycode, _| {
+            weak.upgrade().map_or(glib::Propagation::Proceed, |app| app.key(Target::Window(key), keycode, true))
+        });
+        let weak = Rc::downgrade(self);
+        keys.connect_key_released(move |_, _, keycode, _| {
+            if let Some(app) = weak.upgrade() {
+                app.key(Target::Window(key), keycode, false);
+                app.take_shortcuts(key);
+            }
+        });
+        window.add_controller(keys);
+        let weak = Rc::downgrade(self);
+        window.connect_is_active_notify(move |window| {
+            let Some(app) = weak.upgrade() else { return };
+            if window.is_active() {
+                app.window_active(key);
+                return;
+            }
+            // Later: on its way to a menu of the window and back the keyboard is nowhere for a moment.
+            glib::idle_add_local_once(move || app.window_left(key));
+        });
+        let focus = gtk::EventControllerLegacy::new();
+        focus.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        focus.connect_event(move |controller, event| {
+            // The focus of the window's menus comes here too.
+            let own = || controller.widget().and_then(|window| window.native()?.surface()) == event.surface();
+            if let (Some(app), Some(focus)) = (weak.upgrade(), event.downcast_ref::<gdk::FocusEvent>().filter(|_| own())) {
+                app.window_focus(key, focus.is_in().then(|| event.clone()));
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(focus);
+        // The window manager's word on the focus: under X11 GDK gives no shortcuts before it.
+        let weak = Rc::downgrade(self);
+        window.connect_realize(move |window| {
+            let Some(toplevel) = toplevel(window) else { return };
+            let weak = weak.clone();
+            toplevel.connect_state_notify(move |toplevel| {
+                let Some(app) = weak.upgrade() else { return };
+                if toplevel.state().contains(gdk::ToplevelState::FOCUSED) {
+                    app.take_shortcuts(key);
+                } else {
+                    app.window_left(key);
+                }
+            });
+        });
+    }
+
     /// Closes the selected machine's screen window: its screen comes back.
     fn attach(self: &Rc<Self>) {
         let Screen::Detached(key) = *self.screen.borrow() else {
@@ -678,6 +729,7 @@ impl App {
     /// comes back into the Screen section on the same connection if the machine runs and the
     /// section is open; any other closes its connection.
     fn window_closed(self: &Rc<Self>, key: u32) {
+        self.release_window(key, Keyboard::Away);
         let closed = {
             let mut windows = self.windows.borrow_mut();
             windows
@@ -688,7 +740,6 @@ impl App {
         let Some(mut closed) = closed else {
             return;
         };
-        closed.console.release_keys();
         if !matches!(*self.screen.borrow(), Screen::Detached(detached) if detached == key) {
             return;
         }
@@ -810,21 +861,111 @@ impl App {
         }
     }
 
-    /// The click that grabs the keyboard for the guest; under X11 the window grabs the keyboard,
-    /// under Wayland the compositor gives it its own shortcuts as well when it allows that.
+    /// The click that grabs the keyboard for the guest of the embedded screen; under X11 the window
+    /// grabs the keyboard, under Wayland the compositor gives it its own shortcuts as well when it
+    /// allows that.
     fn capture(&self, event: &gdk::Event) {
         if !matches!(*self.screen.borrow(), Screen::Embedded(_)) || self.model.borrow().captured {
             return;
         }
         self.model.borrow_mut().captured = true;
         self.screen_page.view.grab_focus();
-        if let Some(toplevel) = self.toplevel() {
+        if let Some(toplevel) = toplevel(&self.window) {
             toplevel.inhibit_system_shortcuts(Some(event));
         }
         self.sync_hint();
     }
 
-    /// The keyboard back to the window, with every key the guest holds let go of.
+    /// The screen window `key` got the focus: the keyboard is its guest's, unless it comes back from
+    /// a menu of the window opened after the right Ctrl.
+    fn window_active(&self, key: u32) {
+        if self.with_window(key, |window| window.keyboard) == Some(Keyboard::Away) {
+            self.capture_window(key);
+        }
+    }
+
+    /// The screen window `key` may have lost the focus. The keyboard's leaving alone does not say so:
+    /// the window manager takes it for as long as it moves the window. Not every one under X11 marks
+    /// the window with the focus, so both have to be gone.
+    fn window_left(&self, key: u32) {
+        let left = self.with_window(key, |window| {
+            !window.window.is_active() && toplevel(&window.window).is_none_or(|toplevel| !toplevel.state().contains(gdk::ToplevelState::FOCUSED))
+        });
+        if left == Some(true) {
+            self.release_window(key, Keyboard::Away);
+        }
+    }
+
+    /// The keyboard of the screen window `key`, if the window has the focus, to its guest.
+    fn capture_window(&self, key: u32) {
+        let view = self.with_window(key, |window| {
+            let taken = window.window.is_active() && window.keyboard != Keyboard::Guest;
+            taken.then(|| {
+                window.give_keyboard(Keyboard::Guest);
+                window.view.clone()
+            })
+        });
+        if let Some(view) = view.flatten() {
+            view.grab_focus();
+            self.take_shortcuts(key);
+        }
+    }
+
+    /// The keyboard of the screen window `key` from its guest to `to`, with every key the guest holds
+    /// let go of.
+    fn release_window(&self, key: u32, to: Keyboard) {
+        self.with_window(key, |window| {
+            window.console.release_keys();
+            window.give_keyboard(to);
+        });
+        self.give_shortcuts_back(key);
+    }
+
+    /// The keyboard came to the screen window `key`, with `event`, or left it, for a menu of the
+    /// window too: a key released there would stay down in the guest.
+    fn window_focus(&self, key: u32, event: Option<gdk::Event>) {
+        let ungrabbed = self.with_window(key, |window| {
+            if event.is_none() {
+                window.console.release_keys();
+            }
+            window.focused = event;
+            window.focused.is_some() && toplevel(&window.window).is_some_and(|toplevel| !toplevel.is::<gdk_wayland::WaylandToplevel>())
+        });
+        if ungrabbed == Some(true) {
+            // Under X11 a menu's grab has ended the window's, which GDK still counts as held.
+            self.give_shortcuts_back(key);
+        }
+        self.take_shortcuts(key);
+    }
+
+    /// The system's shortcuts to the guest of the screen window `key`, as in [`App::capture`], if it
+    /// has the keyboard and they are not asked for yet. Not while Alt or Super is held: Alt+Tab may
+    /// give the focus to each window it passes, and would stop at this one.
+    fn take_shortcuts(&self, key: u32) {
+        let asks = self.with_window(key, |window| {
+            let event = window.focused.clone().filter(|_| window.keyboard == Keyboard::Guest && !window.shortcuts)?;
+            Some((toplevel(&window.window)?, event))
+        });
+        let Some((toplevel, event)) = asks.flatten() else { return };
+        let held = event.seat().and_then(|seat| seat.keyboard()).map(|keyboard| keyboard.modifier_state());
+        if held.is_some_and(|held| held.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK)) {
+            return;
+        }
+        toplevel.inhibit_system_shortcuts(Some(&event));
+        // Under X11 GDK refuses without a word until the window manager marks the window with the
+        // focus; a compositor answers later.
+        let asked = toplevel.is::<gdk_wayland::WaylandToplevel>() || toplevel.is_shortcuts_inhibited();
+        self.with_window(key, |window| window.shortcuts = asked);
+    }
+
+    fn give_shortcuts_back(&self, key: u32) {
+        let held = self.with_window(key, |window| std::mem::take(&mut window.shortcuts).then(|| toplevel(&window.window)));
+        if let Some(toplevel) = held.flatten().flatten() {
+            toplevel.restore_system_shortcuts();
+        }
+    }
+
+    /// The keyboard back to the main window, with every key the guest holds let go of.
     pub(super) fn release_keyboard(&self) {
         if !std::mem::replace(&mut self.model.borrow_mut().captured, false) {
             return;
@@ -832,20 +973,20 @@ impl App {
         if let Screen::Embedded(console) = &mut *self.screen.borrow_mut() {
             console.release_keys();
         }
-        if let Some(toplevel) = self.toplevel() {
+        if let Some(toplevel) = toplevel(&self.window) {
             toplevel.restore_system_shortcuts();
         }
         self.sync_hint();
     }
 
-    fn toplevel(&self) -> Option<gdk::Toplevel> {
-        self.window.surface().and_then(|surface| surface.downcast().ok())
-    }
-
-    /// A key of the main window: the guest's while it has the keyboard. The right Ctrl gives the
-    /// keyboard back and never reaches the guest.
-    fn key(&self, keycode: u32, pressed: bool) -> glib::Propagation {
-        if !self.model.borrow().captured {
+    /// A key of the window with the screen `target`: the guest's while it has the keyboard. The
+    /// right Ctrl gives the keyboard back and never reaches the guest.
+    fn key(&self, target: Target, keycode: u32, pressed: bool) -> glib::Propagation {
+        let captured = match target {
+            Target::Embedded => self.model.borrow().captured,
+            Target::Window(key) => self.with_window(key, |window| window.keyboard) == Some(Keyboard::Guest),
+        };
+        if !captured {
             return glib::Propagation::Proceed;
         }
         let Some(code) = evdev(keycode) else {
@@ -853,16 +994,19 @@ impl App {
         };
         if code == RIGHT_CTRL {
             if pressed {
-                self.release_keyboard();
+                match target {
+                    Target::Embedded => self.release_keyboard(),
+                    Target::Window(key) => self.release_window(key, Keyboard::Host),
+                }
             }
             return glib::Propagation::Stop;
         }
-        self.with_console(Target::Embedded, |console| console.key(code, pressed));
+        self.with_console(target, |console| console.key(code, pressed));
         glib::Propagation::Stop
     }
 
-    /// A mouse button on a screen: on the embedded one the left one grabs the keyboard, and the
-    /// click goes to the guest as well.
+    /// A mouse button on a screen: the left one grabs the keyboard, and the click goes to the guest
+    /// as well.
     fn button(&self, target: Target, event: &gdk::Event) -> glib::Propagation {
         let pressed = match event.event_type() {
             gdk::EventType::ButtonPress => true,
@@ -872,8 +1016,11 @@ impl App {
         let Some(button) = event.downcast_ref::<gdk::ButtonEvent>().map(gdk::ButtonEvent::button) else {
             return glib::Propagation::Proceed;
         };
-        if target == Target::Embedded && pressed && button == gdk::BUTTON_PRIMARY {
-            self.capture(event);
+        if pressed && button == gdk::BUTTON_PRIMARY {
+            match target {
+                Target::Embedded => self.capture(event),
+                Target::Window(key) => self.capture_window(key),
+            }
         }
         self.with_console(target, |console| console.button(button, pressed));
         glib::Propagation::Stop
@@ -901,12 +1048,30 @@ impl App {
     }
 
     fn sync_hint(&self) {
-        self.screen_page.hint.set_text(&if self.model.borrow().captured {
-            fl!("screen-hint-captured")
-        } else {
-            fl!("screen-hint-click")
-        });
+        show_keyboard_hint(&self.screen_page.hint, self.model.borrow().captured);
     }
+}
+
+impl ConsoleWindow {
+    fn give_keyboard(&mut self, to: Keyboard) {
+        show_keyboard_hint(&self.hint, to == Keyboard::Guest);
+        self.keyboard = to;
+    }
+}
+
+/// The line under a screen that says who has the keyboard: the host, until told otherwise.
+fn keyboard_hint() -> gtk::Label {
+    let hint = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build();
+    show_keyboard_hint(&hint, false);
+    hint
+}
+
+fn show_keyboard_hint(hint: &gtk::Label, guest: bool) {
+    hint.set_text(&if guest { fl!("screen-hint-captured") } else { fl!("screen-hint-click") });
+}
+
+fn toplevel(window: &gtk::ApplicationWindow) -> Option<gdk::Toplevel> {
+    window.surface().and_then(|surface| surface.downcast().ok())
 }
 
 /// The window's own app id under Wayland, the machine's, by which the task bar finds its desktop

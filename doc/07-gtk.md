@@ -173,7 +173,7 @@ meanwhile, it is a `warn` line in the journal alone, as is the error when the li
 | Pointer | `gtk::EventControllerMotion` on the screen: a point over the frame goes to the guest as `MouseMove` in frame pixels (`ScreenView::to_guest`) and sets `Console::pointer_inside`; a point off the frame or leaving the screen clears it |
 | Buttons | `gtk::EventControllerLegacy`: GDK buttons 1, 2, 3 are `LEFT`, `MIDDLE`, `RIGHT`, and reach the guest only while the pointer is over the frame |
 | Wheel | `gtk::EventControllerScroll`, vertical and discrete: a step up (negative) is `WHEEL_UP`, down `WHEEL_DOWN`; one click per step, at least one per event, a press and a release |
-| Screen window | a key controller of the window, in the capture phase, gives the guest every key that reaches it; the window losing the focus releases the keys the guest holds |
+| Screen window | has the keyboard for its guest as long as it has the focus, unless the right Ctrl gave it back: "Keyboard grab" below |
 
 ### Keyboard grab
 
@@ -187,12 +187,44 @@ shortcuts while every other key still goes to the guest.
 A key controller of the main window, in the capture phase, takes every key while the keyboard is
 grabbed and stops it there: no focus moves and no shortcut of the window fires. Without the grab
 F11 maximizes the main window or brings it back, as libcosmic's `on_fullscreen` does in the WMDE
-window; in a screen window F11 is the guest's. GDK's hardware key
+window; in a screen window F11 is the guest's while the guest has the keyboard. GDK's hardware key
 code is the Linux input code plus 8 under X11 and Wayland alike (`screen::evdev`); the number QEMU
 takes is `keymap::qnum_of_evdev` of it, and a key without a number is dropped with a `debug` line.
 The right Ctrl gives the keyboard back as in the WMDE window, and so do the window losing the
 focus, a change of section or machine, the menu of the network's light opening, and the screen
 closing (`App::release_keyboard`, which also calls `restore_system_shortcuts`).
+
+A screen window has a grab of its own, `ConsoleWindow::keyboard`:
+
+| `Keyboard` | When |
+|---|---|
+| `Away` | another window has the focus; as this one gets it, the keyboard is the guest's, without a click (`App::window_active`) |
+| `Guest` | every key and the system's shortcuts are the guest's |
+| `Host` | after the right Ctrl. The keys are GTK's: F10 and Tab reach the menus. A press of the left button on the screen, or a return from another window, gives the keyboard to the guest again |
+
+- The line under the screen says who has it, in full screen too: `screen-hint-captured` or
+  `screen-hint-click`, as under the embedded one, at the left of the lights
+  (`ConsoleWindow::give_keyboard`, the only place that changes `keyboard`).
+- A menu of the window takes the keyboard and changes nothing: once it closes, the keyboard is
+  whose it was. Under X11 the menu's grab ends the window's for good, and GDK still counts the
+  window's as held, so there `App::window_focus` gives it up and asks for it anew each time the
+  keyboard comes to the window's own surface. GTK reports the focus of a window's menus as the window's
+  (`is-active`), and the surface of the focus event tells them apart.
+- The keyboard's leaving alone is no lost focus: a window manager takes it for as long as it moves
+  the window by Alt and a drag. The window is `Away` once it is neither active nor marked with the
+  focus by the window manager (`App::window_left`; not every one under X11 marks it).
+- GDK wants an event with `inhibit_system_shortcuts` under X11, where it takes the time from it; the
+  window has no click, so the event is the focus's own. It gives nothing before the window manager
+  marks the window with the focus, so `App::take_shortcuts` is also called when that changes.
+- Under Wayland the shortcuts are asked for once in a turn of the guest (`ConsoleWindow::shortcuts`):
+  the user may take them back past the window, by Super+Escape in GNOME, and keeps them until the
+  right Ctrl and a click or a return to the window.
+- The shortcuts are not asked for while Alt or Super is held, but at the next release of a key: with
+  WMDE's window switcher set to show nothing, each Tab of Alt+Tab gives the next window the focus,
+  and the round would end at the first screen window.
+- Under X11 a window manager keeps Alt with a mouse button for itself whoever has the keyboard, under
+  the embedded screen too: GTK has no grab of the pointer. The window stays where it is meanwhile,
+  as the window manager gets no keyboard for the move.
 
 ## Load graph
 
@@ -336,3 +368,14 @@ to a corner and back, and the window takes it for a leave and loses the click.
     Then "Пристрої" and "USB" with a stick and a mouse or a tablet plugged in: the pointer onto the
     folder of the mouse, down to the stick, a click, Escape in the password window. Then that folder
     entered and left by the arrows. After each every menu of the window opens.
+19. Keyboard of a screen window, under Wayland and under X11. Detached, it gives the guest what is
+    typed without a click, and Alt+Tab, Alt+F4, the Super key and, under Wayland, Alt with a drag
+    over the screen: the window stands. After the right Ctrl, which does not reach the guest, nothing
+    typed does; Alt+Tab goes to another window, Alt with a drag moves this one, and the keyboard is
+    still the host's. A click on the screen, or Alt+Tab away and back, and it is the guest's again.
+    A menu opened and closed leaves the keyboard where it was, both before and after the right Ctrl.
+    In full screen and after the dialog of "Вибрати образ" the same. A key held in the guest while
+    the right Ctrl is pressed, a menu opened or the window closed does not repeat there. The window
+    closed, Alt+Tab is the host's. The line under the screen names the right one each time. With the
+    look of WMDE's window switcher set to "Без вікна", Alt held and Tab pressed several times goes
+    round every window, two screen windows among them.
