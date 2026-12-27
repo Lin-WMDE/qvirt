@@ -18,7 +18,8 @@ use qvirt_lib::input::{BUTTONS, DRAG_MS, HELD_FOR, HeldInput};
 use qvirt_lib::keymap;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use tokio::time::{Instant, sleep};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::qmp::{self, Qmp};
 
@@ -46,6 +47,10 @@ const DRAG_STEP: u32 = 16;
 const DRAG_REST: Duration = Duration::from_millis(200);
 /// Why a drag has not come to its end: someone else let go of its button.
 const CUT_SHORT: &str = "the drag was cut short: the machine was paused, reset, saved or shut down meanwhile";
+
+/// How long the end of the daemon waits for the machines to let go. One that is being saved keeps
+/// its lock until it is, and has nothing down; a QEMU that hangs does not answer.
+const END_WAIT: Duration = Duration::from_secs(2);
 
 /// A key or a mouse button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -470,6 +475,22 @@ impl Turn {
     }
 }
 
+/// Lets go of what is held in all these machines, as the daemon ends. All at once, so that one that
+/// does not let go in [`END_WAIT`] does not keep another from it.
+pub async fn let_go_at_end(inputs: Vec<Arc<Input>>) {
+    let mut machines: JoinSet<_> = inputs.into_iter().map(|input| async move { input.let_go().await }).collect();
+    let all = async {
+        // Kept to the end: a request that is still served presses nothing more.
+        let mut stands = Vec::new();
+        while let Some(machine) = machines.join_next().await {
+            stands.push(machine);
+        }
+    };
+    if timeout(END_WAIT, all).await.is_err() {
+        tracing::warn!("not every machine has let go of its keys in {} s", END_WAIT.as_secs());
+    }
+}
+
 /// The key numbers of chords named as `keymap::key` takes them, every name checked before any key
 /// goes to the guest.
 pub fn key_numbers(chords: &[Vec<String>]) -> Result<Vec<Vec<u32>>, String> {
@@ -542,7 +563,7 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::sync::mpsc;
 
-    use super::{Control, HELD_FOR, Input, Point, button, chord_time, controls, drag_time, key_numbers, wheel};
+    use super::{Control, HELD_FOR, Input, Point, button, chord_time, controls, drag_time, key_numbers, let_go_at_end, wheel};
     use crate::qmp::Qmp;
 
     const ALT: Control = Control::Key(0x38);
@@ -763,6 +784,22 @@ mod tests {
         assert_eq!((qemu.given(), qemu.held().await), (vec!["+AltLeft".to_owned()], "AltLeft".to_owned()));
         qemu.input.went_on().await;
         assert_eq!((qemu.given(), qemu.held().await), (vec!["-AltLeft".to_owned()], String::new()));
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_daemon_does_not_wait_for_a_machine_that_is_saved() {
+        let mut qemu = Qemu::new("end", true).await;
+        qemu.input.turn().await.hold(&[ALT], None).await.unwrap();
+        let saved = Arc::new(Input::new(qemu.input.qmp.clone()));
+        let _saving = saved.let_go().await;
+        let started = tokio::time::Instant::now();
+        let_go_at_end(vec![saved.clone(), qemu.input.clone()]).await;
+        assert_eq!(qemu.given(), ["+AltLeft", "-AltLeft"]);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        // With no machine in the way there is nothing to wait for.
+        let started = tokio::time::Instant::now();
+        let_go_at_end(vec![qemu.input.clone()]).await;
+        assert!(started.elapsed() < Duration::from_millis(100));
     }
 
     #[test]

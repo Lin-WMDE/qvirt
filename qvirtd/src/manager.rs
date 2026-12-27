@@ -171,10 +171,8 @@ impl Manager {
 
     /// Lets go of what is held down in the machines: they run on without a daemon who knows of it.
     pub async fn let_go(&self) {
-        let inputs: Vec<_> = self.shared.running.lock().await.values().map(|live| live.input.clone()).collect();
-        for input in inputs {
-            input.let_go().await;
-        }
+        let inputs = self.shared.running.lock().await.values().map(|live| live.input.clone()).collect();
+        input::let_go_at_end(inputs).await;
     }
 
     /// Takes over machines started before this daemon: every one whose monitor answers.

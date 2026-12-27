@@ -934,7 +934,9 @@ what is held, and `qvirt` prints it after each command of input.
     `Input::turn` for the whole call. A drag cut short by them ends at once with an error, as each of
     its steps looks whether a button is still down;
   - when the daemon ends by SIGTERM: the machines run on, and the next daemon knows of nothing held.
-    One that is killed leaves the keys down.
+    The end waits `END_WAIT` (2 s) at most, for all machines at once (`let_go_at_end`): `SaveState`
+    and `CreateSnapshot` keep the guard to their end, with nothing down, and a QEMU that hangs does
+    not answer. A daemon that is killed leaves the keys down.
   - `RestoreSnapshot` and `PowerOff` need nothing: the QEMU ends with what it held, and a snapshot
     has nothing held.
 - **A guest QEMU itself has stopped** - the host has no room for its disk - keeps what was held: it
