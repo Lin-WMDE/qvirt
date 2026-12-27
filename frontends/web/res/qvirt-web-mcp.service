@@ -1,0 +1,14 @@
+# For every user, a unit of their own systemd: it answers agents over MCP for those who made a
+# key for one in the page. Making the first key starts it, and with the last one it ends.
+[Unit]
+Description=Web interface of QVirt: the agents of this user
+Documentation=https://github.com/Lin-WMDE/qvirt
+ConditionDirectoryNotEmpty=%h/.qvirt/web-keys
+
+[Service]
+ExecStart=/usr/lib/qvirt/qvirt-web-session --agents
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

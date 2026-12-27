@@ -1,0 +1,21 @@
+#!/bin/sh
+# The server works as soon as the package is installed; one that an administrator has turned off
+# stays off.
+set -e
+[ "$1" = configure ] || exit 0
+systemd-sysusers qvirt-web.conf
+if deb-systemd-helper --quiet was-enabled qvirt-web.service; then
+    deb-systemd-helper enable qvirt-web.service >/dev/null || true
+else
+    deb-systemd-helper update-state qvirt-web.service >/dev/null || true
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    if [ -z "$2" ] || [ -e /run/qvirt-web.install ]; then
+        deb-systemd-invoke start qvirt-web.service || true
+    else
+        # The three programs are of one build. Restarts what runs and nothing else.
+        systemctl try-restart qvirt-web-login.socket qvirt-web.service || true
+    fi
+fi
+rm -f /run/qvirt-web.install

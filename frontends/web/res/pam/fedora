@@ -1,0 +1,18 @@
+#%PAM-1.0
+# Sign-ins to QVirt's web interface. The stacks are those of SSH: what authselect sets up, a directory
+# for one, holds here too. How many attempts there are, qvirt-web-login counts itself; with
+# authselect's with-faillock, which is off by default, wrong passwords from the network also lock the
+# account for the whole computer, as they do over SSH.
+auth       required     pam_shells.so
+auth       requisite    pam_nologin.so
+auth       substack     password-auth
+auth       include      postlogin
+account    include      password-auth
+password   include      password-auth
+session    required     pam_selinux.so close
+session    required     pam_loginuid.so
+session    required     pam_selinux.so open
+session    required     pam_namespace.so
+session    optional     pam_keyinit.so force revoke
+session    include      password-auth
+session    include      postlogin

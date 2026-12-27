@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop qvirt-web.service qvirt-web-login.socket || true
+    # What answers the agents of a user runs in that user's systemd.
+    deb-systemd-invoke --user stop qvirt-web-mcp.service qvirt-web-session.service || true
+fi
