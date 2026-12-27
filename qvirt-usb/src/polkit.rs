@@ -57,8 +57,8 @@ impl Details {
     }
 }
 
-/// Refuses a caller polkit would not even ask for, one outside the active session among them.
-/// Nothing is opened for it.
+/// Refuses a caller polkit would not even ask for: the policy asks everybody, so a rule of the
+/// administrator forbids it. Nothing is opened for it.
 pub async fn may_ask(bus: &Connection, caller: &str, device: &Device) -> Result<(), Refusal> {
     let authority = AuthorityProxy::new(bus).await?;
     let details = Details::of(device);
@@ -67,7 +67,7 @@ pub async fn may_ask(bus: &Connection, caller: &str, device: &Device) -> Result<
     if allowed || challenge {
         return Ok(());
     }
-    Err(Refusal::NobodyToAsk("a USB device is given only in the active graphical session".to_owned()))
+    Err(Refusal::NobodyToAsk("the administrator's rules do not let this user give the USB device to a machine".to_owned()))
 }
 
 /// Asks for `caller`, a unique name of the bus, which the bus itself vouches for. Returns once the

@@ -1194,9 +1194,9 @@ made of it alone. `Helper::open`:
 
 1. The caller is the sender's unique name, which the bus vouches for. One question of a caller at a
    time, 16 of all callers.
-2. `polkit::may_ask`: whom polkit would not even ask for, a caller from ssh among them, is refused
-   before anything is opened. polkit is told of the device what the question tells it, so a rule of
-   the administrator may go by it: `device`, `id` and `port`.
+2. `polkit::may_ask`: whom polkit would not even ask for is refused before anything is opened. The
+   policy asks everybody, so it is a rule of the administrator that forbids it. polkit is told of the
+   device what the question tells it, so such a rule may go by it: `device`, `id` and `port`.
 3. `take::open`: `Host::open` opens the node, checks that it is the character device of the bus and
    the number sysfs names, and compares the vendor and the product in the device's own descriptor.
    The descriptor is of that very device and dead once it is unplugged, so what the user is asked
@@ -1206,7 +1206,9 @@ made of it alone. `Helper::open`:
 5. `polkit::ask`: the action `fun.wmde.QVirt.usb`, `auth_admin`. The window names the device by what
    it says of itself, cut to 60 characters, letters, digits and plain punctuation (`plain`), by vendor
    and product and by the port, which tells two alike apart. The machine is not named: only the
-   caller would say which.
+   caller would say which. Whoever is not at the computer, in a browser or over ssh, is asked for the
+   same password, if a program that shows the question, a polkit agent, is registered for the caller;
+   without one the answer is `NobodyToAsk`.
 6. `Opened::take`: the checks of steps 3 and 4 again, for the window may have been open for minutes,
    and the host's drivers go off the device. `Taken` puts them back if the caller left meanwhile or
    one of them did not go: closing the descriptor puts none back.
@@ -1244,9 +1246,10 @@ are forgotten and an open window is closed. The service ends 10 s after its last
 **The group `qvirt-usb` is asked no password.** The package makes it (`res/qvirt-usb.sysusers`) and
 puts nobody into it; the administrator does: `sudo usermod -aG qvirt-usb $USER`. The rule
 `res/fun.wmde.QVirt.rules` answers yes for the action `fun.wmde.QVirt.usb` alone, to a member in the
-active session at the computer, and is silent otherwise: a member who came by ssh is refused as
-anybody else. Everything the helper checks it checks for members too. The price is that any program
-of a member takes any USB device that no one uses, the keyboard included, without a question.
+active session at the computer, and is silent otherwise: a member who is not there is asked for the
+password as anybody else. Everything the helper checks it checks for members too. The price is that
+any program of a member takes any USB device that no one uses, the keyboard included, without a
+question.
 
 qvirtd has the groups its user's systemd manager was started with, so a new member is asked until
 that manager starts anew. It outlives a logout by some seconds, and by far with lingering on: logging

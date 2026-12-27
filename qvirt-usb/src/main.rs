@@ -288,6 +288,10 @@ mod tests {
         assert!(bus.contains(&format!("<allow own=\"{BUS_NAME}\"/>")) && bus.contains(&format!("send_interface=\"{BUS_NAME}\"")));
         let policy = include_str!("../../res/fun.wmde.QVirt.policy");
         assert!(policy.contains(&format!("<action id=\"{}\">", crate::polkit::ACTION)));
+        // An administrator's password from everybody, at the computer or not.
+        for who in ["allow_any", "allow_inactive", "allow_active"] {
+            assert!(policy.contains(&format!("<{who}>auth_admin</{who}>")), "{who}");
+        }
         // Without a password: this action only, this group only, at the computer only.
         let rule = include_str!("../../res/fun.wmde.QVirt.rules");
         let condition = format!(
