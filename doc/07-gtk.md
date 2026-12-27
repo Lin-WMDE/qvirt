@@ -219,9 +219,10 @@ A screen window has a grab of its own, `ConsoleWindow::keyboard`:
 - Under Wayland the shortcuts are asked for once in a turn of the guest (`ConsoleWindow::shortcuts`):
   the user may take them back past the window, by Super+Escape in GNOME, and keeps them until the
   right Ctrl and a click or a return to the window.
-- The shortcuts are not asked for while Alt or Super is held, but at the next release of a key: with
-  WMDE's window switcher set to show nothing, each Tab of Alt+Tab gives the next window the focus,
-  and the round would end at the first screen window.
+- The shortcuts are not asked for while Alt or Super is held, but as it is let go
+  (`App::take_shortcuts` runs at every release of a key): with WMDE's window switcher set to show
+  nothing, each Tab of Alt+Tab gives the next window the focus, and the round would end at the first
+  screen window. The guest never gets the press of an Alt held as the focus came, only its release.
 - Under X11 a window manager keeps Alt with a mouse button for itself whoever has the keyboard, under
   the embedded screen too: GTK has no grab of the pointer. The window stays where it is meanwhile,
   as the window manager gets no keyboard for the move.
@@ -378,4 +379,5 @@ to a corner and back, and the window takes it for a leave and loses the click.
     the right Ctrl is pressed, a menu opened or the window closed does not repeat there. The window
     closed, Alt+Tab is the host's. The line under the screen names the right one each time. With the
     look of WMDE's window switcher set to "Без вікна", Alt held and Tab pressed several times goes
-    round every window, two screen windows among them.
+    round every window, two screen windows among them; Alt let go in a screen window, the very next
+    Alt+Tab is the guest's.
