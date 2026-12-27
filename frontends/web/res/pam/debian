@@ -1,0 +1,18 @@
+#%PAM-1.0
+# Sign-ins to QVirt's web interface. The stacks are those of SSH: what pam-auth-update sets up, a
+# directory for one, holds here too. How many attempts there are, qvirt-web-login counts itself; with
+# pam_faillock added to common-auth, where it is not by default, wrong passwords from the network
+# also lock the account for the whole computer, as they do over SSH.
+auth       required     pam_shells.so
+auth       requisite    pam_nologin.so
+@include common-auth
+@include common-account
+@include common-password
+session    [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session    required     pam_loginuid.so
+session    [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session    optional     pam_keyinit.so force revoke
+session    required     pam_limits.so
+session    required     pam_env.so readenv=1
+session    required     pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-session

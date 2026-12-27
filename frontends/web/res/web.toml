@@ -1,0 +1,19 @@
+# Web interface of QVirt: the settings of the server. After a change: systemctl restart qvirt-web
+
+# Where it listens. "127.0.0.1" is this computer alone, and its guests with NAT, who come from it.
+#address = "0.0.0.0"
+#port = 8420
+
+# Only members of this group sign in; without one, everybody with a password but root.
+#group = "qvirt"
+
+# HTTPS is the business of what stands before the server. If that changes the Host of a request,
+# the names browsers know the server by go here.
+#names = ["vm.example.com"]
+
+# The addresses of what stands before the server, if it says in X-Forwarded-For where a browser is.
+# Without them all browsers behind it have one address, and share the attempts at a password and the
+# 128 connections of one address. With 127.0.0.1 here every program of this computer is believed as
+# well, whoever's it is, and every guest with NAT: where those are not trusted, let the proxy be on a
+# computer of its own.
+#proxies = ["10.0.0.1"]

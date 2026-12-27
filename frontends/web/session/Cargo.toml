@@ -1,0 +1,39 @@
+[package]
+name = "qvirt-web-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+qvirt-web-link.workspace = true
+qvirt-web-mcp.workspace = true
+qvirt-web-text.workspace = true
+qvirt-lib = { workspace = true, features = ["display"] }
+qvirt-ui.workspace = true
+zbus = { workspace = true, features = ["proxy"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+futures-util.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rustix.workspace = true
+axum = { workspace = true, features = ["ws"] }
+hyper.workspace = true
+hyper-util.workspace = true
+# The keys of agents.
+getrandom.workspace = true
+sha2.workspace = true
+jiff = { workspace = true, features = ["serde"] }
+# The picture of a screen goes to the browser in ZRLE, which is zlib.
+flate2.workspace = true
+# The interface text is qvirt-ui's; qvirt_ui::fl! expands to these crates' macros here, which
+# check the message ids against the files i18n.toml names.
+i18n-embed = { version = "0.16", features = ["fluent-system"] }
+i18n-embed-fl = "0.10"
+
+[dev-dependencies]
+# examples/stand-in is a daemon and a QEMU.
+serde_bytes = "0.11.14"
+zbus = { workspace = true, features = ["proxy", "service", "p2p"] }
