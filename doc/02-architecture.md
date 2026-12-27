@@ -1539,6 +1539,17 @@ The embedded screen receives keys only after the grab (`App::captured`).
   (`Console::release_keys`) and turns `keyboard_nav` back on.
 - The right Ctrl never goes from the embedded screen to the guest: with the keyboard grabbed its
   press returns the keyboard to the window, the release is dropped.
+- The compositor's own shortcuts go to the guest with the keyboard, Alt+Tab, Win and Alt with a
+  click among them (`Shortcuts` in `frontends/wmde/src/shortcuts.rs`). `App::update` compares
+  `captured` with it after every message, so no way the keyboard leaves by is left out, and asks by
+  `keyboard-shortcuts-inhibit` (iced's `inhibit_shortcuts`). iced asks for the surface that has the
+  focus as it knows it then, and drops the request without a word when none has; the click that
+  grabs may be the one that brings the focus, and the answer (`ShortcutsInhibited`) names no
+  surface. So the window asks again when it gets the focus, and once more with the first key. A
+  compositor that takes the shortcuts back leaves the keyboard with the guest and is not asked
+  before the next grab; one without the protocol keeps its shortcuts all along.
+- A screen window does not ask for the shortcuts: it has no key that gives the keyboard back, and
+  with Alt+Tab in the guest nothing on the keyboard would lead out of it.
 - A screen window gives every key to the guest, and libcosmic's navigation keys do not act for it:
   `App::on_escape` and `App::on_fullscreen` do nothing while a screen window has the focus
   (`App::console_focused`), so its Escape closes no dialog and its F11 does not maximize the main

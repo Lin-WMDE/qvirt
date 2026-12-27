@@ -334,6 +334,9 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_keyboard_that_leaves_lets_go_of_the_guest_s_keys_alone` | `qvirt-ui/src/keys.rs` | `leave` gives the guest's keys once and forgets the menu's |
 | `every_key_is_the_open_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: no key is told with the menu closed, Enter, an arrow, a letter and Escape with it open, none after Escape |
 | `enter_presses_the_item_once_and_is_the_menu_s` | `frontends/wmde/src/menu_keys.rs` | a menu bar of libcosmic: Enter on the item an arrow has selected, and on one of a folder opened by an arrow, is told as the menu's and then presses the item once; the menu is closed after it |
+| `the_shortcuts_go_with_the_keyboard` | `frontends/wmde/src/shortcuts.rs` | `Shortcuts`: asked for once with the keyboard and given back once with it; a key and the focus without the grab ask for nothing |
+| `a_request_before_the_focus_is_made_again` | `frontends/wmde/src/shortcuts.rs` | asked for again with the focus, and once more with the first key |
+| `shortcuts_taken_back_are_left_alone` | `frontends/wmde/src/shortcuts.rs` | not asked for again until the next grab |
 | `a_light_s_tooltip_is_no_menu` | `frontends/wmde/src/menu_keys.rs` | a context menu on something with a tooltip: no key is told under the tooltip alone, every one with the menu open, none after Escape or a click elsewhere |
 | `a_device_is_busy_when_its_counts_moved` | `qvirt-ui/src/lights.rs` | `devices_after`: the first reading lights nothing, a shift in `writes` lights the drive, a device without a previous reading does not light |
 | `the_network_s_light_shows_the_cables_and_has_their_menu` | `qvirt-ui/src/lights.rs` | `lights`: one cable in is the plain icon, every cable out the disconnected one with another name; the menu only on the network and only with the cards read |
@@ -476,6 +479,14 @@ needed; the path to it below is `$ISO`.
    the typed text appears in the guest console. Right Ctrl - the previous hint, typing no longer
    reaches the guest. A key pressed during capture and not released does not repeat in the guest
    console after right Ctrl, a page change or the focus moving to another window.
+   The compositor's shortcuts with it. In the guest console, one line for every input event, its
+   type, code and value at the end:
+   `for e in /dev/input/event*; do cat $e & done | od -An -v -td2 -w24`. After a click on the
+   screen Alt+Tab, Win, Alt+Space and Alt with a drag of the left button print there and do nothing
+   on the host: no switcher, no Start menu, no window menu, the window stays. The same when the
+   click on the screen is the one that gives the window the focus, ten times in a row. After right
+   Ctrl, a page change, another machine, "Відкріпити", the machine turned off and a click on another
+   window each of them is the host's again.
 8. Mouse: in the guest console `od -An -tx1 -w3 /dev/input/mice`, then right Ctrl and `ydotool`
    moves the pointer and clicks over the picture. Each movement and press is a line of three
    bytes: the mouse goes to the guest even without keyboard capture.

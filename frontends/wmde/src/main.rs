@@ -13,6 +13,7 @@ mod fit;
 mod menu_keys;
 mod monitor;
 mod names;
+mod shortcuts;
 mod view;
 
 // The interface text and the settings form are the frontends' shared ones.
@@ -27,6 +28,8 @@ use std::time::Duration;
 
 use cosmic::ApplicationExt;
 use cosmic::app::{Core, Settings, Task, WindowAction, WindowType};
+use cosmic::iced::event::PlatformSpecific;
+use cosmic::iced::event::wayland::Event as WaylandEvent;
 use cosmic::iced::futures::{SinkExt, StreamExt, stream};
 use cosmic::iced::keyboard::{self, key};
 use cosmic::iced::{Point, Size, Subscription, event, mouse, window};
@@ -47,6 +50,7 @@ use qvirt_lib::{DriversStatus, GuestInfo, MachineDetails, MachineInfo, ManagerPr
 use crate::console::Console;
 use crate::create::Form;
 use crate::monitor::Monitor;
+use crate::shortcuts::Shortcuts;
 use crate::view::Target;
 use qvirt_ui::guest_folders::{self, Next, Watch};
 use qvirt_ui::usb;
@@ -318,7 +322,10 @@ pub enum Message {
     /// The menu of the network's light opened or closed.
     LightMenu(Target, bool),
     Button(window::Id, mouse::Button, bool),
+    Focused(window::Id),
     Unfocused(window::Id),
+    /// The compositor took its shortcuts back.
+    ShortcutsTaken,
     /// A click on the embedded screen: the keyboard goes to the machine.
     Capture,
     ScreenPointer(Point),
@@ -402,6 +409,8 @@ struct App {
     screen: Screen,
     /// The keyboard goes to the embedded screen.
     captured: bool,
+    /// The compositor's shortcuts, which go there with it.
+    shortcuts: Shortcuts,
     /// Screens in windows of their own.
     windows: HashMap<window::Id, Console>,
     /// The machine to select when the list comes back: the one just created.
@@ -1959,9 +1968,12 @@ impl App {
                         if pressed {
                             self.release_keyboard();
                         }
-                    } else if let Some(console) = self.embedded() {
+                        return Task::none();
+                    }
+                    if let Some(console) = self.embedded() {
                         console.key(physical, pressed);
                     }
+                    return shortcuts::request(self.shortcuts.key());
                 }
             }
             Message::MenuKey(screen, physical) => match screen {
@@ -1996,6 +2008,15 @@ impl App {
                 if let Some(console) = self.console_mut(id) {
                     console.button(button, pressed);
                 }
+            }
+            Message::Focused(id) => {
+                if Some(id) == self.core.main_window_id() {
+                    return shortcuts::request(self.shortcuts.focused());
+                }
+            }
+            Message::ShortcutsTaken => {
+                tracing::info!("the compositor took its shortcuts back");
+                self.shortcuts.taken_back();
             }
             Message::Unfocused(id) => {
                 if Some(id) == self.core.main_window_id() {
@@ -2132,6 +2153,7 @@ impl cosmic::Application for App {
             device: settings::Device::Disk(0),
             screen: Screen::Closed,
             captured: false,
+            shortcuts: Shortcuts::default(),
             windows: HashMap::new(),
             select_after_list: None,
             bridges: None,
@@ -2198,7 +2220,9 @@ impl cosmic::Application for App {
         if self.dialog_open() {
             self.release_keyboard();
         }
-        Task::batch([task, self.sync_guest_folders()])
+        // Here alone, whatever took the keyboard or gave it back.
+        let shortcuts = shortcuts::request(self.shortcuts.follow(self.captured));
+        Task::batch([task, shortcuts, self.sync_guest_folders()])
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
@@ -2239,7 +2263,11 @@ impl cosmic::Application for App {
                 cosmic::iced::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
                     Some(Message::Button(id, button, false))
                 }
+                cosmic::iced::Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
                 cosmic::iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
+                cosmic::iced::Event::PlatformSpecific(PlatformSpecific::Wayland(WaylandEvent::ShortcutsInhibited(false))) => {
+                    Some(Message::ShortcutsTaken)
+                }
                 _ => None,
             }),
         ];

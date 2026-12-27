@@ -203,6 +203,8 @@
   would stay pressed in it.
 - **Capture and libcosmic navigation change as a pair:** capture sets `captured` and turns
   `keyboard_nav` off, `release_keyboard` clears `captured` and turns `keyboard_nav` on.
+- **The compositor's shortcuts are asked for and given back in `App::update` alone,** by `captured`.
+  A request beside it would leave the desktop without Alt+Tab once the guest has lost the keyboard.
 - **`wmde-qvirt` opens the machine display only for the built-in screen** (`App::sync_screen`). The
   screen window receives an already open `Console` through "Відкріпити" and makes no `OpenDisplay` of
   its own; a machine has at most one screen window.
