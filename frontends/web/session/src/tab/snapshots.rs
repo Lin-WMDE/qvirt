@@ -9,6 +9,7 @@ use qvirt_lib::snapshot::Snapshots;
 use qvirt_ui::sections::Section;
 use qvirt_ui::snapshots::Request;
 
+use super::usb::Start;
 use super::{Answer, Tab, said};
 
 impl Tab {
@@ -42,13 +43,14 @@ impl Tab {
         let Some((uuid, request, memory)) = self.model.answer_question() else { return };
         let restores = matches!(request, Request::Restore { .. });
         let shared = Arc::clone(&self.shared);
-        let answers = self.answers.clone();
+        let (answers, page) = (self.answers.clone(), self.page.clone());
         self.ask(|manager| async move {
             // A machine that ran goes on from the snapshot, as from a start.
-            if memory && let Err(error) = shared.keep_machines().await {
-                let _ = answers.send(Answer::Failed(error));
-            }
+            let start = if memory { Some(Start::prepare(shared, &manager, &uuid, page, &answers).await) } else { None };
             let done = request.run(&manager, &uuid).await;
+            if let Some(start) = start.filter(|_| done.is_ok()) {
+                start.follow();
+            }
             Answer::SnapshotDone { uuid, restores, done }
         });
     }

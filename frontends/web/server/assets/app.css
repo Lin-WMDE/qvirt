@@ -777,7 +777,7 @@ body:not(.window) .screen:not(:fullscreen) > .menus {
     text-decoration: underline;
 }
 
-.row input[type="text"], .row select {
+.row input:is([type="text"], [type="password"]), .row select {
     flex: none;
     min-width: 0;
     height: 28px;
@@ -794,7 +794,7 @@ body:not(.window) .screen:not(:fullscreen) > .menus {
     text-overflow: ellipsis;
 }
 
-.row input[type="text"]:hover, .row input[type="text"]:focus, .row select:hover {
+.row input:is([type="text"], [type="password"]):is(:hover, :focus), .row select:hover {
     border-color: var(--accent);
 }
 

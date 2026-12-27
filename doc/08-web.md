@@ -24,7 +24,6 @@ It has every section of the windows, the actions on a machine, the New dialog an
 
 What the page does not have yet:
 
-- **the USB devices of the host.** A window or `qvirt usb` gives one to a machine;
 - **writing into a shared folder.** A folder shared in the page is one of `~/.qvirt/shared`, and the guest only reads it. One of
   another place, which a window or `qvirt set --add-folder` shares, may be written in, and the page keeps it that way.
 
@@ -56,7 +55,7 @@ without a port, and nobody else on the computer can reach it.
 | `link/` | what the three share: the settings of the server `Config`, the words of a sign-in `SignIn` and `Answer`, the descriptors, the form of an agent's key (`key.rs`), the accounts of the system (`account.rs`: `find`, `may_sign_in`, `become_user`) |
 | `login/` | `gate.rs`, who is let in; `limits.rs`, how many attempts there are; `pam.rs`, the binding to libpam with the calls a sign-in takes; `main.rs`, one sign-in and the start of the session; `tests.rs`, the helper against a server that is broken into |
 | `server/` | `serve.rs` the routes, `rules.rs` what is let through, `door.rs` how many connections and sign-ins, `sessions.rs` the cookies, tickets and sessions, `login.rs` the sign-in page, `local.rs` and `peer.rs` the users of this computer, `open.rs` the command, `assets.rs` the files; `assets/` the scripts, the style and noVNC |
-| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `pick.rs` and `pick_view.rs` the choice of a disk or a folder, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `screen.rs` the screens of machines, `rfb.rs` the protocol noVNC speaks, `screen_view.rs` what is round a screen, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals, `keys.rs` and `agents_view.rs` the keys of agents, `agents.rs` the process that answers them; `examples/stand-in/` a pretended daemon |
+| `session/` | `tab.rs` and `tab/` an open page: its state, the calls of the daemon, the timers; `model.rs` the state without the bus, `view.rs` and `html.rs` the HTML of it, `form.rs` and `form_view.rs` the settings of a machine, `new.rs` and `new_view.rs` the New dialog, `import.rs` and `import_view.rs` the Import dialog, `snapshots.rs` and `snapshots_view.rs` the snapshots, `polkit.rs`, `password.rs` and `password_view.rs` the question for an administrator's password, `pick.rs` and `pick_view.rs` the choice of a disk or a folder, `store.rs`, `upload.rs` and `store_view.rs` the files of the page: what there is, what is on its way, how both look, `screen.rs` the screens of machines, `rfb.rs` the protocol noVNC speaks, `screen_view.rs` what is round a screen, `graph.rs` the load, `http.rs` the routes, `settings.rs` the user's choices and lingering, `daemon.rs` the signals, `keys.rs` and `agents_view.rs` the keys of agents, `agents.rs` the process that answers them; `examples/stand-in/` a pretended daemon |
 | `mcp/` | the tools of `qvirt-mcp`, whose sources it takes as they are by `#[path]`, answering one HTTP request at a time |
 | `text/` | the page's own strings and the choice of a language |
 
@@ -289,10 +288,10 @@ All text goes into the HTML through `Html` in `session/src/html.rs`, which escap
 ## The page
 
 The body is made of regions, elements with an id: `strip`, `account`, `list`, `tabs`, `page`, `screen` (the small picture in
-the Overview), `load`, `lights`, `icons`, `bar`, and over the page `new`, `images`, `import`, `pick` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
+the Overview), `load`, `lights`, `icons`, `bar`, and over the page `new`, `images`, `import`, `pick`, `agents`, `password` and `dialog`, one over the other when more than one is open. `view::regions` draws all of them from the `Model`; `Tab::update` sends those that differ
 from what the browser has, as JSON over the WebSocket: `heard`, `language`, `theme`, `regions` (pairs of an id and its HTML),
 `title`, `path`. `morph` in `app.js` changes the elements in place, so the focus, a selection and a scrolled
-place survive.
+place survive. When a dialog closes, the focus is again where it was before it.
 
 A click on an element with `data-act` sends its `data-act` and `data-arg`. `tab.rs` runs it, one action at a
 time: until the daemon has answered and the list is read again, the strip is off. The address of a page is
@@ -314,6 +313,7 @@ still be drawn for the one before.
 | the disks, the folders to share | when the choice of one is opened, and after an upload or a deletion while it is open |
 | the folders in a Windows guest | while a folder's page is open and the machine runs, as `qvirt_ui::guest_folders` says, and on the daemon's signals |
 | the snapshots | when "Знімки" is opened, and there on the daemon's signals |
+| the USB devices of the host | when "Обладнання" or "Екран" is opened, and there on the daemon's signals |
 
 An open page asks only for the selected machine. When the connection is lost the page says so and tries
 again, at longer and longer intervals; when the session is over it goes to the sign-in. A change of the
@@ -381,6 +381,45 @@ wrong with it and what goes to the daemon is decided there. The page adds names 
   their switch.
 - **"Підключити у Windows"** is `ConnectFolders`. It goes on in the daemon when the page is closed, and every
   page that shows a folder of the machine shows how it stands.
+
+### The USB devices of the host
+
+The page "USB" of "Обладнання" and the menu "Пристрої" of a screen are drawn from `qvirt_ui::usb::Devices`, as in the windows.
+The devices are those plugged into the computer QVirt runs on, and the page says so. A click is `AttachUsb` or `DetachUsb` at
+once: it is no change of the form, and the other buttons do not wait for it. A line has an `id` of its own and `data-line`:
+when the device moves from one list to the other, the focus goes to its line there and not to a button, which would do the
+opposite.
+
+To give a device to a machine that runs takes an administrator's password. `qvirt-usb` has polkit ask for it, and polkit asks
+the authentication agent of the desktop. Somebody at a browser has none, so the page is one.
+
+    browser --WebSocket--> qvirt-web-session --polkit's socket--> polkit-agent-helper-1 (root, PAM)
+                                  ^                                          |
+                                  +---- BeginAuthentication ---- polkitd <---+
+                                                                    ^
+                                             qvirtd --> qvirt-usb --+
+
+- **It is an agent only while a page waits for a device** (`polkit.rs`, `Passwords::begin` until its `Asking` is dropped): from the
+  click on "Підключити" to the answer of `AttachUsb`, and from a start, or a return to a snapshot with memory, until no
+  device of the machine is `ready` or `connecting` any more. At other times the questions of the same user's desktop go to the
+  desktop. It is registered for the process of `qvirtd`, and polkit takes one agent for a process: all the pages of a session have
+  one together, two sessions of one user cannot be one at the same time, and the second is told so.
+- **A question goes to the page that waits for that machine.** polkit does not say which machine it is about, but the daemon
+  connects one device at a time, and `MachineUsb` shows which machine has one `connecting`. The question is closed when its page is
+  closed, the machine is turned off or polkit takes it back.
+- **The password is neither kept nor shown.** Its field is not one of `data-edit`, which send every letter: the button, or Enter,
+  sends what is in it as `password-give` with the number of the question, and `app.js` empties it. The session writes it to polkit's helper
+  and overwrites its copy. It is not in the `Model`, in the HTML or in the log. The helper is a process of root's that
+  systemd starts for a connection to `/run/polkit/agent-helper.socket`; it asks PAM, as for the desktop's own agent, and tells polkit.
+- **Three attempts**, `password.rs`. An empty field is none, and nothing is sent to the helper before there is a password: a talk
+  broken off may count as a wrong one. What PAM says, such as that the account is locked, is in the dialog; what it asks besides, such as a
+  code, is asked there. Where `pam_faillock` is on, as it is on Arch, three wrong passwords lock the administrator's account for ten
+  minutes, on the whole computer.
+- **Only polkit is listened to.** The bus lets nobody else call an agent, and the page looks who the sender is besides.
+- **A member of `qvirt-usb` is asked too**: the group counts at the computer itself, and a sign-in from a browser is not there.
+
+A machine that does not run is given a device for later, without a question. A device plugged into a machine that runs while no page
+waits stays out, with the reason in its line, and "Підключити" gives it.
 
 ### A new machine
 
@@ -538,6 +577,11 @@ the pointer it gets to `input.log` in the home directory. What to go through:
   connected with two pages open, and refused, which the stand-in does for a folder named `refused`;
 - snapshots: of a machine that runs and of one that is off, one named `refused`, going back with and without a snapshot
   before it, a change of the settings that was not applied, a deletion asked for in two pages;
+- the USB devices, with the real polkit and its helper, the policy of `res/` and an administrator who is not the one who signed in, on Arch, Fedora and
+  Ubuntu: the stand-in asks polkit as `qvirt-usb` does, and for the name of the device to be in the question the copy of the policy there names its user
+  in `org.freedesktop.policykit.owner`. A right password, a wrong one, three, an empty one, Escape; a locked account; several administrators; a machine started with
+  two devices while another page asks for a third; the machine turned off and the page closed while it asks; `BeginAuthentication` called by somebody else;
+  after all of it neither password is in a file of the user, in the journal or in the list of processes;
 - the screen: the picture, the pointer, the keys, each chord; two pages at one machine, one of them closed with a key held down;
   a second client of `OpenDisplay` while a page is open, then a click on the page; the size of the guest's screen after the window's, with
   two pages of different sizes and with the switch off; a machine stopped, started and gone back to a snapshot with its screen open; bytes that

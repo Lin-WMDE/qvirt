@@ -100,8 +100,11 @@ How a password is checked stands in `/etc/pam.d/qvirt-web`. On Arch a second fac
 those of SSH, and where `pam_faillock` is turned on, wrong passwords from the network lock the account
 for the whole computer.
 
-The page has no USB devices of the computer yet, and the folders it shares are read by the guest, not
-written in. For both there are the windows and `qvirt`.
+The USB devices in the page are those plugged into the computer QVirt runs on. To give one to a running
+machine the page asks for the password of one of its administrators, of members of `qvirt-usb` as well.
+
+The folders the page shares are read by the guest, not written in. For that there are the windows and
+`qvirt`.
 
 Details: `doc/08-web.md`.
 

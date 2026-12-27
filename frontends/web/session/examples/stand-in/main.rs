@@ -8,6 +8,7 @@
 //! `cargo run -p qvirt-web-session --example stand-in`
 
 mod screen;
+mod usb;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,6 +21,7 @@ use qvirt_lib::network::{Forward, NetworkInfo};
 use qvirt_lib::snapshot::{SnapshotInfo, SnapshotSettings, Snapshots};
 use qvirt_lib::stats::{DeviceActivity, MachineStats};
 use qvirt_lib::storage::{CdInfo, DiskInfo, Storage};
+use qvirt_lib::usb::{HostDevice, MachineDevice};
 use qvirt_lib::vbox::{ImportDisk, ImportNote, ImportPlan, NOTE_FOLDERS_MOUNT, NOTE_SNAPSHOTS};
 use qvirt_lib::windows::{FolderDrive, GuestFolders, GuestFoldersState};
 use qvirt_lib::{BUILD, BUS_NAME, CreateOptions, DriversStatus, GuestInfo, ImportOptions, MachineChanges, MachineDetails, MachineInfo, OBJECT_PATH, State, template};
@@ -27,6 +29,7 @@ use zbus::fdo::{Error, Result};
 use zbus::object_server::SignalEmitter;
 
 use screen::Screen;
+use usb::Usb;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -201,6 +204,7 @@ fn plan(path: &str) -> Result<ImportPlan> {
 
 struct StandIn {
     machines: Mutex<Vec<Machine>>,
+    usb: Arc<Usb>,
     since: Instant,
 }
 
@@ -213,7 +217,8 @@ impl StandIn {
             Machine::new("web", State::Saved, "Сервери", "ubuntu", "distributor-logo-ubuntu"),
             Machine::new("windows", State::Stopped, "Робота", "windows11", "windows"),
         ];
-        Self { machines: Mutex::new(machines), since: Instant::now() }
+        let usb = Usb::new(&machines[3].info.uuid, machines.iter().filter(|machine| machine.info.state().is_some_and(State::alive)).map(|machine| machine.info.uuid.clone()).collect());
+        Self { machines: Mutex::new(machines), usb, since: Instant::now() }
     }
 
     fn with<T>(&self, uuid: &str, read: impl FnOnce(&mut Machine) -> T) -> Result<T> {
@@ -224,12 +229,20 @@ impl StandIn {
     async fn turn(&self, uuid: &str, state: State, signals: &SignalEmitter<'_>) -> Result<()> {
         // A real one takes a moment too.
         tokio::time::sleep(Duration::from_millis(400)).await;
-        self.with(uuid, |machine| {
+        let ran = self.with(uuid, |machine| {
+            let ran = machine.info.state().is_some_and(State::alive);
             state.as_str().clone_into(&mut machine.info.state);
             if !state.alive() {
                 machine.screen.close();
             }
+            ran
         })?;
+        if !state.alive() {
+            self.usb.stop(uuid);
+        } else if !ran {
+            // After the answer, as the daemon does.
+            tokio::spawn(Arc::clone(&self.usb).settle(uuid.to_owned(), signals.to_owned()));
+        }
         Ok(Self::state_changed(signals, uuid, state.as_str()).await?)
     }
 }
@@ -261,6 +274,23 @@ impl StandIn {
 
     fn machine_folders(&self, uuid: &str) -> Result<Vec<FolderInfo>> {
         self.with(uuid, |machine| machine.folders.clone())
+    }
+
+    fn host_usb(&self) -> Vec<HostDevice> {
+        self.usb.host()
+    }
+
+    fn machine_usb(&self, uuid: &str) -> Result<Vec<MachineDevice>> {
+        self.with(uuid, |_| self.usb.machine(uuid))
+    }
+
+    async fn attach_usb(&self, uuid: &str, port: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<()> {
+        self.with(uuid, |_| ())?;
+        self.usb.attach(uuid, port, &signals).await
+    }
+
+    async fn detach_usb(&self, uuid: &str, port: &str, id: &str, #[zbus(signal_emitter)] signals: SignalEmitter<'_>) -> Result<()> {
+        self.usb.detach(uuid, port, id, &signals).await
     }
 
     fn host_bridges(&self) -> Bridges {
@@ -502,6 +532,9 @@ impl StandIn {
 
     #[zbus(signal)]
     async fn snapshots_changed(signals: &SignalEmitter<'_>, uuid: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn usb_changed(signals: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn import_progress(signals: &SignalEmitter<'_>, path: &str, done: u64, total: u64) -> zbus::Result<()>;

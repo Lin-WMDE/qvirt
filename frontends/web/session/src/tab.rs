@@ -9,6 +9,7 @@ mod files;
 mod guest_folders;
 mod screen;
 mod snapshots;
+mod usb;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use qvirt_lib::windows::GuestFolders;
 use qvirt_lib::{DriversStatus, GuestInfo, MachineChanges, MachineInfo, ManagerProxy, OUTDATED, describe};
 use qvirt_ui::create::Request;
 use qvirt_ui::sections::{Outdated, Section};
+use qvirt_ui::usb::Devices;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
@@ -31,9 +33,11 @@ use crate::daemon::Change;
 use crate::form;
 use crate::keys::Listed;
 use crate::model::{Action, Dialog, Facts, Loads, Model, place};
+use crate::password::{Reply, Said};
 use crate::settings::Theme;
 use crate::shared::Shared;
 use crate::store::{Store, Stored};
+use crate::upload::Upload;
 use crate::view;
 use files::Used;
 use screen::Place;
@@ -75,6 +79,7 @@ enum Answer {
     Guest(String, Result<GuestInfo, String>),
     Devices(String, Result<Vec<DeviceActivity>, String>),
     Bridges(Result<Bridges, String>),
+    Usb(String, Result<Box<Devices>, String>),
     Stored(Store, Stored),
     /// The machines that have the file `name`, asked before it is deleted.
     Used { store: Store, name: String, used: Result<Used, String>, confirmed: bool },
@@ -134,6 +139,7 @@ struct Questions {
     guest: Question,
     devices: Question,
     bridges: Question,
+    usb: Question,
     stored: [Question; Store::ALL.len()],
     snapshots: Question,
     keys: Question,
@@ -158,6 +164,9 @@ struct Tab {
     model: Model,
     questions: Questions,
     monitor: Monitor,
+    /// Where a question for a password says what it does, and where its answers go while there is one.
+    page: mpsc::UnboundedSender<Said>,
+    replies: Option<mpsc::UnboundedSender<Reply>>,
     /// What there is of the page for the guest's screen.
     room: Place,
     /// A machine has done what it was told; the others wait for the list that shows it, or for a
@@ -207,6 +216,7 @@ struct Update<'a> {
 /// `origin`.
 pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str, origin: String) {
     let (answers, mut answered) = mpsc::unbounded_channel();
+    let (page, mut questions) = mpsc::unbounded_channel();
     let mut settings = shared.settings();
     let mut uploads = shared.uploads.follow();
     // Those of now are news to this page.
@@ -235,6 +245,8 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str, origin: S
         answers,
         model,
         questions: Questions::default(),
+        page,
+        replies: None,
         monitor: Monitor::default(),
         done: false,
         applied: false,
@@ -273,6 +285,7 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str, origin: S
                 Err(broadcast::error::RecvError::Closed) => return,
             },
             Some(answer) = answered.recv() => tab.answer(answer),
+            Some(said) = questions.recv() => tab.said(said),
             _ = ticks.tick() => {
                 quiet = quiet.wrapping_add(1);
                 let gone = quiet.is_multiple_of(PING_TICKS) && (heard.elapsed() > PATIENCE || !send(&mut socket, Message::Ping(Vec::new().into())).await);
@@ -286,18 +299,7 @@ pub async fn run(shared: Arc<Shared>, mut socket: WebSocket, at: &str, origin: S
             Ok(()) = settings.changed() => tab.model.account = tab.shared.account(),
             Ok(()) = uploads.changed() => {
                 let now = uploads.borrow_and_update().clone();
-                let fewer = now.len() < tab.model.uploads.len();
-                tab.model.uploads = now;
-                // One of them may be there now.
-                if fewer {
-                    tab.read_stored(Store::Images);
-                    if tab.model.import.is_some() {
-                        tab.read_stored(Store::Imports);
-                    }
-                    if tab.model.pick.is_some() {
-                        tab.read_stored(Store::Disks);
-                    }
-                }
+                tab.uploads_changed(now);
             }
         }
         tab.follow_load();
@@ -340,6 +342,22 @@ impl Tab {
             // The page may be closed by now.
             let _ = answers.send(work.await);
         });
+    }
+
+    /// How far the files browsers send are.
+    fn uploads_changed(&mut self, now: Vec<Upload>) {
+        let fewer = now.len() < self.model.uploads.len();
+        self.model.uploads = now;
+        // One of them may be there now.
+        if fewer {
+            self.read_stored(Store::Images);
+            if self.model.import.is_some() {
+                self.read_stored(Store::Imports);
+            }
+            if self.model.pick.is_some() {
+                self.read_stored(Store::Disks);
+            }
+        }
     }
 
     fn read_machines(&mut self) {
@@ -405,9 +423,13 @@ impl Tab {
                     self.ask(|manager| async move { Answer::Bridges(said(manager.host_bridges().await)) });
                 }
                 self.read_stored(Store::Images);
+                self.read_usb();
             }
-            // For the drives in its menu.
-            Section::Screen => self.read_stored(Store::Images),
+            // For the drives and the devices in its menu.
+            Section::Screen => {
+                self.read_stored(Store::Images);
+                self.read_usb();
+            }
             Section::Snapshots => self.read_snapshots(),
             _ => {}
         }
@@ -441,6 +463,9 @@ impl Tab {
             "fit" => self.turn_fit(&arg),
             "keys" => self.chord(&arg, &value),
             "room" => self.room.measure(&arg, &value),
+            "usb-attach" | "usb-detach" => self.change_usb(&act, &arg),
+            "password-give" => self.give_password(&arg, value.into()),
+            "password-close" => self.close_password(),
             "edit" => {
                 // The machine may have changed its state under the field.
                 if !self.edit(&arg, &value) {
@@ -485,6 +510,7 @@ impl Tab {
             Some(("new", field)) => self.model.edit_new(field, value),
             Some(("snapshot", field)) => self.model.edit_question(field, value),
             Some(("agent", field)) => self.model.agents.as_mut().is_some_and(|agents| agents.edit(field, value)),
+            Some(("password", field)) => self.edit_password(field, value),
             Some(("import", "file")) => {
                 self.inspect(value);
                 true
@@ -589,14 +615,9 @@ impl Tab {
         }
         self.model.busy = true;
         let shared = Arc::clone(&self.shared);
-        let answers = self.answers.clone();
+        let (answers, page) = (self.answers.clone(), self.page.clone());
         self.ask(|manager| async move {
-            if action == Action::Start
-                && let Err(error) = shared.keep_machines().await
-            {
-                // The machine starts all the same.
-                let _ = answers.send(Answer::Failed(error));
-            }
+            let start = if action == Action::Start { Some(usb::Start::prepare(shared, &manager, &uuid, page, &answers).await) } else { None };
             let done = match action {
                 Action::Start => manager.start(&uuid).await,
                 Action::Resume => manager.resume(&uuid).await,
@@ -608,6 +629,9 @@ impl Tab {
                 Action::Discard => manager.discard_state(&uuid).await,
                 Action::Delete => manager.delete_machine(&uuid).await,
             };
+            if let Some(start) = start.filter(|_| done.is_ok()) {
+                start.follow();
+            }
             Answer::Done(said(done))
         });
     }
@@ -713,6 +737,7 @@ impl Tab {
                 }
             }
             Change::GuestFolders(uuid) => self.guest_folders_changed(uuid),
+            Change::Usb => self.read_usb(),
             Change::Import(path, done, total) => {
                 if let Some(form) = self.model.import.as_mut().and_then(|import| import.form.as_mut()) {
                     form.take_progress(path, *done, *total);
@@ -786,6 +811,7 @@ impl Tab {
                     self.read_choices();
                 }
             }
+            Answer::Usb(uuid, devices) => self.usb_read(uuid, devices),
             Answer::Stored(store, stored) => self.stored_read(store, stored),
             Answer::Used { store, name, used, confirmed } => self.used(store, name, used, confirmed),
             Answer::GuestFolders(uuid, guest) => self.guest_folders_read(&uuid, guest),

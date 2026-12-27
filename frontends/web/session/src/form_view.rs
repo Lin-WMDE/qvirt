@@ -10,6 +10,7 @@ use qvirt_lib::windows::{WINFSP_LICENSE, WINFSP_LINK, WINFSP_NOTICE};
 use qvirt_lib::{MachineChanges, MachineInfo, State, icons, storage};
 use qvirt_ui::sections::Section;
 use qvirt_ui::settings::{Device, Invalid, NetworkFields, SettingsForm};
+use qvirt_ui::usb::{Devices, Line, Request};
 use qvirt_ui::{bridges, fl, names, text, units};
 use qvirt_web_text::Text;
 
@@ -338,11 +339,74 @@ fn device_cards(html: &mut Html, fields: &Fields, page: &Text, machine: &Machine
             let chosen = Video::ALL.iter().position(|video| *video == form.hardware.video);
             fields.choice(html, "video", &fl!("field-video"), Some(&fl!("video-fit-hint")), &names, chosen);
         }),
-        Device::Usb => card(html, &title, |html| {
-            fields.among(html, "usb", &fl!("field-usb"), Usb::ALL, form.hardware.usb, |usb| names::usb(usb).to_owned());
-        }),
+        Device::Usb => {
+            card(html, &title, |html| {
+                fields.among(html, "usb", &fl!("field-usb"), Usb::ALL, form.hardware.usb, |usb| names::usb(usb).to_owned());
+            });
+            if let Some(devices) = fields.model.usb() {
+                usb_devices(html, fields.model, page, &machine.uuid, devices);
+            }
+        }
         Device::Tpm => card(html, &title, |html| words(html, "tpm", &fl!("field-tpm-kind"), &fl!("device-tpm-detail"))),
     }
+}
+
+/// What the page sends to have `request` done for the machine `uuid`: what to do, and to what.
+pub fn usb_command(uuid: &str, request: &Request) -> (&'static str, String) {
+    match request {
+        Request::Attach { port } => ("usb-attach", format!("{uuid}/{port}")),
+        Request::Detach { port, id } => ("usb-detach", format!("{uuid}/{port}/{id}")),
+    }
+}
+
+/// The USB devices of the host the machine is given, and those it can be given. What is chosen is
+/// done at once: it is no change of the form.
+fn usb_devices(html: &mut Html, model: &Model, page: &Text, uuid: &str, devices: &Devices) {
+    let line = |html: &mut Html, list: &str, line: &Line, button: &str| {
+        // One that is chosen moves to the other list, and the focus with it. By its id its button
+        // does not become the one of the next device meanwhile.
+        let device = format!("{}, {}", line.name, line.place);
+        let id = format!("{list}-{}", line.place.replace(' ', "-"));
+        html.tag("div", &[("class", "row"), ("id", &id), ("role", "group"), ("aria-label", &device), ("tabindex", "-1"), ("data-line", &line.place)], |html| {
+            html.tag("span", &[("class", "about")], |html| {
+                html.words("span", &[], &line.name);
+                html.words("span", &[("class", "quiet")], &line.place);
+                if !line.detail.is_empty() {
+                    html.words("span", &[("class", if line.warning { "warning" } else { "quiet" })], &line.detail);
+                }
+            });
+            let name = format!("{button}: {device}");
+            let command = line.request.as_ref().map(|request| usb_command(uuid, request));
+            let attributes = match &command {
+                Some((act, arg)) => vec![("aria-label", name.as_str()), ("data-act", *act), ("data-arg", arg.as_str())],
+                None => vec![("aria-label", name.as_str()), ("disabled", "")],
+            };
+            html.words("button", &attributes, button);
+        });
+    };
+    let hint = |html: &mut Html, words: &str| {
+        html.words("p", &[("class", "row")], words);
+    };
+    let given = devices.given();
+    card(html, &fl!("group-usb-given"), |html| {
+        for each in &given {
+            line(html, "given", each, &fl!("device-remove"));
+        }
+        hint(html, &if given.is_empty() { fl!("usb-given-none") } else { fl!("usb-given-hint") });
+    });
+    let offered = devices.offered(model.machines.as_deref().unwrap_or_default());
+    card(html, &fl!("group-usb-offered"), |html| {
+        if devices.full() {
+            hint(html, &fl!("usb-full"));
+        } else if offered.is_empty() {
+            hint(html, &fl!("usb-none"));
+        }
+        for each in &offered {
+            line(html, "offered", each, &fl!("usb-connect"));
+        }
+        // Whoever has a browser on another computer looks for the ports of that one.
+        hint(html, &page.usb_ports(&model.account.host));
+    });
 }
 
 /// A disk: the medium - its file, format, size and what it takes - and the connection.
@@ -582,9 +646,11 @@ pub fn bar(html: &mut Html, model: &Model, _: &Text) {
 #[cfg(test)]
 mod tests {
     use qvirt_lib::State;
+    use qvirt_lib::usb::{HostDevice, LinkState, MachineDevice};
     use qvirt_lib::windows::{GuestFolders, GuestFoldersState};
     use qvirt_ui::sections::Section;
     use qvirt_ui::settings::Device;
+    use qvirt_ui::usb::Devices;
     use qvirt_web_text::Text;
 
     use super::MODES;
@@ -695,6 +761,28 @@ mod tests {
             !page.contains("data-act=\"folders-connect\" disabled")
         };
         assert!(connect(State::Running, GuestFoldersState::Unconnected) && !connect(State::Running, GuestFoldersState::Connecting));
+    }
+
+    #[test]
+    fn the_devices_of_the_host_are_given_and_taken_away() {
+        let mut model = formed(State::Running);
+        model.device = Device::Usb;
+        // Until they are known, the controller alone.
+        assert_eq!(region(&model, "page").matches("class=\"card\"").count(), 1);
+        let device = |port: &str, name: &str, held| HostDevice { port: port.into(), id: "0951:1666".into(), name: name.into(), held, ..HostDevice::default() };
+        let host = vec![device("1-6.3", "<Stick>", false), device("1-7", "Camera", true), device("1-8", "Phone", false)];
+        let given = vec![MachineDevice { port: "1-8".into(), id: "0951:1666".into(), name: "Phone".into(), state: LinkState::Failed.as_str().into(), reason: "no <password>".into() }];
+        let details = model.facts().expect("the machine").details.clone();
+        model.usb = Some(("uuid-a".to_owned(), Devices::new(host, given, &details)));
+        let page = region(&model, "page");
+        assert!(page.contains("&lt;Stick&gt;, Port 1-6.3, 0951:1666\" data-act=\"usb-attach\" data-arg=\"uuid-a/1-6.3\">"), "{page}");
+        // One that failed is in both lists: it can be tried again and taken away.
+        assert!(page.contains("data-act=\"usb-attach\" data-arg=\"uuid-a/1-8\"") && page.contains("data-act=\"usb-detach\" data-arg=\"uuid-a/1-8/0951:1666\""), "{page}");
+        assert!(page.contains("id=\"given-Port-1-8,-0951:1666\"") && page.contains("id=\"offered-Port-1-8,-0951:1666\""), "{page}");
+        assert!(page.contains("class=\"warning\">Not connected: no &lt;password&gt;<") && !page.contains("uuid-a/1-7") && page.contains("USB ports of server"), "{page}");
+        // They are of the machine they were read for.
+        model.usb.as_mut().expect("the devices").0 = "uuid-b".to_owned();
+        assert!(!region(&model, "page").contains("usb-attach"));
     }
 
     #[test]
