@@ -1311,7 +1311,8 @@ machine ends comes to `Shared::end_usb`, as the monitor's connection closes: tur
 guest too, saved, gone back to a snapshot, QEMU killed. Without that every other device would wait
 for an answer which somebody in a browser, at another computer, cannot give. A machine that was
 turned off (`Refusal::TurnedOff`) is no failure of the device: it stays the machine's, and the next
-start asks for it.
+start asks for it. Nor is it an error to show: `AttachUsb` answers it as a closed password window,
+with `AccessDenied`.
 
 **The group `qvirt-usb` is asked no password.** The package makes it (`res/qvirt-usb.sysusers`) and
 puts nobody into it; the administrator does: `sudo usermod -aG qvirt-usb $USER`. The rule

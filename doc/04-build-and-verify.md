@@ -422,6 +422,7 @@ window's own (`frontends/gtk/src/screen.rs`, `frontends/gtk/src/graph.rs`, `fron
 | `a_device_qemu_does_not_take_leaves_no_descriptor_there` | `qvirtd/src/usb.rs` | `in_qemu` and `plug` with a QEMU of the test: the port, the arguments of `device_add`, `remove-fd` after a refusal |
 | `a_device_taken_away_takes_its_password_window_along` | `qvirtd/src/usb.rs` | `Way::take` with a stand-in for the helper whose window nobody answers: `Cancel` ends it, a password given at the last moment brings the device all the same, and taken away before the question nobody is asked |
 | `a_machine_that_ends_takes_the_password_window_of_its_device_along` | `qvirtd/src/manager/usb.rs` | `Shared::attach` with stand-ins for QEMU, the helper and two sticks of the host: QEMU ends under the password window, the question is taken back, the turn is free, neither stick counts as failed and the next start asks again |
+| `a_machine_turned_off_under_the_password_window_is_no_error_to_show` | `qvirtd/src/manager/usb.rs` | `AttachUsb` with the same stand-ins: QEMU ends under the password window, the answer is one `is_by_user` knows and says why, the device is not remembered |
 | `a_device_plugged_in_is_seen_also_on_a_new_bus` | `qvirtd/src/usb.rs` | `Watch` on a temporary directory: a node, a new bus, a node in it, one that goes; nothing twice |
 | `usb_devices_are_tables_of_their_own` | `qvirtd/src/machine.rs` | `[[usb]]` to TOML and back, no table without devices |
 | `the_menu_gives_a_device_and_takes_it_away` | `qvirt-ui/src/usb.rs` | `Devices::menu` and `request`: the checks, two alike, a mouse, a device held, one that failed, no place, a password window open |
@@ -1010,7 +1011,8 @@ needed; the path to it below is `$ISO`.
     itself, `--attach` ends with an error, and the next `--attach`, of this device or another, asks
     at once. The machine is given the device and the window is open: turned off by `stop` and by its
     guest, `save`, `snapshots --restore`, QEMU killed - the window goes away each time, another
-    machine is given a device at once, and the next start asks for this one again.
+    machine is given a device at once, and the next start asks for this one again. The same with the
+    device being given from the menu or the page "USB": no window shows an error.
     The password refused: the machine runs on, the page "USB" says why, the disk is mounted back. A
     file open on the stick: refused by its path, and the same for a swap, LUKS or btrfs partition of
     root's. A second machine: refused by the first one's name.

@@ -2046,8 +2046,9 @@ impl Manager {
     async fn attach_usb(&self, uuid: String, port: String) -> fdo::Result<()> {
         self.load(&uuid)?;
         self.shared.attach_usb(&uuid, &port).await.map_err(|refusal| match refusal {
-            Refusal::User(reason) => fdo::Error::AccessDenied(reason),
-            refusal => failed(refusal.to_string()),
+            // The user did it or sees it: a window has nothing to say.
+            Refusal::User(_) | Refusal::TurnedOff => fdo::Error::AccessDenied(refusal.to_string()),
+            Refusal::Other(reason) => failed(reason),
         })
     }
 

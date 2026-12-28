@@ -654,7 +654,8 @@ impl App {
     }
 
     /// Gives the machine a USB device or takes one away. The buttons do not wait for it: a
-    /// password window may stand meanwhile. Whoever closes that one is not told of it.
+    /// password window may stand meanwhile. Whoever closes that one, or turns the machine off
+    /// under it, is not told of it.
     fn change_usb(&self, uuid: String, request: usb::Request) -> Task<Message> {
         let change = move |manager: ManagerProxy<'static>| async move {
             let changed = match request {
