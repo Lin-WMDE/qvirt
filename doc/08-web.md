@@ -414,8 +414,8 @@ the authentication agent of the desktop. Somebody at a browser has none, so the 
   The field calls itself a one-time code: with `off`, as with `new-password`, Chromium offers to save the administrator's password when
   the page is next left. The key in its address bar stays, and saves the password when it is clicked on. Firefox does not offer by itself,
   but fills a sign-in it has saved into a field with `off` or with a value it does not know, and it does not know this one: there `app.js`
-  makes it `new-password`, which stays empty. Until the first letter is typed Firefox then shows a list under it, with a password of its
-  own making.
+  keeps the field read-only until a key or a click, which Firefox neither fills nor opens its list under. `new-password` stays empty
+  too, but opens a list with a password of Firefox's own making over the buttons, for everybody.
 - **A password is asked for once** for a port and a kind of device, as long as `qvirtd` runs: `qvirt-usb` remembers it
   ([02-architecture.md](02-architecture.md)). Taken away and given again, plugged out and in, the device comes without a question.
 - **Three attempts**, `password.rs`. An empty field is none, and nothing is sent to the helper before there is a password: a talk
