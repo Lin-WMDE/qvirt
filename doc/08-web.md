@@ -411,6 +411,9 @@ the authentication agent of the desktop. Somebody at a browser has none, so the 
   sends what is in it as `password-give` with the number of the question, and `app.js` empties it. The session writes it to polkit's helper
   and overwrites its copy. It is not in the `Model`, in the HTML or in the log. The helper is a process of root's that
   systemd starts for a connection to `/run/polkit/agent-helper.socket`; it asks PAM, as for the desktop's own agent, and tells polkit.
+  The field calls itself a one-time code: with `off`, as with `new-password`, Chromium offers to save the administrator's password when
+  the page is next left. The key in its address bar stays, and saves the password when it is clicked on. Firefox does not offer by itself.
+  It does not know the value and, as with `off`, fills in a sign-in it has saved.
 - **A password is asked for once** for a port and a kind of device, as long as `qvirtd` runs: `qvirt-usb` remembers it
   ([02-architecture.md](02-architecture.md)). Taken away and given again, plugged out and in, the device comes without a question.
 - **Three attempts**, `password.rs`. An empty field is none, and nothing is sent to the helper before there is a password: a talk

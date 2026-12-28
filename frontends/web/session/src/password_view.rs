@@ -14,6 +14,11 @@ use crate::password::Shown;
 /// The field of whose password it is.
 pub const WHO: &str = "who";
 
+/// What the browser is told the field is for. Chromium offers to save what was typed in a password
+/// field with `off` or `new-password`, and this is an administrator's; for a code that is good once
+/// it does not.
+const PURPOSE: &str = "one-time-code";
+
 pub fn dialog(html: &mut Html, model: &Model, page: &Text) {
     let Some(shown) = &model.password else { return };
     // The next question has a field of its own, with nothing of this one in it.
@@ -27,7 +32,7 @@ pub fn dialog(html: &mut Html, model: &Model, page: &Text) {
             let asked = asked(shown, page);
             row(html, "label", "password/secret", &asked, None, |html| {
                 let kind = if shown.hidden { "password" } else { "text" };
-                html.void("input", &[("type", kind), ("class", WIDE), ("id", &field), ("aria-label", &asked), ("aria-describedby", "password-said"), ("autocomplete", "off"), ("spellcheck", "false")]);
+                html.void("input", &[("type", kind), ("class", WIDE), ("id", &field), ("aria-label", &asked), ("aria-describedby", "password-said"), ("autocomplete", PURPOSE), ("spellcheck", "false")]);
             });
         });
         html.tag("div", &[("id", "password-said"), ("role", "status")], |html| {
@@ -105,6 +110,8 @@ mod tests {
         // The field goes with the button alone.
         let field = html.split("<input").nth(1).and_then(|rest| rest.split('>').next()).expect("the field");
         assert!(field.contains("type=\"password\"") && field.contains("id=\"secret-4\"") && !field.contains("data-edit") && !field.contains(" value"), "{field}");
+        // Nor is it for the browser to save.
+        assert!(field.contains(" autocomplete=\"one-time-code\""), "{field}");
         let html = dialog(Shown { people: vec!["petro".into()], chosen: 0, ..asking() });
         assert!(!html.contains("<select") && html.contains(">petro<"), "{html}");
     }
