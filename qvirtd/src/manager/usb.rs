@@ -558,6 +558,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use qvirt_lib::{describe, is_by_user};
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -626,5 +627,30 @@ mod tests {
             assert!(tokio::time::timeout(Duration::from_millis(50), window.opened.notified()).await.is_err(), "the second is not asked for");
             assert_eq!(shared.dirs.load(&machine.uuid).unwrap().usb, machine.usb);
         }
+    }
+
+    #[tokio::test]
+    async fn a_machine_turned_off_under_the_password_window_is_no_error_to_show() {
+        let home = Home::new("usb-turned-off");
+        let window = Window::default();
+        let (way, _helper) = way(home.at("usb"), window.clone()).await;
+        let port = way.devices().await.unwrap()[0].port.to_string();
+        let (mut manager, _bus) = manager(home.dirs()).await;
+        Arc::get_mut(&mut manager.shared).unwrap().usb.way = way;
+        let machine = machine::tests::machine(None);
+        std::fs::create_dir_all(manager.shared.dirs.machine(&machine.uuid)).unwrap();
+        manager.shared.dirs.save(&machine).unwrap();
+        let (qmp, runs) = qemu(&home.at("qmp")).await;
+        manager.shared.attach(machine.uuid.clone(), qmp).await;
+        let turned_off = async {
+            window.opened.notified().await;
+            runs.abort();
+        };
+        let both = async { tokio::join!(manager.attach_usb(machine.uuid.clone(), port), turned_off) };
+        let (attached, ()) = tokio::time::timeout(SOON, both).await.expect("the call ends with the machine");
+        let refused = zbus::Error::FDO(Box::new(attached.unwrap_err()));
+        assert!(is_by_user(&refused), "{refused:?}");
+        assert_eq!(describe(&refused), "the machine was turned off meanwhile");
+        assert!(manager.shared.dirs.load(&machine.uuid).unwrap().usb.is_empty(), "it is not remembered");
     }
 }

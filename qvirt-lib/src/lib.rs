@@ -388,7 +388,8 @@ pub fn describe(error: &zbus::Error) -> String {
 }
 
 /// Whether a call failed by the user's own doing, as [`ManagerProxy::attach_usb`] does when its
-/// password window is closed: a window says nothing of what the user has just done.
+/// password window is closed or the machine is turned off under it: a window says nothing of what
+/// the user has just done.
 #[must_use]
 pub fn is_by_user(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::FDO(error) if matches!(**error, zbus::fdo::Error::AccessDenied(_)))
