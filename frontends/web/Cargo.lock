@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-lib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "roxmltree",
  "serde",
@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-web-link"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "rustix",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-web-login"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-web-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1097,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-web-session"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "flate2",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "qvirt-web-text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",

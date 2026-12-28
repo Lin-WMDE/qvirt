@@ -18,7 +18,7 @@
 # nothing of WMDE, the GTK window GTK 4 alone, the server PAM.
 pkgbase=wmde-qvirt
 pkgname=('qvirt' 'wmde-qvirt' 'qvirt-gtk' 'qvirt-web')
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 arch=('x86_64')
 url="https://github.com/Lin-WMDE/qvirt"
@@ -36,9 +36,9 @@ pkgver() {
   local desc
   desc=$(git describe --long --tags --match 'pre-*' --abbrev=7 2>/dev/null || true)
   if [ -n "$desc" ]; then
-    printf '0.1.0.%s.g%s' "$(printf '%s' "$desc" | sed -E 's/.*-([0-9]+)-g[0-9a-f]+$/\1/')" "$(git rev-parse --short=7 HEAD)"
+    printf '0.1.1.%s.g%s' "$(printf '%s' "$desc" | sed -E 's/.*-([0-9]+)-g[0-9a-f]+$/\1/')" "$(git rev-parse --short=7 HEAD)"
   else
-    printf '0.1.0.%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+    printf '0.1.1.%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
   fi
 }
 

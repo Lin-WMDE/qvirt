@@ -16,7 +16,7 @@ members = ["link", "login", "mcp", "server", "session", "text"]
 # Kept with the root's [workspace.package] version. The build the page reports is
 # qvirt_lib::BUILD, which comes from the root's.
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-only"
