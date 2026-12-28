@@ -16,7 +16,7 @@ pub const WHO: &str = "who";
 
 /// What the browser is told the field is for. Chromium offers to save what was typed in a password
 /// field with `off` or `new-password`, and this is an administrator's; for a code that is good once
-/// it does not.
+/// it does not. Where the browser does not know the word, as Firefox, `app.js` puts `new-password`.
 const PURPOSE: &str = "one-time-code";
 
 pub fn dialog(html: &mut Html, model: &Model, page: &Text) {

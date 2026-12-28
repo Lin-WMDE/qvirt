@@ -109,6 +109,11 @@ function show({ heard, language, theme, regions, title, path }) {
         if (region) {
             const template = document.createElement("template");
             template.innerHTML = html;
+            // The property is empty when the browser does not know the word in the attribute. Firefox
+            // does not know "one-time-code" and fills in a saved sign-in, but no new password.
+            for (const field of template.content.querySelectorAll("input[type=password][autocomplete]")) {
+                field.autocomplete ||= "new-password";
+            }
             morph(region, template.content, heard);
         }
     }
