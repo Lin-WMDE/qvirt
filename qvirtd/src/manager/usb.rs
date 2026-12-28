@@ -403,8 +403,11 @@ impl Shared {
                 Err(Refusal::TurnedOff) => break,
                 Err(error) => Err(error),
             };
-            if let Err(error) = connected {
-                tracing::warn!("the USB device in {} is not given to machine {}: {error}", device.port, machine.name);
+            let not_given = format!("the USB device in {} is not given to machine {}", device.port, machine.name);
+            match connected {
+                Ok(()) => {}
+                Err(Refusal::User(reason)) => tracing::info!("{not_given}: {reason}"),
+                Err(error) => tracing::warn!("{not_given}: {error}"),
             }
         }
         self.emit_usb().await;
