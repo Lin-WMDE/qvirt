@@ -90,6 +90,10 @@ function morph(live, wanted, heard) {
     while (old) {
         const gone = old;
         old = old.nextSibling;
+        if (gone.nodeName === "DIALOG") {
+            // The focus goes back to where it was.
+            gone.close();
+        }
         gone.remove();
     }
 }
@@ -99,6 +103,7 @@ function show({ heard, language, theme, regions, title, path }) {
     document.documentElement.lang = language;
     document.documentElement.dataset.theme = theme;
     const focused = document.activeElement;
+    const line = focused?.closest("[data-line]")?.dataset.line;
     for (const [id, html] of regions) {
         const region = document.getElementById(id);
         if (region) {
@@ -110,6 +115,10 @@ function show({ heard, language, theme, regions, title, path }) {
     // An element that moved among the others lost it.
     if (focused?.isConnected && focused !== document.activeElement) {
         focused.focus({ preventScroll: true });
+    } else if (line && !focused.isConnected) {
+        // Its line is in another list now. The focus is on the line and not on its button, which
+        // does the opposite there.
+        document.querySelector(`[data-line="${CSS.escape(line)}"]`)?.focus({ preventScroll: true });
     }
     if (title !== null) {
         document.title = title;
@@ -222,7 +231,13 @@ document.addEventListener("click", (event) => {
     }
     const button = event.target.closest("[data-act]");
     if (button) {
-        send(button.dataset.act, button.dataset.arg, button.dataset.value);
+        const secret = button.dataset.secret && document.getElementById(button.dataset.secret);
+        send(button.dataset.act, button.dataset.arg, secret ? secret.value : button.dataset.value);
+        if (secret) {
+            // It is not kept, and if it was wrong the next one is typed in its place.
+            secret.value = "";
+            secret.focus();
+        }
         if (button.dataset.act === "keys") {
             screens?.then((there) => there?.use());
         }
@@ -286,7 +301,7 @@ window.addEventListener("beforeunload", (event) => {
 
 // Enter in a field of a dialog is its chosen action.
 document.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && event.target.matches("dialog input[type='text']")) {
+    if (event.key === "Enter" && event.target.matches("dialog input:is([type='text'], [type='password'])")) {
         event.target.closest("dialog").querySelector("button.suggested:enabled")?.click();
     }
 });

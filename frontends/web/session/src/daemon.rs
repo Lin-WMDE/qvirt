@@ -22,6 +22,8 @@ pub enum Change {
     Snapshots(String),
     /// `ImportProgress`: so many bytes of the machine of this file, of so many.
     Import(String, u64, u64),
+    /// `UsbChanged`: a USB device came or went, or how one stands with a machine changed.
+    Usb,
     /// Another daemon took the name: it may be of another build.
     Daemon,
 }
@@ -73,8 +75,9 @@ async fn signals(manager: &ManagerProxy<'static>) -> zbus::Result<impl Stream<It
         .receive_import_progress()
         .await?
         .filter_map(|signal| std::future::ready(signal.args().ok().map(|args| Change::Import((*args.path()).to_owned(), *args.done(), *args.total()))));
+    let usb = manager.receive_usb_changed().await?.map(|_| Change::Usb);
     // The daemon ends when it has nothing to do; only the next one is news.
     let owners = manager.inner().receive_owner_changed().await?.filter_map(|owner| std::future::ready(owner.map(|_| Change::Daemon)));
-    let machines = stream::select(stream::select(states, sets), stream::select(stream::select(folders, guests), snapshots));
+    let machines = stream::select(stream::select(states, sets), stream::select(stream::select(folders, guests), stream::select(snapshots, usb)));
     Ok(stream::select(machines, stream::select(stream::select(drivers, imports), owners)))
 }

@@ -16,13 +16,13 @@ use crate::form_view;
 use crate::html::Html;
 use crate::model::{Action, Dialog, Facts, Model, SECTIONS, address};
 use crate::settings::Theme;
-use crate::{agents_view, import_view, new_view, pick_view, screen_view, snapshots_view, store_view};
+use crate::{agents_view, import_view, new_view, password_view, pick_view, screen_view, snapshots_view, store_view};
 
 const MIB: u64 = 1024 * 1024;
 
 /// The regions by the ids of their elements, in the order they are sent: the ones in the page's
 /// section after the section.
-pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 16] {
+pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 17] {
     let draw = |region: fn(&mut Html, &Model, &Text)| {
         let mut html = Html::default();
         region(&mut html, model, words);
@@ -47,6 +47,7 @@ pub fn regions(model: &Model, words: &Text) -> [(&'static str, String); 16] {
         ("import", draw(import_view::dialog)),
         ("pick", draw(pick_view::dialog)),
         ("agents", draw(agents_view::dialog)),
+        ("password", draw(password_view::dialog)),
         ("dialog", draw(dialog)),
     ]
 }
@@ -87,7 +88,7 @@ pub fn frame(language: &str, theme: Theme, words: &Text) -> String {
                     html.tag("div", &[("id", "bar")], |_| {});
                 });
             });
-            for id in ["new", "images", "import", "pick", "agents", "dialog"] {
+            for id in ["new", "images", "import", "pick", "agents", "password", "dialog"] {
                 html.tag("div", &[("id", id)], |_| {});
             }
             // Every button that sends a file opens this one.

@@ -20,8 +20,11 @@ mod keys;
 mod model;
 mod new;
 mod new_view;
+mod password;
+mod password_view;
 mod pick;
 mod pick_view;
+mod polkit;
 mod rfb;
 mod screen;
 mod screen_view;
@@ -154,16 +157,19 @@ fn language(settings: &Settings, browser: Option<&str>) -> &'static str {
     settings.language.as_deref().and_then(known).or_else(|| browser.and_then(known)).or_else(|| desktop().as_deref().and_then(known)).unwrap_or(qvirt_web_text::LANGUAGES[0].0)
 }
 
+fn locale(language: &str) -> &'static str {
+    if language == "uk" { "uk_UA.UTF-8" } else { "en_US.UTF-8" }
+}
+
 /// Has the interface text and the numbers in `language`: they take it from the environment, as
 /// the windows do.
 fn speak(language: &str) {
-    let locale = if language == "uk" { "uk_UA.UTF-8" } else { "en_US.UTF-8" };
     // SAFETY: the program has one thread so far, so nobody reads the environment meanwhile.
     unsafe {
         for name in ["LC_ALL", "LC_MESSAGES", "LC_NUMERIC", "LANGUAGE"] {
             std::env::remove_var(name);
         }
-        std::env::set_var("LANG", locale);
+        std::env::set_var("LANG", locale(language));
     }
     qvirt_ui::localize::localize();
 }

@@ -21,10 +21,12 @@ use qvirt_ui::screen_menu::{self, Fit, Menu, ScreenMenu};
 use qvirt_ui::sections::{Outdated, Section};
 use qvirt_ui::settings::{Device, SettingsForm};
 use qvirt_ui::snapshots::Question;
+use qvirt_ui::usb;
 
 use crate::agents_view::Agents;
 use crate::graph::Samples;
 use crate::import::Import;
+use crate::password::Shown;
 use crate::pick::Pick;
 use crate::screen::Trouble;
 use crate::settings::Theme;
@@ -198,6 +200,10 @@ pub struct Model {
     pub pick: Option<Pick>,
     /// How the shared folders stand in a Windows guest, while one of them is shown.
     pub guest_folders: Watch,
+    /// The USB devices of the host for the machine named with them.
+    pub usb: Option<(String, usb::Devices)>,
+    /// The question for an administrator's password while it is asked here.
+    pub password: Option<Shown>,
     /// The mode the next New dialog opens in: that of the last one.
     pub expert: bool,
     /// The Import dialog while it is open, see `import.rs`.
@@ -243,6 +249,8 @@ impl Model {
             new: None,
             pick: None,
             guest_folders: Watch::default(),
+            usb: None,
+            password: None,
             expert: false,
             import: None,
             agents: None,
@@ -291,6 +299,11 @@ impl Model {
         self.guest.as_ref().filter(|(of, _)| Some(of) == self.selected.as_ref()).map(|(_, guest)| guest)
     }
 
+    /// The USB devices of the host for the selected machine, once they are known.
+    pub fn usb(&self) -> Option<&usb::Devices> {
+        self.usb.as_ref().filter(|(of, _)| Some(of) == self.selected.as_ref()).map(|(_, devices)| devices)
+    }
+
     /// What the devices of the selected machine did, once it is known.
     pub fn lights(&self) -> &[lights::Device] {
         self.devices.as_ref().filter(|(of, _)| Some(of) == self.lit()).map_or(&[], |(_, devices)| devices)
@@ -312,7 +325,7 @@ impl Model {
     /// The menus over the screen of `machine`, the selected one, without what a page cannot do.
     pub fn menus(&self, machine: &MachineInfo) -> Vec<Menu> {
         let cds = self.facts().map(|facts| facts.storage.cds.as_slice()).unwrap_or_default();
-        let menu = ScreenMenu { state: machine.state(), busy: self.busy, fullscreen: false, fit: self.fit(), cds, cables: &self.cables(), usb: None };
+        let menu = ScreenMenu { state: machine.state(), busy: self.busy, fullscreen: false, fit: self.fit(), cds, cables: &self.cables(), usb: self.usb() };
         let mut menus = menu.menus();
         if !self.alone {
             // There is no window to bring back.

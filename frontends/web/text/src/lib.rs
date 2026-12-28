@@ -415,6 +415,46 @@ impl Text {
     }
 
     #[must_use]
+    pub fn password_title(&self) -> String {
+        fl!(self.0, "password-title")
+    }
+
+    #[must_use]
+    pub fn password_who(&self, host: &str) -> String {
+        fl!(self.0, "password-who", host = host)
+    }
+
+    #[must_use]
+    pub fn password_wrong(&self, left: u32) -> String {
+        fl!(self.0, "password-wrong", left = left)
+    }
+
+    #[must_use]
+    pub fn password_checking(&self) -> String {
+        fl!(self.0, "password-checking")
+    }
+
+    #[must_use]
+    pub fn password_refused(&self) -> String {
+        fl!(self.0, "password-refused")
+    }
+
+    #[must_use]
+    pub fn password_unavailable(&self, error: &str) -> String {
+        fl!(self.0, "password-unavailable", error = error)
+    }
+
+    #[must_use]
+    pub fn password_elsewhere(&self) -> String {
+        fl!(self.0, "password-elsewhere")
+    }
+
+    #[must_use]
+    pub fn usb_ports(&self, host: &str) -> String {
+        fl!(self.0, "usb-ports", host = host)
+    }
+
+    #[must_use]
     pub fn keep_running(&self) -> String {
         fl!(self.0, "keep-running")
     }

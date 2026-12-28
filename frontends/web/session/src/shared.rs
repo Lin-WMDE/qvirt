@@ -7,6 +7,7 @@ use tokio::sync::{Notify, OnceCell, watch};
 
 use crate::daemon::Daemon;
 use crate::model::Account;
+use crate::polkit::Passwords;
 use crate::screen::Screens;
 use crate::settings::{self, Settings, Theme, linger};
 use crate::upload::Uploads;
@@ -18,6 +19,8 @@ pub struct Shared {
     pub uploads: Uploads,
     /// The screens of machines the pages show.
     pub screens: Screens,
+    /// The pages' questions for an administrator's password.
+    pub passwords: Passwords,
     language: &'static str,
     words: Text,
     /// A session of the desktop, which has a sign-out of its own.
@@ -34,6 +37,7 @@ impl Shared {
             settings: watch::Sender::new(settings),
             uploads: Uploads::default(),
             screens: Screens::default(),
+            passwords: Passwords::new(crate::locale(language)),
             language,
             words: Text::new(language),
             desktop,

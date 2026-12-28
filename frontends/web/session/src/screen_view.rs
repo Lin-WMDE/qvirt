@@ -9,6 +9,7 @@ use qvirt_ui::screen_menu::{self, Action as Does, Item, Keys};
 use qvirt_ui::{fl, lights, text};
 use qvirt_web_text::Text;
 
+use crate::form_view::usb_command;
 use crate::html::Html;
 use crate::model::{Action, Model};
 use crate::screen::Trouble;
@@ -175,8 +176,14 @@ fn items(html: &mut Html, model: &Model, machine: &MachineInfo, menu: &str, list
                     item(html, menu, &text::file_name(&image), Some(there == Some(&*image)), enabled, &does);
                 }
             }
-            // The page has no USB devices of the server to give.
-            Does::Usb(_) => {}
+            // The item of a machine without devices is gray and asks for nothing.
+            Does::Usb(key) => match model.usb().and_then(|usb| usb.request(key)) {
+                Some(request) => {
+                    let (act, arg) = usb_command(uuid, &request);
+                    line(&[("data-act", act), ("data-arg", &arg)]);
+                }
+                None => line(&[]),
+            },
         }
     }
 }
@@ -186,7 +193,9 @@ mod tests {
     use qvirt_lib::State;
     use qvirt_lib::network::NetworkInfo;
     use qvirt_lib::storage::CdInfo;
+    use qvirt_lib::usb::HostDevice;
     use qvirt_ui::lights::Device;
+    use qvirt_ui::usb::Devices;
     use qvirt_web_text::Text;
 
     use crate::form::tests::facts;
@@ -241,8 +250,15 @@ mod tests {
         assert!(page.contains("data-act=\"insert\" data-arg=\"uuid-a/0\" data-value=\"/iso/arch.iso\">arch.iso<"), "{page}");
         assert!(page.contains("aria-checked=\"true\" data-act=\"insert\" data-arg=\"uuid-a/0\" data-value=\"/srv/&lt;alpine&gt;.iso\">&lt;alpine&gt;.iso<"), "{page}");
         assert!(page.contains("data-act=\"cable\" data-arg=\"uuid-a/0\"") && page.contains("data-act=\"reset-machine\"") && page.contains("ControlLeft KeyW"), "{page}");
+        // Without the devices of the host there is no menu of them.
+        assert!(!page.contains("usb-attach"), "{page}");
+        let stick = HostDevice { port: "1-6".into(), id: "0951:1666".into(), name: "Stick".into(), ..HostDevice::default() };
+        let details = model.facts().expect("the machine").details.clone();
+        model.usb = Some(("uuid-a".to_owned(), Devices::new(vec![stick], Vec::new(), &details)));
+        let page = region(&model, "page");
+        assert!(page.contains("aria-checked=\"false\" data-act=\"usb-attach\" data-arg=\"uuid-a/1-6\">Stick<"), "{page}");
         // A drive of the drivers is not among them.
-        assert!(!page.contains("uuid-a/1"), "{page}");
+        assert!(!page.contains("uuid-a/1\""), "{page}");
     }
 
     #[test]
