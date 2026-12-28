@@ -38,6 +38,14 @@ function hold(field, value) {
     }
 }
 
+// Whether `field` is one for a password and the browser does not know the word that says of what
+// kind: the property is empty then. Firefox does not know "one-time-code". It fills a saved sign-in
+// into such a field, and lists what it has under it when it gets the focus, but does neither to one
+// that is read-only. So it is that until somebody turns to it.
+function unknown(field) {
+    return field.type === "password" && field.hasAttribute("autocomplete") && !field.autocomplete;
+}
+
 // Makes the children of `live` those of `wanted` and keeps every element that is still there, so
 // that the focus, a selection and a scrolled place survive. `heard` commands were carried out before
 // `wanted` was drawn.
@@ -109,6 +117,10 @@ function show({ heard, language, theme, regions, title, path }) {
         if (region) {
             const template = document.createElement("template");
             template.innerHTML = html;
+            for (const field of template.content.querySelectorAll("input[type=password]")) {
+                // One that is there stays as it is.
+                field.readOnly = document.getElementById(field.id)?.readOnly ?? unknown(field);
+            }
             morph(region, template.content, heard);
         }
     }
@@ -236,6 +248,7 @@ document.addEventListener("click", (event) => {
         if (secret) {
             // It is not kept, and if it was wrong the next one is typed in its place.
             secret.value = "";
+            secret.readOnly = unknown(secret);
             secret.focus();
         }
         if (button.dataset.act === "keys") {
@@ -303,6 +316,20 @@ window.addEventListener("beforeunload", (event) => {
 document.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target.matches("dialog input:is([type='text'], [type='password'])")) {
         event.target.closest("dialog").querySelector("button.suggested:enabled")?.click();
+    }
+});
+
+// A key, or a click to paste with; a press of the button would be too early, the list opens on it.
+for (const turned of ["keydown", "pointerup", "contextmenu"]) {
+    document.addEventListener(turned, ({ target }) => {
+        if (unknown(target)) {
+            target.readOnly = false;
+        }
+    }, true);
+}
+document.addEventListener("focusout", ({ target }) => {
+    if (unknown(target)) {
+        target.readOnly = true;
     }
 });
 
