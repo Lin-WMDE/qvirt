@@ -118,7 +118,7 @@ read for the selected machine and for those of the screen windows with every rea
 opening "Обладнання" or a screen window and on `UsbChanged`; an answer that comes after a later
 reading's is dropped. `AttachUsb` answers once the guest has the device, a password window may stand
 meanwhile: as `ConnectFolders`, it is no call under way and nothing waits for it, and its refusal is
-the error message, unless the user closed the password window (`qvirt_lib::is_by_user`).
+the error message, unless the user closed the password window or turned the machine off under it (`qvirt_lib::is_by_user`).
 
 An answer goes to what asked for it: Apply's to the form of its machine, a file chosen in Hardware
 to the form it was chosen for, Create's and Import's to their own dialog. A machine is made
